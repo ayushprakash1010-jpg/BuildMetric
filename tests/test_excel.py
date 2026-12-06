@@ -169,6 +169,28 @@ def test_summary_records_provenance(result, cached):
     assert "india_pwd_default@0.1.0 (DRAFT_UNCONFIRMED)" in texts
 
 
+def test_summary_names_who_confirmed_the_rules(tmp_path):
+    from datetime import date
+
+    from tests.helpers import rules
+
+    model = make_model(
+        rooms=[room("R", finishes={"flooring": "v"})], items=[item("5", "flooring", finish="v")]
+    )
+    confirmed = rules().confirmed("A. Engineer, EE", date(2026, 12, 6))
+    out = write_workbook(takeoff(model, confirmed), tmp_path / "confirmed.xlsx")
+    texts = _texts(openpyxl.load_workbook(out, data_only=True)["Summary"])
+    assert "india_pwd_default@0.1.0 (CONFIRMED by A. Engineer, EE on 2026-12-06)" in texts
+
+    edited = confirmed.model_copy(update={"id": "block_c", "based_on": "india_pwd_default@0.1.0"})
+    out = write_workbook(takeoff(model, edited), tmp_path / "edited.xlsx")
+    texts = _texts(openpyxl.load_workbook(out, data_only=True)["Summary"])
+    assert (
+        "block_c@0.1.0 (CONFIRMED by A. Engineer, EE on 2026-12-06), "
+        "edited from india_pwd_default@0.1.0"
+    ) in texts
+
+
 def test_text_from_the_model_never_becomes_a_formula(tmp_path):
     model = make_model(
         rooms=[room("R", label='=HYPERLINK("http://example.invalid")', finishes={"flooring": "v"})],
@@ -179,3 +201,32 @@ def test_text_from_the_model_never_becomes_a_formula(tmp_path):
     cells = [c for row in ws.iter_rows() for c in row if str(c.value).startswith("=HYPERLINK")]
     assert cells
     assert all(c.data_type == "s" for c in cells)
+
+
+def test_trace_sheet_names_what_each_line_was_measured_from(tmp_path):
+    model = make_model(
+        rooms=[room("R", finishes={"flooring": "v"})], items=[item("5", "flooring", finish="v")]
+    )
+    result = takeoff(model)
+    out = write_workbook(result, tmp_path / "trace.xlsx", where={"R": "plan.pdf p.2"})
+    rows = list(openpyxl.load_workbook(out)["Trace"].iter_rows(values_only=True))
+    header = next(r for r in rows if r and r[0] == "Ref")
+    line = next(iter(result.all_lines()))
+    traced = dict(zip(header, next(r for r in rows if r and r[0] == line.id), strict=False))
+    assert traced["Measured from"] == "R"
+    assert traced["How obtained"] == "USER_INPUT"
+    assert traced["Where read"] == "plan.pdf p.2"
+    # Without drawing locations (the command line): a dash, not a blank that looks forgotten.
+    plain = write_workbook(result, tmp_path / "plain.xlsx")
+    rows = list(openpyxl.load_workbook(plain)["Trace"].iter_rows(values_only=True))
+    assert next(r for r in rows if r and r[0] == line.id)[7] == "-"
+
+
+def test_markup_labels_name_the_refs():
+    from buildmetric.drawing.markup import Highlight
+
+    refs = [f"ML-{n:05d}" for n in range(1, 7)]
+    assert Highlight(0, [], "GF-R1", "room", refs).label == (
+        "GF-R1: ML-00001, ML-00002, ML-00003, ML-00004 +2 more"
+    )
+    assert Highlight(0, [], "GF-W3", "wall", []).label == "GF-W3: no line"

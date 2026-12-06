@@ -1,0 +1,268 @@
+"""The web app in a real browser, on synthetic data: upload a drawing, calibrate its scale from
+a measured line, apply it, confirm the rule set, import a BOQ, add extra lines, run the
+takeoff, verify lines, export the workbook and the marked-up drawing, set wall heights in bulk,
+restore an earlier version and read a BOQ workbook sheet by sheet. Any script error in the
+page fails the test.
+
+Skipped unless Playwright and a browser are available:
+    uv run --with playwright pytest tests/test_e2e.py
+(Microsoft Edge or Chrome is used if Playwright's own Chromium is not installed.)
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import socket
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+import openpyxl
+import pytest
+
+from buildmetric.app import create_app
+from tests.drawing_builder import build_floor_plan
+
+sync_api = pytest.importorskip("playwright.sync_api")
+
+
+class _NoNetworkModel:
+    """The AI helper is not used in this journey; nothing may be sent anywhere."""
+
+    def generate_json(self, prompt, schema, *, task):
+        raise AssertionError(f"unexpected AI request: {task}")
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    import uvicorn
+
+    app = create_app(tmp_path_factory.mktemp("data"))
+    app.state.ai_model = _NoNetworkModel()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not srv.started:
+        if time.monotonic() > deadline:
+            pytest.fail("the app did not start")
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}"
+    srv.should_exit = True
+    thread.join(timeout=10)
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_api.sync_playwright() as p:
+        for options in ({}, {"channel": "msedge"}, {"channel": "chrome"}):
+            try:
+                found = p.chromium.launch(**options)
+                break
+            except sync_api.Error:
+                continue
+        else:
+            pytest.skip("no browser for Playwright: run `playwright install chromium`")
+        yield found
+        found.close()
+
+
+def _api(base: str, path: str, method: str = "GET"):
+    request = urllib.request.Request(base + path, method=method)
+    with urllib.request.urlopen(request) as response:
+        return json.load(response)
+
+
+def test_journey(server, browser, tmp_path):
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+
+    def dialog(d):
+        if d.type == "alert":
+            errors.append(f"alert: {d.message}")
+        d.accept()
+
+    page.on("dialog", dialog)
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+
+    # -- project and drawing ---------------------------------------------------------------
+    page.goto(server + "/")
+    page.locator("input[placeholder^='e.g.']").fill("E2E synthetic block")
+    page.get_by_role("button", name="Create").click()
+    page.get_by_text("Upload a vector PDF").wait_for()
+    plan = build_floor_plan(tmp_path / "floor.pdf")
+    page.locator("input[type=file]").first.set_input_files(str(plan))
+    page.get_by_role("button", name="Upload and read").click()
+    page.get_by_text("Use in the model").wait_for(timeout=60000)
+    panel("Scale").get_by_text("read from the dimension text").wait_for()
+
+    # -- scale from a measured line, then back to the dimension text ------------------------
+    page.locator(".toolbar label", has_text="measure").locator("input").check()
+    box = page.locator(".viewer svg").bounding_box()
+    page.mouse.click(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.5)
+    page.mouse.click(box["x"] + box["width"] * 0.7, box["y"] + box["height"] * 0.5)
+    measured = re.search(r"Distance ≈ (\d+) mm", page.locator(".readout").inner_text()).group(1)
+    panel("Scale").locator("input").nth(1).fill(measured)
+    panel("Scale").get_by_role("button", name="Set from the measured line").click()
+    note = panel("Scale").get_by_text(f"set by hand (two points {measured} mm apart)")
+    note.wait_for(timeout=60000)
+    # The line was measured at 1:100, so the scale set from it is 1:100 (to the mm rounding).
+    assert "1:100" in panel("Scale").locator("p").first.inner_text()
+    panel("Scale").get_by_role("button", name="Back to the dimension text").click()
+    panel("Scale").get_by_text("read from the dimension text").wait_for(timeout=60000)
+
+    page.get_by_role("button", name="Apply to model").click()
+    page.get_by_text("room group(s) from").wait_for(timeout=30000)
+
+    # -- levels and the rule set ------------------------------------------------------------
+    page.locator("#tabs a[data-tab=project]").click()
+    gf = panel("Levels").locator("tbody tr").first
+    for column, value in ((1, "Ground floor"), (2, "3000"), (3, "2800")):
+        gf.locator("td").nth(column).locator("input").fill(value)
+        gf.locator("td").nth(column).locator("input").press("Tab")
+    rules = panel("Measurement rules")
+    rules.get_by_text("DRAFT_UNCONFIRMED").first.wait_for()
+    rules.locator("input[placeholder='Name, designation']").fill("A. Engineer, EE")
+    rules.locator("input[type=checkbox]").check()
+    rules.get_by_role("button", name="Confirm rule set").click()
+    rules.get_by_text("CONFIRMED by A. Engineer, EE").wait_for()
+
+    # -- BOQ: import, calculators, an extra line for a manual item --------------------------
+    boq = tmp_path / "boq.csv"
+    boq.write_text("Item No.,Description,Unit\n1,Vitrified flooring,sqm\n2,Pipe sleeves,nos\n")
+    page.locator("#tabs a[data-tab=boq]").click()
+    panel("Import items from the BOQ file").locator("input[type=file]").set_input_files(str(boq))
+    page.get_by_text("2 item(s) found").wait_for()
+    page.get_by_role("button", name="Add ticked items").click()
+    rows = panel("BOQ items").locator("table.edit tbody tr")
+    rows.nth(1).locator("td").nth(3).locator("select").wait_for()
+    rows.nth(0).locator("td").nth(3).locator("select").select_option("flooring")
+    rows.nth(0).locator("td").nth(4).locator("input").fill("vitrified")
+    rows.nth(0).locator("td").nth(4).locator("input").press("Tab")
+    rows.nth(1).locator("td").nth(3).locator("select").select_option("manual")
+    lines = panel("Extra measurement lines")
+    lines.locator("select").first.select_option(index=1)
+    lines.get_by_role("button", name="Add line").click()
+    line = lines.locator("table.edit tbody tr").first
+    line.locator("td").nth(1).locator("input").fill("Sleeves through the slab")
+    line.locator("td").nth(1).locator("input").press("Tab")
+    line.locator("td").nth(2).locator("input").fill("4")
+    line.locator("td").nth(2).locator("input").press("Tab")
+    saved()
+
+    # -- rooms: a finish for every room, and an extra flooring line --------------------------
+    page.locator("#tabs a[data-tab=rooms]").click()
+    bulk = panel("Set a finish for every room of one name")
+    options = bulk.locator("select").first.locator("option")
+    options.first.wait_for(state="attached")
+    names = [o.get_attribute("value") for o in options.all()]
+    assert names
+    for name in names:
+        bulk.locator("select").first.select_option(name)
+        bulk.locator("select").nth(1).select_option("flooring")
+        bulk.locator("input").fill("vitrified")
+        bulk.get_by_role("button", name="Apply").click()
+    extra = panel("Extra lines for a room")
+    extra.locator("select").nth(1).select_option("flooring")
+    extra.get_by_role("button", name="Add line").click()
+    row = extra.locator("table.edit tbody tr").first
+    for column, value in ((0, "Ledge"), (2, "1000"), (3, "300")):
+        row.locator("td").nth(column).locator("input").fill(value)
+        row.locator("td").nth(column).locator("input").press("Tab")
+    saved()
+
+    pid = page.evaluate("state.pid")
+    model = _api(server, f"/api/projects/{pid}")["model"]
+    sleeves = next(i for i in model["boq_items"] if i["code"] == "2")
+    assert sleeves["extra_lines"] == [
+        {"level": "GF", "description": "Sleeves through the slab", "nos": 4}
+    ]
+    ledge = [r for r in model["rooms"] if r.get("extra_lines")]
+    assert [r["extra_lines"] for r in ledge] == [
+        {"flooring": [{"description": "Ledge", "nos": 1, "length_mm": 1000, "breadth_mm": 300}]}
+    ]
+
+    # -- takeoff --------------------------------------------------------------------------------
+    page.locator("#tabs a[data-tab=takeoff]").click()
+    page.get_by_text("Abstract").first.wait_for(timeout=60000)
+    result = _api(server, f"/api/projects/{pid}/takeoff", "POST")
+    assert result["ruleset"]["status"] == "CONFIRMED"
+    totals = {i["code"]: i for i in result["items"]}
+    assert totals["2"]["total"] == "4.000"  # 4 nos
+    ledge_lines = [ln for ln in totals["1"]["lines"] if ln["description"] == "Ledge"]
+    assert [ln["quantity"] for ln in ledge_lines] == ["0.300"]  # 1 x 1.000 x 0.300
+
+    # -- verify every calculated line of the flooring item ---------------------------------------
+    flooring = page.locator("tr.clickable", has_text="Vitrified flooring")
+    flooring.click()
+    page.get_by_role("button", name="Verify all CALCULATED lines").first.click()
+    flooring.get_by_text(re.compile(r"[1-9]\d*/\d+ verified")).wait_for(timeout=30000)
+    lines = {i["code"]: i for i in _api(server, f"/api/projects/{pid}/takeoff", "POST")["items"]}[
+        "1"
+    ]["lines"]
+    assert {ln["status"] for ln in lines if ln["quantity"] is not None} == {"VERIFIED"}
+
+    # -- export: the preflight, then the workbook; the marked-up drawing ---------------------------
+    page.get_by_role("button", name="Export Excel…").click()
+    with page.expect_download() as download:
+        page.get_by_role("button", name=re.compile(r"^Download")).click()
+    workbook = openpyxl.load_workbook(io.BytesIO(Path(download.value.path()).read_bytes()))
+    assert "Trace" in workbook.sheetnames
+    summary = [c for row in workbook["Summary"].iter_rows(values_only=True) for c in row if c]
+    assert any("CONFIRMED by A. Engineer, EE" in str(c) for c in summary)
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Marked-up drawing (PDF)").click()
+    assert Path(download.value.path()).read_bytes().startswith(b"%PDF")
+
+    # -- walls: the 115 mm partitions get their own brick height -----------------------------------
+    page.locator("#tabs a[data-tab=walls]").click()
+    bulk = panel("Set the height or material of many walls")
+    bulk.locator("select").nth(1).select_option("115")
+    bulk.locator("input[type=number]").fill("2100")
+    bulk.get_by_role("button", name="Apply").click()
+    saved()
+    walls = _api(server, f"/api/projects/{pid}")["model"]["walls"]
+    assert {w.get("height_mm") for w in walls if w["thickness_mm"] == 115} == {2100}
+    assert {w.get("height_mm") for w in walls if w["thickness_mm"] != 115} == {None}
+
+    # -- history: restore the latest kept version --------------------------------------------------
+    page.locator("#tabs a[data-tab=history]").click()
+    versions = _api(server, f"/api/projects/{pid}/history")
+    page.get_by_role("button", name="Restore").first.click()  # the confirm dialog is accepted
+    page.get_by_text(f"Earlier versions ({len(versions) + 1})").wait_for(timeout=30000)
+    kept = _api(server, f"/api/projects/{pid}/history/{versions[0]['id']}")
+    assert _api(server, f"/api/projects/{pid}")["model"] == kept
+
+    # -- a BOQ workbook read sheet by sheet --------------------------------------------------------
+    book = openpyxl.Workbook()
+    book.active.title = "BOQ"
+    book.active.append(["Item No.", "Description", "Unit"])
+    book.active.append(["9", "Skirting with vitrified tiles", "Rmt"])
+    measure = book.create_sheet("Measurement")
+    measure.append(["Item No.", "Description", "Unit"])
+    measure.append(["9.1", "Skirting in the corridor", "Rmt"])
+    book.save(tmp_path / "estimate.xlsx")
+    page.locator("#tabs a[data-tab=boq]").click()
+    importer = panel("Import items from the BOQ file")
+    importer.locator("input[type=file]").set_input_files(str(tmp_path / "estimate.xlsx"))
+    importer.get_by_text("2 item(s) found").wait_for()
+    importer.locator("label", has_text="Measurement").locator("input").uncheck()
+    importer.get_by_text("Sheets left out by choice: Measurement.").wait_for()
+    importer.get_by_text("1 item(s) found").wait_for()
+
+    assert errors == []

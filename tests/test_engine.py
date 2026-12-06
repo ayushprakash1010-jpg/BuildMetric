@@ -123,7 +123,8 @@ def test_model_checks_make_omissions_visible():
                 "R",
                 finishes={"flooring": "vitrified", "wall_paint": "obd"},
                 extra_lines={"ceiling_plaster": [beam]},
-            )
+            ),
+            room("S", name="Store"),
         ],
         walls=[wall("A", 5000, 230)],
         openings=[
@@ -145,6 +146,7 @@ def test_model_checks_make_omissions_visible():
         "SILL_NOT_MEASURED": [["O2"]],  # a door with no floor on either side
         "FINISH_NOT_MEASURED": [["R"]],  # wall_paint 'obd' has no BOQ item
         "EXTRA_LINES_IGNORED": [["R"]],  # ceiling lines but no ceiling finish
+        "ROOM_NOT_MEASURED": [["S"]],  # no finishes at all, e.g. a room read from a drawing
     }
 
 

@@ -3,7 +3,17 @@
 from decimal import Decimal as D
 
 from buildmetric.model.enums import Status
-from tests.helpers import item, item_result, make_model, opening, opening_type, room, rows, takeoff
+from tests.helpers import (
+    item,
+    item_result,
+    make_model,
+    opening,
+    opening_type,
+    room,
+    rows,
+    rules,
+    takeoff,
+)
 
 D2 = opening_type("D2", "door", 900, 2100)
 W1 = opening_type("W1", "window", 1200, 1500, sill=900)
@@ -38,6 +48,17 @@ def test_skirting_by_running_metre():
     assert [ln.quantity for ln in result.lines] == [D("7.200"), D("6.400"), D("-0.900")]
     assert result.total == D("12.700")
     assert all(ln.height_m is None for ln in result.lines)
+
+
+def test_running_metre_sill_limit_is_a_rule():
+    result = item_result(takeoff(_skirting_model("Rmt")), "5a")
+    assert "skirting.rmt_max_sill_mm" in result.lines[-1].rule_refs
+    # Rule set says openings with a sill up to 900 mm cut the skirting: the window goes too.
+    loose = rules({"skirting.rmt_max_sill_mm": 900})
+    result = item_result(takeoff(_skirting_model("Rmt"), loose), "5a")
+    # 7.200 + 6.400 - 0.900 (D2) - 1.200 (W1) = 11.500
+    assert [ln.quantity for ln in result.lines][-2:] == [D("-0.900"), D("-1.200")]
+    assert result.total == D("11.500")
 
 
 def test_skirting_by_area_needs_a_height():

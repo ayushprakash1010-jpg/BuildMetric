@@ -19,7 +19,7 @@ from buildmetric.model.enums import Severity, Status
 from buildmetric.model.results import TakeoffResult
 
 MEASUREMENT = "Measurement"
-SHEETS = ("Summary", MEASUREMENT, "Abstract", "Schedules", "Review")
+SHEETS = ("Summary", MEASUREMENT, "Abstract", "Schedules", "Review", "Trace")
 
 # Measurement sheet columns (0-based). M and N are hidden helper columns used by the Abstract.
 COL_SL, COL_BOQ, COL_DESC, COL_NOS, COL_L, COL_B, COL_H, COL_QTY, COL_UNIT = range(9)
@@ -41,8 +41,14 @@ MEAS_HEADERS = (
 
 
 def write_workbook(
-    result: TakeoffResult, path: str | Path, *, generated_at: datetime | None = None
+    result: TakeoffResult,
+    path: str | Path,
+    *,
+    generated_at: datetime | None = None,
+    where: dict[str, str] | None = None,
 ) -> Path:
+    """``where``: model entity id -> where on the drawings it was read (e.g. "plan.pdf p.1"),
+    for the Trace sheet."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     when = generated_at or datetime.now().replace(microsecond=0)
@@ -68,6 +74,7 @@ def write_workbook(
         _abstract(sheets["Abstract"], styles, result, total_cells, places)
         _schedules(sheets["Schedules"], styles, result)
         _review(sheets["Review"], styles, result)
+        _trace(sheets["Trace"], styles, result, where or {})
         _summary(sheets["Summary"], styles, result, when)
         sheets["Summary"].activate()
     finally:
@@ -372,6 +379,15 @@ def _review(ws: Worksheet, styles: Styles, result: TakeoffResult) -> None:
     _print_setup(ws, landscape=True)
 
 
+def _ruleset_status(result: TakeoffResult) -> str:
+    rules = result.ruleset
+    if rules.status == "CONFIRMED":
+        text = f"{rules.ref} (CONFIRMED by {rules.confirmed_by} on {rules.confirmed_on})"
+    else:
+        text = f"{rules.ref} ({rules.status})"
+    return f"{text}, edited from {rules.based_on}" if rules.based_on else text
+
+
 def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetime) -> None:
     project = result.model.project
     row = _title(ws, styles, result, "Project Summary", 4)
@@ -388,7 +404,7 @@ def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetim
         ("Client", project.client or ""),
         ("Agency", project.agency or ""),
         ("Agreement no.", project.agreement_no or ""),
-        ("Rule set", f"{result.ruleset.ref} ({result.ruleset.status})"),
+        ("Rule set", _ruleset_status(result)),
         ("Engine", f"BuildMetric {result.engine_version}"),
         ("Input model SHA-256", result.input_sha256 or "(not recorded)"),
         ("Generated", when.isoformat(sep=" ")),
@@ -423,6 +439,51 @@ def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetim
                 ws.write_number(row, col, value, styles.get("int"))
         row += 1
     _print_setup(ws, landscape=False)
+
+
+def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str, str]) -> None:
+    """Each measurement line (by its Ref) and what it was measured from: the model entities,
+    how each was obtained (read from the drawing text or geometry, or entered by a person) and
+    where on the drawings it was read, and the measurement rules applied."""
+    model = result.model
+    provenance = {
+        entity.id: entity.provenance.value
+        for entity in [*model.rooms, *model.walls, *model.openings]
+    }
+    row = _title(ws, styles, result, "Trace of every measurement line", 8)
+    columns = (
+        ("Ref", 11),
+        ("BOQ No.", 9),
+        ("Level", 7),
+        ("Description", 34),
+        ("Status", 14),
+        ("Measured from", 26),
+        ("How obtained", 24),
+        ("Where read", 30),
+        ("Rules", 34),
+    )
+    for col, (text, width) in enumerate(columns):
+        ws.write_string(row, col, text, styles.get("header"))
+        ws.set_column(col, col, width)
+    ws.freeze_panes(row + 1, 1)
+    row += 1
+    for line in result.all_lines():
+        fill = FILL_FOR_STATUS.get(line.status)
+        cells = (
+            line.id,
+            line.item_code,
+            line.level,
+            line.description or line.location,
+            line.status.value,
+            ", ".join(line.sources),
+            ", ".join(provenance.get(s, "-") for s in line.sources),
+            "; ".join(where.get(s, "-") for s in line.sources),
+            ", ".join(line.rule_refs),
+        )
+        for col, text in enumerate(cells):
+            ws.write_string(row, col, text, styles.get("text", fill))
+        row += 1
+    _print_setup(ws, landscape=True)
 
 
 def _print_setup(ws: Worksheet, *, landscape: bool) -> None:

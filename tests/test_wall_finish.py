@@ -24,6 +24,7 @@ from tests.helpers import (
 
 PLASTER = item("7", "wall_plaster", finish="cp12")
 PLASTERED = {"wall_plaster": "cp12"}
+SKIRTED = {"skirting": "vitrified"}
 D1 = opening_type("D1", "door", 1800, 2100)  # 3.78 m2
 D2 = opening_type("D2", "door", 900, 2100)  # 1.89 m2
 D5 = opening_type("D5", "door", 750, 2000)  # 1.50 m2
@@ -106,6 +107,13 @@ def test_large_window_adds_jambs_soffit_and_sill():
     assert (deduction.nos, deduction.quantity) == (D(-1), D("-3.600"))  # -1 x 2.400 x 1.500
     # 2 jambs x 1.500 + soffit 2.400 + sill 2.400 = 7.800 m; one side: 1 x 7.800 x 0.230
     assert (jambs.length_m, jambs.breadth_m, jambs.quantity) == (D("7.8"), D("0.23"), D("1.794"))
+    assert "wall_plaster.sill_surface_kinds" in jambs.rule_refs
+
+    # A rule set where no opening kind has a sill surface: jambs and soffit only.
+    no_sill = rules({"wall_plaster.sill_surface_kinds": []})
+    jambs = item_result(takeoff(model, no_sill), "7").lines[-1]
+    # 2 jambs x 1.500 + soffit 2.400 = 5.400 m; 1 x 5.400 x 0.230 = 1.242
+    assert (jambs.length_m, jambs.quantity) == (D("5.4"), D("1.242"))
 
 
 def test_dado_zone_is_excluded_and_openings_are_cut_to_the_zone():
@@ -232,3 +240,26 @@ def test_unknown_opening_type_becomes_a_missing_info_deduction():
         None,
     )
     assert result.total == D("40.800")  # the known faces still count: 21.600 + 19.200
+
+
+def test_door_between_two_rooms_of_one_group():
+    # Two identical rooms (one row, count 2) with a 900 x 2100 door between them.
+    model = make_model(
+        opening_types=[D2],
+        rooms=[room("R", count=2, skirting_height_mm=100, finishes=PLASTERED | SKIRTED)],
+        openings=[opening("O", "D2", spaces=["R", "R"], wall_thickness_mm=115)],
+        items=[PLASTER, item("5a", "skirting", finish="vitrified")],
+    )
+    result = takeoff(model)
+    plaster = item_result(result, "7")
+    assert rows(plaster.lines) == [
+        ("Room (3600 X 3200)", D(4), D("43.200")),  # 2 rooms x 2 walls x 3.600 x 3.000
+        ("", D(4), D("38.400")),  # 2 x 2 x 3.200 x 3.000
+        # 1.89 m2 (one-face band), finished on both sides: 0.5 per side, two sides in the group
+        ("Deduction for Door (D2)", D(-1), D("-1.890")),  # -(0.5 + 0.5) x 0.900 x 2.100
+    ]
+    assert plaster.total == D("79.710")  # 43.200 + 38.400 - 1.890
+    skirting = item_result(result, "5a")
+    # 4 x 3.600 x 0.100 = 1.440; 4 x 3.200 x 0.100 = 1.280; the door cuts the skirting of
+    # both rooms: -2 x 0.900 x 0.100 = -0.180
+    assert skirting.total == D("2.540")  # 1.440 + 1.280 - 0.180

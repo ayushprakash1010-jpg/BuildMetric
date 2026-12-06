@@ -83,3 +83,19 @@ def room_extra_lines(
         factory.extra(x, level=level_id, location=room.description, source=room.id)
         for x in room.extra_lines.get(calculator, [])
     ]
+
+
+def room_cutout_lines(factory: LineFactory, room: Room, level_id: str) -> list[MeasurementLine]:
+    """Deductions for the parts of L x B that are not floor (see ``Room.cutouts``)."""
+    return [
+        factory.line(
+            level=level_id,
+            location=room.description,
+            description=f"Deduct {c.description} ({c.length_mm} X {c.breadth_mm})",
+            nos=-(c.count * room.count),
+            length_mm=c.length_mm,
+            breadth_mm=c.breadth_mm,
+            sources=[room.id],
+        )
+        for c in room.cutouts
+    ]

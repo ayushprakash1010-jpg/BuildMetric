@@ -11,7 +11,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from buildmetric.model.building import BoqItem, Level, Opening, OpeningType, Room
-from buildmetric.model.enums import OpeningKind, Status
+from buildmetric.model.enums import Status
 from buildmetric.model.results import MeasurementLine
 from buildmetric.rules.ruleset import WallFinishRules
 from buildmetric.takeoff.context import Context
@@ -201,7 +201,12 @@ def _deduction(
         )
     ]
     if band.add_jambs:
-        lines.append(_jambs(op, otype, room, level, ctx, factory, refs, sides, bottom, top, height))
+        jamb_refs = [*refs, f"{cat}.sill_surface_kinds"]
+        lines.append(
+            _jambs(
+                op, otype, room, level, rules, ctx, factory, jamb_refs, sides, bottom, top, height
+            )
+        )
     return lines
 
 
@@ -210,6 +215,7 @@ def _jambs(
     otype: OpeningType,
     room: Room,
     level: Level,
+    rules: WallFinishRules,
     ctx: Context,
     factory: LineFactory,
     refs: list[str],
@@ -222,7 +228,7 @@ def _jambs(
     perimeter = 2 * height
     if otype.top_mm <= top:
         perimeter += otype.width_mm  # soffit
-    has_sill = otype.kind in (OpeningKind.WINDOW, OpeningKind.VENTILATOR, OpeningKind.GLAZING)
+    has_sill = otype.kind in rules.sill_surface_kinds
     if has_sill and otype.sill_mm >= bottom and otype.sill_mm > 0:
         perimeter += otype.width_mm  # sill
     thickness = ctx.wall_thickness(op)

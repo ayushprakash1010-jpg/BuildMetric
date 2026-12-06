@@ -51,6 +51,8 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "brickwork": frozenset({Unit.CUM, Unit.SQM}),
     "manual": frozenset(Unit),
 }
+#: Calculator -> units it can produce.
+ALLOWED_UNITS = _ALLOWED_UNITS
 
 
 def _code_to_str(value: object) -> object:
@@ -124,6 +126,17 @@ class ItemExtraLine(ExtraLine):
     level: str
 
 
+class Cutout(_Strict):
+    """Part of a room's L x B rectangle that is not floor (the missing corner of an L-shaped
+    room, a column notch). Deducted wherever the room's floor area is measured."""
+
+    description: str = "Cut-out"
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    #: Number of such cut-outs in each room of the entry.
+    count: PositiveInt = 1
+
+
 class Room(_Strict):
     id: str
     level: str
@@ -136,6 +149,8 @@ class Room(_Strict):
     label: str | None = None
     #: Individual wall lengths for non-rectangular rooms; replaces 2 x (L + B) for wall faces.
     wall_lengths_mm: list[PositiveInt] | None = None
+    #: Parts of L x B that are not floor (non-rectangular rooms); deducted from floor and ceiling.
+    cutouts: list[Cutout] = Field(default_factory=list)
     plaster_height_mm: PositiveInt | None = None
     skirting_height_mm: PositiveInt | None = None
     dado_height_mm: PositiveInt | None = None
@@ -157,7 +172,8 @@ class Opening(_Strict):
     type: str
     level: str
     count: PositiveInt = 1
-    #: Rooms on either side (1 = opening in an external wall, 2 = between two rooms).
+    #: Rooms on either side (1 = opening in an external wall, 2 = between two rooms). The same
+    #: room group twice is a door between two of its rooms.
     spaces: list[str] = Field(default_factory=list, max_length=2)
     #: Host wall (needed for brickwork deductions and wall thickness).
     wall: str | None = None
@@ -241,6 +257,17 @@ class ProjectModel(_Strict):
         for room in self.rooms:
             if room.level not in level_ids:
                 problems.append(f"room {room.id}: unknown level '{room.level}'")
+            cut = sum(c.length_mm * c.breadth_mm * c.count for c in room.cutouts)
+            if cut and cut >= room.length_mm * room.breadth_mm:
+                problems.append(f"room {room.id}: the cut-outs are as large as the room itself")
+            for c in room.cutouts:
+                cut_sides = sorted((c.length_mm, c.breadth_mm))
+                room_sides = sorted((room.length_mm, room.breadth_mm))
+                if any(a > b for a, b in zip(cut_sides, room_sides, strict=True)):
+                    problems.append(
+                        f"room {room.id}: cut-out {c.length_mm} x {c.breadth_mm} does not fit "
+                        f"in {room.length_mm} x {room.breadth_mm}"
+                    )
             for key in sorted(set(room.finishes) | set(room.extra_lines)):
                 if key not in ROOM_CALCULATORS:
                     problems.append(
@@ -254,7 +281,13 @@ class ProjectModel(_Strict):
             if op.level not in level_ids:
                 problems.append(f"opening {op.id}: unknown level '{op.level}'")
             if len(set(op.spaces)) != len(op.spaces):
-                problems.append(f"opening {op.id}: the same space is listed twice")
+                # Both sides in one room group: a door between two of its rooms.
+                twin = rooms.get(op.spaces[0])
+                if twin is None or twin.count < 2:
+                    problems.append(
+                        f"opening {op.id}: the same space is listed twice; that is allowed only "
+                        "for a door between two rooms of one group (a room count of 2 or more)"
+                    )
             for space_id in op.spaces:
                 room = rooms.get(space_id)
                 if room is None:

@@ -3,6 +3,11 @@
 buildmetric takeoff MODEL.yaml -o OUT.xlsx [--rules RULES] [--json OUT.json] [--strict]
 buildmetric check MODEL.yaml [--rules RULES]
 buildmetric rules
+buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draft OUT.yaml]
+                    [--level GF] [--scale 1:100] [--dimension-scale]
+buildmetric compare MODEL.yaml|RESULT.json REFERENCE.xlsx|.csv [--sheet NAME] [--tolerance 0.5]
+                    [--csv OUT.csv] [--rules RULES] [--floor GF [--level ID]]
+buildmetric serve [--data DIR] [--port 8765]
 """
 
 from __future__ import annotations
@@ -50,11 +55,64 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("rules", help="list packaged rule-set presets")
 
+    extract = sub.add_parser(
+        "extract", help="read a drawing (PDF or DXF): schedule, tags, rooms, walls and scale"
+    )
+    extract.add_argument("drawing", type=Path, help="vector PDF exported from CAD, or a DXF")
+    extract.add_argument("--page", type=int, default=1, help="page number (default 1)")
+    extract.add_argument("--json", type=Path, help="write everything found as JSON")
+    extract.add_argument("--draft", type=Path, help="write a draft building model (YAML)")
+    extract.add_argument("--level", default="GF", help="level id for the draft (default GF)")
+    extract.add_argument(
+        "--scale", help="the drawing scale, when the one read is wrong: 1:100 (or 100)"
+    )
+    extract.add_argument(
+        "--dimension-scale",
+        action="store_true",
+        help="DXF: take the scale from the dimension text, not the units the DXF states",
+    )
+
+    compare = sub.add_parser(
+        "compare", help="compare a takeoff with a reference abstract, item by item"
+    )
+    compare.add_argument("result", type=Path, help="model YAML, or a takeoff --json result")
+    compare.add_argument("reference", type=Path, help=".xlsx/.csv with Item no. and Quantity")
+    compare.add_argument(
+        "--tolerance", default="0.5", help="percent difference counted as a match (0.5)"
+    )
+    compare.add_argument(
+        "--sheet", help="the reference sheet to read, when several have item quantities"
+    )
+    compare.add_argument("--csv", type=Path, help="also write the comparison as CSV")
+    compare.add_argument(
+        "--rules", help="rule-set preset name or YAML path, for a model YAML (overrides the model)"
+    )
+    compare.add_argument(
+        "--floor",
+        choices=["GF", "FF", "SF", "TF"],
+        help="compare one floor: read only the reference lines under that floor's sub-headings",
+    )
+    compare.add_argument(
+        "--level", help="with --floor: the model level to compare (default: the floor, e.g. GF)"
+    )
+
+    serve = sub.add_parser("serve", help="start the local web app")
+    serve.add_argument("--data", type=Path, default=Path("data"), help="project folder (./data)")
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--no-browser", action="store_true", help="do not open a browser")
+
     args = parser.parse_args(argv)
     if args.command == "rules":
         for name in list_presets():
             print(name)
         return EXIT_OK
+    if args.command == "extract":
+        return _extract(args)
+    if args.command == "serve":
+        return _serve(args)
+    if args.command == "compare":
+        return _compare(args)
 
     try:
         model, sha256 = load_model(args.model)
@@ -79,6 +137,193 @@ def main(argv: list[str] | None = None) -> int:
         if args.strict and _has_blocking_problems(result):
             print("strict: missing information or errors present", file=sys.stderr)
             return EXIT_STRICT
+    return EXIT_OK
+
+
+def _extract(args: argparse.Namespace) -> int:
+    # Imported here so `takeoff`/`check` do not load the PDF library.
+    from buildmetric.app.store import starter_model
+    from buildmetric.drawing import apply_extraction, extract_drawing
+    from buildmetric.drawing.scale import parse_ratio
+
+    try:
+        manual = parse_ratio(args.scale) if args.scale else None
+        how = f"--scale {args.scale}" if manual else ""
+        if args.drawing.suffix.lower() == ".dxf":
+            from buildmetric.drawing.dxf import convert_dxf
+
+            pdf, info = convert_dxf(args.drawing.read_bytes())
+            converted = args.drawing.with_suffix(".dxf.pdf")
+            converted.write_bytes(pdf)
+            print(f"{args.drawing.name}: DXF in {info.units}, drawn at 1:{info.ratio:g}")
+            for note in info.notes:
+                print(f"  ! {note}")
+            ex = extract_drawing(
+                converted,
+                0,
+                source=args.drawing.name,
+                known_ratio=info.ratio if info.exact and not args.dimension_scale else None,
+                manual_ratio=manual,
+                manual_note=how,
+            )
+        else:
+            ex = extract_drawing(args.drawing, args.page - 1, manual_ratio=manual, manual_note=how)
+    except FileNotFoundError as exc:
+        print(f"error: file not found: {exc.filename}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    except (ValueError, RuntimeError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+
+    print(f"{ex.source}: page {ex.page + 1} of {ex.page_count}, {ex.text_spans} text items")
+    for row in ex.schedule_rows:
+        kind = row.kind.value if row.kind else "?"
+        sill = "?" if row.sill_mm is None else row.sill_mm
+        print(f"  {row.tag:<6}{kind:<11}{row.width_mm} x {row.height_mm}  sill {sill}")
+    counts = ex.tag_counts()
+    print("Tags: " + ", ".join(f"{tag} x{n}" for tag, n in counts.items()))
+    print(f"Room labels: {len(ex.rooms)}")
+    if ex.geometry is not None:
+        g = ex.geometry
+        print(f"Geometry: {len(g.spaces)} spaces, {len(g.walls)} walls, {len(g.openings)} openings")
+    print(f"Scale: {ex.scale.note or 'not calibrated'}")
+    for issue in ex.issues:
+        print(f"  ! {issue}")
+
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(ex.model_dump_json(indent=1), encoding="utf-8")
+        print(f"Wrote {args.json}")
+    if args.draft:
+        try:
+            draft = apply_extraction(starter_model(args.drawing.stem), ex, args.level, replace=True)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        args.draft.parent.mkdir(parents=True, exist_ok=True)
+        args.draft.write_text(
+            yaml.safe_dump(draft.model, sort_keys=False, allow_unicode=True, width=100),
+            encoding="utf-8",
+        )
+        for note in draft.notes:
+            print(f"  - {note}")
+        print(f"Wrote {args.draft} (a draft: complete it before running a takeoff)")
+    return EXIT_OK
+
+
+def _compare(args: argparse.Namespace) -> int:
+    import csv
+    from decimal import Decimal, InvalidOperation
+
+    from buildmetric.benchmark import compare, read_reference
+
+    try:
+        tolerance = Decimal(args.tolerance)
+        if args.result.suffix.lower() == ".json":
+            result = TakeoffResult.model_validate_json(args.result.read_bytes())
+        else:
+            model, sha256 = load_model(args.result)
+            rules = load_ruleset(args.rules or model.ruleset)
+            result = run_takeoff(model, rules, input_sha256=sha256)
+        reference = read_reference(
+            args.reference.read_bytes(), args.reference.name, sheet=args.sheet, floor=args.floor
+        )
+    except FileNotFoundError as exc:
+        print(f"error: file not found: {exc.filename}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    except (ValidationError, ValueError, InvalidOperation, yaml.YAMLError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+
+    if reference.sheet:
+        print(f"Reference sheet: {reference.sheet}")
+    for note in reference.notes:
+        print(f"  - {note}")
+    level = (args.level or args.floor) if args.floor else None
+    if level is not None:
+        levels = {lv for item in result.items for lv in item.level_totals}
+        if levels and level not in levels:
+            print(
+                f"error: the model has no level '{level}' (levels: {', '.join(sorted(levels))});"
+                " name it with --level",
+                file=sys.stderr,
+            )
+            return EXIT_INPUT_ERROR
+        print(f"Comparing model level {level} with the {args.floor} lines of the reference.")
+    rows = compare(result, reference.rows, tolerance, level=level, unsplit=reference.unsplit)
+    print(f"{'BOQ':<8}{'Unit':<6}{'Ours':>14}{'Reference':>14}{'Diff %':>9}  Verdict")
+    for row in rows:
+        percent = "" if row.percent is None else f"{row.percent:+.2f}"
+        print(
+            f"{row.code:<8}{row.unit or '':<6}{_show(row.ours):>14}{_show(row.reference):>14}"
+            f"{percent:>9}  {row.verdict}"
+        )
+    both = [r for r in rows if r.verdict in ("match", "differs")]
+    matched = sum(1 for r in both if r.verdict == "match")
+    print(f"\n{matched} of {len(both)} item(s) in both are within +/-{tolerance}%.")
+    units = sum(1 for r in rows if r.verdict == "unit differs")
+    if units:
+        print(f"{units} item(s) are in another unit in the reference; they were not compared.")
+    whole = sum(1 for r in rows if r.verdict == "not split by floor")
+    if whole:
+        print(f"{whole} item(s) are measured for the whole building only; they were not compared.")
+    if args.csv:
+        args.csv.parent.mkdir(parents=True, exist_ok=True)
+        with args.csv.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(
+                [
+                    "code",
+                    "description",
+                    "unit",
+                    "ours",
+                    "reference",
+                    "difference",
+                    "percent",
+                    "verdict",
+                ]
+            )
+            for r in rows:
+                writer.writerow(
+                    [
+                        r.code,
+                        r.description,
+                        r.unit,
+                        r.ours,
+                        r.reference,
+                        r.difference,
+                        r.percent,
+                        r.verdict,
+                    ]
+                )
+        print(f"Wrote {args.csv}")
+    return EXIT_OK
+
+
+def _show(value: object) -> str:
+    return "" if value is None else str(value)
+
+
+def _serve(args: argparse.Namespace) -> int:
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    from buildmetric.app import create_app
+
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            "warning: the app has no login; anyone who can reach this address can open the "
+            "drawings and models in the project folder.",
+            file=sys.stderr,
+        )
+    url = f"http://{'localhost' if args.host in ('127.0.0.1', '::1') else args.host}:{args.port}/"
+    print(f"BuildMetric {__version__}: projects in {args.data.resolve()}")
+    print(f"Open {url}  (Ctrl+C to stop)")
+    if not args.no_browser:
+        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+    uvicorn.run(create_app(args.data), host=args.host, port=args.port, log_level="warning")
     return EXIT_OK
 
 

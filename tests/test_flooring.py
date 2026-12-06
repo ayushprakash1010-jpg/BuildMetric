@@ -2,6 +2,8 @@
 
 from decimal import Decimal as D
 
+import pytest
+
 from buildmetric.model.enums import Severity, Status
 from tests.helpers import (
     item,
@@ -136,3 +138,43 @@ def test_sill_finish_without_a_flooring_item_is_reported():
     issue = next(i for i in takeoff(model).issues if i.code == "SILL_NOT_MEASURED")
     assert issue.entities == ["O"]
     assert "'granite' has no flooring BOQ item" in issue.message
+
+
+def test_cutouts_of_an_l_shaped_room_are_deducted():
+    # An L-shaped hall 6000 x 4000 overall, missing a 3000 x 2000 corner; two such halls.
+    ceiling = item("7", "ceiling_plaster", finish="ceiling12")
+    model = make_model(
+        rooms=[
+            room(
+                "H",
+                6000,
+                4000,
+                name="Hall",
+                count=2,
+                cutouts=[{"length_mm": 3000, "breadth_mm": 2000}],
+                finishes={"flooring": "vitrified", "ceiling_plaster": "ceiling12"},
+            )
+        ],
+        items=[VITRIFIED, ceiling],
+    )
+    result = takeoff(model)
+    for code in ("5", "7"):
+        lines = item_result(result, code).lines
+        assert rows(lines) == [
+            ("Hall (6000 X 4000)", D(2), D("48.000")),  # 2 x 6.000 x 4.000
+            ("Deduct Cut-out (3000 X 2000)", D(-2), D("-12.000")),  # -2 x 3.000 x 2.000
+        ]
+        assert item_result(result, code).total == D("36.000")  # 48 - 12 = 2 x 18 m2
+
+
+def test_cutout_larger_than_the_room_is_refused():
+    with pytest.raises(ValueError, match="does not fit"):
+        make_model(
+            rooms=[room("H", 3000, 2000, cutouts=[{"length_mm": 3500, "breadth_mm": 1000}])],
+            items=[VITRIFIED],
+        )
+    with pytest.raises(ValueError, match="as large as the room"):
+        make_model(
+            rooms=[room("H", 3000, 2000, cutouts=[{"length_mm": 3000, "breadth_mm": 2000}])],
+            items=[VITRIFIED],
+        )

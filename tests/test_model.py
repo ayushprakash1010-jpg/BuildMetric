@@ -3,7 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
-from buildmetric.inputs import load_model
+from buildmetric.inputs import load_model, validate_model_data
 from tests.helpers import SAMPLE, item, level, make_model, opening, room, wall
 
 FLOOR_ITEM = item("5", "flooring", finish="vitrified")
@@ -87,3 +87,35 @@ def test_model_file_must_be_a_mapping(tmp_path):
     path.write_text("- just\n- a list\n", encoding="utf-8")
     with pytest.raises(ValueError, match="expected a YAML mapping"):
         load_model(path)
+
+
+def _raw(**parts):
+    return {
+        "project": {"name_of_work": "T", "building": "B"},
+        "levels": [level()],
+        "boq_items": [FLOOR_ITEM],
+        **parts,
+    }
+
+
+def test_problems_name_the_entry_and_list_every_broken_reference():
+    model, problems = validate_model_data(_raw(rooms=[room("R1"), {**room("R2"), "name": None}]))
+    assert model is None
+    assert problems == ["rooms[1] R2 > name: Input should be a valid string"]
+
+    raw = _raw(rooms=[room("R1", level="XX")], openings=[opening("O1", "D2", spaces=["R9"])])
+    assert validate_model_data(raw)[1] == [
+        "room R1: unknown level 'XX'",
+        "opening O1: unknown space 'R9'",
+    ]
+    assert validate_model_data(["not", "a", "mapping"])[1] == [
+        "expected a mapping (YAML/JSON object) at the top level"
+    ]
+
+
+def test_same_room_group_on_both_sides_needs_two_rooms():
+    door = opening("O1", "D1", spaces=["R", "R"], wall_thickness_mm=230)
+    twins = make_model(rooms=[room("R", count=2)], openings=[door], items=[FLOOR_ITEM])
+    assert twins.openings[0].spaces == ["R", "R"]  # a door between two rooms of the group
+    with pytest.raises(ValidationError, match="the same space is listed twice"):
+        make_model(rooms=[room("R")], openings=[door], items=[FLOOR_ITEM])

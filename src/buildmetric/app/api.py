@@ -1,0 +1,883 @@
+"""Local web app: projects, drawings, model editing, review, takeoff and Excel export.
+
+Runs on the user's own machine (``buildmetric serve``); drawings never leave it. The optional AI
+helper sends short texts only (BOQ descriptions, room names, layer names), and only when the user
+asks for a suggestion. All quantities come from the takeoff engine; this module only moves data
+between the store, the drawing reader, the AI helper and the engine.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import date
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import yaml
+from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field, ValidationError
+
+from buildmetric import __version__
+from buildmetric.app.review import apply_review, fingerprint, record
+from buildmetric.app.store import NotFound, Store
+from buildmetric.boq import read_boq
+from buildmetric.drawing import DraftConflict, apply_extraction, extract_drawing, render_png
+from buildmetric.drawing.dxf import DxfError, convert_dxf
+from buildmetric.drawing.layers import ROLES
+from buildmetric.drawing.scale import PT_TO_PAPER_MM, check_ratio, ratio_from_points
+from buildmetric.excel import write_workbook
+from buildmetric.inputs import validate_model_data
+from buildmetric.model.enums import Severity, Status
+from buildmetric.model.results import TakeoffResult
+from buildmetric.rules import RuleSet, list_presets, load_ruleset
+from buildmetric.takeoff import run_takeoff
+
+STATIC = Path(__file__).parent / "static"
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+MAX_PAGES_PER_UPLOAD = 60
+_RULESET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,59}")
+
+
+class NewProject(BaseModel):
+    name: str
+    building: str | None = None
+
+
+class ApplyDrawing(BaseModel):
+    level: str
+    replace: bool = False
+
+
+class ScaleChoice(BaseModel):
+    """How the scale of one drawing page is set.
+
+    auto: the units a DXF states, else the dimension text. dimensions: the dimension text even
+    when a DXF states units (the units were set wrongly in CAD). points: two points on the page
+    (``paper_pt`` apart) that are ``real_mm`` apart in the building. ratio: typed by a human,
+    e.g. 100 for a sheet plotted exactly at its stated 1:100.
+    """
+
+    source: Literal["auto", "dimensions", "points", "ratio"]
+    paper_pt: float | None = Field(default=None, gt=0)
+    real_mm: float | None = Field(default=None, gt=0)
+    ratio: float | None = Field(default=None, gt=0)
+
+
+class ReadOptions(BaseModel):
+    #: 1-based page; None keeps the current page.
+    page: int | None = None
+    #: Layer -> role overrides; None keeps the stored ones.
+    profile: dict[str, str] | None = None
+    #: A new scale choice; None keeps the stored one.
+    scale: ScaleChoice | None = None
+
+
+class ConfirmRules(BaseModel):
+    confirmed_by: str = Field(min_length=2, max_length=120)
+    confirmed_on: date
+    #: The engineer states that every rule was checked against the contract.
+    checked: bool
+
+
+class SettingsUpdate(BaseModel):
+    model: str | None = None
+    api_key: str | None = None
+    clear_key: bool = False
+
+
+class VerifyLines(BaseModel):
+    fingerprints: list[str]
+    verified: bool = True
+    note: str = ""
+
+
+class AiItems(BaseModel):
+    #: BOQ rows to map (code, unit, description); None maps the model's BOQ items.
+    items: list[dict[str, Any]] | None = None
+
+
+def create_app(data_dir: str | Path) -> FastAPI:
+    data_dir = Path(data_dir)
+    store = Store(data_dir)
+    app = FastAPI(title="BuildMetric", version=__version__, docs_url="/api/docs")
+    app.state.store = store
+    #: Replaced in tests with a fake; built from the saved settings otherwise.
+    app.state.ai_model = None
+
+    @app.exception_handler(NotFound)
+    def _not_found(_: Request, exc: NotFound) -> JSONResponse:
+        return JSONResponse({"detail": f"not found: {exc}"}, status_code=404)
+
+    # -- projects ------------------------------------------------------------------------------
+
+    @app.get("/api/info")
+    def info() -> dict[str, Any]:
+        return {"version": __version__, "rulesets": list_presets(), "layer_roles": list(ROLES)}
+
+    @app.get("/api/projects")
+    def projects() -> list[dict[str, Any]]:
+        return store.list_projects()
+
+    @app.post("/api/projects", status_code=201)
+    def create_project(body: NewProject) -> dict[str, Any]:
+        try:
+            meta = store.create_project(body.name, body.building)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        store.audit(meta["id"], "project created", meta["name"])
+        return meta
+
+    @app.get("/api/projects/{pid}")
+    def project(pid: str) -> dict[str, Any]:
+        model = store.model(pid)
+        _, problems = validate_model_data(model)
+        return {"meta": store.meta(pid), "model": model, "problems": problems}
+
+    # -- model ---------------------------------------------------------------------------------
+
+    @app.put("/api/projects/{pid}/model")
+    def save_model(
+        pid: str,
+        model: Annotated[dict[str, Any], Body()],
+        reason: Annotated[str | None, Query(max_length=80)] = None,
+    ) -> dict[str, Any]:
+        store.meta(pid)
+        store.save_model(pid, model, reason=reason)
+        _, problems = validate_model_data(model)
+        return {"saved": True, "problems": problems}
+
+    @app.get("/api/projects/{pid}/model.yaml")
+    def download_model(pid: str) -> Response:
+        name = _safe_name(store.meta(pid)["name"])
+        return Response(
+            store.model_bytes(pid),
+            media_type="application/x-yaml",
+            headers={"Content-Disposition": f'attachment; filename="{name}-model.yaml"'},
+        )
+
+    @app.post("/api/projects/{pid}/model.yaml")
+    def upload_model(pid: str, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+        store.meta(pid)
+        try:
+            raw = yaml.safe_load(file.file.read())
+        except yaml.YAMLError as exc:
+            raise HTTPException(400, f"not valid YAML: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise HTTPException(400, "expected a YAML mapping at the top level")
+        store.save_model(pid, raw, reason="model file imported")
+        _, problems = validate_model_data(raw)
+        return {"saved": True, "model": raw, "problems": problems}
+
+    # -- rule set ------------------------------------------------------------------------------
+
+    @app.get("/api/projects/{pid}/ruleset")
+    def ruleset(pid: str) -> dict[str, Any]:
+        rules, own = store.ruleset(pid, _preset(store, pid))
+        return {
+            "ref": rules.ref,
+            "status": rules.status,
+            "confirmed_by": rules.confirmed_by,
+            "confirmed_on": rules.confirmed_on,
+            "description": rules.description,
+            "based_on": rules.based_on,
+            "own": own,
+            "rules": [
+                {"ref": r, "value": rules.describe(r), "citation": rules.citations.get(r, "")}
+                for r in rules.rule_refs()
+            ],
+            "problems": rules.citation_problems(),
+        }
+
+    @app.post("/api/projects/{pid}/ruleset/confirm")
+    def confirm_ruleset(pid: str, body: ConfirmRules) -> dict[str, Any]:
+        if not body.checked:
+            raise HTTPException(400, "confirm that every rule was checked against the contract")
+        rules, _ = store.ruleset(pid, _preset(store, pid))
+        problems = rules.citation_problems()
+        if problems:
+            raise HTTPException(400, f"every rule needs a citation first: {'; '.join(problems)}")
+        done = rules.confirmed(body.confirmed_by, body.confirmed_on)
+        store.save_ruleset(pid, done)
+        store.audit(
+            pid, "rule set confirmed", f"{done.ref} by {done.confirmed_by} on {done.confirmed_on}"
+        )
+        return ruleset(pid)
+
+    @app.post("/api/projects/{pid}/ruleset/withdraw")
+    def withdraw_ruleset(pid: str) -> dict[str, Any]:
+        """Withdraws a confirmation; the project's copy (and any edits) is kept."""
+        rules, own = store.ruleset(pid, _preset(store, pid))
+        if own and rules.status == "CONFIRMED":
+            store.save_ruleset(pid, rules.unconfirmed())
+            store.audit(pid, "rule set confirmation withdrawn", rules.ref)
+        return ruleset(pid)
+
+    @app.delete("/api/projects/{pid}/ruleset")
+    def reset_ruleset(pid: str) -> dict[str, Any]:
+        """Back to the packaged preset: the project's copy and its confirmation are dropped."""
+        rules, own = store.ruleset(pid, _preset(store, pid))
+        if own:
+            store.save_ruleset(pid, None)
+            store.audit(pid, "rule set reset to the packaged preset", rules.ref)
+        return ruleset(pid)
+
+    @app.get("/api/projects/{pid}/ruleset.yaml")
+    def download_ruleset(pid: str) -> Response:
+        rules, _ = store.ruleset(pid, _preset(store, pid))
+        text = yaml.safe_dump(rules.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
+        return Response(
+            text.encode("utf-8"),
+            media_type="application/x-yaml",
+            headers={"Content-Disposition": f'attachment; filename="{rules.id}.yaml"'},
+        )
+
+    @app.post("/api/projects/{pid}/ruleset.yaml")
+    def upload_ruleset(pid: str, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
+        """An edited rule set for this project. It is kept unconfirmed whatever the file says:
+        confirmation is given here, by name and date, after the rules are checked."""
+        preset = _preset(store, pid)
+        try:
+            rules = RuleSet.model_validate(yaml.safe_load(file.file.read(1024 * 1024)))
+        except yaml.YAMLError as exc:
+            raise HTTPException(400, f"not valid YAML: {exc}") from exc
+        except ValidationError as exc:
+            raise HTTPException(400, f"not a valid rule set: {exc}") from exc
+        packaged = load_ruleset(preset)
+        if rules.id == preset:
+            if not rules.same_rules(packaged):
+                raise HTTPException(
+                    400,
+                    f"this file changes the rules of the packaged preset '{preset}' but keeps "
+                    f"its id: give the edited rule set its own id (for example "
+                    f"'{preset}_project'), so a workbook never names the preset for rules that "
+                    "differ from it",
+                )
+            rules = rules.model_copy(update={"based_on": None})
+        elif rules.id in list_presets():
+            raise HTTPException(
+                400, f"this is the packaged preset '{rules.id}'; the model uses '{preset}'"
+            )
+        elif not _RULESET_ID.fullmatch(rules.id):
+            raise HTTPException(
+                400, "a rule set id is 2-60 letters, digits, '_', '-' or '.', starting with one"
+            )
+        else:
+            rules = rules.model_copy(update={"based_on": packaged.ref})
+        problems = rules.citation_problems()
+        if problems:
+            raise HTTPException(400, f"every rule needs a citation: {'; '.join(problems)}")
+        store.save_ruleset(pid, rules.unconfirmed())
+        store.audit(pid, "rule set replaced from a file", f"{rules.ref} (unconfirmed)")
+        return ruleset(pid)
+
+    # -- history and audit ---------------------------------------------------------------------
+
+    @app.get("/api/projects/{pid}/history")
+    def history(pid: str) -> list[dict[str, Any]]:
+        return store.history(pid)
+
+    @app.get("/api/projects/{pid}/history/{hid}")
+    def history_version(pid: str, hid: str) -> dict[str, Any]:
+        return store.history_model(pid, hid)
+
+    @app.post("/api/projects/{pid}/history/{hid}/restore")
+    def restore(pid: str, hid: str) -> dict[str, Any]:
+        model = store.history_model(pid, hid)
+        store.save_model(pid, model, reason=f"restored version {hid[:15]}")
+        _, problems = validate_model_data(model)
+        return {"model": model, "problems": problems}
+
+    @app.get("/api/projects/{pid}/audit")
+    def audit(pid: str, limit: Annotated[int, Query(ge=1, le=2000)] = 300) -> list[dict]:
+        return store.audit_log(pid, limit)
+
+    # -- drawings ------------------------------------------------------------------------------
+
+    @app.post("/api/projects/{pid}/drawings", status_code=201)
+    def upload_drawing(
+        pid: str,
+        file: Annotated[UploadFile, File()],
+        page: Annotated[int, Form()] = 1,
+        pages: Annotated[str | None, Form()] = None,
+    ) -> dict[str, Any]:
+        """Uploads a PDF (one page, a list such as "1,3-5", or "all") or a DXF."""
+        store.meta(pid)
+        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "file larger than 200 MB")
+        filename = file.filename or "drawing"
+        if _is_dxf(filename, data):
+            return _upload_dxf(store, pid, filename, data)
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(400, "upload a vector PDF exported from CAD, or a DXF file")
+        did = store.add_drawing(pid, filename, data)
+        wanted = (pages or str(page)).strip().lower()
+        try:
+            first_page = 0 if wanted == "all" else _page_list(wanted)[0] - 1
+            first = _read_drawing(store, pid, did, first_page)
+        except (ValueError, RuntimeError) as exc:  # pymupdf raises RuntimeError subclasses
+            store.delete_drawing(pid, did)
+            raise HTTPException(400, f"could not read the PDF: {exc}") from exc
+        count = first["extraction"]["page_count"]
+        rest = range(2, count + 1) if wanted == "all" else _page_list(wanted)[1:]
+        added, failed = [first["entry"]], []
+        for number in list(rest)[: MAX_PAGES_PER_UPLOAD - 1]:
+            if not 1 <= number <= count:
+                failed.append(f"page {number}: the PDF has {count} page(s)")
+                continue
+            other = store.add_drawing(pid, filename, data, shares=did)
+            try:
+                added.append(_read_drawing(store, pid, other, number - 1)["entry"])
+            except (ValueError, RuntimeError) as exc:
+                store.delete_drawing(pid, other)
+                failed.append(f"page {number}: {exc}")
+        store.audit(pid, "drawing uploaded", f"{filename}: {len(added)} page(s)")
+        return {**first, "added": added, "failed": failed}
+
+    @app.post("/api/projects/{pid}/drawings/{did}/read")
+    def reread_drawing(
+        pid: str,
+        did: str,
+        page: Annotated[int | None, Query()] = None,
+        options: Annotated[ReadOptions | None, Body()] = None,
+    ) -> dict[str, Any]:
+        entry = store.drawing_entry(pid, did)
+        options = options or ReadOptions()
+        number = options.page or page
+        if options.profile is not None:
+            bad = sorted({role for role in options.profile.values() if role not in ROLES})
+            if bad:
+                raise HTTPException(400, f"unknown layer role(s): {', '.join(bad)}")
+            store.update_drawing(pid, did, profile=options.profile)
+            store.audit(pid, "layer roles changed", f"{entry['filename']}")
+        if options.scale is not None:
+            choice = _scale_choice(options.scale)
+            store.update_drawing(pid, did, scale=choice)
+            store.audit(pid, "drawing scale set", f"{entry['filename']}: {_describe(choice)}")
+        try:
+            return _read_drawing(store, pid, did, number - 1 if number else entry.get("page", 0))
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, f"could not read the drawing: {exc}") from exc
+
+    @app.delete("/api/projects/{pid}/drawings/{did}", status_code=204)
+    def delete_drawing(pid: str, did: str) -> Response:
+        entry = store.drawing_entry(pid, did)
+        store.delete_drawing(pid, did)
+        evidence = {k: v for k, v in store.evidence(pid).items() if v.get("drawing") != did}
+        store.save_evidence(pid, evidence)
+        store.audit(pid, "drawing deleted", entry["filename"])
+        return Response(status_code=204)
+
+    @app.get("/api/projects/{pid}/drawings/{did}")
+    def drawing(pid: str, did: str) -> dict[str, Any]:
+        return {
+            "entry": store.drawing_entry(pid, did),
+            "extraction": store.extraction(pid, did).model_dump(mode="json"),
+        }
+
+    @app.get("/api/projects/{pid}/drawings/{did}/page.png")
+    def drawing_image(pid: str, did: str) -> Response:
+        png = store.drawing_path(pid, did, ".png")
+        if not png.is_file():
+            entry = store.drawing_entry(pid, did)
+            png.write_bytes(render_png(store.drawing_path(pid, did), entry.get("page", 0)))
+        return FileResponse(png, media_type="image/png")
+
+    @app.post("/api/projects/{pid}/drawings/{did}/apply")
+    def apply_drawing(pid: str, did: str, body: ApplyDrawing) -> dict[str, Any]:
+        entry = store.drawing_entry(pid, did)
+        extraction = store.extraction(pid, did)
+        try:
+            draft = apply_extraction(store.model(pid), extraction, body.level, replace=body.replace)
+        except DraftConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        store.save_model(
+            pid, draft.model, reason=f"drawing applied to {body.level}: {entry['filename']}"
+        )
+        store.update_drawing(pid, did, level=body.level)
+        ids = _entity_ids(draft.model)
+        evidence = {k: v for k, v in store.evidence(pid).items() if k in ids}
+        page = entry.get("page", 0)
+        for key, boxes in draft.evidence.items():
+            evidence[key] = {"drawing": did, "page": page, "boxes": boxes}
+        store.save_evidence(pid, evidence)
+        _, problems = validate_model_data(draft.model)
+        return {"model": draft.model, "notes": draft.notes, "problems": problems}
+
+    @app.get("/api/projects/{pid}/evidence")
+    def evidence(pid: str) -> dict[str, Any]:
+        ids = _entity_ids(store.model(pid))
+        return {k: v for k, v in store.evidence(pid).items() if k in ids}
+
+    # -- BOQ import ----------------------------------------------------------------------------
+
+    @app.post("/api/projects/{pid}/boq/import")
+    def import_boq(
+        pid: str,
+        file: Annotated[UploadFile, File()],
+        sheets: Annotated[list[str] | None, Form()] = None,
+    ) -> dict[str, Any]:
+        """Reads a BOQ workbook or CSV and returns its rows (from the ``sheets`` chosen, else
+        every sheet); nothing is saved until the user adds the rows they want."""
+        store.meta(pid)
+        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+        try:
+            found = read_boq(data, file.filename or "boq.xlsx", sheets)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return found.model_dump(mode="json")
+
+    # -- review --------------------------------------------------------------------------------
+
+    @app.post("/api/projects/{pid}/review")
+    def verify(pid: str, body: VerifyLines) -> dict[str, Any]:
+        result = _run(store, pid)
+        wanted = set(body.fingerprints)
+        lines = [ln for ln in result.all_lines() if fingerprint(ln) in wanted]
+        review = store.review(pid)
+        done = record(review, lines, verified=body.verified, note=body.note[:200])
+        store.save_review(pid, review)
+        if done:
+            store.audit(pid, "lines verified" if body.verified else "verification removed", done)
+        return {"changed": len(done), "verified": len(review["verified"])}
+
+    @app.get("/api/projects/{pid}/preflight")
+    def preflight(pid: str) -> dict[str, Any]:
+        return _preflight(store, pid)
+
+    # -- takeoff -------------------------------------------------------------------------------
+
+    @app.post("/api/projects/{pid}/takeoff")
+    def takeoff(pid: str) -> dict[str, Any]:
+        result, lapsed = apply_review(_run(store, pid), store.review(pid))
+        return _summary(result, lapsed)
+
+    @app.get("/api/projects/{pid}/export.xlsx")
+    def export(pid: str) -> FileResponse:
+        result, _ = apply_review(_run(store, pid), store.review(pid))
+        name = _safe_name(store.meta(pid)["name"])
+        path = write_workbook(
+            result, store.export_dir(pid) / f"{name}-measurement.xlsx", where=_where(store, pid)
+        )
+        store.audit(pid, "workbook exported", path.name)
+        return FileResponse(
+            path,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename=path.name,
+        )
+
+    @app.get("/api/projects/{pid}/markup.pdf")
+    def markup(pid: str) -> FileResponse:
+        """The drawings with every entity read from them outlined and labelled with the Refs
+        of the measurement lines that use it."""
+        from buildmetric.drawing.markup import Highlight, markup_pdf
+
+        result = _run(store, pid)
+        refs: dict[str, list[str]] = {}
+        for line in result.all_lines():
+            for source in line.sources:
+                refs.setdefault(source, []).append(line.id)
+        model = result.model
+        kinds = {r.id: "room" for r in model.rooms}
+        kinds.update({w.id: "wall" for w in model.walls})
+        kinds.update({o.id: "opening" for o in model.openings})
+        found: dict[str, list[Highlight]] = {}
+        for entity, at in store.evidence(pid).items():
+            if entity in kinds and isinstance(at, dict) and at.get("drawing"):
+                found.setdefault(at["drawing"], []).append(
+                    Highlight(
+                        page=int(at.get("page", 0)),
+                        boxes=[tuple(b) for b in at.get("boxes", [])],
+                        entity=entity,
+                        kind=kinds[entity],
+                        refs=refs.get(entity, []),
+                    )
+                )
+        drawings = [
+            (store.drawing_path(pid, entry["id"]).read_bytes(), found[entry["id"]])
+            for entry in store.meta(pid)["drawings"]
+            if entry["id"] in found
+        ]
+        try:
+            data = markup_pdf(drawings)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        name = _safe_name(store.meta(pid)["name"])
+        path = store.export_dir(pid) / f"{name}-markup.pdf"
+        path.write_bytes(data)
+        store.audit(pid, "marked-up drawing exported", path.name)
+        return FileResponse(path, media_type="application/pdf", filename=path.name)
+
+    # -- AI helper -----------------------------------------------------------------------------
+
+    @app.get("/api/settings")
+    def settings() -> dict[str, Any]:
+        from buildmetric.ai import load_settings
+
+        return {"ai": load_settings(data_dir).public(), "data_dir": str(data_dir.resolve())}
+
+    @app.put("/api/settings")
+    def update_settings(body: SettingsUpdate) -> dict[str, Any]:
+        from buildmetric.ai import load_settings, save_settings
+
+        current = load_settings(data_dir)
+        if body.model is not None:
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", body.model):
+                raise HTTPException(400, "model name: letters, digits, '.', '_' or '-'")
+            current.model = body.model
+        if body.clear_key:
+            current.api_key = None
+        elif body.api_key is not None:
+            key = body.api_key.strip()
+            if not re.fullmatch(r"[A-Za-z0-9._-]{20,200}", key):
+                raise HTTPException(400, "that does not look like an API key")
+            current.api_key = key
+        save_settings(data_dir, current)
+        app.state.ai_model = None
+        return {"ai": current.public()}
+
+    @app.post("/api/settings/test")
+    def test_settings() -> dict[str, Any]:
+        model = _ai(app, data_dir)
+        from buildmetric.ai import AIError
+
+        try:
+            answer, _ = model.generate_json(
+                "Reply with ok = true.",
+                {"type": "OBJECT", "properties": {"ok": {"type": "BOOLEAN"}}, "required": ["ok"]},
+                task="connection_test",
+            )
+        except AIError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        return {"ok": bool(isinstance(answer, dict) and answer.get("ok"))}
+
+    @app.post("/api/projects/{pid}/ai/boq")
+    def ai_boq(pid: str, body: AiItems | None = None) -> dict[str, Any]:
+        from buildmetric.ai import AIError, suggest_boq_mapping
+
+        items = (body.items if body and body.items is not None else None) or [
+            {"code": i.get("code"), "unit": i.get("unit"), "description": i.get("description")}
+            for i in store.model(pid).get("boq_items", [])
+        ]
+        model = _ai(app, data_dir)
+        try:
+            found = suggest_boq_mapping(model, items)
+        except AIError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        store.audit(pid, "AI suggestions asked", f"BOQ mapping for {len(items)} item(s)")
+        asked = sum(1 for i in items if i.get("code") and i.get("description"))
+        return {"suggestions": [s.model_dump() for s in found], "asked": asked}
+
+    @app.post("/api/projects/{pid}/ai/finishes")
+    def ai_finishes(pid: str) -> dict[str, Any]:
+        from buildmetric.ai import AIError, suggest_room_finishes
+
+        current = store.model(pid)
+        names = [r.get("name") for r in current.get("rooms", []) if r.get("name")]
+        items = current.get("boq_items", [])
+        model = _ai(app, data_dir)
+        try:
+            found = suggest_room_finishes(model, names, items)
+        except AIError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        store.audit(pid, "AI suggestions asked", f"finishes for {len(set(names))} room name(s)")
+        return {"suggestions": [s.model_dump() for s in found]}
+
+    @app.post("/api/projects/{pid}/drawings/{did}/ai/layers")
+    def ai_layers(pid: str, did: str) -> dict[str, Any]:
+        from buildmetric.ai import AIError, suggest_layer_roles
+
+        layers = sorted(store.extraction(pid, did).layer_profile)
+        model = _ai(app, data_dir)
+        try:
+            found = suggest_layer_roles(model, layers)
+        except AIError as exc:
+            raise HTTPException(502, str(exc)) from exc
+        store.audit(pid, "AI suggestions asked", f"roles for {len(layers)} layer name(s)")
+        return {"suggestions": [s.model_dump() for s in found]}
+
+    app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+    return app
+
+
+# -- helpers -----------------------------------------------------------------------------------
+
+
+def _ai(app: FastAPI, data_dir: Path):
+    if app.state.ai_model is not None:
+        return app.state.ai_model
+    from buildmetric.ai import CachedModel, GeminiModel, load_settings
+
+    settings = load_settings(data_dir)
+    key = settings.effective_key()
+    if not key:
+        raise HTTPException(
+            400, "No AI key set. Add a Gemini API key in Settings (free from Google AI Studio)."
+        )
+    app.state.ai_model = CachedModel(GeminiModel(key, settings.model), data_dir)
+    return app.state.ai_model
+
+
+def _is_dxf(filename: str, data: bytes) -> bool:
+    if filename.lower().endswith(".dxf"):
+        return True
+    head = data[:400]
+    return head.startswith(b"AutoCAD Binary DXF") or (
+        b"SECTION" in head and (b"HEADER" in head or b"ENTITIES" in head)
+    )
+
+
+def _upload_dxf(store: Store, pid: str, filename: str, data: bytes) -> dict[str, Any]:
+    try:
+        pdf, info = convert_dxf(data)
+    except DxfError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    did = store.add_drawing(
+        pid,
+        filename,
+        pdf,
+        source=data,
+        format="dxf",
+        known_ratio=info.ratio if info.exact else None,
+        dxf=info.model_dump(),
+    )
+    try:
+        first = _read_drawing(store, pid, did, 0)
+    except (ValueError, RuntimeError) as exc:
+        store.delete_drawing(pid, did)
+        raise HTTPException(400, f"could not read the converted DXF: {exc}") from exc
+    store.audit(pid, "drawing uploaded", f"{filename} (DXF, drawn at 1:{info.ratio:g})")
+    return {**first, "added": [first["entry"]], "failed": []}
+
+
+def _page_list(spec: str) -> list[int]:
+    pages: list[int] = []
+    for part in spec.replace(" ", "").split(","):
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d+)(?:-(\d+))?", part)
+        if not m:
+            raise ValueError(f"pages: '{part}' is not a page number or range")
+        a, b = int(m.group(1)), int(m.group(2) or m.group(1))
+        if a < 1 or b < a or b - a > MAX_PAGES_PER_UPLOAD:
+            raise ValueError(f"pages: '{part}' is not a valid range")
+        pages += [p for p in range(a, b + 1) if p not in pages]
+    if not pages:
+        raise ValueError("pages: give a page number, a list such as 1,3-5, or all")
+    return pages
+
+
+def _scale_choice(choice: ScaleChoice) -> dict[str, Any] | None:
+    """The scale choice as stored on the drawing entry; None for auto."""
+    if choice.source == "auto":
+        return None
+    if choice.source == "dimensions":
+        return {"source": "dimensions"}
+    if choice.source == "ratio":
+        if choice.ratio is None:
+            raise HTTPException(400, "give the scale, e.g. 100 for 1:100")
+        try:
+            return {"source": "ratio", "ratio": check_ratio(choice.ratio)}
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+    if choice.paper_pt is None or choice.real_mm is None:
+        raise HTTPException(400, "give the distance between the two points and the known length")
+    try:
+        ratio = ratio_from_points(choice.paper_pt, choice.real_mm)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {
+        "source": "points",
+        "ratio": ratio,
+        "real_mm": choice.real_mm,
+        "paper_mm": round(choice.paper_pt * PT_TO_PAPER_MM, 3),
+    }
+
+
+def _describe(choice: dict[str, Any] | None) -> str:
+    if choice is None:
+        return "automatic (DXF units, else the dimension text)"
+    if choice["source"] == "dimensions":
+        return "from the dimension text"
+    if choice["source"] == "ratio":
+        return f"1:{choice['ratio']:g} typed by hand"
+    return (
+        f"1:{choice['ratio']:.5g} from two points {choice['paper_mm']:g} mm apart on paper, "
+        f"{choice['real_mm']:g} mm in the building"
+    )
+
+
+def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]:
+    entry = store.drawing_entry(pid, did)
+    choice = entry.get("scale") or {}
+    manual = choice.get("source") in ("points", "ratio")
+    how = (
+        f"two points {choice['real_mm']:g} mm apart"
+        if choice.get("source") == "points"
+        else "typed"
+    )
+    extraction = extract_drawing(
+        store.drawing_path(pid, did),
+        page,
+        source=entry["filename"],
+        profile=entry.get("profile"),
+        known_ratio=None if choice.get("source") == "dimensions" else entry.get("known_ratio"),
+        manual_ratio=choice["ratio"] if manual else None,
+        manual_note=how if manual else "",
+    )
+    store.save_extraction(pid, did, extraction)
+    store.drawing_path(pid, did, ".png").unlink(missing_ok=True)
+    geometry = extraction.geometry
+    entry = store.update_drawing(
+        pid,
+        did,
+        page=page,
+        pages=extraction.page_count,
+        schedule_rows=len(extraction.schedule_rows),
+        tags=len(extraction.tags),
+        rooms=len(extraction.rooms),
+        spaces=len(geometry.spaces) if geometry else None,
+        walls=len(geometry.walls) if geometry else None,
+        issues=len(extraction.issues),
+        title=extraction.title_block.title,
+        suggested_level=extraction.title_block.level,
+    )
+    return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
+
+
+def _entity_ids(model: dict[str, Any]) -> set[str]:
+    ids = {str(e.get("id")) for key in ("rooms", "openings", "walls") for e in model.get(key, [])}
+    return ids | {str(t.get("tag")) for t in model.get("opening_types", [])}
+
+
+def _run(store: Store, pid: str) -> TakeoffResult:
+    data = store.model_bytes(pid)
+    model, problems = validate_model_data(yaml.safe_load(data))
+    if model is None:
+        raise HTTPException(422, {"message": "the model is not complete", "problems": problems})
+    rules, _ = store.ruleset(pid, _preset(store, pid))
+    return run_takeoff(model, rules, input_sha256=hashlib.sha256(data).hexdigest())
+
+
+def _where(store: Store, pid: str) -> dict[str, str]:
+    """Model entity id -> the drawing file and page it was read from, for the Trace sheet."""
+    names = {d["id"]: d.get("filename", d["id"]) for d in store.meta(pid)["drawings"]}
+    return {
+        entity: f"{names.get(at['drawing'], at['drawing'])} p.{int(at.get('page', 0)) + 1}"
+        for entity, at in store.evidence(pid).items()
+        if isinstance(at, dict) and at.get("drawing")
+    }
+
+
+def _preset(store: Store, pid: str) -> str:
+    """The rule-set preset the model names. A model file may come from someone else: never
+    let it name a file on this machine."""
+    name = store.model(pid).get("ruleset") or "india_pwd_default"
+    if name not in list_presets():
+        raise HTTPException(
+            422,
+            {
+                "message": f"rule set '{name}' is not a packaged preset",
+                "problems": [f"ruleset: choose one of {', '.join(list_presets())}"],
+            },
+        )
+    return str(name)
+
+
+def _preflight(store: Store, pid: str) -> dict[str, Any]:
+    """What stands between the model and a workbook that can be issued."""
+    blocking: list[str] = []
+    warnings: list[str] = []
+    try:
+        result = _run(store, pid)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"problems": [str(exc.detail)]}
+        return {
+            "ready": False,
+            "blocking": detail.get("problems", []),
+            "warnings": [],
+            "counts": {},
+        }
+    result, lapsed = apply_review(result, store.review(pid))
+    lines = list(result.all_lines())
+    by_status: dict[str, int] = {}
+    for ln in lines:
+        by_status[ln.status.value] = by_status.get(ln.status.value, 0) + 1
+    missing = by_status.get(Status.MISSING_INFO.value, 0) + by_status.get(
+        Status.UNSUPPORTED.value, 0
+    )
+    if missing:
+        blocking.append(
+            f"{missing} line(s) have no quantity (MISSING INFO): they are left out of the totals."
+        )
+    errors = [i for i in result.issues if i.severity == Severity.ERROR]
+    blocking += [f"{i.code}: {i.message}" for i in errors]
+    review = by_status.get(Status.NEEDS_REVIEW.value, 0)
+    if review:
+        warnings.append(f"{review} line(s) NEED REVIEW and are not verified.")
+    unverified = sum(1 for ln in lines if ln.status != Status.VERIFIED and ln.quantity is not None)
+    if unverified:
+        warnings.append(f"{unverified} of {len(lines)} line(s) are not verified by a reviewer.")
+    if lapsed:
+        warnings.append(
+            f"{lapsed} earlier verification(s) no longer match: those lines changed since."
+        )
+    if result.ruleset.status != "CONFIRMED":
+        warnings.append(
+            f"Rule set {result.ruleset.ref} is {result.ruleset.status}: an engineer has not "
+            "confirmed its measurement conventions."
+        )
+    warnings += [f"{i.code}: {i.message}" for i in result.issues if i.severity == Severity.WARNING][
+        :20
+    ]
+    meta = store.meta(pid)
+    unapplied = [d["filename"] for d in meta["drawings"] if not d.get("level")]
+    if unapplied:
+        warnings.append(f"{len(unapplied)} drawing(s) were not applied to a level.")
+    return {
+        "ready": not blocking,
+        "blocking": blocking,
+        "warnings": warnings,
+        "counts": {"lines": len(lines), **by_status},
+    }
+
+
+def _summary(result: TakeoffResult, lapsed: int = 0) -> dict[str, Any]:
+    dumped = result.model_dump(mode="json")
+    return {
+        "engine_version": result.engine_version,
+        "ruleset": {
+            "ref": result.ruleset.ref,
+            "status": result.ruleset.status,
+            "based_on": result.ruleset.based_on,
+        },
+        "items": [
+            {
+                "code": item["item"]["code"],
+                "description": item["item"]["description"],
+                "unit": item["item"]["unit"],
+                "calculator": item["item"]["calculator"],
+                "total": item["total"],
+                "level_totals": item["level_totals"],
+                "status": item["status"],
+                "lines": [
+                    {**line, "fingerprint": fingerprint(original)}
+                    for line, original in zip(item["lines"], source.lines, strict=True)
+                ],
+            }
+            for item, source in zip(dumped["items"], result.items, strict=True)
+        ],
+        "issues": dumped["issues"],
+        "opening_schedule": dumped["opening_schedule"],
+        "room_schedule": dumped["room_schedule"],
+        "verifications_lapsed": lapsed,
+    }
+
+
+def _safe_name(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")[:60] or "project"

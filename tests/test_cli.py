@@ -3,6 +3,7 @@
 import json
 
 from buildmetric.cli import EXIT_INPUT_ERROR, EXIT_OK, EXIT_STRICT, main
+from tests.drawing_builder import build_plan
 from tests.helpers import SAMPLE
 
 
@@ -48,3 +49,32 @@ def test_unknown_rule_set_is_an_input_error(capsys):
 def test_rules_lists_the_presets(capsys):
     assert main(["rules"]) == EXIT_OK
     assert capsys.readouterr().out.split() == ["india_pwd_default"]
+
+
+def test_extract_prints_findings_and_writes_a_draft(tmp_path, capsys):
+    pdf = build_plan(tmp_path / "plan.pdf")
+    draft, js = tmp_path / "draft.yaml", tmp_path / "plan.json"
+    args = ["extract", str(pdf), "--draft", str(draft), "--json", str(js), "--level", "FF"]
+    assert main(args) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "W1    window     1500 x 1200  sill 900" in out
+    assert "Tag G5 is used 2 time(s) on the plan but is not in the schedule." in out
+    assert "FF-ROOM-3900x3100" in draft.read_text(encoding="utf-8")
+    assert json.loads(js.read_text(encoding="utf-8"))["scale"]["stated"] == ["1:100"]
+
+
+def test_extract_with_a_scale_given(tmp_path, capsys):
+    pdf = build_plan(tmp_path / "plan.pdf")
+    js = tmp_path / "plan.json"
+    assert main(["extract", str(pdf), "--scale", "1:100", "--json", str(js)]) == EXIT_OK
+    scale = json.loads(js.read_text(encoding="utf-8"))["scale"]
+    assert (scale["ratio"], scale["source"]) == (100.0, "manual")
+    assert scale["note"] == "1:100 set by hand (--scale 1:100)."
+    assert main(["extract", str(pdf), "--scale", "one to fifty"]) == EXIT_INPUT_ERROR
+    assert "is not a scale" in capsys.readouterr().err
+
+
+def test_extract_of_a_missing_page_is_an_input_error(tmp_path, capsys):
+    pdf = build_plan(tmp_path / "plan.pdf")
+    assert main(["extract", str(pdf), "--page", "4"]) == EXIT_INPUT_ERROR
+    assert "page 4 does not exist" in capsys.readouterr().err

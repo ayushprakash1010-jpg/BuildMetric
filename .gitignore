@@ -30,3 +30,7 @@ data/
 Thumbs.db
 .idea/
 .vscode/
+
+# Secrets
+.env
+.env.*

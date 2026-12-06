@@ -1,0 +1,251 @@
+"""Reading vector PDFs exported from CAD: text spans and straight segments, each with its layer.
+
+Coordinates are PDF points in the displayed page (rotation removed), origin top-left, y down.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import pymupdf
+
+from buildmetric.drawing.patterns import plain_text
+
+#: Segments shorter than this (points) are hatching or arrow ticks, not useful geometry.
+_MIN_SEGMENT_PT = 1.0
+#: Tolerance (points) for calling a segment horizontal or vertical.
+_AXIS_TOL_PT = 0.05
+
+
+@dataclass(frozen=True)
+class Span:
+    """One run of text as the CAD program wrote it (usually one string)."""
+
+    text: str
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    layer: str
+    size: float
+    horizontal: bool
+
+    @property
+    def cx(self) -> float:
+        return (self.x0 + self.x1) / 2
+
+    @property
+    def cy(self) -> float:
+        return (self.y0 + self.y1) / 2
+
+    @property
+    def width(self) -> float:
+        return self.x1 - self.x0
+
+    @property
+    def height(self) -> float:
+        return self.y1 - self.y0
+
+    @property
+    def bbox(self) -> tuple[float, float, float, float]:
+        return (self.x0, self.y0, self.x1, self.y1)
+
+
+@dataclass(frozen=True)
+class Segment:
+    """A horizontal or vertical straight line."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    layer: str
+    #: Pen width in points (0 when the PDF does not say). Cut wall faces are drawn heavier
+    #: than lines seen beyond the cut.
+    pen: float = 0.0
+
+    @property
+    def horizontal(self) -> bool:
+        return abs(self.y0 - self.y1) < _AXIS_TOL_PT
+
+    @property
+    def length(self) -> float:
+        return abs(self.x1 - self.x0) + abs(self.y1 - self.y0)
+
+
+@dataclass(frozen=True)
+class Mark:
+    """The bounding box of one drawn path (a line, an arc, a polyline) and its layer. Door
+    swings and window symbols are found from these: arcs are not kept as segments."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+    layer: str
+
+
+@dataclass
+class PageContent:
+    width: float
+    height: float
+    page_count: int
+    layers: list[str]
+    spans: list[Span]
+    segments: list[Segment]
+    #: Sloping straight lines per layer (not analysed; counted so they are reported).
+    oblique: dict[str, int]
+    #: Raster images placed on the page (a scan is one large image and nothing else).
+    images: int = 0
+    #: Every drawn path's bounding box, with its layer.
+    marks: list[Mark] = field(default_factory=list)
+
+
+def open_page(path: str | Path, page_index: int = 0) -> tuple[pymupdf.Document, pymupdf.Page]:
+    # Opened from bytes: a file that fails to parse must not stay locked (Windows).
+    doc = pymupdf.open(stream=Path(path).read_bytes(), filetype="pdf")
+    if not doc.is_pdf:
+        doc.close()
+        raise ValueError(f"{Path(path).name} is not a PDF")
+    if not 0 <= page_index < doc.page_count:
+        count = doc.page_count
+        doc.close()
+        raise ValueError(f"page {page_index + 1} does not exist (the PDF has {count} page(s))")
+    page = doc[page_index]
+    if page.rotation:
+        # In memory only (the file is never saved): makes text, geometry and the rendered image
+        # share one coordinate system.
+        page.remove_rotation()
+    return doc, page
+
+
+def read_page(path: str | Path, page_index: int = 0) -> PageContent:
+    doc, page = open_page(path, page_index)
+    try:
+        layers = sorted({ocg["name"] for ocg in doc.get_ocgs().values()})
+        segments, oblique, marks = _segments(page)
+        return PageContent(
+            width=page.rect.width,
+            height=page.rect.height,
+            page_count=doc.page_count,
+            layers=layers,
+            spans=_merge_runs(_spans(page)),
+            segments=segments,
+            oblique=oblique,
+            images=len(page.get_images(full=False)),
+            marks=marks,
+        )
+    finally:
+        doc.close()
+
+
+def render_png(path: str | Path, page_index: int = 0, *, max_px: int = 4000) -> bytes:
+    """Renders the page so that its longer side is at most ``max_px`` pixels."""
+    doc, page = open_page(path, page_index)
+    try:
+        zoom = min(max_px / max(page.rect.width, page.rect.height), 4.0)
+        pixmap = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        return pixmap.tobytes("png")
+    finally:
+        doc.close()
+
+
+def _spans(page: pymupdf.Page) -> list[Span]:
+    spans: list[Span] = []
+    for raw in page.get_texttrace():
+        text = "".join(chr(c[0]) for c in raw["chars"] if c[0] > 0).strip()
+        if not text:
+            continue
+        x0, y0, x1, y1 = raw["bbox"]
+        dx, dy = raw["dir"]
+        spans.append(
+            Span(
+                text=" ".join(plain_text(text).split()),
+                x0=x0,
+                y0=y0,
+                x1=x1,
+                y1=y1,
+                layer=raw.get("layer") or "",
+                size=raw["size"],
+                horizontal=abs(dx) >= abs(dy),
+            )
+        )
+    return spans
+
+
+def _merge_runs(spans: list[Span]) -> list[Span]:
+    """Joins pieces of one string that the PDF split (e.g. at a font change).
+
+    Two spans are joined when they are on the same layer and baseline, have the same size and
+    the gap between them is smaller than about a third of the text size.
+    """
+    ordered = sorted(spans, key=lambda s: (not s.horizontal, round(s.y0, 1), s.x0))
+    merged: list[Span] = []
+    for span in ordered:
+        prev = merged[-1] if merged else None
+        if (
+            prev is not None
+            and prev.horizontal
+            and span.horizontal
+            and prev.layer == span.layer
+            and abs(prev.size - span.size) < 0.01
+            and abs(prev.y0 - span.y0) < 0.2 * span.size
+            and -0.05 * span.size <= span.x0 - prev.x1 < 0.35 * span.size
+        ):
+            gap = span.x0 - prev.x1
+            joiner = " " if gap > 0.15 * span.size else ""
+            merged[-1] = Span(
+                text=prev.text + joiner + span.text,
+                x0=prev.x0,
+                y0=min(prev.y0, span.y0),
+                x1=span.x1,
+                y1=max(prev.y1, span.y1),
+                layer=prev.layer,
+                size=prev.size,
+                horizontal=True,
+            )
+        else:
+            merged.append(span)
+    return merged
+
+
+def _segments(page: pymupdf.Page) -> tuple[list[Segment], dict[str, int], list[Mark]]:
+    out: list[Segment] = []
+    oblique: dict[str, int] = {}
+    marks: list[Mark] = []
+
+    def add(ax: float, ay: float, bx: float, by: float, layer: str, pen: float) -> None:
+        if abs(bx - ax) + abs(by - ay) < _MIN_SEGMENT_PT:
+            return
+        if abs(ay - by) < _AXIS_TOL_PT or abs(ax - bx) < _AXIS_TOL_PT:
+            out.append(Segment(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by), layer, pen))
+        else:
+            oblique[layer] = oblique.get(layer, 0) + 1
+
+    for drawing in page.get_drawings():
+        layer = drawing.get("layer") or ""
+        pen = float(drawing.get("width") or 0.0)
+        rect = drawing["rect"]
+        marks.append(Mark(rect.x0, rect.y0, rect.x1, rect.y1, layer))
+        for item in drawing["items"]:
+            kind = item[0]
+            if kind == "l":
+                a, b = item[1], item[2]
+                add(a.x, a.y, b.x, b.y, layer, pen)
+            elif kind == "re":
+                r = item[1]
+                for ax, ay, bx, by in (
+                    (r.x0, r.y0, r.x1, r.y0),
+                    (r.x1, r.y0, r.x1, r.y1),
+                    (r.x0, r.y1, r.x1, r.y1),
+                    (r.x0, r.y0, r.x0, r.y1),
+                ):
+                    add(ax, ay, bx, by, layer, pen)
+            elif kind == "qu":
+                q = item[1]
+                corners = [q.ul, q.ur, q.lr, q.ll]
+                for i in range(4):
+                    a, b = corners[i], corners[(i + 1) % 4]
+                    add(a.x, a.y, b.x, b.y, layer, pen)
+    return out, oblique, marks

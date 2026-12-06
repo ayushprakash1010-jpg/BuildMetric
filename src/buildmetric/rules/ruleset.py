@@ -6,6 +6,7 @@ DRAFT_UNCONFIRMED until the engineer-in-charge confirms it for a project.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from datetime import date
 from decimal import Decimal
 from importlib import resources
@@ -46,6 +47,9 @@ class WallFinishRules(_Strict):
     exclude_dado_zone: bool
     #: Finish is not measured over the skirting zone.
     exclude_skirting_zone: bool
+    #: Opening kinds whose sill surface is finished, added with the jambs and soffit when the
+    #: opening band says add_jambs. Other kinds (doors) have no sill surface to finish.
+    sill_surface_kinds: list[OpeningKind]
 
     @model_validator(mode="after")
     def _bands_ordered(self) -> WallFinishRules:
@@ -71,7 +75,12 @@ class FlooringRules(_Strict):
 
 
 class SkirtingRules(_Strict):
+    #: Openings that cut the skirting are deducted: by area (Sqm), an opening whose sill is below
+    #: the skirting height; by running length (Rmt), see rmt_max_sill_mm.
     deduct_openings_below_skirting: bool
+    #: Skirting by running length has no height: an opening is deducted when its sill is at or
+    #: below this height (mm above floor), i.e. it reaches the floor.
+    rmt_max_sill_mm: int = Field(ge=0)
 
 
 class BrickworkRules(_Strict):
@@ -90,6 +99,10 @@ class RuleSet(_Strict):
     confirmed_by: str | None = None
     confirmed_on: date | None = None
     description: str = ""
+    #: For a project's edited rule set: the packaged preset (id@version) it was edited from.
+    #: An edited rule set has its own id, so a workbook never names the preset for rules that
+    #: differ from it.
+    based_on: str | None = None
     rounding: RoundingRules
     #: Merge lines that are identical except for Nos (e.g. 14 identical rooms -> one line).
     consolidate_identical_lines: bool = True
@@ -110,6 +123,35 @@ class RuleSet(_Strict):
     @property
     def ref(self) -> str:
         return f"{self.id}@{self.version}"
+
+    def rule_refs(self) -> list[str]:
+        """Every convention in the rule set as a dotted reference ("wall_plaster.bands"; the
+        opening bands count as one rule)."""
+        return [r for r in _refs(self) if r not in _IDENTITY]
+
+    def citation_problems(self) -> list[str]:
+        """Rules without a citation, and citations of rules that do not exist."""
+        refs = self.rule_refs()
+        problems = [f"{r}: no citation" for r in refs if not self.citations.get(r, "").strip()]
+        problems += [f"citations.{c}: no such rule" for c in self.citations if c not in refs]
+        return problems
+
+    def confirmed(self, by: str, on: date) -> RuleSet:
+        """A copy confirmed by ``by`` on ``on`` (the engineer-in-charge's statement)."""
+        return self.model_copy(
+            update={"status": "CONFIRMED", "confirmed_by": by.strip(), "confirmed_on": on}
+        )
+
+    def same_rules(self, other: RuleSet) -> bool:
+        """The same conventions and citations (names, status and confirmation aside)."""
+        return self.model_dump(exclude=_IDENTITY - {"citations"}) == other.model_dump(
+            exclude=_IDENTITY - {"citations"}
+        )
+
+    def unconfirmed(self) -> RuleSet:
+        return self.model_copy(
+            update={"status": "DRAFT_UNCONFIRMED", "confirmed_by": None, "confirmed_on": None}
+        )
 
     def describe(self, rule_ref: str) -> str:
         """Human-readable value of a rule reference such as 'wall_plaster.bands'."""
@@ -142,6 +184,28 @@ def _describe_bands(bands: list[OpeningBand]) -> str:
         parts.append(f"{area}: {text}")
         lower = band.max_area_m2
     return "; ".join(parts)
+
+
+#: Fields that say what the rule set is, not how anything is measured.
+_IDENTITY = {
+    "id",
+    "version",
+    "status",
+    "confirmed_by",
+    "confirmed_on",
+    "description",
+    "based_on",
+    "citations",
+}
+
+
+def _refs(model: BaseModel, prefix: str = "") -> Iterator[str]:
+    for name in type(model).model_fields:
+        value = getattr(model, name)
+        if isinstance(value, BaseModel):
+            yield from _refs(value, f"{prefix}{name}.")
+        else:
+            yield f"{prefix}{name}"
 
 
 def list_presets() -> list[str]:

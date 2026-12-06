@@ -3,8 +3,8 @@
 **Status:** Planning only. No application code has been written.
 **Date:** 6 December 2026
 **Inputs analysed:**
-- `BSC HOSTEL GF PLAN.pdf`: architectural ground-floor plan, one A1 sheet
-- `Revise Estimate for BSC Nursing Collage (with Hostal Block), Koderma Distric-2.pdf`: a 654-page estimate/bill workbook printed from Excel
+- the sample project's hostel ground-floor plan (PDF): architectural ground-floor plan, one A1 sheet
+- the sample project's revised estimate (PDF): a 654-page estimate/bill workbook printed from Excel
 
 **How to read the labels in this document**
 
@@ -68,8 +68,8 @@ The engineer:
 |---|---|---|---|
 | 1–114 | Deviation chart / comparative statement (Original TS vs BOQ vs Work Done vs To Be Done, saving/excess) | quantities, rates, site progress | **Partly.** The revised design quantity can; the rest is contract and progress data (Phase 9) |
 | 115–196 | Revised Bill Abstract (BOQ qty, rate, amount, work done up to the 6th RA bill, to be done, cumulative by block) | quantities, rates, RA bill data | Quantity column only |
-| 197–322 | Detailed Measurements: Nursing College | drawings | **Yes (core)** |
-| 323–394 | Detail Measurement of Reinforcement (BBS): College | structural drawings | Yes, later (Phase 8) |
+| 197–322 | Detailed Measurements: main building | drawings | **Yes (core)** |
+| 323–394 | Detail Measurement of Reinforcement (BBS): main building | structural drawings | Yes, later (Phase 8) |
 | 395–515 | Detailed Measurements: Hostel Block | drawings | **Yes (core)** |
 | 516–640 | BBS: Hostel (about 272 t of steel; unit weights 0.395 to 3.850 kg/m) | structural drawings | Yes, later (Phase 8) |
 | 641–646 | Materials Consumption Statement (coefficient × quantity) | quantities + coefficient table | Yes, deterministic once quantities exist |
@@ -143,7 +143,7 @@ The arithmetic is the easy part. The hard parts are:
 2. **The gap BuildMetric can fill:** the **Indian public-works measurement format** (Nos × L × B × H lines with grid and room descriptions, IS 1200 / CPWD-style deductions, department abstracts), produced from the **PDFs contractors actually receive**, **without an AutoCAD licence**, with **line-level traceability** back to the drawing. AutoScan covers the format but runs inside AutoCAD on DWG. The Western AI tools do not target this format or these measurement rules.
 3. **Differentiators to design for:**
    - the layered-PDF path (verified viable on your sheet);
-   - configurable rule sets per department, such as CPWD, a state PWD or JSBCCL;
+   - configurable rule sets per department, such as CPWD, a state PWD or a state building corporation;
    - every Excel line linked to highlighted drawing evidence;
    - revision diffs feeding deviation statements.
 
@@ -597,7 +597,7 @@ Deduction thresholds marked *TBC* follow common IS 1200 / CPWD practice as I und
 **Standards** [Engineer to confirm which apply]
 - IS 1200 (method of measurement, by part: earthwork, concrete, brickwork, plastering, flooring, painting and so on).
 - CPWD Specifications and the CPWD analysis practice.
-- State or department schedules of rates (the reference appears to be a JSBCCL project).
+- State or department schedules of rates (the reference appears to be a state building corporation's project).
 - IS 2502 for bar bending.
 
 **Do not assume universality.** The rule set is bound per project and shows "unconfirmed" until an engineer confirms it.
@@ -724,7 +724,7 @@ BuildMetric_<Project>_<Building>_<date>_v<N>.xlsx
 
 ### 12.4 Traceability, corrections and audit
 
-- Each line has a **Ref** column (`ML-000412`). A cell comment carries a short provenance note ("label `4200x3000` on P-01 R0; count 14 rooms"). Status is shown by colour: no fill = verified, amber = needs review, red = missing info.
+- Each line has a **Ref** column (`ML-000412`). A cell comment carries a short provenance note ("label `4200x3000` on A-101 R0; count 14 rooms"). Status is shown by colour: no fill = verified, amber = needs review, red = missing info.
 - Optionally, a **marked-up drawing PDF** with numbered highlights matching the Ref IDs (PyMuPDF annotations). This is one of the cheapest and strongest trust builders.
 - The app keeps an append-only correction log. The workbook's Summary records drawing hashes, rule-set version and export version, so any workbook can be reproduced.
 
@@ -755,7 +755,7 @@ Rejected for now:
 8. **Export:** preflight (unresolved issues, unverified lines), sheet selection, download, plus the marked-up PDF.
 
 ```
-┌ BSC Nursing ▸ Hostel ▸ GF Plan P-01 R0 │ Scale 1:112.49 ✓ (20 samples) │ Issues 3 ┐
+┌ Sample project ▸ Hostel ▸ GF Plan A-101 R0 │ Scale 1:112.49 ✓ (20 samples) │ Issues 3 ┐
 │ ┌──────── Drawing (PDF.js + overlay) ────────┐ ┌ Rooms 27 │ Openings │ Walls │ Issues ┐│
 │ │ [Layers▾] [Fit] [+] [-]                     │ │ ROOM 4200×3000  12.600 m² ✓ Verified  ││
 │ │   ▭ selected room polygon (blue)            │ │ ROOM 3000×4200  12.600 m² ⚠ Δ label   ││
@@ -836,17 +836,17 @@ stateDiagram-v2
 {
   "schema_version": "0.1",
   "sheet": {
-    "id": "sht_p01_r0",
+    "id": "sht_a101_r0",
     "file_sha256": "…",
     "page": 1,
     "kind": "VECTOR_PDF_LAYERED",
     "producer": "AutoCAD 2022 / pdfplot16",
     "paper_mm": [841.0, 594.1],
     "title_block": {
-      "drawing_no": "2023/MNV/JSBCCL/BSC/KOD/HS/WD/AR/P-01",
-      "title": "BSC. NURSING HOSTEL BLOCK GROUND FLOOR PLAN",
+      "drawing_no": "PRJ/ARCH/A-101",
+      "title": "HOSTEL BLOCK GROUND FLOOR PLAN",
       "revision": "R0",
-      "issued": "2024-07-15",
+      "issued": "2024-01-01",
       "stated_scale": "A2-1:200",
       "provenance": "CAD_TEXT",
       "status": "EXTRACTED"
@@ -928,7 +928,7 @@ stateDiagram-v2
   "quantity": 176.400, "unit": "Sqm",
   "inputs": [
     { "field": "length_m", "value": 4.2, "provenance": "CAD_TEXT",
-      "source": { "sheet": "sht_p01_r0", "entities": ["txt_0881"] } },
+      "source": { "sheet": "sht_a101_r0", "entities": ["txt_0881"] } },
     { "field": "nos", "value": 14, "provenance": "CAD_GEOMETRY",
       "source": { "rooms": ["rm_0014", "rm_0015", "…"] } }
   ],

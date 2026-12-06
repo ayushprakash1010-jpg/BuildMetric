@@ -88,6 +88,15 @@ class BrickworkRules(_Strict):
     min_deductible_opening_m2: Dec
 
 
+class OpeningsRules(_Strict):
+    """Rules for door and window items (shutters, frames, fittings)."""
+
+    #: Kinds whose frame has a sill member, i.e. is framed on four sides. Other kinds (doors) are
+    #: framed on the two jambs and the head only. Sets frame lengths (2 x height + width, plus
+    #: the width again with a sill) and shutter heights inside the frame.
+    frame_sill_kinds: list[OpeningKind]
+
+
 class RoundingRules(_Strict):
     quantity_decimals: int = Field(3, ge=0, le=6)
 
@@ -110,7 +119,13 @@ class RuleSet(_Strict):
     skirting: SkirtingRules
     wall_plaster: WallFinishRules
     wall_paint: WallFinishRules
+    #: Wall tiles and other dados: the finish zone runs from the floor (or the skirting top) to
+    #: the room's dado height. None in rule sets written before dado items existed: such a
+    #: rule set cannot measure dado items (their lines say so).
+    dado: WallFinishRules | None = None
     brickwork: BrickworkRules
+    #: Door and window items; None in rule sets written before they existed (see dado).
+    openings: OpeningsRules | None = None
     #: rule reference (e.g. "wall_plaster.shared_split") -> source / justification.
     citations: dict[str, str] = Field(default_factory=dict)
 
@@ -118,6 +133,8 @@ class RuleSet(_Strict):
     def _confirmation(self) -> RuleSet:
         if self.status == "CONFIRMED" and not (self.confirmed_by and self.confirmed_on):
             raise ValueError("a CONFIRMED rule set needs confirmed_by and confirmed_on")
+        if self.dado is not None and self.dado.exclude_dado_zone:
+            raise ValueError("dado.exclude_dado_zone must be false: the dado is its own zone")
         return self
 
     @property
@@ -204,8 +221,8 @@ def _refs(model: BaseModel, prefix: str = "") -> Iterator[str]:
         value = getattr(model, name)
         if isinstance(value, BaseModel):
             yield from _refs(value, f"{prefix}{name}.")
-        else:
-            yield f"{prefix}{name}"
+        elif value is not None or name in _IDENTITY:
+            yield f"{prefix}{name}"  # a rule block the rule set does not have is no rule
 
 
 def list_presets() -> list[str]:

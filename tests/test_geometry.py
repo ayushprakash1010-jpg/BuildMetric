@@ -356,3 +356,140 @@ def test_a_column_notch_is_a_cutout_but_slop_is_not():
     # A chamfered corner (a sloping side) is not a set of rectangles.
     chamfer = Polygon([(0, 0), (3600, 0), (4200, 600), (4200, 3600), (0, 3600)])
     assert _cutouts(chamfer) is None
+
+
+def test_an_l_corner_goes_to_the_thicker_wall(tmp_path):
+    # Walls drafted as rectangles, outer face to outer face: a 115 mm wall along the top meets
+    # 230 mm walls at both top corners; the bottom corners join walls of one thickness.
+    rects = [
+        (-230, -115, 4230, 0),  # top, 115
+        (-230, -115, 0, 3230),  # left, 230
+        (4000, -115, 4230, 3230),  # right, 230
+        (-230, 3000, 4230, 3230),  # bottom, 230
+    ]
+    labels = [("STORE", "4000X3000", (2000, 1500))]
+    path = build_walls(tmp_path / "l.pdf", unary_union([]), labels=labels, rectangles=rects)
+    ex = extract_drawing(path, known_ratio=100)
+    g = ex.geometry
+    # Top corners: the 230 walls run through the 230 x 115 squares, so the 115 wall is the
+    # 4000 between them (4460 - 2 x 230). Bottom corners (230 meets 230): the horizontal wall
+    # keeps them, so the side walls run from the top's outer face to the bottom's inner face:
+    # 115 + 3000 = 3115.
+    assert sorted((w.thickness_mm, w.length_mm) for w in g.walls) == [
+        (115, 4000),
+        (230, 3115),
+        (230, 3115),
+        (230, 4460),
+    ]
+    # 4000 x 115 + 2 x 3115 x 230 + 4460 x 230 = 460 000 + 1 432 900 + 1 025 800 = 2 918 700,
+    # which is the drawn area: 4460 x 3345 - 4000 x 3000 = 14 918 700 - 12 000 000.
+    assert sum(w.length_mm * w.thickness_mm for w in g.walls) == 2_918_700
+    assert any("4 wall junction(s)" in i and "in the thicker wall" in i for i in ex.issues)
+
+
+def test_wall_pieces_left_past_a_junction_are_not_walls(tmp_path):
+    ring = [
+        (-230, -230, 4230, 0),
+        (-230, 3000, 4230, 3230),
+        (-230, -230, 0, 3230),
+        (4000, -230, 4230, 3230),
+    ]
+    # The partition's rectangle was drawn 30 mm past the outer face of the top wall.
+    partition = (2000, -260, 2115, 3000)
+    labels = [("ROOM", "2000X3000", (1000, 1500)), ("ROOM", "1885X3000", (3057, 1500))]
+    path = build_walls(
+        tmp_path / "stub.pdf", unary_union([]), labels=labels, rectangles=[*ring, partition]
+    )
+    ex = extract_drawing(path, known_ratio=100)
+    walls = sorted((w.thickness_mm, w.length_mm) for w in ex.geometry.walls)
+    # The 30 mm stub beyond the wall is drawing slop, not a 115 mm wall 30 mm long.
+    assert walls == [(115, 3000), (230, 3000), (230, 3000), (230, 4460), (230, 4460)]
+    assert any("1 piece(s) of wall shorter than 50 mm" in i for i in ex.issues)
+
+
+def test_an_opening_of_a_dropped_wall_moves_to_the_wall_holding_it():
+    from buildmetric.geometry.floor import _Opening, _resolve_overlaps, _Wall
+
+    # A 460 mm deep horizontal wall, and a vertical "wall" no longer than that depth lying
+    # inside it: the vertical one is nothing but a junction square and is dropped. The opening
+    # it carried now lies in the horizontal wall.
+    opening = _Opening(False, 500, 615, 20, 440)
+    through = _Wall(True, 0, 460, -1000, 2000)
+    stub = _Wall(False, 500, 615, 0, 460, openings=[0])
+    issues: list[str] = []
+    walls = _resolve_overlaps([through, stub], [opening], issues)
+    assert walls == [through]
+    assert through.openings == [0]
+
+
+def test_openings_drawn_across_faces_that_run_on_unbroken(tmp_path):
+    # Wall faces drawn straight through a window (sill lines on the wall layer) and through a
+    # door (threshold lines): no gap in either face. The window frame lies inside the outer
+    # wall; the door leaf is drawn across the partition, its swing in the room to the right.
+    inside = box(0, 0, 4115, 3000)
+    ring = inside.buffer(230, join_style="mitre").difference(inside)
+    partition = box(2000, 0, 2115, 3000)
+    labels = [("LEFT", "2000X3000", (1000, 1500)), ("RIGHT", "2000X3000", (3115, 1500))]
+    path = build_walls(
+        tmp_path / "unbroken.pdf",
+        unary_union([ring, partition]),
+        labels=labels,
+        windows=[(2600, -230, 3800, 0)],  # 1200 wide
+        doors=[((2000, 1000), (2850, 1000), (2000, 1850))],  # 850 leaf hinged on the far face
+    )
+    ex = extract_drawing(path, known_ratio=100)
+    g = ex.geometry
+    found = sorted((o.width_mm, o.thickness_mm) for o in g.openings)
+    assert found == [(850, 115), (1200, 230)]
+    assert all("faces run on unbroken" in o.notes[0] for o in g.openings)
+    hosts = {o.wall for o in g.openings}
+    assert None not in hosts and len(hosts) == 2
+    assert any("2 opening(s) were found from the door/window layers across" in i for i in ex.issues)
+
+
+def test_a_chajja_beyond_the_wall_does_not_widen_a_window(tmp_path):
+    from shapely import Polygon
+
+    inside = box(0, 0, 4000, 3000)
+    ring = inside.buffer(230, join_style="mitre").difference(inside)
+    # The window's faces break over different stretches (inner 2500-3700, outer 2600-3800),
+    # so the window is found from its drawing. Its frame is 1100 wide (2600-3700); the chajja
+    # drawn on the same layer beyond the outer face is 1400 wide (2450-3850).
+    cut = Polygon([(2500, 0), (3700, 0), (3800, -230), (2600, -230)])
+    path = build_walls(
+        tmp_path / "chajja.pdf",
+        ring.difference(cut),
+        labels=[("ROOM", "4000X3000", (2000, 1500))],
+        windows=[(2600, -230, 3700, 0), (2450, -830, 3850, -230)],
+    )
+    (window,) = extract_drawing(path, known_ratio=100).geometry.openings
+    # Inside the wall only the frame (2600-3700) is drawn: 1100, not the gap (1200 or more) and
+    # not the chajja (1400).
+    assert window.width_mm == 1100
+
+
+def test_an_outline_folded_by_snapping_is_repaired():
+    from shapely import Polygon
+
+    from buildmetric.geometry.floor import _edges, _spaces, _tidy_outline
+
+    # A 3000 x 2000 room whose bottom face has a 10 mm wide slot 500 mm deep drawn in it.
+    # Snapping x = 1000 and x = 1010 together folds the slot into a spike; the repaired
+    # outline is the room itself.
+    slot = Polygon(
+        [(0, 0), (1000, 0), (1000, -500), (1010, -500), (1010, 0), (3000, 0), (3000, 2000),
+         (0, 2000)]
+    )  # fmt: skip
+    assert _tidy_outline(slot).area == 3000 * 2000
+    assert sorted(_edges(slot)) == [2000, 2000, 3000, 3000]
+
+    # Two 1000 x 1000 rooms joined by a 10 mm wide neck: snapping would cut it in two, so the
+    # lengths stay as drawn and the space says so.
+    neck = Polygon(
+        [(0, 0), (1000, 0), (1000, 495), (1500, 495), (1500, 0), (2500, 0), (2500, 1000),
+         (1500, 1000), (1500, 505), (1000, 505), (1000, 1000), (0, 1000)]
+    )  # fmt: skip
+    assert _tidy_outline(neck) is None
+    (space,) = _spaces([neck], [], 1.0, [])
+    assert sum(space.edges_mm) == round(neck.exterior.length)
+    assert any("Wall lengths are as drawn" in n for n in space.notes)

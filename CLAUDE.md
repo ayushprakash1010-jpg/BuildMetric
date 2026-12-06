@@ -2,7 +2,9 @@
 
 Design reference: `docs/BUILDMETRIC_TECHNICAL_PLAN.md` (v0.1); user guide: `docs/USER_GUIDE.md`.
 Built:
-- the takeoff engine and Excel output;
+- the takeoff engine and Excel output: flooring, skirting, wall plaster and paint, dado tiles,
+  ceiling plaster, brickwork, and door/window shutters, frames and counts; one BOQ item can
+  measure with several calculators (`also` parts);
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers);
@@ -14,9 +16,11 @@ Built:
   - rule-set confirmation (an edited rule set has its own id and `based_on`);
   - a marked-up drawing PDF and a Trace sheet;
 - an optional Gemini AI helper that only suggests;
-- a benchmark comparison, whole items or one floor (`--floor GF`).
+- a benchmark comparison, whole items or one floor (`--floor GF`), and line by line
+  (`--report out.md`).
 
-Not built: scanned drawings (OCR), sloping or curved walls, sections and elevations.
+Not built: scanned drawings (OCR), sloping or curved walls, sections and elevations, spaces
+that walls do not close (a corridor open to a courtyard), external plaster.
 
 ## Non-negotiable engineering rules
 
@@ -58,7 +62,7 @@ variable. Never put a key in source, tests, docs or commits.
 
 ```
 uv sync                                   # install
-uv run pytest                             # tests
+uv run pytest                             # tests, the Playwright browser test included
 uv run ruff check . && uv run ruff format --check .
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
 uv run buildmetric check examples/sample_hostel.yaml
@@ -66,7 +70,8 @@ uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # PDF or
 uv run buildmetric extract plan.pdf --scale 1:100                        # scale given by hand
 uv run buildmetric compare out/sample.json reference.xlsx --sheet NAME   # benchmark
 uv run buildmetric compare gf.yaml reference.xlsx --sheet NAME --floor GF  # one floor
-uv run --with playwright pytest tests/test_e2e.py   # browser test (skipped without Playwright)
+uv run buildmetric compare gf.yaml reference.xlsx --sheet NAME --floor GF --report out/gf.md
+uv run pytest tests/test_e2e.py           # browser test only; Edge/Chrome if no Playwright Chromium
 uv run buildmetric serve --data data       # local web app, http://localhost:8765
 ```
 
@@ -74,8 +79,9 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
 
 - `src/buildmetric/model/`: building input (`building.py`), enums, takeoff results.
 - `src/buildmetric/rules/`: rule-set schema and YAML presets.
-- `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish, ceiling, brickwork),
-  checks, schedules, and the engine.
+- `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
+  and dado, ceiling, brickwork, openings for doors and windows), checks, schedules, and the
+  engine.
 - `src/buildmetric/excel/`: workbook writer (XlsxWriter).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;

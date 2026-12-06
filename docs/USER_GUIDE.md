@@ -102,7 +102,11 @@ The banner at the top lists what is still missing.
   that links the room to a BOQ item with the same calculator and key. Use **Set a finish for
   every room** to fill a whole group at once. An L-shaped room is entered as its bounding
   rectangle with **cut-outs**. Check the cut-outs the reader proposes.
+
+  A room with wall tiles (a `dado` finish) needs its **Dado ht**, and a room with skirting its
+  **Skirting ht**. Plaster and paint are then measured above them, as the rule set says.
 - **Openings and Walls**: check the host wall, the rooms on either side and the wall thickness.
+  In the opening types, set **Leaves** to 2 for a double door: items that count leaves use it.
   Walls are measured as brickwork unless you say otherwise. **Set the height or material of
   many walls** chooses walls by level, thickness and grid line and sets their brick height (for
   example 2100 for toilet partitions, or floor to beam bottom under a deeper beam) or their
@@ -119,6 +123,23 @@ The banner at the top lists what is still missing.
 
   For each item, choose the calculator that measures it and the finish key it applies to. An
   item that BuildMetric does not measure can be removed or entered as a manual item.
+
+  - **Wall tiles** (calculator `dado`) measure the rooms whose `dado` finish is the item's
+    key, up to each room's dado height. Openings in the tiled zone are deducted on each tiled
+    face, and their jambs are added, as the rule set says.
+  - **Doors and windows** (calculator `openings`) choose opening types by **Tags** (`D1 D2`)
+    or by **Kinds** (`door`, `window`, `ventilator`, `glazing`, `opening`). They give one line
+    per type and level:
+    - in Sqm, width × height; with **Frame (mm)**, the shutter inside a frame that wide
+      (width − 2 × frame, height − frame, or − 2 × frame where the frame has a sill member);
+    - in Rmt, the frame: 2 × height + width, plus the width again for a sill member;
+    - in Nos, the openings, or their leaves when **Count** is set to `leaves`.
+
+    Which kinds of frame have a sill member is a rule of the rule set. An opening whose type
+    is not in the schedule gives a MISSING INFO line, because its size is unknown.
+  - **Also measures** lists the further calculators of an item that measures more than one
+    thing, such as a floor and its skirting under one item number. Set them in the model
+    file, under the item's `also:`.
 - **Extra measurement lines**: lines the drawing cannot give, such as a ledge, a column offset,
   or an item measured by hand. Add them under the BOQ items table for an item, or under the
   rooms table for one room and calculator. Quantity = `Nos` × each dimension given; a negative
@@ -192,6 +213,8 @@ Rules such as these live in a rule set:
 - whether door sills are added to flooring;
 - how jambs and sills are measured;
 - skirting at openings;
+- which openings in wall tiles are deducted, and whether their jambs are tiled;
+- which kinds of door or window frame have a sill member;
 - rounding.
 
 The supplied rule set, `india_pwd_default`, is **DRAFT_UNCONFIRMED**. It follows common
@@ -251,12 +274,32 @@ item's lines are written under floor sub-headings ("Ground floor", "1st floor", 
 - the model's level `GF` is compared (another level id: `--level L0`);
 - items with one quantity for the building are reported as **not split by floor**.
 
-Keep real project files in `benchmarks/private/`. That folder is never committed.
+**Line by line.** Add `--report out/report.md` to write a report that compares the lines of
+each item, not only its total. On each side, lines of the same size (within 20 mm) are put
+together. A reference line written as `Nos × (L + B) × H` or `Nos × 2 × (L + B) × H` is read
+as the wall faces it measures; a line in another formula stays whole and is marked
+"[other formula]". Each group is then reported as one of:
+
+- **same**;
+- **nos differ**: the same size, counted a different number of times;
+- **quantity differs**;
+- **dimension differs**: one dimension apart, such as a room measured to a different height;
+- **ours only** or **reference only**.
+
+The report starts with the item totals and lists the largest differences first, so the
+reasons for a gap can be read off it.
+
+Keep real project files and their reports in `benchmarks/private/`. That folder is never
+committed.
 
 ## What BuildMetric does not do yet
 
 - Scanned drawings: they would need OCR.
 - Sloping or curved walls, and rooms that are not built from rectangles.
 - Sections and elevations: heights come from what you enter.
-- Items other than flooring, skirting, wall plaster, paint, ceiling plaster and brickwork.
-  Others are entered as manual items.
+- Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster,
+  brickwork, and door and window shutters, frames and fittings. Others are entered as manual
+  items.
+- Spaces that walls do not close, such as a corridor open on one side to a courtyard: they are
+  not read as rooms. Enter them as rooms by hand, or their lines as extra lines.
+- Beam sides for ceiling plaster: enter them as extra lines.

@@ -43,8 +43,17 @@ def room(
     }
 
 
-def opening_type(tag: str, kind: str, width: int, height: int, sill: int = 0) -> dict[str, Any]:
-    return {"tag": tag, "kind": kind, "width_mm": width, "height_mm": height, "sill_mm": sill}
+def opening_type(
+    tag: str, kind: str, width: int, height: int, sill: int = 0, **kw: Any
+) -> dict[str, Any]:
+    return {
+        "tag": tag,
+        "kind": kind,
+        "width_mm": width,
+        "height_mm": height,
+        "sill_mm": sill,
+        **kw,
+    }
 
 
 def opening(

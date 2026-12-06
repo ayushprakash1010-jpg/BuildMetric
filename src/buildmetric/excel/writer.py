@@ -15,7 +15,7 @@ from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
 from buildmetric.excel.styles import FILL_FOR_SEVERITY, FILL_FOR_STATUS, Styles
-from buildmetric.model.enums import Severity, Status
+from buildmetric.model.enums import Provenance, Severity, Status
 from buildmetric.model.results import TakeoffResult
 
 MEASUREMENT = "Measurement"
@@ -450,7 +450,6 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
         entity.id: entity.provenance.value
         for entity in [*model.rooms, *model.walls, *model.openings]
     }
-    row = _title(ws, styles, result, "Trace of every measurement line", 8)
     columns = (
         ("Ref", 11),
         ("BOQ No.", 9),
@@ -462,6 +461,7 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
         ("Where read", 30),
         ("Rules", 34),
     )
+    row = _title(ws, styles, result, "Trace of every measurement line", len(columns))
     for col, (text, width) in enumerate(columns):
         ws.write_string(row, col, text, styles.get("header"))
         ws.set_column(col, col, width)
@@ -469,14 +469,19 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
     row += 1
     for line in result.all_lines():
         fill = FILL_FOR_STATUS.get(line.status)
+        if line.manual:
+            # An extra line typed in by a person: its numbers come from nobody's drawing.
+            obtained = f"{Provenance.USER_INPUT.value} (extra line)"
+        else:
+            obtained = ", ".join(provenance.get(s, "-") for s in line.sources)
         cells = (
             line.id,
             line.item_code,
             line.level,
             line.description or line.location,
             line.status.value,
-            ", ".join(line.sources),
-            ", ".join(provenance.get(s, "-") for s in line.sources),
+            ", ".join(_source_name(s) for s in line.sources),
+            obtained,
             "; ".join(where.get(s, "-") for s in line.sources),
             ", ".join(line.rule_refs),
         )
@@ -484,6 +489,14 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
             ws.write_string(row, col, text, styles.get("text", fill))
         row += 1
     _print_setup(ws, landscape=True)
+
+
+def _source_name(source: str) -> str:
+    """A line source as a reader knows it: model entity ids as they are, a BOQ item's own extra
+    lines by the item."""
+    if source.startswith("boq:"):
+        return f"BOQ item {source[4:]}"
+    return source
 
 
 def _print_setup(ws: Worksheet, *, landscape: bool) -> None:

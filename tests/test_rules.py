@@ -13,7 +13,7 @@ from tests.helpers import PRESET
 def test_default_preset_is_an_unconfirmed_draft():
     rules = load_ruleset(PRESET)
     assert PRESET in list_presets()
-    assert rules.ref == "india_pwd_default@0.1.0"
+    assert rules.ref == "india_pwd_default@0.2.0"
     assert rules.status == "DRAFT_UNCONFIRMED"
     assert rules.rounding.quantity_decimals == 3
 
@@ -151,3 +151,25 @@ def test_rule_set_can_be_loaded_from_a_project_file(tmp_path):
 def test_unknown_preset_names_the_available_ones():
     with pytest.raises(ValueError, match="india_pwd_default"):
         load_ruleset("no_such_preset")
+
+
+def test_a_dado_cannot_exclude_its_own_zone():
+    data = load_ruleset(PRESET).model_dump(mode="json")
+    data["dado"]["exclude_dado_zone"] = True
+    with pytest.raises(ValidationError, match="the dado is its own zone"):
+        RuleSet.model_validate(data)
+
+
+def test_a_rule_set_written_before_dado_and_openings_rules_still_loads():
+    data = load_ruleset(PRESET).model_dump(mode="json")
+    del data["dado"], data["openings"]
+    data["citations"] = {
+        ref: text
+        for ref, text in data["citations"].items()
+        if not ref.startswith(("dado.", "openings."))
+    }
+    old = RuleSet.model_validate(data)
+    assert (old.dado, old.openings) == (None, None)
+    # Its rules are all cited; the missing blocks are not rules that lack a citation.
+    assert old.citation_problems() == []
+    assert not any(ref.startswith(("dado.", "openings.")) for ref in old.rule_refs())

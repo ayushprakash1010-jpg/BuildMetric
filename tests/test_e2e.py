@@ -1,12 +1,12 @@
 """The web app in a real browser, on synthetic data: upload a drawing, calibrate its scale from
-a measured line, apply it, confirm the rule set, import a BOQ, add extra lines, run the
-takeoff, verify lines, export the workbook and the marked-up drawing, set wall heights in bulk,
-restore an earlier version and read a BOQ workbook sheet by sheet. Any script error in the
-page fails the test.
+a measured line, apply it, confirm the rule set, import a BOQ, add extra lines, set up a door
+item by kind and frame width, run the takeoff, verify lines, export the workbook and the
+marked-up drawing, set wall heights in bulk, restore an earlier version and read a BOQ workbook
+sheet by sheet. Any script error in the page fails the test.
 
-Skipped unless Playwright and a browser are available:
-    uv run --with playwright pytest tests/test_e2e.py
-(Microsoft Edge or Chrome is used if Playwright's own Chromium is not installed.)
+Playwright is a dev dependency, so `uv run pytest` runs this test. It is skipped only when no
+browser can be launched: Microsoft Edge or Chrome is used if Playwright's own Chromium is not
+installed (`uv run playwright install chromium`).
 """
 
 from __future__ import annotations
@@ -144,10 +144,13 @@ def test_journey(server, browser, tmp_path):
 
     # -- BOQ: import, calculators, an extra line for a manual item --------------------------
     boq = tmp_path / "boq.csv"
-    boq.write_text("Item No.,Description,Unit\n1,Vitrified flooring,sqm\n2,Pipe sleeves,nos\n")
+    boq.write_text(
+        "Item No.,Description,Unit\n1,Vitrified flooring,sqm\n2,Pipe sleeves,nos\n"
+        "3,Flush door shutters,sqm\n"
+    )
     page.locator("#tabs a[data-tab=boq]").click()
     panel("Import items from the BOQ file").locator("input[type=file]").set_input_files(str(boq))
-    page.get_by_text("2 item(s) found").wait_for()
+    page.get_by_text("3 item(s) found").wait_for()
     page.get_by_role("button", name="Add ticked items").click()
     rows = panel("BOQ items").locator("table.edit tbody tr")
     rows.nth(1).locator("td").nth(3).locator("select").wait_for()
@@ -155,6 +158,11 @@ def test_journey(server, browser, tmp_path):
     rows.nth(0).locator("td").nth(4).locator("input").fill("vitrified")
     rows.nth(0).locator("td").nth(4).locator("input").press("Tab")
     rows.nth(1).locator("td").nth(3).locator("select").select_option("manual")
+    # Door shutters: every door, measured inside a 50 mm frame (columns Kinds and Frame).
+    rows.nth(2).locator("td").nth(3).locator("select").select_option("openings")
+    for column, value in ((8, "Door"), (9, "50")):
+        rows.nth(2).locator("td").nth(column).locator("input").fill(value)
+        rows.nth(2).locator("td").nth(column).locator("input").press("Tab")
     lines = panel("Extra measurement lines")
     lines.locator("select").first.select_option(index=1)
     lines.get_by_role("button", name="Add line").click()
@@ -192,6 +200,12 @@ def test_journey(server, browser, tmp_path):
     assert sleeves["extra_lines"] == [
         {"level": "GF", "description": "Sleeves through the slab", "nos": 4}
     ]
+    shutters = next(i for i in model["boq_items"] if i["code"] == "3")
+    assert (shutters["calculator"], shutters["kinds"], shutters["frame_mm"]) == (
+        "openings",
+        ["door"],
+        50,
+    )
     ledge = [r for r in model["rooms"] if r.get("extra_lines")]
     assert [r["extra_lines"] for r in ledge] == [
         {"flooring": [{"description": "Ledge", "nos": 1, "length_mm": 1000, "breadth_mm": 300}]}
@@ -204,6 +218,16 @@ def test_journey(server, browser, tmp_path):
     assert result["ruleset"]["status"] == "CONFIRMED"
     totals = {i["code"]: i for i in result["items"]}
     assert totals["2"]["total"] == "4.000"  # 4 nos
+    # The plan's doors inside 50 mm frames, (W - 2 x 50) x (H - 50):
+    # D1 3 x 0.900 x 2.050 = 5.535; D2 3 x 0.800 x 2.050 = 4.920;
+    # D3 1 x 0.650 x 2.050 = 1.3325 -> 1.333; 5.535 + 4.920 + 1.333 = 11.788
+    doors = [(ln["description"], ln["quantity"]) for ln in totals["3"]["lines"]]
+    assert doors == [
+        ("D1 (1000 X 2100)", "5.535"),
+        ("D2 (900 X 2100)", "4.920"),
+        ("D3 (750 X 2100)", "1.333"),
+    ]
+    assert totals["3"]["total"] == "11.788"
     ledge_lines = [ln for ln in totals["1"]["lines"] if ln["description"] == "Ledge"]
     assert [ln["quantity"] for ln in ledge_lines] == ["0.300"]  # 1 x 1.000 x 0.300
 

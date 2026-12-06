@@ -54,7 +54,9 @@ def check_model(ctx: Context) -> list[Issue]:
                 )
             )
 
-    brick_items = [i for i in model.boq_items if i.calculator == "brickwork"]
+    # What each item measures: the item itself and its "also" parts (same code).
+    parts = [part for item in model.boq_items for part in item.parts()]
+    brick_items = [p for p in parts if p.calculator == "brickwork"]
     for op in model.openings:
         if not op.spaces and not op.wall:
             issues.append(
@@ -91,7 +93,7 @@ def check_model(ctx: Context) -> list[Issue]:
                 )
 
     if rules.flooring.include_door_sills:
-        floor_finishes = {i.finish for i in model.boq_items if i.calculator == "flooring"}
+        floor_finishes = {p.finish for p in parts if p.calculator == "flooring"}
         for op in model.openings:
             otype = ctx.types.get(op.type)
             if otype is None or otype.kind not in rules.flooring.sill_opening_kinds:
@@ -115,22 +117,42 @@ def check_model(ctx: Context) -> list[Issue]:
             )
 
     selectors: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for item in model.boq_items:
-        if item.finish:
-            selectors[(item.calculator, item.finish)].append(item.code)
+    for part in parts:
+        if part.finish:
+            selectors[(part.calculator, part.finish)].append(part.code)
     for (calculator, finish), codes in selectors.items():
         if len(codes) > 1:
+            unique = list(dict.fromkeys(codes))
+            who = (
+                f"BOQ items {', '.join(unique)} all measure"
+                if len(unique) > 1
+                else f"BOQ item {unique[0]} measures twice"
+            )
             issues.append(
                 Issue(
                     severity=Severity.WARNING,
                     code="ITEMS_OVERLAP",
-                    message=f"BOQ items {', '.join(codes)} all measure {calculator} finish "
-                    f"'{finish}', so the same rooms are measured more than once.",
-                    entities=[f"boq:{code}" for code in codes],
+                    message=f"{who} {calculator} finish '{finish}', so the same rooms are "
+                    "measured more than once.",
+                    entities=[f"boq:{code}" for code in unique],
                 )
             )
 
-    measured = {(i.calculator, i.finish) for i in model.boq_items if i.finish}
+    used_types = {op.type for op in model.openings}
+    for part in parts:
+        for tag in part.tags or []:
+            if tag not in used_types:
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="TAG_SELECTS_NOTHING",
+                        message=f"BOQ item {part.code} selects opening type {tag}, but no "
+                        "opening of the model has that type, so it measures nothing for it.",
+                        entities=[f"boq:{part.code}"],
+                    )
+                )
+
+    measured = {(p.calculator, p.finish) for p in parts if p.finish}
     for room in model.rooms:
         if not room.finishes:
             issues.append(
@@ -166,15 +188,16 @@ def check_model(ctx: Context) -> list[Issue]:
 
     if brick_items:
         for wall in model.walls:
-            codes = [i.code for i in brick_items if ctx.wall_selected(i, wall)]
+            codes = [p.code for p in brick_items if ctx.wall_selected(p, wall)]
             if len(codes) > 1:
+                unique = list(dict.fromkeys(codes))
                 issues.append(
                     Issue(
                         severity=Severity.WARNING,
                         code="WALL_MEASURED_TWICE",
-                        message=f"Wall {wall.id} is selected by brickwork items "
-                        f"{', '.join(codes)}, so it is measured more than once.",
-                        entities=[wall.id, *(f"boq:{code}" for code in codes)],
+                        message=f"Wall {wall.id} is selected {len(codes)} times by brickwork "
+                        f"item(s) {', '.join(unique)}, so it is measured more than once.",
+                        entities=[wall.id, *(f"boq:{code}" for code in unique)],
                     )
                 )
             if not codes:

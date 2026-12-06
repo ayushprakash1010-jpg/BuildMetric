@@ -26,10 +26,12 @@ from buildmetric.units import Dec, mm2_to_m2
 CalculatorName = Literal[
     "flooring",
     "skirting",
+    "dado",
     "wall_plaster",
     "wall_paint",
     "ceiling_plaster",
     "brickwork",
+    "openings",
     "manual",
 ]
 
@@ -37,6 +39,7 @@ CalculatorName = Literal[
 ROOM_CALCULATORS: tuple[str, ...] = (
     "flooring",
     "skirting",
+    "dado",
     "wall_plaster",
     "wall_paint",
     "ceiling_plaster",
@@ -45,10 +48,13 @@ ROOM_CALCULATORS: tuple[str, ...] = (
 _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "flooring": frozenset({Unit.SQM}),
     "skirting": frozenset({Unit.SQM, Unit.RMT}),
+    "dado": frozenset({Unit.SQM}),
     "wall_plaster": frozenset({Unit.SQM}),
     "wall_paint": frozenset({Unit.SQM}),
     "ceiling_plaster": frozenset({Unit.SQM}),
     "brickwork": frozenset({Unit.CUM, Unit.SQM}),
+    #: Sqm: width x height (of the shutter, with frame_mm); Nos: openings or leaves; Rmt: frame.
+    "openings": frozenset({Unit.SQM, Unit.NOS, Unit.RMT}),
     "manual": frozenset(Unit),
 }
 #: Calculator -> units it can produce.
@@ -96,6 +102,8 @@ class OpeningType(_Strict):
     width_mm: PositiveInt
     height_mm: PositiveInt
     sill_mm: NonNegativeInt = 0
+    #: Shutter leaves (2 for a double-leaf door); counted by items with ``per_leaf``.
+    leaves: PositiveInt = 1
     provenance: Provenance = Provenance.USER_INPUT
 
     @property
@@ -198,6 +206,25 @@ class Wall(_Strict):
     provenance: Provenance = Provenance.USER_INPUT
 
 
+class ItemPart(_Strict):
+    """A further measurement under the same BOQ item, by another calculator or selector: one
+    tile item laid on floors and as skirting, one brickwork item in walls of two thicknesses.
+    The part's lines go under the item, in the item's unit."""
+
+    calculator: CalculatorName
+    finish: str | None = None
+    material: str | None = None
+    thickness_mm: list[PositiveInt] | None = None
+    tags: list[str] | None = None
+    kinds: list[OpeningKind] | None = None
+    frame_mm: PositiveInt | None = None
+    per_leaf: bool = False
+
+
+#: The fields of an item that say what it measures (an ItemPart replaces them).
+_SELECTORS = frozenset(ItemPart.model_fields)
+
+
 class BoqItem(_Strict):
     code: BoqCode
     description: str
@@ -208,6 +235,16 @@ class BoqItem(_Strict):
     #: Brickwork selectors.
     material: str | None = None
     thickness_mm: list[PositiveInt] | None = None
+    #: Openings selectors: opening types by tag, or by kind (door, window...).
+    tags: list[str] | None = None
+    kinds: list[OpeningKind] | None = None
+    #: Openings by area: measure the shutter inside a frame this wide (jambs, head, and the
+    #: sill where the rule set says the kind's frame has one), not the whole opening.
+    frame_mm: PositiveInt | None = None
+    #: Openings by number: count leaves (OpeningType.leaves), not openings.
+    per_leaf: bool = False
+    #: Further measurements under this item (see ItemPart).
+    also: list[ItemPart] = Field(default_factory=list)
     extra_lines: list[ItemExtraLine] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -224,9 +261,41 @@ class BoqItem(_Strict):
             raise ValueError(
                 f"BOQ item {self.code}: 'material'/'thickness_mm' only apply to brickwork"
             )
+        if self.calculator != "openings" and (
+            self.tags or self.kinds or self.frame_mm or self.per_leaf
+        ):
+            raise ValueError(
+                f"BOQ item {self.code}: 'tags', 'kinds', 'frame_mm' and 'per_leaf' only apply "
+                "to openings"
+            )
+        if self.calculator == "openings":
+            if not (self.tags or self.kinds):
+                raise ValueError(
+                    f"BOQ item {self.code}: an openings item needs 'tags' or 'kinds' to say "
+                    "which openings it measures"
+                )
+            if self.frame_mm and self.unit != Unit.SQM:
+                raise ValueError(f"BOQ item {self.code}: 'frame_mm' applies to areas (Sqm)")
+            if self.per_leaf and self.unit != Unit.NOS:
+                raise ValueError(f"BOQ item {self.code}: 'per_leaf' applies to numbers (Nos)")
         if self.calculator == "manual" and not self.extra_lines:
             raise ValueError(f"BOQ item {self.code}: a manual item needs 'extra_lines'")
+        if any(part.calculator == "manual" for part in self.also):
+            raise ValueError(
+                f"BOQ item {self.code}: a part cannot be manual; give the item extra lines"
+            )
+        if self.also:
+            self.parts()  # each part must be a valid item of this code and unit
         return self
+
+    def parts(self) -> list[BoqItem]:
+        """What the item measures: itself, then each ``also`` part as an item of the same code,
+        description and unit (extra lines stay with the item itself)."""
+        base = self.model_dump(exclude={"also", "extra_lines", *_SELECTORS})
+        return [self] + [
+            BoqItem.model_validate({**base, **part.model_dump(exclude_defaults=True)})
+            for part in self.also
+        ]
 
 
 class ProjectModel(_Strict):

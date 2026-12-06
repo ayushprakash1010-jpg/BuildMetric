@@ -5,7 +5,7 @@ from __future__ import annotations
 from buildmetric.model.building import BoqItem
 from buildmetric.model.results import MeasurementLine
 from buildmetric.takeoff.context import Context
-from buildmetric.takeoff.factory import LineFactory, room_extra_lines
+from buildmetric.takeoff.factory import LineFactory, room_cutout_lines, room_extra_lines
 
 
 def ceiling_plaster(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
@@ -24,5 +24,6 @@ def ceiling_plaster(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                     sources=[room.id],
                 )
             )
+            lines.extend(room_cutout_lines(factory, room, level.id))
             lines.extend(room_extra_lines(factory, room, item.calculator, level.id))
     return lines

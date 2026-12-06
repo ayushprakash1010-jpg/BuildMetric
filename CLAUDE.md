@@ -1,22 +1,44 @@
 # BuildMetric: rules for coding agents
 
-Design reference: `docs/BUILDMETRIC_TECHNICAL_PLAN.md` (v0.1). Current phase: **Phase 1**, the
-takeoff engine and Excel output from a hand-entered building model. Drawing parsing starts in Phase 2.
+Design reference: `docs/BUILDMETRIC_TECHNICAL_PLAN.md` (v0.1); user guide: `docs/USER_GUIDE.md`.
+Built:
+- the takeoff engine and Excel output;
+- a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
+  walls / rooms / openings from geometry (junction squares counted once; openings also from
+  door/window layers);
+- a local web app with:
+  - review, verification and history;
+  - a scale set by hand;
+  - BOQ import from every sheet, or the sheets chosen;
+  - extra-line editors and bulk wall heights;
+  - rule-set confirmation (an edited rule set has its own id and `based_on`);
+  - a marked-up drawing PDF and a Trace sheet;
+- an optional Gemini AI helper that only suggests;
+- a benchmark comparison, whole items or one floor (`--floor GF`).
+
+Not built: scanned drawings (OCR), sloping or curved walls, sections and elevations.
 
 ## Non-negotiable engineering rules
 
 1. **Quantities are computed only in `src/buildmetric/takeoff/`.** Use Decimal arithmetic, and compute
    every line quantity through `LineFactory` / `units.line_quantity`. Never do quantity arithmetic in
    the Excel writer, CLI, UI or AI code.
-2. **AI never produces a final quantity.** Future AI code (`buildmetric.ai`) must not be imported by
-   `takeoff/` or `excel/`. AI output is a suggestion with provenance `AI_INFERRED`.
-3. **Never set `Status.VERIFIED` in code.** Only a human review action does that.
+2. **AI never produces a final quantity.** `buildmetric.ai` must not be imported by `takeoff/` or
+   `excel/`. AI output is a suggestion with provenance `AI_INFERRED`, and it changes nothing until a
+   human accepts it. Send only short texts (BOQ descriptions, room names, layer names), never
+   drawings or quantities, and only when the user clicks. The drawing reader (`drawing/`,
+   `geometry/`) proposes model entries only; it never computes a quantity.
+3. **Never set `Status.VERIFIED` in code.** The one exception is `app/review.py:apply_review`. It
+   re-applies a human's recorded verification, and only to the exact line fingerprint the human
+   checked (`tests/test_guardrails.py` enforces this). Likewise, a rule set becomes `CONFIRMED`
+   only through `RuleSet.confirmed()`, called from the app's confirm route with a person's name
+   and date. Uploaded rule sets are stored unconfirmed.
 4. **No silent defaults, no silent zeros.** Missing or ambiguous input becomes a `MISSING_INFO` or
    `NEEDS_REVIEW` line, or an `Issue`. If something could be dropped silently, add a check in
    `takeoff/checks.py`.
 5. **Measurement conventions live in rule sets** (`src/buildmetric/rules/presets/*.yaml`), each
-   with a citation. Never hard-code a convention (deduction thresholds, factors, heights) in a
-   calculator.
+   with a citation. Never hard-code a convention (deduction thresholds, factors, heights, which
+   opening kinds count) in a calculator. `tests/test_rules.py` fails if a rule has no citation.
 6. **Every calculator change ships with tests that have hand-calculated expected values.** Write
    the arithmetic in a comment next to the assertion.
 7. **Excel formulas must reproduce the engine values.** Always write a formula together with its
@@ -29,6 +51,9 @@ The GitHub repository may be public. **Never commit client drawings, estimates, 
 workbooks, or anything derived from them** (names, drawing numbers, quantities). Real project data
 belongs in `benchmarks/private/` (git-ignored). Tests and examples use synthetic data only.
 
+API keys live only in `data/settings.json` (git-ignored) or the `GEMINI_API_KEY` environment
+variable. Never put a key in source, tests, docs or commits.
+
 ## Commands
 
 ```
@@ -37,6 +62,12 @@ uv run pytest                             # tests
 uv run ruff check . && uv run ruff format --check .
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
 uv run buildmetric check examples/sample_hostel.yaml
+uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # PDF or DXF
+uv run buildmetric extract plan.pdf --scale 1:100                        # scale given by hand
+uv run buildmetric compare out/sample.json reference.xlsx --sheet NAME   # benchmark
+uv run buildmetric compare gf.yaml reference.xlsx --sheet NAME --floor GF  # one floor
+uv run --with playwright pytest tests/test_e2e.py   # browser test (skipped without Playwright)
+uv run buildmetric serve --data data       # local web app, http://localhost:8765
 ```
 
 ## Layout
@@ -46,5 +77,26 @@ uv run buildmetric check examples/sample_hostel.yaml
 - `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish, ceiling, brickwork),
   checks, schedules, and the engine.
 - `src/buildmetric/excel/`: workbook writer (XlsxWriter).
+- `src/buildmetric/drawing/`:
+  - `pdf.py`: the PDF reader;
+  - schedule; tags and room labels (`labels.py`);
+  - scale calibration; title block; layer roles;
+  - `dxf.py`: DXF converted to a layered PDF, with an exact scale when the units are stated;
+  - `markup.py`: the marked-up drawing PDF (draws only);
+  - `draft.py`: extraction → draft model entries. Unknowns stay `None`, so validation fails until
+    a human fills them in.
+- `src/buildmetric/geometry/`: walls from parallel face pairs, rooms as closed spaces,
+  openings, cut-outs and grid-relative wall descriptions.
+- `src/buildmetric/ai/`: the Gemini provider, settings (key in `data/`) and suggestion tasks.
+- `src/buildmetric/app/`:
+  - `api.py`: the FastAPI app;
+  - `store.py`: the file store under `data/` (git-ignored), with model history, audit log,
+    evidence and review records;
+  - `review.py`: human verifications;
+  - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
+- `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.
 - `src/buildmetric/cli.py`: the `buildmetric` command.
-- `tests/`: synthetic-data tests; `tests/helpers.py` holds the model builders.
+- `tests/`: synthetic-data tests.
+  - `tests/helpers.py` holds the model builders.
+  - `tests/drawing_builder.py` draws synthetic layered PDFs and DXFs at test time (no binary
+    fixtures).

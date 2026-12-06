@@ -6,7 +6,7 @@ from buildmetric.model.building import BoqItem, Level
 from buildmetric.model.enums import Status
 from buildmetric.model.results import MeasurementLine
 from buildmetric.takeoff.context import Context
-from buildmetric.takeoff.factory import LineFactory, room_extra_lines
+from buildmetric.takeoff.factory import LineFactory, room_cutout_lines, room_extra_lines
 
 
 def flooring(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
@@ -25,6 +25,7 @@ def flooring(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                     sources=[room.id],
                 )
             )
+            lines.extend(room_cutout_lines(factory, room, level.id))
             lines.extend(room_extra_lines(factory, room, item.calculator, level.id))
         if ctx.rules.flooring.include_door_sills:
             lines.extend(_door_sills(item, ctx, factory, level))

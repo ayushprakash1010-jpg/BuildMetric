@@ -1,0 +1,78 @@
+"""Human review of measurement lines.
+
+A reviewer checks a line against the drawing and marks it verified. The decision is stored with
+a fingerprint of everything the line says (location, Nos, L, B, H, quantity, sources); when any
+input changes, the line computes differently, the fingerprint no longer matches and the line is
+no longer shown as verified. This module is the only place a VERIFIED status is applied, and
+only from a stored human decision: no code decides that a line is right.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+from buildmetric.model.enums import Status, worst_status
+from buildmetric.model.results import MeasurementLine, TakeoffResult
+
+#: Lines in these statuses can be verified; lines without a quantity cannot.
+VERIFIABLE = frozenset({Status.CALCULATED, Status.NEEDS_REVIEW})
+
+
+def fingerprint(line: MeasurementLine) -> str:
+    content = [
+        line.item_code,
+        line.level,
+        line.location,
+        line.description,
+        str(line.nos),
+        str(line.length_m),
+        str(line.breadth_m),
+        str(line.height_m),
+        str(line.quantity),
+        sorted(line.sources),
+    ]
+    return hashlib.sha256(json.dumps(content).encode("utf-8")).hexdigest()[:24]
+
+
+def apply_review(result: TakeoffResult, review: dict[str, Any]) -> tuple[TakeoffResult, int]:
+    """Marks the lines a human verified. Returns the result and the number of verifications
+    that no longer match any line (their inputs changed since)."""
+    verified: dict[str, Any] = review.get("verified", {})
+    matched: set[str] = set()
+    for item in result.items:
+        for line in item.lines:
+            mark = fingerprint(line)
+            if mark in verified and line.status in VERIFIABLE and line.quantity is not None:
+                # The one place VERIFIED is applied: a human recorded this exact line.
+                line.status = Status.VERIFIED
+                matched.add(mark)
+        if item.lines:
+            item.status = worst_status(ln.status for ln in item.lines)
+    return result, len(set(verified) - matched)
+
+
+def record(
+    review: dict[str, Any], lines: list[MeasurementLine], *, verified: bool, note: str = ""
+) -> list[str]:
+    """Adds or removes human verifications. Returns what was done, for the audit log."""
+    store = review.setdefault("verified", {})
+    done = []
+    for line in lines:
+        mark = fingerprint(line)
+        label = f"{line.item_code} {line.level} {line.description or line.location}"
+        if verified:
+            if line.status not in VERIFIABLE or line.quantity is None:
+                continue
+            store[mark] = {
+                "time": datetime.now(UTC).replace(microsecond=0).isoformat(),
+                "line": label,
+                "quantity": str(line.quantity),
+                "note": note,
+            }
+            done.append(f"verified {label} = {line.quantity}")
+        elif store.pop(mark, None) is not None:
+            done.append(f"unverified {label}")
+    return done

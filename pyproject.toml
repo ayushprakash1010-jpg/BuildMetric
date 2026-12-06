@@ -9,6 +9,12 @@ dependencies = [
     "pyyaml>=6.0",
     "xlsxwriter>=3.2",
     "openpyxl>=3.1",
+    "pymupdf>=1.26,<2",
+    "fastapi>=0.165.2",
+    "uvicorn>=0.55.0",
+    "python-multipart>=0.0.34",
+    "shapely>=2.0",
+    "ezdxf>=1.4",
 ]
 
 [project.scripts]
@@ -16,6 +22,7 @@ buildmetric = "buildmetric.cli:main"
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.0",
     "pytest>=8.0",
     "ruff>=0.6",
 ]

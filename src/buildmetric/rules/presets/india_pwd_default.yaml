@@ -19,6 +19,7 @@ flooring:
 
 skirting:
   deduct_openings_below_skirting: true
+  rmt_max_sill_mm: 0
 
 wall_plaster:
   bands:
@@ -29,6 +30,7 @@ wall_plaster:
   single_side_factor: 1.0
   exclude_dado_zone: true
   exclude_skirting_zone: false
+  sill_surface_kinds: [window, ventilator, glazing]
 
 wall_paint:
   bands:
@@ -39,6 +41,7 @@ wall_paint:
   single_side_factor: 1.0
   exclude_dado_zone: true
   exclude_skirting_zone: true
+  sill_surface_kinds: [window, ventilator, glazing]
 
 brickwork:
   min_deductible_opening_m2: 0.1
@@ -47,15 +50,19 @@ citations:
   rounding.quantity_decimals: "Reference estimate records 3 decimals; IS 1200 general rules to be confirmed"
   consolidate_identical_lines: "Reference estimate groups identical rooms into one line with Nos"
   flooring.include_door_sills: "Observed in reference estimate: door sills measured as Nos x opening width x wall thickness"
+  flooring.sill_opening_kinds: "Observed in reference estimate: sills measured for doors only - confirm"
   skirting.deduct_openings_below_skirting: "Assumption: skirting is not laid across door openings - confirm"
+  skirting.rmt_max_sill_mm: "Assumption: running-metre skirting is deducted only at openings that reach the floor (sill 0) - confirm"
   wall_plaster.bands: "IS 1200 (Part 12) as commonly applied - confirm against contract"
   wall_plaster.shared_split: "Observed in reference estimate: shared openings deducted -0.5 per adjoining room"
   wall_plaster.single_side_factor: "Assumption: a single measured side deducts the full face - confirm"
   wall_plaster.exclude_dado_zone: "Assumption: no plaster measured behind dado tiles - confirm"
   wall_plaster.exclude_skirting_zone: "Assumption: plaster continues behind skirting - confirm"
+  wall_plaster.sill_surface_kinds: "Assumption: windows, ventilators and glazing have a sill surface to plaster; doors do not - confirm"
   wall_paint.bands: "IS 1200 (Part 15) to be confirmed; mirrors plaster bands for now"
   wall_paint.shared_split: "Mirrors plaster convention - confirm"
   wall_paint.single_side_factor: "Mirrors plaster convention - confirm"
   wall_paint.exclude_dado_zone: "Assumption: no paint over dado tiles - confirm"
   wall_paint.exclude_skirting_zone: "Assumption: no paint behind skirting - confirm"
+  wall_paint.sill_surface_kinds: "Mirrors plaster convention - confirm"
   brickwork.min_deductible_opening_m2: "IS 1200 (Part 3) as commonly applied - confirm"

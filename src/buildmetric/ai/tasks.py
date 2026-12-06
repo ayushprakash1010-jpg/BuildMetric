@@ -1,0 +1,308 @@
+"""AI suggestions. Each one is checked against the building model's rules before it is shown,
+carries provenance AI_INFERRED, and changes nothing until a human accepts it."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from buildmetric.ai.provider import CachedModel
+from buildmetric.boq import normal_unit
+from buildmetric.drawing.layers import ROLES
+from buildmetric.model.building import ALLOWED_UNITS, ROOM_CALCULATORS
+from buildmetric.model.enums import Provenance
+
+CALCULATORS = list(ALLOWED_UNITS)
+_FINISH_KEY = re.compile(r"[a-z][a-z0-9_]{0,23}")
+#: Items per request: long BOQs (500+ items) are sent in several requests, none dropped.
+_BATCH = 60
+
+
+class BoqSuggestion(BaseModel):
+    code: str
+    calculator: str | None
+    unit: str | None = None
+    finish: str | None = None
+    material: str | None = None
+    thickness_mm: list[int] | None = None
+    confidence: float
+    reason: str
+    notes: list[str] = Field(default_factory=list)
+    provenance: str = Provenance.AI_INFERRED.value
+
+
+class RoomFinishSuggestion(BaseModel):
+    name: str
+    finishes: dict[str, str]
+    confidence: float
+    reason: str
+    provenance: str = Provenance.AI_INFERRED.value
+
+
+class LayerSuggestion(BaseModel):
+    layer: str
+    role: str
+    provenance: str = Provenance.AI_INFERRED.value
+
+
+_BOQ_PROMPT = """You help a billing engineer on Indian public-works projects. Map each bill of
+quantities (BOQ) item to the BuildMetric calculator that measures it.
+
+Calculators:
+- flooring: floor finishes (tiles, stone, kota, IPS), measured in Sqm; includes door sills.
+- skirting: skirting or dado bands along walls, Sqm or Rmt.
+- wall_plaster: plaster to internal walls, Sqm.
+- wall_paint: painting/distempering internal walls, Sqm.
+- ceiling_plaster: plaster to ceilings/soffits, Sqm.
+- brickwork: brick or block masonry walls, Cum (or Sqm for half-brick walls).
+- none: anything else (earthwork, concrete, steel, doors, electrical, plumbing, ...).
+
+For flooring, skirting, wall_plaster, wall_paint and ceiling_plaster also give a short finish key
+(lowercase letters/digits/underscore, e.g. vitrified, kota, ceramic, plaster12, emulsion) that will
+link rooms to the item; reuse one key for items describing the same material. For brickwork give
+the material (brick, block, ...) and the wall thickness in mm if the description states it.
+Use only what each description says. Give a confidence from 0 to 1 and a one-sentence reason that
+quotes the words that decided it.
+{used}
+Items (code | unit | description):
+{items}
+"""
+
+_FINISH_PROMPT = """You help a billing engineer on Indian public-works projects. For each room name
+below, choose which finish of each kind the room most likely gets, using only the finish keys
+listed (or null when none fits or you cannot tell). Typical practice: toilets, baths and W.C. get
+ceramic or anti-skid floors and glazed tile dado; rooms, offices and halls get vitrified or similar
+floors; stores and service rooms get cheaper finishes. Give a confidence from 0 to 1 and a
+one-sentence reason.
+
+Finish keys available (kind: key = BOQ description):
+{keys}
+
+Room names:
+{rooms}
+"""
+
+_LAYER_PROMPT = """These are layer names from an architectural floor plan exported from AutoCAD
+(Indian practice). Say what each layer holds. Roles: wall (wall outlines), column (column
+outlines or hatch), door (door leaves and swings), window (windows, ventilators, glazing), tag
+(door/window tags such as D1, W2), dimension (dimension lines and text), text (room names and
+notes), grid (grid lines and grid bubbles), other (furniture, hatch, title block, anything else).
+
+Layers:
+{layers}
+"""
+
+
+def _batches(values: list[Any], size: int = _BATCH) -> list[list[Any]]:
+    return [values[i : i + size] for i in range(0, len(values), size)]
+
+
+def suggest_boq_mapping(model: CachedModel, items: list[dict[str, Any]]) -> list[BoqSuggestion]:
+    """Suggestions for every item with a code and a description, asked in batches. Finish keys
+    chosen in earlier batches are passed on, so one material keeps one key."""
+    items = [i for i in items if i.get("code") and i.get("description")]
+    out: list[BoqSuggestion] = []
+    keys: list[str] = []
+    for batch in _batches(items):
+        used = (
+            "Finish keys already chosen for other items (reuse them for the same material): "
+            f"{', '.join(keys)}.\n"
+            if keys
+            else ""
+        )
+        for suggestion in _boq_batch(model, batch, used):
+            out.append(suggestion)
+            if suggestion.finish and suggestion.finish not in keys:
+                keys.append(suggestion.finish)
+    return out
+
+
+def _boq_batch(model: CachedModel, items: list[dict[str, Any]], used: str) -> list[BoqSuggestion]:
+    listing = "\n".join(
+        f"{i['code']} | {i.get('unit') or '?'} | {' '.join(str(i['description']).split())}"
+        for i in items
+    )
+    schema = {
+        "type": "OBJECT",
+        "properties": {
+            "items": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "code": {"type": "STRING"},
+                        "calculator": {"type": "STRING", "enum": [*CALCULATORS, "none"]},
+                        "finish": {"type": "STRING", "nullable": True},
+                        "material": {"type": "STRING", "nullable": True},
+                        "thickness_mm": {
+                            "type": "ARRAY",
+                            "items": {"type": "INTEGER"},
+                            "nullable": True,
+                        },
+                        "confidence": {"type": "NUMBER"},
+                        "reason": {"type": "STRING"},
+                    },
+                    "required": ["code", "calculator", "confidence", "reason"],
+                },
+            }
+        },
+        "required": ["items"],
+    }
+    answer, _ = model.generate_json(
+        _BOQ_PROMPT.format(items=listing, used=used), schema, task="boq_mapping"
+    )
+    by_code = {str(i["code"]): i for i in items}
+    out: list[BoqSuggestion] = []
+    for raw in _list(answer, "items"):
+        code = str(raw.get("code", ""))
+        if code not in by_code:
+            continue  # not asked, or answered twice
+        out.append(_check_boq(raw, by_code.pop(code)))
+    return out
+
+
+def _check_boq(raw: dict[str, Any], item: dict[str, Any]) -> BoqSuggestion:
+    notes: list[str] = []
+    calculator = raw.get("calculator")
+    if calculator not in CALCULATORS:
+        calculator = None
+    unit = normal_unit(item.get("unit")) or item.get("unit")
+    if calculator and unit and unit not in {u.value for u in ALLOWED_UNITS[calculator]}:
+        notes.append(f"Unit {unit} does not suit {calculator}; check the item.")
+    finish = raw.get("finish")
+    if calculator in ROOM_CALCULATORS:
+        finish = (finish or "").strip().lower()
+        if not _FINISH_KEY.fullmatch(finish):
+            notes.append("No usable finish key suggested; enter one.")
+            finish = None
+    else:
+        finish = None
+    material = raw.get("material") if calculator == "brickwork" else None
+    thickness = raw.get("thickness_mm") if calculator == "brickwork" else None
+    if thickness is not None:
+        thickness = [t for t in thickness if isinstance(t, int) and 50 <= t <= 1000] or None
+    confidence = raw.get("confidence")
+    return BoqSuggestion(
+        code=str(item["code"]),
+        calculator=calculator,
+        unit=unit,
+        finish=finish,
+        material=material,
+        thickness_mm=thickness,
+        confidence=float(confidence) if isinstance(confidence, int | float) else 0.0,
+        reason=str(raw.get("reason", ""))[:300],
+        notes=notes,
+    )
+
+
+def suggest_room_finishes(
+    model: CachedModel, room_names: list[str], items: list[dict[str, Any]]
+) -> list[RoomFinishSuggestion]:
+    keys: dict[str, dict[str, str]] = {}
+    for item in items:
+        calc, finish = item.get("calculator"), item.get("finish")
+        if calc in ROOM_CALCULATORS and finish:
+            keys.setdefault(calc, {})[finish] = " ".join(str(item.get("description", "")).split())
+    names = sorted({n for n in room_names if n})
+    if not keys or not names:
+        return []
+    out: list[RoomFinishSuggestion] = []
+    for batch in _batches(names):
+        out += _finish_batch(model, batch, keys)
+    return out
+
+
+def _finish_batch(
+    model: CachedModel, names: list[str], keys: dict[str, dict[str, str]]
+) -> list[RoomFinishSuggestion]:
+    listing = "\n".join(
+        f"{calc}: {key} = {desc[:120]}"
+        for calc, found in keys.items()
+        for key, desc in found.items()
+    )
+    properties: dict[str, Any] = {
+        "name": {"type": "STRING"},
+        "confidence": {"type": "NUMBER"},
+        "reason": {"type": "STRING"},
+    }
+    for calc, found in keys.items():
+        properties[calc] = {"type": "STRING", "enum": sorted(found), "nullable": True}
+    schema = {
+        "type": "OBJECT",
+        "properties": {
+            "rooms": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": properties,
+                    "required": ["name", "confidence", "reason"],
+                },
+            }
+        },
+        "required": ["rooms"],
+    }
+    answer, _ = model.generate_json(
+        _FINISH_PROMPT.format(keys=listing, rooms="\n".join(names)), schema, task="room_finishes"
+    )
+    out = []
+    left = set(names)
+    for raw in _list(answer, "rooms"):
+        name = raw.get("name")
+        if name not in left:
+            continue  # not asked, or answered twice
+        left.discard(name)
+        finishes = {calc: raw[calc] for calc in keys if raw.get(calc) in keys[calc]}
+        confidence = raw.get("confidence")
+        out.append(
+            RoomFinishSuggestion(
+                name=name,
+                finishes=finishes,
+                confidence=float(confidence) if isinstance(confidence, int | float) else 0.0,
+                reason=str(raw.get("reason", ""))[:300],
+            )
+        )
+    return out
+
+
+def suggest_layer_roles(model: CachedModel, layers: list[str]) -> list[LayerSuggestion]:
+    out: list[LayerSuggestion] = []
+    for batch in _batches([layer for layer in layers if layer]):
+        out += _layer_batch(model, batch)
+    return out
+
+
+def _layer_batch(model: CachedModel, layers: list[str]) -> list[LayerSuggestion]:
+    schema = {
+        "type": "OBJECT",
+        "properties": {
+            "layers": {
+                "type": "ARRAY",
+                "items": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "name": {"type": "STRING"},
+                        "role": {"type": "STRING", "enum": list(ROLES)},
+                    },
+                    "required": ["name", "role"],
+                },
+            }
+        },
+        "required": ["layers"],
+    }
+    answer, _ = model.generate_json(
+        _LAYER_PROMPT.format(layers="\n".join(layers)), schema, task="layer_roles"
+    )
+    left = set(layers)
+    out = []
+    for raw in _list(answer, "layers"):
+        if raw.get("name") in left and raw.get("role") in ROLES:
+            left.discard(raw["name"])
+            out.append(LayerSuggestion(layer=raw["name"], role=raw["role"]))
+    return out
+
+
+def _list(answer: Any, key: str) -> list[dict[str, Any]]:
+    value = answer.get(key) if isinstance(answer, dict) else None
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []

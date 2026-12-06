@@ -10,9 +10,39 @@ corrects; nothing uncertain is silently marked as verified.
 
 ## Status
 
-**Phase 1:** the takeoff engine and Excel output, working from a hand-entered building model
-(YAML). Drawing ingestion (layered PDF / DXF) is Phase 2. See
-[docs/BUILDMETRIC_TECHNICAL_PLAN.md](docs/BUILDMETRIC_TECHNICAL_PLAN.md).
+- **Takeoff engine and Excel output** from a building model (YAML).
+- **Drawing reader** for vector PDFs exported from CAD, and for **DXF** files. It reads:
+  - the door/window schedule, the tags on the plan, and room names with size labels
+    (e.g. "3600X3000");
+  - the **walls**, from pairs of parallel lines, with their length, thickness and
+    grid-relative description (e.g. "Grid no. - A/1 to 4"); each junction square is counted
+    once, also where walls are drafted as overlapping rectangles;
+  - the **rooms**, as the closed spaces between walls, with their area and any L-shaped
+    cut-outs;
+  - each **opening**, with its host wall and the rooms on either side (also from the door and
+    window layers, where the two jambs do not line up);
+  - the scale, title block and grid.
+
+  It proposes model entries and never produces a quantity. Scanned drawings are not supported.
+  If the scale it reads is wrong, you set it: type it, measure a dimension line, or (for a DXF)
+  use the dimension text instead of the stated units.
+- **Local web app.** Upload drawings and check what was read on an overlay. Fill in what the
+  drawing does not say: finishes, heights, extra measurement lines. Import the BOQ from every
+  sheet of the tender workbook (or the sheets you choose). Set wall heights in bulk. Confirm the
+  rule set (by name and date); an edited rule set has its own name. Then run the takeoff,
+  verify lines, and download the workbook (with a Trace sheet: what each line was measured
+  from) and a marked-up drawing (each room, wall and opening labelled with its line Refs).
+  Every change is kept in the project history. Everything stays on your computer.
+- **Optional AI helper** (Google Gemini, your own key). It suggests which calculator measures
+  each BOQ item, room finishes from room names, and the role of each drawing layer. Only
+  short texts are sent: BOQ descriptions, room names and layer names, never drawings. Every
+  suggestion is shown first and applied only when you tick it.
+- **Benchmark:** `buildmetric compare` checks a takeoff against a reference abstract or
+  measurement sheet, item by item; with `--floor GF`, one floor against the lines under that
+  floor's sub-headings.
+
+See [docs/BUILDMETRIC_TECHNICAL_PLAN.md](docs/BUILDMETRIC_TECHNICAL_PLAN.md) and the
+[user guide](docs/USER_GUIDE.md).
 
 Supported items:
 - flooring (with door sills)
@@ -33,14 +63,42 @@ Requires [uv](https://docs.astral.sh/uv/).
 
 ```
 uv sync
-uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx
-uv run pytest
+uv run buildmetric serve                  # web app on http://localhost:8765 (projects in ./data)
 ```
+
+On Windows you can also double-click `BuildMetric.bat`.
+
+From the command line:
+
+```
+uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # read a drawing (PDF or DXF)
+uv run buildmetric extract plan.pdf --scale 1:100                        # when the scale read is wrong
+uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
+uv run buildmetric compare out/sample.json reference.xlsx --sheet "Abstract"  # benchmark
+uv run buildmetric compare gf.yaml estimate.xlsx --sheet "Block A" --floor GF  # one floor
+uv run pytest
+uv run --with playwright pytest tests/test_e2e.py                        # browser test
+```
+
+### Workflow in the app
+
+1. Create a project and upload a floor plan: a PDF from CAD (not a scan) or a DXF. For a
+   multi-page PDF, give the pages to read (e.g. `1,3-5` or `all`).
+2. Check what was read: rooms, walls, openings, schedule, tags and scale. Click a row to see
+   it on the drawing.
+3. **Apply to model** on a level. This adds the opening types, one row per group of identical
+   rooms, each wall, and each opening with its host wall and rooms.
+4. Fill in what the drawing does not give: level heights, room finishes and BOQ items. You
+   can import BOQ items from the tender's Excel/CSV, and optionally ask the AI helper for
+   suggestions.
+5. **Run takeoff**, review the lines marked NEEDS REVIEW or MISSING INFO, verify the lines you
+   have checked, then export. The export check lists anything still open.
 
 ## Measurement rules
 
 Conventions such as opening deductions, door sills and rounding live in rule sets
-(`src/buildmetric/rules/presets/`). The default preset is **DRAFT_UNCONFIRMED**: it must be
-confirmed by the engineer-in-charge against the governing contract and specification before the
-quantities are used for billing. The workbook's Review sheet lists every rule each quantity
-depended on.
+(`src/buildmetric/rules/presets/`), each with its source. The default preset is
+**DRAFT_UNCONFIRMED**: the engineer-in-charge must confirm it against the governing contract and
+specification before the quantities are used for billing. In the app, the Project tab lists
+every rule. The engineer confirms them there by name and date, and the workbook records the
+confirmation. The workbook's Review sheet lists every rule each quantity depended on.

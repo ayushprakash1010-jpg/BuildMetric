@@ -132,6 +132,15 @@ def check_model(ctx: Context) -> list[Issue]:
 
     measured = {(i.calculator, i.finish) for i in model.boq_items if i.finish}
     for room in model.rooms:
+        if not room.finishes:
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="ROOM_NOT_MEASURED",
+                    message=f"Room {room.id} has no finishes, so no BOQ item measures it.",
+                    entities=[room.id],
+                )
+            )
         for calculator, finish in room.finishes.items():
             if (calculator, finish) not in measured:
                 issues.append(

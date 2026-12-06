@@ -76,14 +76,18 @@ class Segment:
 
 @dataclass(frozen=True)
 class Mark:
-    """The bounding box of one drawn path (a line, an arc, a polyline) and its layer. Door
-    swings and window symbols are found from these: arcs are not kept as segments."""
+    """The bounding box of one piece of a drawn path (a line, a curve, a rectangle) and its
+    layer. Door swings and window symbols are found from these: arcs are not kept as segments.
+    One mark per piece, not per path: a CAD program may draw every window of a layer as one
+    path, whose box would cover half the plan."""
 
     x0: float
     y0: float
     x1: float
     y1: float
     layer: str
+    #: The path has curves (a door swing is an arc).
+    curved: bool = False
 
 
 @dataclass
@@ -226,10 +230,9 @@ def _segments(page: pymupdf.Page) -> tuple[list[Segment], dict[str, int], list[M
     for drawing in page.get_drawings():
         layer = drawing.get("layer") or ""
         pen = float(drawing.get("width") or 0.0)
-        rect = drawing["rect"]
-        marks.append(Mark(rect.x0, rect.y0, rect.x1, rect.y1, layer))
         for item in drawing["items"]:
             kind = item[0]
+            marks.append(_mark(item, layer))
             if kind == "l":
                 a, b = item[1], item[2]
                 add(a.x, a.y, b.x, b.y, layer, pen)
@@ -249,3 +252,19 @@ def _segments(page: pymupdf.Page) -> tuple[list[Segment], dict[str, int], list[M
                     a, b = corners[i], corners[(i + 1) % 4]
                     add(a.x, a.y, b.x, b.y, layer, pen)
     return out, oblique, marks
+
+
+def _mark(item: tuple, layer: str) -> Mark:
+    """The box of one path item: a line ("l"), a cubic curve ("c": the box of its control
+    points, which for an arc is the arc's own box), a rectangle ("re") or a quad ("qu")."""
+    kind = item[0]
+    if kind == "re":
+        r = item[1]
+        points = [(r.x0, r.y0), (r.x1, r.y1)]
+    elif kind == "qu":
+        q = item[1]
+        points = [(p.x, p.y) for p in (q.ul, q.ur, q.lr, q.ll)]
+    else:
+        points = [(p.x, p.y) for p in item[1:] if hasattr(p, "x")]
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    return Mark(min(xs), min(ys), max(xs), max(ys), layer, kind == "c")

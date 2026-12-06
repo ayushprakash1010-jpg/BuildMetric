@@ -39,7 +39,10 @@ corrects; nothing uncertain is silently marked as verified.
   suggestion is shown first and applied only when you tick it.
 - **Benchmark:** `buildmetric compare` checks a takeoff against a reference abstract or
   measurement sheet, item by item; with `--floor GF`, one floor against the lines under that
-  floor's sub-headings.
+  floor's sub-headings. With `--report out.md` it also compares the lines: lines of the same
+  size are grouped on each side, the sheet's own formulas (`Nos × (L + B) × H`,
+  `Nos × 2 × (L + B) × H`) are read as the faces they measure, and every group is listed as
+  the same or as differing in Nos, quantity or one dimension, or as found on one side only.
 
 See [docs/BUILDMETRIC_TECHNICAL_PLAN.md](docs/BUILDMETRIC_TECHNICAL_PLAN.md) and the
 [user guide](docs/USER_GUIDE.md).
@@ -49,9 +52,15 @@ Supported items:
 - skirting (m² or Rmt)
 - internal wall plaster
 - wall paint
+- wall tiles to a dado height (with the jambs of openings in the tiled zone)
 - ceiling plaster
 - brickwork (m³ or m²)
+- doors and windows, by type: shutters (m², optionally inside a frame), frames (Rmt), and
+  counts of openings or of their leaves (Nos)
 - manual items
+
+One BOQ item can measure more than one thing, for example a floor and its skirting under one
+item number.
 
 Outputs:
 - the Excel workbook, with sheets Summary, Measurement, Abstract, Schedules and Review & Assumptions
@@ -76,9 +85,13 @@ uv run buildmetric extract plan.pdf --scale 1:100                        # when 
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
 uv run buildmetric compare out/sample.json reference.xlsx --sheet "Abstract"  # benchmark
 uv run buildmetric compare gf.yaml estimate.xlsx --sheet "Block A" --floor GF  # one floor
-uv run pytest
-uv run --with playwright pytest tests/test_e2e.py                        # browser test
+uv run buildmetric compare gf.yaml estimate.xlsx --sheet "Block A" --floor GF --report out/gf.md
+uv run pytest                     # all tests, the browser test included
 ```
+
+The browser test uses Playwright (a dev dependency). Without Playwright's own Chromium
+(`uv run playwright install chromium`) it uses Microsoft Edge or Chrome, and it is skipped only
+when no browser can be started.
 
 ### Workflow in the app
 

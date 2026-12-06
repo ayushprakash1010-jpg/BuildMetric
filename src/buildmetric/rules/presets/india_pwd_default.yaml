@@ -1,12 +1,16 @@
 # Starting-point rule set for Indian public-works measurement sheets.
-# Based on IS 1200 / CPWD practice *as commonly applied* plus conventions observed in a reference
-# state-PWD estimate. NOT confirmed for any project: every rule below must be confirmed by the
-# engineer-in-charge against the governing contract before quantities are used for billing.
+# Based on IS 1200, Method of measurement of building and civil engineering works, cited clause
+# by clause below from the 1976/1977 editions (Part 3: brickwork; Part 11: paving, floor
+# finishes, dado and skirting; Part 12: plastering), plus conventions observed in a state-PWD
+# measurement sheet. Newer editions of these parts exist: check the edition the contract names.
+# NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
+# against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.1.0
+version: 0.2.0
 status: DRAFT_UNCONFIRMED
 description: >
-  Draft defaults for room-wise finishes and masonry. Quantities in m / m2 / m3, 3 decimals.
+  Draft defaults for room-wise finishes, wall tiles, masonry and door/window items.
+  Quantities in m / m2 / m3, 3 decimals.
 
 rounding:
   quantity_decimals: 3
@@ -27,9 +31,9 @@ wall_plaster:
     - {max_area_m2: 3.0, mode: one_face}
     - {max_area_m2: null, mode: all_faces, add_jambs: true}
   shared_split: 0.5
-  single_side_factor: 1.0
+  single_side_factor: 0.5
   exclude_dado_zone: true
-  exclude_skirting_zone: false
+  exclude_skirting_zone: true
   sill_surface_kinds: [window, ventilator, glazing]
 
 wall_paint:
@@ -38,31 +42,51 @@ wall_paint:
     - {max_area_m2: 3.0, mode: one_face}
     - {max_area_m2: null, mode: all_faces, add_jambs: true}
   shared_split: 0.5
-  single_side_factor: 1.0
+  single_side_factor: 0.5
   exclude_dado_zone: true
   exclude_skirting_zone: true
+  sill_surface_kinds: [window, ventilator, glazing]
+
+dado:
+  bands:
+    - {max_area_m2: 0.2, mode: none}
+    - {max_area_m2: null, mode: all_faces, add_jambs: true}
+  shared_split: 1.0
+  single_side_factor: 1.0
+  exclude_dado_zone: false
+  exclude_skirting_zone: false
   sill_surface_kinds: [window, ventilator, glazing]
 
 brickwork:
   min_deductible_opening_m2: 0.1
 
+openings:
+  frame_sill_kinds: [window, ventilator, glazing]
+
 citations:
-  rounding.quantity_decimals: "Reference estimate records 3 decimals; IS 1200 general rules to be confirmed"
-  consolidate_identical_lines: "Reference estimate groups identical rooms into one line with Nos"
-  flooring.include_door_sills: "Observed in reference estimate: door sills measured as Nos x opening width x wall thickness"
-  flooring.sill_opening_kinds: "Observed in reference estimate: sills measured for doors only - confirm"
-  skirting.deduct_openings_below_skirting: "Assumption: skirting is not laid across door openings - confirm"
-  skirting.rmt_max_sill_mm: "Assumption: running-metre skirting is deducted only at openings that reach the floor (sill 0) - confirm"
-  wall_plaster.bands: "IS 1200 (Part 12) as commonly applied - confirm against contract"
-  wall_plaster.shared_split: "Observed in reference estimate: shared openings deducted -0.5 per adjoining room"
-  wall_plaster.single_side_factor: "Assumption: a single measured side deducts the full face - confirm"
-  wall_plaster.exclude_dado_zone: "Assumption: no plaster measured behind dado tiles - confirm"
-  wall_plaster.exclude_skirting_zone: "Assumption: plaster continues behind skirting - confirm"
-  wall_plaster.sill_surface_kinds: "Assumption: windows, ventilators and glazing have a sill surface to plaster; doors do not - confirm"
-  wall_paint.bands: "IS 1200 (Part 15) to be confirmed; mirrors plaster bands for now"
-  wall_paint.shared_split: "Mirrors plaster convention - confirm"
-  wall_paint.single_side_factor: "Mirrors plaster convention - confirm"
+  rounding.quantity_decimals: "Observed in a state PWD measurement sheet: quantities to 3 decimals; IS 1200 general rules to be confirmed"
+  consolidate_identical_lines: "Observed in a state PWD measurement sheet: identical rooms are one line with Nos"
+  flooring.include_door_sills: "Observed in a state PWD measurement sheet: door sills measured with the floor as Nos x opening width x wall thickness. IS 1200 (Part 11):1977 has no sill clause - confirm"
+  flooring.sill_opening_kinds: "Observed in a state PWD measurement sheet: sills measured for doors only - confirm"
+  skirting.deduct_openings_below_skirting: "Skirting is measured as laid (IS 1200 (Part 11):1977 cl. 2.4), so not across door openings - confirm"
+  skirting.rmt_max_sill_mm: "IS 1200 (Part 11):1977 cl. 3.9: skirting measured in running metres stating the height; deducted at openings that reach the floor (sill 0) - confirm"
+  wall_plaster.bands: "IS 1200 (Part 12):1976 cl. 3.8.1(a), 3.8.1(b) and 3.8.2: openings up to 0.5 m2 not deducted; 0.5 to 3 m2 deducted for one face, no jambs added; over 3 m2 deducted on each face, jambs, soffits and sills measured"
+  wall_plaster.shared_split: "IS 1200 (Part 12):1976 cl. 3.8.1(b)(1): both faces with the same plaster, deduction for one face only, i.e. half from each room; observed in a state PWD measurement sheet (-0.5 per adjoining room)"
+  wall_plaster.single_side_factor: "IS 1200 (Part 12):1976 cl. 3.8.1(b)(2): faces plastered differently (inside plaster, outside plaster) with equal reveals, 50 percent of the opening deducted on each face; observed in a state PWD measurement sheet. Where the other face is not plastered, cl. 3.8.1(b)(3) gives a full deduction or none by reveal widths - confirm"
+  wall_plaster.exclude_dado_zone: "Plaster is measured where it is laid (IS 1200 (Part 12):1976 cl. 3.12); observed in a state PWD measurement sheet: plaster measured above a 2.1 m dado only"
+  wall_plaster.exclude_skirting_zone: "IS 1200 (Part 12):1976 cl. 3.12: wall plaster height measured from the top of floor or skirting to the ceiling"
+  wall_plaster.sill_surface_kinds: "IS 1200 (Part 12):1976 cl. 3.8.2 measures sills of openings over 3 m2; doors have no sill surface to plaster - confirm"
+  wall_paint.bands: "Mirrors IS 1200 (Part 12) plaster bands; IS 1200 (Part 13) states its own (by reveal widths) - confirm"
+  wall_paint.shared_split: "Mirrors the plaster convention - confirm against IS 1200 (Part 13)"
+  wall_paint.single_side_factor: "Mirrors the plaster convention - confirm against IS 1200 (Part 13)"
   wall_paint.exclude_dado_zone: "Assumption: no paint over dado tiles - confirm"
   wall_paint.exclude_skirting_zone: "Assumption: no paint behind skirting - confirm"
-  wall_paint.sill_surface_kinds: "Mirrors plaster convention - confirm"
-  brickwork.min_deductible_opening_m2: "IS 1200 (Part 3) as commonly applied - confirm"
+  wall_paint.sill_surface_kinds: "Mirrors the plaster convention - confirm"
+  dado.bands: "IS 1200 (Part 11):1977 cl. 3.9 and 4.3: dado measured in square metres; no deduction for voids not exceeding 0.2 m2. Larger openings are deducted on every tiled face (work measured as laid, cl. 2.4). Jambs and soffits of openings in tiled walls added, Nos x wall thickness x (2 x height + width), once per opening: observed in a state PWD measurement sheet; IS 1200 (Part 11) does not state it - confirm"
+  dado.shared_split: "Not used: the dado bands have no one-face band"
+  dado.single_side_factor: "Not used: the dado bands have no one-face band"
+  dado.exclude_dado_zone: "The dado is its own zone (must be false)"
+  dado.exclude_skirting_zone: "Assumption: wall tiles start at the floor, with no separate skirting below them - confirm"
+  dado.sill_surface_kinds: "Windows, ventilators and glazing have a sill surface, tiled with the jambs where the sill is inside the dado - confirm"
+  brickwork.min_deductible_opening_m2: "IS 1200 (Part 3):1976 cl. 4.1.4(b): no deduction for openings up to 0.1 m2 in area"
+  openings.frame_sill_kinds: "Observed in a state PWD measurement sheet: door frames and frame fasteners measured as 2 x height + width per door (no sill member); windows and ventilators framed on four sides - confirm"

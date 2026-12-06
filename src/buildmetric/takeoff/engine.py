@@ -16,6 +16,7 @@ from buildmetric.takeoff.checks import check_model
 from buildmetric.takeoff.context import Context
 from buildmetric.takeoff.factory import LineFactory
 from buildmetric.takeoff.flooring import flooring
+from buildmetric.takeoff.openings import openings
 from buildmetric.takeoff.schedules import opening_schedule, room_schedule
 from buildmetric.takeoff.skirting import skirting
 from buildmetric.takeoff.wall_finish import wall_finish
@@ -26,10 +27,12 @@ Calculator = Callable[[BoqItem, Context], list[MeasurementLine]]
 CALCULATORS: dict[str, Calculator] = {
     "flooring": flooring,
     "skirting": skirting,
+    "dado": wall_finish,
     "wall_plaster": wall_finish,
     "wall_paint": wall_finish,
     "ceiling_plaster": ceiling_plaster,
     "brickwork": brickwork,
+    "openings": openings,
     "manual": lambda item, ctx: [],
 }
 
@@ -43,7 +46,9 @@ def run_takeoff(
 
     for item in model.boq_items:
         factory = LineFactory(item, ctx.places)
-        lines = CALCULATORS[item.calculator](item, ctx)
+        lines: list[MeasurementLine] = []
+        for part in item.parts():
+            lines += CALCULATORS[part.calculator](part, ctx)
         for extra in item.extra_lines:
             lines.append(
                 factory.extra(
@@ -60,8 +65,8 @@ def run_takeoff(
                 Issue(
                     severity=Severity.WARNING,
                     code="ITEM_SELECTS_NOTHING",
-                    message=f"BOQ item {item.code} ({item.calculator}) produced no measurement "
-                    "lines; check its finish/material/thickness selector.",
+                    message=f"BOQ item {item.code} ({_calculators(item)}) produced no "
+                    "measurement lines; check its finish/material/thickness/tags selector.",
                     entities=[f"boq:{item.code}"],
                 )
             )
@@ -115,6 +120,7 @@ def consolidate(lines: list[MeasurementLine], places: int) -> list[MeasurementLi
             line.status,
             tuple(line.rule_refs),
             line.nos < 0,
+            line.manual,
         )
         if key not in index:
             index[key] = len(merged)
@@ -128,6 +134,10 @@ def consolidate(lines: list[MeasurementLine], places: int) -> list[MeasurementLi
             dims = (target.length_m, target.breadth_m, target.height_m)
             target.quantity = line_quantity(target.nos, dims, places)
     return merged
+
+
+def _calculators(item: BoqItem) -> str:
+    return ", ".join(dict.fromkeys(part.calculator for part in item.parts()))
 
 
 def _sum(lines: list[MeasurementLine], places: int) -> Decimal:

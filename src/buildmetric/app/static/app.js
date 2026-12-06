@@ -3,8 +3,8 @@
 // Text from drawings, BOQ files and AI answers is untrusted: it is only ever inserted as text
 // nodes, never as HTML.
 
-const ROOM_CALCULATORS = ["flooring", "skirting", "wall_plaster", "wall_paint", "ceiling_plaster"];
-const CALCULATORS = [...ROOM_CALCULATORS, "brickwork", "manual"];
+const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster"];
+const CALCULATORS = [...ROOM_CALCULATORS, "brickwork", "openings", "manual"];
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "rooms", "openings", "walls", "boq", "takeoff", "history"];
@@ -1192,6 +1192,7 @@ async function viewOpenings() {
         { label: "Width", key: "width_mm", type: "int", required: true, num: true, width: 70 },
         { label: "Height", key: "height_mm", type: "int", required: true, num: true, width: 70 },
         { label: "Sill", key: "sill_mm", type: "int", required: true, num: true, width: 70 },
+        { label: "Leaves", key: "leaves", type: "int", num: true, dropEmpty: true, width: 50, placeholder: "1", help: "Shutter leaves (2 for a double door); counted by door/window items set to count leaves" },
         provCol,
       ], { newRow: () => ({ tag: null, kind: null, width_mm: null, height_mm: null, sill_mm: null }), addLabel: "Add type" }),
     ),
@@ -1304,18 +1305,29 @@ async function viewWalls() {
 const TYPICAL_ITEMS = [
   { description: "Flooring with vitrified tiles", unit: "Sqm", calculator: "flooring", finish: "vitrified" },
   { description: "Skirting with vitrified tiles", unit: "Sqm", calculator: "skirting", finish: "vitrified" },
+  { description: "Glazed wall tiles in dado", unit: "Sqm", calculator: "dado", finish: "ceramic" },
   { description: "12 mm cement plaster to walls", unit: "Sqm", calculator: "wall_plaster", finish: "plaster12" },
   { description: "Acrylic emulsion paint to walls", unit: "Sqm", calculator: "wall_paint", finish: "emulsion" },
   { description: "6 mm cement plaster to ceiling", unit: "Sqm", calculator: "ceiling_plaster", finish: "plaster6" },
   { description: "Brickwork in superstructure", unit: "Cum", calculator: "brickwork", material: "brick", thickness_mm: [230] },
+  { description: "Door shutters", unit: "Sqm", calculator: "openings", kinds: ["door"] },
+  { description: "Windows and ventilators", unit: "Sqm", calculator: "openings", kinds: ["window", "ventilator"] },
 ];
+
+// A list of words typed as "D1, D2" or "door window".
+const wordList = (v) => {
+  const words = v.split(/[\s,;]+/).filter(Boolean);
+  return words.length ? words : null;
+};
+// What an item's "also" parts measure, e.g. "skirting vitrified".
+const partsText = (i) => (i.also || []).map((p) => [p.calculator, p.finish, p.thickness_mm?.join("/"), p.tags?.join("/"), p.kinds?.join("/")].filter(Boolean).join(" ")).join("; ");
 
 function viewBoq() {
   const m = state.model;
   m.boq_items = m.boq_items || [];
   const allFinishes = [...new Set((m.rooms || []).flatMap((r) => Object.values(r.finishes || {})))];
   const addTypical = h("button", { onclick: () => {
-    if (!confirm("Add six typical finishing items? Enter each item's BOQ number and check its description and unit.")) return;
+    if (!confirm(`Add ${TYPICAL_ITEMS.length} typical items? Enter each item's BOQ number and check its description and unit.`)) return;
     for (const t of TYPICAL_ITEMS) m.boq_items.push({ code: null, ...structuredClone(t) });
     changed();
     render();
@@ -1323,7 +1335,7 @@ function viewBoq() {
   return [
     panel(
       "BOQ items",
-      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75)."),
+      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75). Door/window items (openings) select opening types by tag (D1, D2) or kind (door, window) and give one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length."),
       datalist("dl-finishes", allFinishes),
       editTable(m.boq_items, [
         { label: "BOQ no.", key: "code", required: true, width: 70 },
@@ -1333,6 +1345,22 @@ function viewBoq() {
         { label: "Finish key", key: "finish", list: "dl-finishes", width: 100 },
         { label: "Material", key: "material", width: 70 },
         { label: "Thickness (mm)", key: "thickness_mm", type: "intlist", width: 80 },
+        { label: "Tags", key: "tags", parse: wordList, dropEmpty: true, width: 90, help: "Door/window items: opening type tags, e.g. D1, D2" },
+        { label: "Kinds", key: "kinds", parse: (v) => wordList(v.toLowerCase()), dropEmpty: true, width: 90, help: `Door/window items: kinds of opening (${KINDS.join(", ")})` },
+        { label: "Frame (mm)", key: "frame_mm", type: "int", num: true, dropEmpty: true, width: 60, help: "Door/window items in Sqm: measure the shutter inside a frame this wide" },
+        {
+          label: "Count",
+          type: "select",
+          options: [["leaves", "leaves"]],
+          placeholder: "openings",
+          help: "Door/window items in Nos: count openings, or the leaves of each",
+          get: (i) => (i.per_leaf ? "leaves" : null),
+          set: (i, v) => {
+            if (v) i.per_leaf = true;
+            else delete i.per_leaf;
+          },
+        },
+        { label: "Also measures", type: "readonly", get: (i) => partsText(i), help: "Further calculators under this item (set in the model file)" },
         { label: "Extra lines", type: "readonly", get: (i) => (i.extra_lines?.length ? `${i.extra_lines.length} (below)` : "") },
       ], {
         newRow: () => ({ code: null, description: null, unit: "Sqm", calculator: null, finish: null }),
@@ -1573,8 +1601,12 @@ function boqSuggestions(suggestions) {
       item.calculator = sg.calculator;
       if (sg.finish) item.finish = sg.finish;
       else delete item.finish;
+      // Selectors of another calculator would make the item invalid.
+      if (sg.calculator !== "brickwork") for (const k of ["material", "thickness_mm"]) delete item[k];
+      if (sg.calculator !== "openings") for (const k of ["tags", "kinds", "frame_mm", "per_leaf"]) delete item[k];
       if (sg.material) item.material = sg.material;
       if (sg.thickness_mm) item.thickness_mm = sg.thickness_mm;
+      if (sg.kinds && !item.tags) item.kinds = sg.kinds;
     }
     await saveWithReason(`AI calculator suggestions accepted for ${accepted.size} item(s)`);
     render();
@@ -1589,7 +1621,7 @@ function boqSuggestions(suggestions) {
       h("td", {}, sg.code),
       h("td", {}, byCode.get(String(sg.code))?.description ?? ""),
       h("td", {}, sg.calculator
-        ? [h("strong", {}, sg.calculator), sg.finish ? ` · finish ${sg.finish}` : "", sg.material ? ` · ${sg.material}` : "", sg.thickness_mm ? ` · ${sg.thickness_mm.join(", ")} mm` : ""]
+        ? [h("strong", {}, sg.calculator), sg.finish ? ` · finish ${sg.finish}` : "", sg.material ? ` · ${sg.material}` : "", sg.thickness_mm ? ` · ${sg.thickness_mm.join(", ")} mm` : "", sg.kinds ? ` · ${sg.kinds.join(", ")}` : ""]
         : h("span", { class: "muted" }, "not measured here (tick to remove it from the list)")),
       h("td", { class: "num" }, pct(sg.confidence)),
       h("td", { class: "notes" }, sg.reason, sg.notes.length ? h("div", { class: "err" }, sg.notes.join(" ")) : null),

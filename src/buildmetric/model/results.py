@@ -32,6 +32,9 @@ class MeasurementLine(BaseModel):
     sources: list[str] = Field(default_factory=list)
     rule_refs: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    #: Entered by a person as an extra line (of a room or a BOQ item), not computed from the
+    #: model's entities.
+    manual: bool = False
 
 
 class Issue(BaseModel):

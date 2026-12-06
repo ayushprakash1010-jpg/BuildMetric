@@ -6,7 +6,7 @@ buildmetric rules
 buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draft OUT.yaml]
                     [--level GF] [--scale 1:100] [--dimension-scale]
 buildmetric compare MODEL.yaml|RESULT.json REFERENCE.xlsx|.csv [--sheet NAME] [--tolerance 0.5]
-                    [--csv OUT.csv] [--rules RULES] [--floor GF [--level ID]]
+                    [--csv OUT.csv] [--report OUT.md] [--rules RULES] [--floor GF [--level ID]]
 buildmetric serve [--data DIR] [--port 8765]
 """
 
@@ -84,6 +84,12 @@ def main(argv: list[str] | None = None) -> int:
         "--sheet", help="the reference sheet to read, when several have item quantities"
     )
     compare.add_argument("--csv", type=Path, help="also write the comparison as CSV")
+    compare.add_argument(
+        "--report",
+        type=Path,
+        help="also write a Markdown report: item totals, then line by line where the reference "
+        "is a measurement sheet (keep reports of real projects in benchmarks/private/)",
+    )
     compare.add_argument(
         "--rules", help="rule-set preset name or YAML path, for a model YAML (overrides the model)"
     )
@@ -215,7 +221,7 @@ def _compare(args: argparse.Namespace) -> int:
     import csv
     from decimal import Decimal, InvalidOperation
 
-    from buildmetric.benchmark import compare, read_reference
+    from buildmetric.benchmark import compare, compare_lines, markdown_report, read_reference
 
     try:
         tolerance = Decimal(args.tolerance)
@@ -267,6 +273,29 @@ def _compare(args: argparse.Namespace) -> int:
     whole = sum(1 for r in rows if r.verdict == "not split by floor")
     if whole:
         print(f"{whole} item(s) are measured for the whole building only; they were not compared.")
+    if args.report:
+        groups = compare_lines(result, reference.rows, level=level)
+        where = (
+            f"{reference.sheet} of {args.reference.name}"
+            if reference.sheet
+            else args.reference.name
+        )
+        title = f"{result.model.project.name_of_work}: takeoff against {where}"
+        if args.floor:
+            title += f", {args.floor} lines (model level {level})"
+        notes = [
+            f"Rule set {result.ruleset.ref} ({result.ruleset.status}); "
+            f"engine {result.engine_version}.",
+            *reference.notes,
+        ]
+        args.report.parent.mkdir(parents=True, exist_ok=True)
+        args.report.write_text(
+            markdown_report(
+                title=title, rows=rows, groups=groups, notes=notes, tolerance_pct=tolerance
+            ),
+            encoding="utf-8",
+        )
+        print(f"Wrote {args.report} ({len(groups)} item(s) compared line by line)")
     if args.csv:
         args.csv.parent.mkdir(parents=True, exist_ok=True)
         with args.csv.open("w", newline="", encoding="utf-8") as handle:

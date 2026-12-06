@@ -51,7 +51,7 @@ class LineFactory:
         )
 
     def extra(self, extra: ExtraLine, *, level: str, location: str, source: str) -> MeasurementLine:
-        return self.line(
+        line = self.line(
             level=level,
             location=location,
             description=extra.description,
@@ -62,6 +62,8 @@ class LineFactory:
             sources=[source],
             notes=[extra.note] if extra.note else [],
         )
+        line.manual = True
+        return line
 
 
 def overlap_mm(a_low: int, a_high: int, b_low: int, b_high: int) -> int:

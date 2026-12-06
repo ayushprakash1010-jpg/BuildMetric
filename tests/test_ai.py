@@ -61,3 +61,31 @@ def test_many_layers_are_all_asked():
     found = suggest_layer_roles(model, layers)
     assert len(model.prompts) == 2
     assert sorted(s.layer for s in found) == sorted(layers)
+
+
+def test_door_and_window_suggestions_keep_only_valid_kinds():
+    class Doors(EchoModel):
+        def generate_json(self, prompt, schema, *, task):
+            self.prompts.append(prompt)
+            answer = [
+                {"code": "46", "calculator": "openings", "kinds": ["door", "gate"]},
+                {"code": "47", "calculator": "openings", "kinds": None},
+                {"code": "61", "calculator": "dado", "finish": "Ceramic", "kinds": ["door"]},
+            ]
+            return {"items": [{**a, "confidence": 0.8, "reason": "r"} for a in answer]}, None
+
+    items = [
+        {"code": "46", "unit": "Sqm", "description": "Flush door shutters"},
+        {"code": "47", "unit": "Nos", "description": "Fittings"},
+        {"code": "61", "unit": "Sqm", "description": "Glazed tiles in dado"},
+    ]
+    model = Doors()
+    shutters, fittings, tiles = suggest_boq_mapping(model, items)
+    assert (shutters.calculator, shutters.kinds) == ("openings", ["door"])  # "gate" is no kind
+    # No kinds: still a door/window item, flagged for a person to say which openings.
+    assert (fittings.calculator, fittings.kinds) == ("openings", None)
+    assert fittings.notes == ["Which openings it measures is unclear: set its tags or kinds."]
+    # Kinds belong to door/window items only; a dado item gets a finish key.
+    assert (tiles.calculator, tiles.finish, tiles.kinds) == ("dado", "ceramic", None)
+    assert "- dado: wall tiles" in model.prompts[0]
+    assert "- openings: door and window" in model.prompts[0]

@@ -19,6 +19,7 @@ from tests.helpers import (
     opening,
     opening_type,
     room,
+    rows,
     rules,
     takeoff,
     wall,
@@ -162,6 +163,35 @@ def test_overlapping_items_are_reported():
     assert issue.entities == ["boq:5a", "boq:5c"]
 
 
+def test_one_item_measured_by_two_calculators():
+    # A tile item laid on floors and as 100 mm skirting, both in Sqm, as some BOQs word it.
+    skirting_part = {"calculator": "skirting", "finish": "vitrified"}
+    tiles = item("63", "flooring", finish="vitrified", also=[skirting_part])
+    skirted = {"flooring": "vitrified", "skirting": "vitrified"}
+    model = make_model(
+        rooms=[room("R", skirting_height_mm=100, finishes=skirted)],
+        items=[tiles],
+    )
+    result = takeoff(model)
+    both = item_result(result, "63")
+    assert rows(both.lines) == [
+        ("Room (3600 X 3200)", D(1), D("11.520")),  # floor 3.600 x 3.200
+        ("Room (3600 X 3200)", D(2), D("0.720")),  # skirting 2 x 3.600 x 0.100
+        ("", D(2), D("0.640")),  # 2 x 3.200 x 0.100
+    ]
+    assert both.total == D("12.880")  # 11.520 + 0.720 + 0.640
+    assert {ln.item_code for ln in both.lines} == {"63"}
+    # The part measures the skirting finish, so nothing is reported as unmeasured.
+    assert [i.code for i in result.issues] == ["RULESET_UNCONFIRMED"]
+
+    model = make_model(
+        rooms=[room("R", skirting_height_mm=100, finishes=skirted)],
+        items=[tiles, item("5a", "skirting", finish="vitrified")],
+    )
+    issue = next(i for i in takeoff(model).issues if i.code == "ITEMS_OVERLAP")
+    assert issue.entities == ["boq:63", "boq:5a"]
+
+
 # --- The synthetic sample model, end to end -------------------------------------------------
 
 
@@ -187,8 +217,10 @@ SAMPLE_TOTALS = {
     "1": ("37.843", Status.MISSING_INFO),
     # partitions 6 x 3.2 x 2.8 = 53.760 per floor, plus WC partitions 3 x 1.8 x 2.0 = 10.800
     "2": ("118.320", Status.CALCULATED),
-    # 8 x 1.8 x 2.0 = 28.800; 8 x 1.4 x 2.0 = 22.400; -4 x 0.75 x 2.0 = -6.000
-    "3": ("45.200", Status.CALCULATED),
+    # dado, WC 0 to 2.000: 8 x 1.8 x 2.0 = 28.800; 8 x 1.4 x 2.0 = 22.400; D5 (1.5 m2 > 0.2)
+    # -4 x 0.75 x 2.0 = -6.000; its jambs and soffit, the corridor side not tiled:
+    # 4 x (2 x 2.0 + 0.75) x 0.23 = 4.370; V1 (2.100 to 2.700) is above the dado
+    "3": ("49.570", Status.CALCULATED),
     # WC 4 x 1.8 x 1.4 = 10.080; D5 sills 4 x 0.750 x 0.230 = 0.690
     "4": ("10.770", Status.CALCULATED),
     # rooms 8 x 3.6 x 3.2 = 92.160 per floor; FF D2 sills 8 x 0.9 x 0.23 = 1.656, flagged
@@ -204,17 +236,32 @@ SAMPLE_TOTALS = {
     # FF: 3.200 + 0.360 - 0.720 = 2.840
     "6a": ("5.200", Status.MISSING_INFO),
     # by level in test_sample_wall_plaster_by_level
-    "7": ("831.760", Status.MISSING_INFO),
+    "7": ("823.204", Status.MISSING_INFO),
     # 92.160 + 28.800 + 10.080 (GF) + 92.160 + 28.800 (FF)
     "8": ("252.000", Status.CALCULATED),
-    # paint zone 0.100 to 3.000 = 2.900.
+    # paint zone 0.100 to 3.000 = 2.900; one-face openings 0.5 per finished side, also where
+    # the other side is not painted.
     # GF rooms 16 x 3.6 x 2.9 = 167.040; 16 x 3.2 x 2.9 = 148.480; D2 shared
-    #   -4 x 0.9 x 2.0 = -7.200; W1 -8 x 1.2 x 1.5 = -14.400 -> 293.920 (FF rooms the same)
+    #   -4 x 0.9 x 2.0 = -7.200; W1 -0.5 x 8 = -4 x 1.2 x 1.5 = -7.200 -> 301.120
+    #   (FF rooms the same)
     # GF corridor 2 x 16.0 x 2.9 = 92.800; 2 x 1.8 x 2.9 = 10.440; D2 -7.200;
-    #   D5 -4 x 0.75 x 1.9 = -5.700 (WC unpainted: one side); D1 -1 x 1.8 x 2.0 = -3.600;
-    #   D1 jambs 1 x (2 x 2.0 + 1.8) x 0.23 = 1.334; G2 unknown -> 88.074
+    #   D5 -0.5 x 4 = -2 x 0.75 x 1.9 = -2.850 (WC unpainted); D1 -1 x 1.8 x 2.0 = -3.600;
+    #   D1 jambs 1 x (2 x 2.0 + 1.8) x 0.23 = 1.334; G2 unknown -> 90.924
     # FF corridor 92.800 + 10.440 - 7.200 = 96.040
-    "9": ("771.954", Status.MISSING_INFO),
+    # 301.120 + 90.924 + 301.120 + 96.040
+    "9": ("789.204", Status.MISSING_INFO),
+    # Doors and windows; every kind-selected item also lists G2 (not in the schedule) as
+    # MISSING_INFO.
+    # door shutters in 50 mm frames, (W - 2 x 50) x (H - 50): GF D1 1 x 1.700 x 2.050 = 3.485;
+    #   D2 8 x 0.800 x 2.050 = 13.120; D5 4 x 0.650 x 1.950 = 5.070; FF D2 13.120
+    "10": ("34.795", Status.MISSING_INFO),
+    # W x H: GF W1 8 x 1.2 x 1.5 = 14.400; V1 4 x 1.0 x 0.6 = 2.400; FF W1 14.400
+    "11": ("31.200", Status.MISSING_INFO),
+    # door frames 2 x H + W: GF D1 1 x 6.000; D2 8 x 5.100 = 40.800; D5 4 x 4.750 = 19.000;
+    #   FF D2 40.800
+    "12": ("106.600", Status.MISSING_INFO),
+    # leaves: GF D1 1 x 2 + D2 8 + D5 4; FF D2 8
+    "13": ("22.000", Status.MISSING_INFO),
 }
 
 
@@ -224,18 +271,21 @@ def test_sample_totals_match_the_hand_calculation(sample):
 
 
 def test_sample_wall_plaster_by_level(sample):
-    # GF rooms: 16 x 3.6 x 3.0 = 172.800; 16 x 3.2 x 3.0 = 153.600; column offsets
-    #   16 x 0.2 x 3.0 = 9.600; D2 shared -4 x 0.9 x 2.1 = -7.560; W1 -8 x 1.2 x 1.5 = -14.400
-    #   -> 314.040
-    # GF corridor: 2 x 16.0 x 3.0 = 96.000; 2 x 1.8 x 3.0 = 10.800; D2 -7.560;
-    #   D5 -4 x 0.75 x 2.0 = -6.000 (the WC side is dado up to 2.000, so one side only);
-    #   D1 -1 x 1.8 x 2.1 = -3.780; D1 jambs 1 x 6.000 x 0.230 = 1.380 -> 90.840
-    # GF WC: 8 x 1.8 x 1.0 = 14.400; 8 x 1.4 x 1.0 = 11.200; V1 -4 x 1.0 x 0.6 = -2.400
-    #   -> 23.200
-    # FF rooms: 172.800 + 153.600 - 7.560 - 14.400 = 304.440
-    # FF corridor: 96.000 + 10.800 - 7.560 = 99.240
+    # Plaster from the skirting top (0.100) to 3.000 = 2.900 where a room has skirting.
+    # GF rooms: 16 x 3.6 x 2.9 = 167.040; 16 x 3.2 x 2.9 = 148.480; column offsets (entered)
+    #   16 x 0.2 x 3.0 = 9.600; D2 shared -0.5 x 8 = -4 x 0.9 x 2.0 = -7.200;
+    #   W1 one side, -0.5 x 8 = -4 x 1.2 x 1.5 = -7.200 -> 310.720
+    # GF corridor: 2 x 16.0 x 2.9 = 92.800; 2 x 1.8 x 2.9 = 10.440; D2 -7.200;
+    #   D5 -0.5 x 4 = -2 x 0.75 x 1.9 = -2.850 (the WC side is dado up to 2.000, so it does
+    #   not deduct); D1 -1 x 1.8 x 2.0 = -3.600; D1 jambs 1 x (2 x 2.0 + 1.8) x 0.230 = 1.334
+    #   -> 90.924
+    # GF WC: 8 x 1.8 x 1.0 = 14.400; 8 x 1.4 x 1.0 = 11.200; V1 -0.5 x 4 = -2 x 1.0 x 0.6
+    #   = -1.200 -> 24.400
+    # 310.720 + 90.924 + 24.400 = 426.044
+    # FF rooms: 167.040 + 148.480 - 7.200 - 7.200 = 301.120
+    # FF corridor: 92.800 + 10.440 - 7.200 = 96.040; 301.120 + 96.040 = 397.160
     plaster = item_result(sample, "7")
-    assert plaster.level_totals == {"GF": D("428.080"), "FF": D("403.680")}
+    assert plaster.level_totals == {"GF": D("426.044"), "FF": D("397.160")}
 
 
 def test_sample_issues(sample):

@@ -1,0 +1,61 @@
+# Starting-point rule set for Indian public-works measurement sheets.
+# Based on IS 1200 / CPWD practice *as commonly applied* plus conventions observed in a reference
+# state-PWD estimate. NOT confirmed for any project: every rule below must be confirmed by the
+# engineer-in-charge against the governing contract before quantities are used for billing.
+id: india_pwd_default
+version: 0.1.0
+status: DRAFT_UNCONFIRMED
+description: >
+  Draft defaults for room-wise finishes and masonry. Quantities in m / m2 / m3, 3 decimals.
+
+rounding:
+  quantity_decimals: 3
+
+consolidate_identical_lines: true
+
+flooring:
+  include_door_sills: true
+  sill_opening_kinds: [door]
+
+skirting:
+  deduct_openings_below_skirting: true
+
+wall_plaster:
+  bands:
+    - {max_area_m2: 0.5, mode: none}
+    - {max_area_m2: 3.0, mode: one_face}
+    - {max_area_m2: null, mode: all_faces, add_jambs: true}
+  shared_split: 0.5
+  single_side_factor: 1.0
+  exclude_dado_zone: true
+  exclude_skirting_zone: false
+
+wall_paint:
+  bands:
+    - {max_area_m2: 0.5, mode: none}
+    - {max_area_m2: 3.0, mode: one_face}
+    - {max_area_m2: null, mode: all_faces, add_jambs: true}
+  shared_split: 0.5
+  single_side_factor: 1.0
+  exclude_dado_zone: true
+  exclude_skirting_zone: true
+
+brickwork:
+  min_deductible_opening_m2: 0.1
+
+citations:
+  rounding.quantity_decimals: "Reference estimate records 3 decimals; IS 1200 general rules to be confirmed"
+  consolidate_identical_lines: "Reference estimate groups identical rooms into one line with Nos"
+  flooring.include_door_sills: "Observed in reference estimate: door sills measured as Nos x opening width x wall thickness"
+  skirting.deduct_openings_below_skirting: "Assumption: skirting is not laid across door openings - confirm"
+  wall_plaster.bands: "IS 1200 (Part 12) as commonly applied - confirm against contract"
+  wall_plaster.shared_split: "Observed in reference estimate: shared openings deducted -0.5 per adjoining room"
+  wall_plaster.single_side_factor: "Assumption: a single measured side deducts the full face - confirm"
+  wall_plaster.exclude_dado_zone: "Assumption: no plaster measured behind dado tiles - confirm"
+  wall_plaster.exclude_skirting_zone: "Assumption: plaster continues behind skirting - confirm"
+  wall_paint.bands: "IS 1200 (Part 15) to be confirmed; mirrors plaster bands for now"
+  wall_paint.shared_split: "Mirrors plaster convention - confirm"
+  wall_paint.single_side_factor: "Mirrors plaster convention - confirm"
+  wall_paint.exclude_dado_zone: "Assumption: no paint over dado tiles - confirm"
+  wall_paint.exclude_skirting_zone: "Assumption: no paint behind skirting - confirm"
+  brickwork.min_deductible_opening_m2: "IS 1200 (Part 3) as commonly applied - confirm"

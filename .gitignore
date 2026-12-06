@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# Generated outputs
+out/
+
+# Client / confidential data: NEVER commit drawings, estimates or measurement workbooks.
+# Real project data lives in benchmarks/private/ (local only).
+benchmarks/private/
+data/
+*.pdf
+*.dwg
+*.dxf
+*.xlsx
+*.xls
+# Synthetic test fixtures are allowed:
+!tests/fixtures/**/*.pdf
+!tests/fixtures/**/*.dxf
+!tests/fixtures/**/*.xlsx
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

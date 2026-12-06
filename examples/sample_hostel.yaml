@@ -1,0 +1,175 @@
+# SYNTHETIC SAMPLE: invented demonstration data, not taken from any real project.
+#
+# A hand-entered building model: the Phase 1 input to the takeoff engine. From Phase 2 the drawing
+# pipeline will produce this same structure from layered PDF / DXF drawings.
+# All lengths are in millimetres. Quote BOQ codes ("5a", "9.120") so YAML keeps them as text.
+schema_version: "0.1"
+
+project:
+  name_of_work: Construction of Sample Hostel Block (demonstration data)
+  building: Hostel Block
+  client: Demo Client
+
+ruleset: india_pwd_default
+
+levels:
+  - {id: GF, name: Ground Floor, plaster_height_mm: 3000, brick_height_mm: 2800}
+  - {id: FF, name: First Floor, plaster_height_mm: 3000, brick_height_mm: 2800}
+
+# Door / window schedule
+opening_types:
+  - {tag: D1, kind: door, width_mm: 1800, height_mm: 2100}
+  - {tag: D2, kind: door, width_mm: 900, height_mm: 2100}
+  - {tag: D5, kind: door, width_mm: 750, height_mm: 2000}
+  - {tag: W1, kind: window, width_mm: 1200, height_mm: 1500, sill_mm: 900}
+  - {tag: V1, kind: ventilator, width_mm: 1000, height_mm: 600, sill_mm: 2100}
+
+rooms:
+  - id: GF-ROOM
+    level: GF
+    name: Room
+    length_mm: 3600
+    breadth_mm: 3200
+    count: 8
+    skirting_height_mm: 100
+    finishes: {flooring: vitrified, skirting: vitrified, wall_plaster: cp12, wall_paint: obd,
+               ceiling_plaster: cp6}
+    extra_lines:
+      wall_plaster:
+        - {description: Column offset, nos: 16, length_mm: 200, height_mm: 3000,
+           note: "2 column projections per room"}
+  - id: GF-CORR
+    level: GF
+    name: Corridor
+    length_mm: 16000
+    breadth_mm: 1800
+    skirting_height_mm: 100
+    finishes: {flooring: kota, skirting: kota, wall_plaster: cp12, wall_paint: obd,
+               ceiling_plaster: cp6}
+  - id: GF-WC
+    level: GF
+    name: WC & Bath
+    length_mm: 1800
+    breadth_mm: 1400
+    count: 4
+    dado_height_mm: 2000
+    finishes: {flooring: ceramic, wall_plaster: cp12, ceiling_plaster: cp6}
+  - id: FF-ROOM
+    level: FF
+    name: Room
+    length_mm: 3600
+    breadth_mm: 3200
+    count: 8
+    skirting_height_mm: 100
+    finishes: {flooring: vitrified, skirting: vitrified, wall_plaster: cp12, wall_paint: obd,
+               ceiling_plaster: cp6}
+  - id: FF-CORR
+    level: FF
+    name: Corridor
+    length_mm: 16000
+    breadth_mm: 1800
+    skirting_height_mm: 100
+    finishes: {flooring: kota, skirting: kota, wall_plaster: cp12, wall_paint: obd,
+               ceiling_plaster: cp6}
+
+openings:
+  - {id: GF-D2, type: D2, level: GF, count: 8, spaces: [GF-ROOM, GF-CORR], wall: GF-W-B,
+     sill_finish: kota}
+  - {id: GF-W1, type: W1, level: GF, count: 8, spaces: [GF-ROOM], wall: GF-W-A}
+  - {id: GF-D5, type: D5, level: GF, count: 4, spaces: [GF-WC, GF-CORR], wall: GF-W-C,
+     sill_finish: ceramic}
+  - {id: GF-V1, type: V1, level: GF, count: 4, spaces: [GF-WC], wall: GF-W-D}
+  - {id: GF-D1, type: D1, level: GF, count: 1, spaces: [GF-CORR], wall: GF-W-1}
+  # G2 is tagged on the plan but missing from the door/window schedule, a common drafting gap.
+  # BuildMetric flags it as MISSING_INFO instead of guessing a size.
+  - {id: GF-G2, type: G2, level: GF, count: 1, spaces: [GF-CORR], wall: GF-W-9}
+  # FF-D2 has no sill_finish and its two sides differ (vitrified / kota): flagged NEEDS_REVIEW.
+  - {id: FF-D2, type: D2, level: FF, count: 8, spaces: [FF-ROOM, FF-CORR], wall: FF-W-B}
+  - {id: FF-W1, type: W1, level: FF, count: 8, spaces: [FF-ROOM], wall: FF-W-A}
+
+walls:
+  - {id: GF-W-A, level: GF, description: "Grid no. - A/1 to 9", length_mm: 16000,
+     thickness_mm: 230}
+  - {id: GF-W-B, level: GF, description: "Grid no. - B/1 to 9", length_mm: 16000,
+     thickness_mm: 230}
+  - {id: GF-W-C, level: GF, description: "Grid no. - C/6 to 9", length_mm: 5600,
+     thickness_mm: 230}
+  - {id: GF-W-D, level: GF, description: "Grid no. - D/6 to 9", length_mm: 5600,
+     thickness_mm: 230}
+  - {id: GF-W-1, level: GF, description: "Grid no. - 1/A to D", length_mm: 7200,
+     thickness_mm: 230}
+  - {id: GF-W-9, level: GF, description: "Grid no. - 9/B to C", length_mm: 1800,
+     thickness_mm: 230}
+  - {id: GF-P-ROOM, level: GF, description: "Room partitions A-B", count: 6,
+     length_mm: 3200, thickness_mm: 115}
+  - {id: GF-P-WC, level: GF, description: "WC partitions, 2000 mm high", count: 3,
+     length_mm: 1800, thickness_mm: 115, height_mm: 2000}
+  - {id: FF-W-A, level: FF, description: "Grid no. - A/1 to 9", length_mm: 16000,
+     thickness_mm: 230}
+  - {id: FF-W-B, level: FF, description: "Grid no. - B/1 to 9", length_mm: 16000,
+     thickness_mm: 230}
+  - {id: FF-P-ROOM, level: FF, description: "Room partitions A-B", count: 6,
+     length_mm: 3200, thickness_mm: 115}
+
+boq_items:
+  - code: "1"
+    description: Brick work 230 mm thick in cement mortar 1:6 in superstructure
+    unit: Cum
+    calculator: brickwork
+    thickness_mm: [230]
+  - code: "2"
+    description: Half-brick masonry 115 mm thick in cement mortar 1:4
+    unit: Sqm
+    calculator: brickwork
+    thickness_mm: [115]
+  - code: "3"
+    description: Ceramic wall tiles in dado (measured manually for now)
+    unit: Sqm
+    calculator: manual
+    extra_lines:
+      - {level: GF, description: "WC & Bath (1800 X 1400) long walls", nos: 8, length_mm: 1800,
+         height_mm: 2000}
+      - {level: GF, description: "WC & Bath (1800 X 1400) short walls", nos: 8, length_mm: 1400,
+         height_mm: 2000}
+      - {level: GF, description: "Deduction for Door (D5)", nos: -4, length_mm: 750,
+         height_mm: 2000}
+  - code: "4"
+    description: Ceramic floor tiles 300 x 300 mm
+    unit: Sqm
+    calculator: flooring
+    finish: ceramic
+  - code: "5"
+    description: Vitrified floor tiles 600 x 600 mm
+    unit: Sqm
+    calculator: flooring
+    finish: vitrified
+  - code: "5a"
+    description: Vitrified tile skirting 100 mm high
+    unit: Sqm
+    calculator: skirting
+    finish: vitrified
+  - code: "6"
+    description: Kota stone flooring 25 mm thick
+    unit: Sqm
+    calculator: flooring
+    finish: kota
+  - code: "6a"
+    description: Kota stone skirting 100 mm high
+    unit: Sqm
+    calculator: skirting
+    finish: kota
+  - code: "7"
+    description: 12 mm cement plaster 1:6 to walls
+    unit: Sqm
+    calculator: wall_plaster
+    finish: cp12
+  - code: "8"
+    description: 6 mm cement plaster 1:4 to ceiling
+    unit: Sqm
+    calculator: ceiling_plaster
+    finish: cp6
+  - code: "9"
+    description: Oil bound distemper, two coats, on walls
+    unit: Sqm
+    calculator: wall_paint
+    finish: obd

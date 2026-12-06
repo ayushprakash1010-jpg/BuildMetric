@@ -1,0 +1,1498 @@
+# BuildMetric — Technical Planning Document (v0.1)
+
+**Status:** Planning only. No application code has been written.
+**Date:** 6 December 2026
+**Inputs analysed:**
+- `BSC HOSTEL GF PLAN.pdf`: architectural ground-floor plan, one A1 sheet
+- `Revise Estimate for BSC Nursing Collage (with Hostal Block), Koderma Distric-2.pdf`: a 654-page estimate/bill workbook printed from Excel
+
+**How to read the labels in this document**
+
+| Label | Meaning |
+|---|---|
+| **[Verified]** | Checked directly in your two files during this analysis (method in Appendix B) |
+| **[Public]** | From public vendor or third-party pages (sources in Appendix C) |
+| **[General knowledge]** | Not researched in this session; verify before relying on it |
+| **[Assumption]** | A working assumption that affects the design; listed so it can be corrected |
+| **[Recommendation]** | My decision or advice |
+| **[Engineer to confirm]** | Must be confirmed by the civil or billing engineer before it is encoded |
+
+---
+
+## 1. Executive summary
+
+**Can it be done?** Yes, for a well-defined set of items, with an engineer reviewing the result. "No one has to do it manually" is not realistic. "The engineer reviews and corrects instead of preparing from scratch" is realistic, and that is where the value lies.
+
+**What the analysis of your files showed:**
+
+1. **Your drawing is machine-readable, not just an image.** [Verified] The GF plan is a vector PDF plotted from AutoCAD 2022, and it keeps **36 CAD layers** (WALL, DOOR, WINDOW, COL, BEAM, DIMENSIONS, AR - Col-Grid, brick hatch, and others). Every one of its 31,559 vector paths can be read *with its layer name*, and all 1,428 words of text (dimensions, room labels such as `ROOM 4200x3000`, and tags such as `D3` and `W2`) come out exactly, with no OCR. For this kind of input, most extraction is **deterministic geometry and text processing, not AI**. That is what makes a ₹0 MVP feasible.
+2. **The scale in the title block is wrong for this file.** [Verified] The title block says `A2-1:200`. Calibrating against the 20 grid bays gives **1:112.49**, with 19 of 20 bays within ±0.2%. The system must calibrate scale from dimensions and never trust the stated scale.
+3. **The engineer's conventions differ from raw geometry.** [Verified] The reference estimate bills flooring from the **room label sizes** (`Room (4200 X 3000) 14 × 4.200 × 3.000 = 176.400`), adds door-sill strips (`Door (D3) 35 × 1.000 × 0.115`), deducts shared doors in plaster at **−0.5 per adjoining room**, and uses **different heights** for brickwork (2.700 / 2.850 m) and plaster (3.050 m). These rules have to be encoded deliberately and confirmed with the engineer.
+4. **A floor plan alone is not enough.** [Verified] Brick heights depend on beam depths, plaster heights on slab levels, and the structural-glazing tag `G1` appears on the plan but **is missing from the door-window schedule**. The system must detect missing information and ask for it rather than invent it.
+5. **Only part of the 654-page workbook comes from drawings.** [Verified] It holds 9 report types. Detailed measurements, BBS, material consumption and extra items come from drawings. The deviation statement, RA bill abstract (work done), rates and level sheet need contract, site and survey data.
+6. **Value is concentrated.** [Verified, approximate parse] About 89 of roughly 553 Revised Bill Abstract line items are measured civil items (m³, m², kg, MT, quintal), and they carry **about 76% of the BOQ value (~₹12.5 cr of ~₹16.4 cr)**. Most of the remaining line items are MEP items measured by count or running metre.
+
+**Recommendation:**
+- Build a **local-first web application** in Python with a deterministic pipeline: layered vector PDF or DXF → extraction → geometry reconstruction → engineer review → rule-based takeoff → Excel in the department's Nos × L × B × H format.
+- Use AI only where it adds value (mapping BOQ descriptions, normalising layer names and notes, raster drawings later). It is **never** used for arithmetic.
+- **MVP:** architectural finishing and masonry quantities (flooring, skirting, internal plaster, ceiling plaster, painting, door/window schedule, brickwork) for all floors of one building.
+- **Time:** about **5–7 months full-time** (about 10–14 months part-time) for a solo developer with AI coding agents.
+- **Go**, starting with Phase 0 and Phase 1, on condition that you can get the native `.xlsx` of this estimate, the full drawing set it was prepared from, and a few hours of an engineer's time.
+
+---
+
+## 2. Understanding the actual problem
+
+### 2.1 What a billing engineer actually does (from the reference estimate)
+
+[Verified] The detailed measurement sheets (Hostel Block, PDF pp. 395–515) follow one consistent pattern:
+
+```
+SL | BOQ No | Description of work            | Nos | Length | Width | Height | Quantity | Unit
+42 | 42     | Providing Designation 100A B/W ...
+   |        | A > Ground Floor
+   |        | Grid no. - X0/Y9 to Y12         |  1  | 5.240  | 0.230 | 2.700  |  3.254   |
+   |        | Deduction for Window (W1)       | -5  | 2.000  | 0.230 | 1.900  | -4.370   |
+   |        | ...                             |     |        |       |        |          |
+   |        |                     Total Qty. .......... (A)         | 269.465  | Cum
+```
+
+The engineer:
+1. Reads the whole drawing set: architectural plans for each floor, sections and elevations, structural layouts and schedules.
+2. For every BOQ item, writes **measurement lines**. Each line has a *location description* (a room name or grid reference), *Nos × L × B × H*, and deductions entered as negative Nos.
+3. Totals each item per building block, then builds the abstract, BBS, material consumption, extra items and, for running bills, the work-done and deviation statements.
+
+### 2.2 What the 654-page reference workbook contains
+
+| Pages | Report | Data it needs | Can come from drawings? |
+|---|---|---|---|
+| 1–114 | Deviation chart / comparative statement (Original TS vs BOQ vs Work Done vs To Be Done, saving/excess) | quantities, rates, site progress | **Partly.** The revised design quantity can; the rest is contract and progress data (Phase 9) |
+| 115–196 | Revised Bill Abstract (BOQ qty, rate, amount, work done up to the 6th RA bill, to be done, cumulative by block) | quantities, rates, RA bill data | Quantity column only |
+| 197–322 | Detailed Measurements: Nursing College | drawings | **Yes (core)** |
+| 323–394 | Detail Measurement of Reinforcement (BBS): College | structural drawings | Yes, later (Phase 8) |
+| 395–515 | Detailed Measurements: Hostel Block | drawings | **Yes (core)** |
+| 516–640 | BBS: Hostel (about 272 t of steel; unit weights 0.395 to 3.850 kg/m) | structural drawings | Yes, later (Phase 8) |
+| 641–646 | Materials Consumption Statement (coefficient × quantity) | quantities + coefficient table | Yes, deterministic once quantities exist |
+| 647–650 | Extra Items (e.g. FRP fire doors) | drawings + new rates | Quantities yes, rates no |
+| 651–654 | Level sheet (BS/IS/FS/HI/RL survey) | site survey | **No** |
+
+### 2.3 The real problem in one sentence
+
+> Convert **a drawing set + the contract BOQ + the governing measurement rules** into **traceable measurement lines that an engineer is willing to sign**, and render them in the department's Excel format.
+
+The arithmetic is the easy part. The hard parts are:
+- **(a)** reconstructing rooms, walls and openings reliably from drawings made by different consultants;
+- **(b)** reproducing the engineer's measurement conventions exactly;
+- **(c)** collecting data that lives on *other* drawings (heights, beam depths, schedules), and flagging it when it is missing.
+
+### 2.4 Expectations to correct
+
+| Expectation | Reality | Consequence for the design |
+|---|---|---|
+| "AI reads the drawing and generates the full Excel." | For CAD-origin PDFs, *deterministic* extraction is more accurate than AI vision. Vision models can misread small dimension text and can invent values. | Deterministic core. AI is an optional assistant. |
+| "No one has to do it manually." | Conventions, missing data and drawing errors always need judgement. | Engineer-in-the-loop review is a core feature, not an afterthought. |
+| "Generate all 654 pages." | Rates, work done, survey levels and MEP items are not in architectural drawings. | Scope: design quantities first; contract and billing layers later. |
+| "One floor plan is enough." | Heights, beam depths and finishes come from other drawings or specifications. | A required-information matrix, with `MISSING_INFO` statuses. |
+| "Support scanned drawings too, from day one." | Raster takeoff is research-grade and accuracy is unproven. | Vector PDF and DXF first; assisted measuring for scans later. |
+| "Zero cost forever." | Development and local running can be ₹0. Sending *client* drawings to free AI tiers is not acceptable (§16). | AI off by default; spending gated on measured value (§19). |
+
+---
+
+## 3. Product scope and boundaries
+
+### 3.1 Scope by stage
+
+| Stage | In scope |
+|---|---|
+| **MVP** | Layered vector PDF (AutoCAD-plotted) and DXF input. Architectural floor plans for all floors of one building. Sheet register, scale calibration, door/window and room schedules. Flooring, skirting, internal wall plaster, ceiling plaster, internal painting, door/window counts and areas, brickwork (115 and 230 mm). Engineer review UI. Excel: detailed measurement, abstract, schedules, review and assumptions. |
+| **Post-MVP** | AI assistance (BOQ mapping, layer and notes interpretation), external finishes from elevations, structural concrete and formwork from structural drawings, BBS and steel, multiple buildings, drawing revisions and deviation statement, materials consumption, department template profiles, DWG input, unlayered vector PDFs. |
+| **Much later / research** | Scanned and raster *automatic* takeoff, MEP takeoff, BIM/IFC import, cloud multi-tenant SaaS, AutoCAD plugin channel. |
+| **Out of scope** | Creating rate analyses, recording site work-done (RA bills need site progress, not drawings), survey level sheets, tender management. |
+
+### 3.2 What is possible, practical, demonstrable and production-ready
+
+| Capability | Technically possible | Practical solo | MVP-demonstrable | Production-ready when | Engineer verification |
+|---|---|---|---|---|---|
+| Text, dimensions and schedules from layered vector PDF or DXF | Yes (verified) | Yes | Yes | Tested on 10+ consultants' sheets | Low |
+| Scale calibration from dimensions | Yes (verified) | Yes | Yes | Yes | Confirm per sheet |
+| Room, wall and opening reconstruction (layered vector) | Yes | Yes, with significant effort | Yes, on benchmark drawings | Diverse drafting styles handled | Review every floor |
+| Finishing quantities | Yes | Yes | Yes | After pilot | Rules must be confirmed |
+| Brickwork | Yes, given heights from structure | Yes | Yes, with parameters | After pilot | Rules + heights |
+| Structural concrete from schedules | Yes | Yes | No (post-MVP) | Phase 7 + benchmark | Yes |
+| Automatic BBS | Possible for regular members with schedules | Hard; months of work | No | Long-term | Essential |
+| Unlayered vector PDF | Partly (heuristics, ML) | Medium | Partial | Later | Yes |
+| Automatic takeoff from scans and photos | Research-grade | No (assisted measuring: yes) | Assisted only | Long-term | High |
+| Deviation statement | Yes, once quantities, BOQ, rates and progress data exist | Yes (data plumbing) | No | Phase 9 | Yes |
+
+---
+
+## 4. Competitor and workflow analysis
+
+| Product | Input | Approach | What is publicly documented | Source confidence |
+|---|---|---|---|---|
+| **AutoScan** (Newton Software, India) | AutoCAD drawings, inside AutoCAD | CAD geometry (add-on) | BOQ for major items. **LBD measurement sheets and abstracts.** Concrete for footing, column, beam and slab with shuttering. Finishing items: plaster, paint, flooring, skirting, dado, waterproofing. | [Public] directory listings, not vendor documentation |
+| **AutoSteel** | (from your demo) | (from your demo) | I found **no public documentation** in this search, so I make no claims beyond what you saw. | — |
+| **Togal.AI** | PDFs and images | Computer vision / ML | Detects walls, floors, ceilings, doors and windows; areas and lengths; export to Excel/PDF; positioned as AI-*assisted*. Vendor claims "up to 98%" on floor plans, with no stated methodology. Reviewers note weaker civil/sitework. | [Public] vendor + G2/Capterra |
+| **Kreo** | PDF, CAD, images | AI-assisted takeoff | Auto Measure, Auto Count, Auto Scale, chat-style search of drawings; newer "agentic" features. Some reviewers say auto-measure output needs significant clean-up. | [Public] vendor help + reviews |
+| **PlanSwift**, **Bluebeam Revu** | PDF / images | Mainly on-screen manual or assisted measuring | Click-to-measure areas, lengths and counts, with calibration. | [General knowledge] |
+| **Autodesk Takeoff**, **RIB CostX**, **Glodon Cubicost** | 2D drawings and/or BIM models | 2D measuring plus model-based quantities; Cubicost builds a 3D model from CAD for building and rebar quantities | — | [General knowledge]; verify before citing |
+
+**Lessons**
+
+1. **There are two families of product.** CAD and model geometry is deterministic and accurate when the drawing is correct, but tied to CAD formats or licences. Image AI is flexible with inputs, but every vendor positions it as *assisted* and reviewers report clean-up work. Neither family removes the human.
+2. **The gap BuildMetric can fill:** the **Indian public-works measurement format** (Nos × L × B × H lines with grid and room descriptions, IS 1200 / CPWD-style deductions, department abstracts), produced from the **PDFs contractors actually receive**, **without an AutoCAD licence**, with **line-level traceability** back to the drawing. AutoScan covers the format but runs inside AutoCAD on DWG. The Western AI tools do not target this format or these measurement rules.
+3. **Differentiators to design for:**
+   - the layered-PDF path (verified viable on your sheet);
+   - configurable rule sets per department, such as CPWD, a state PWD or JSBCCL;
+   - every Excel line linked to highlighted drawing evidence;
+   - revision diffs feeding deviation statements.
+
+---
+
+## 5. Functional requirements
+
+| ID | Requirement | Stage |
+|---|---|---|
+| FR-01 | Create a project with header data: name of work, client, agreement no., building blocks, floors | MVP |
+| FR-02 | Upload vector PDF and DXF. DWG via a user-installed converter. | MVP (DWG later) |
+| FR-03 | Detect file and page type: vector with layers, vector without layers, raster, SHX-text-as-geometry | MVP |
+| FR-04 | Sheet register: drawing no., title, revision, discipline, floor. Auto-filled, then confirmed by the user. | MVP |
+| FR-05 | Scale calibration per view region from dimension strings and grid, with a residual report. Flag a conflict with the stated scale. | MVP |
+| FR-06 | Extract schedule tables (door/window first) | MVP |
+| FR-07 | Detect the grid system (axis labels and positions) | MVP |
+| FR-08 | Reconstruct rooms (name, label size, polygon), openings (tag, type, host wall, adjoining rooms), walls (thickness class, length, grid reference) and columns | MVP |
+| FR-09 | Cross-checks produce a list of issues: missing, conflicting, low confidence | MVP |
+| FR-10 | Review UI: overlay highlights, edit, verify, statuses, issues queue | MVP |
+| FR-11 | Project parameters: floor, plaster and brick heights; finish per room type; skirting and dado heights | MVP |
+| FR-12 | Import the contract BOQ (item no., description, unit, rate) and map items to calculators. Manual in MVP; AI-suggested in Phase 6. | MVP |
+| FR-13 | Deterministic takeoff using a versioned, configurable rule set | MVP |
+| FR-14 | Excel export: measurement sheets, abstract, schedules, review sheet. Formulas stay live. | MVP |
+| FR-15 | Traceability: line → source entities, sheet, region, rule, parameters, corrections | MVP |
+| FR-16 | Append-only audit log of corrections and approvals | MVP |
+| FR-17 | Floor-wise and block-wise totals | MVP |
+| FR-18 | Marked-up drawing PDF with numbered highlights matching line IDs | MVP stretch |
+| FR-19 | Drawing revisions: upload, diff, re-apply corrections | Phase 9 |
+| FR-20 | Structural concrete, excavation, PCC, formwork | Phase 7 |
+| FR-21 | Reinforcement / BBS and steel abstract | Phase 8 |
+| FR-22 | Materials consumption, extra items, deviation statement | Phase 9 |
+| FR-23 | Assisted measuring on raster drawings | Phase 10 |
+
+## 6. Non-functional requirements
+
+| Area | Requirement |
+|---|---|
+| Accuracy | No quantity is marked `VERIFIED` without a human action. Every difference from the reference is explainable. |
+| Determinism | The same files, rule-set version, parameters and corrections produce identical measurement lines. Stable entity IDs. |
+| Traceability | Every exported quantity carries a line ID that resolves to its sources, rule and inputs. |
+| Confidentiality | Local-first. Drawings never leave the machine unless the user enables a provider for that project. |
+| Performance (target) | One A1 layered sheet processed in under 60 s on the i5-1240P laptop. Full re-takeoff after a correction in under 2 s. |
+| Offline | The full MVP works offline. |
+| Extensibility | New item calculators, rule sets, layer profiles and Excel templates can be added without touching the pipeline core. |
+| Testability | Golden tests per calculator, benchmark harness per release, Excel formula recalculation tests. |
+| Cost | ₹0 infrastructure for the MVP. |
+| Platform | Windows 11 first; the browser UI is platform-agnostic. |
+| Maintainability | A modular monolith one developer can hold in their head. No microservices. |
+
+---
+
+## 7. Recommended architecture
+
+### 7.1 Style
+
+[Recommendation] A **local-first modular monolith**: one Python process with a background worker, a browser UI on `localhost`, and SQLite plus a file store on disk.
+- The drawing pipeline is a chain of **pure stages** with typed inputs and outputs.
+- Each stage's output is saved as JSON. That makes every stage debuggable, cacheable and testable on its own.
+- Hosting later means deploying the same app to a server; nothing has to be rewritten.
+
+### 7.2 Architecture diagram
+
+```mermaid
+flowchart TB
+    subgraph CLIENT["Engineer's browser (localhost)"]
+        UI["React review workspace<br/>PDF.js viewer + SVG overlays<br/>entity tables, issues, takeoff lines"]
+    end
+
+    subgraph APP["BuildMetric app: single Python process (modular monolith)"]
+        API["FastAPI<br/>REST API + serves built UI"]
+        JOBS["Job runner<br/>background worker + jobs table"]
+
+        subgraph PIPE["Drawing pipeline: deterministic, stage artifacts saved as JSON"]
+            ING["Ingest<br/>hash, file/page type, layer detection"]
+            EXT["Primitive extraction<br/>vector PDF, DXF (raster later)"]
+            SHT["Sheet understanding<br/>title block, view regions, scale, tables"]
+            SEM["Semantics<br/>layer profile, text classes"]
+            GEO["Geometry reconstruction<br/>grid, walls, columns, openings, rooms"]
+            VAL["Validation<br/>cross-checks to issues"]
+        end
+
+        subgraph QTY["Quantity side: deterministic"]
+            REV["Review patches<br/>corrections applied as overlays"]
+            MAP["BOQ item to calculator mapping"]
+            TKO["Takeoff engine<br/>calculators + rule sets + parameters"]
+            XLS["Excel writer<br/>templates, formulas, trace"]
+        end
+
+        AIG["AI gateway (optional, off by default)<br/>provider adapters, cache, eval logs"]
+    end
+
+    DB[("SQLite now, PostgreSQL when hosted<br/>projects, sheets, entities, lines, audit")]
+    FS[("File store<br/>originals, renders, stage JSON, exports")]
+
+    UI <--> API
+    API --> JOBS
+    JOBS --> ING --> EXT --> SHT --> SEM --> GEO --> VAL
+    VAL --> DB
+    API <--> DB
+    DB --> REV --> TKO
+    MAP --> TKO
+    TKO --> XLS --> FS
+    ING --> FS
+    EXT --> FS
+    SEM -.->|suggest layer and text classes| AIG
+    MAP -.->|suggest item mappings| AIG
+    SHT -.->|raster title blocks, later| AIG
+```
+
+### 7.3 Data flow
+
+```mermaid
+flowchart LR
+    F["Drawing file<br/>PDF or DXF"] --> P["PrimitiveSet<br/>paths + layer, text spans + bbox"]
+    P --> S["SheetModel<br/>regions, scale, title block, tables"]
+    S --> FM["FloorModel<br/>grid, walls, columns, openings, rooms"]
+    FM --> I["Issues<br/>missing, conflict, low confidence"]
+    FM --> R{"Engineer review"}
+    I --> R
+    R -->|audited patches| VFM["Reviewed FloorModel"]
+    PRM["Project parameters<br/>heights, finishes per room type"] --> T
+    BOQ["Contract BOQ<br/>item no, description, unit, rate"] --> MAP["Item to calculator mapping"] --> T
+    RS["Rule set, versioned<br/>IS 1200 / CPWD / dept practice"] --> T
+    VFM --> T["Takeoff engine"]
+    T --> ML["MeasurementLines<br/>Nos x L x B x H, provenance, status"]
+    ML --> X["Excel workbook<br/>+ marked-up drawing PDF"]
+```
+
+### 7.4 Module responsibilities
+
+| # | Responsibility | Module | Nature | Uses AI? | Runs async? | Human gate |
+|---|---|---|---|---|---|---|
+| A | Drawing ingestion | `ingest` | Deterministic | No | Yes (job) | — |
+| B | PDF and CAD parsing | `extract.pdf_vector`, `extract.dxf` | Deterministic | No | Yes | — |
+| C | Image preprocessing | `extract.raster` (later) | Conventional CV | No | Yes | — |
+| D | OCR and text extraction | Vector: embedded text, **no OCR needed** (verified). Raster: OCR engine, later. | Deterministic / ML | Optional (raster) | Yes | Confirm low-confidence text |
+| E | CAD geometry extraction | `extract.*` | Deterministic | No | Yes | — |
+| F | AI drawing interpretation | `ai` (gateway + task modules) | Probabilistic | Yes | Yes | **Always** confirmed by the user |
+| G | Structured engineering data | `model` (Pydantic schemas) | Schema | No | — | — |
+| H | Geometry reconstruction | `geometry` | Deterministic algorithms | No (raster ML later) | Yes | Floor review |
+| I | Quantity calculation | `takeoff` | Deterministic | **Never** | Sync (fast) | — |
+| J | Rules and deductions | `rules` | Deterministic, configurable | **Never** | — | Engineer confirms the rule set per project |
+| K | Validation and confidence | `validate` | Deterministic checks | Optional second opinion, later | Yes | Issues resolved by a human |
+| L | Human review and correction | `review` + UI | — | — | — | Core |
+| M | Excel generation | `excel` | Deterministic | No | Sync | Export preflight |
+| N | Project and version management | `store`, `revisions` | — | — | — | Confirm the sheet register |
+| O | Logging and audit | `audit` | Append-only | — | — | — |
+
+### 7.5 Human approval gates
+
+1. **Sheet register:** which file is which floor, discipline and revision.
+2. **Scale and layer profile:** shown with calibration residuals.
+3. **Floor model review:** rooms, openings, walls; every issue resolved or accepted.
+4. **Project parameters and BOQ mapping:** heights, finishes, which calculator serves which BOQ item.
+5. **Export preflight:** count of unverified lines and of `MISSING_INFO` items; the user chooses to block or to export with flags.
+
+### 7.6 Error handling
+
+- Each stage returns `result + issues[]`. It does not throw on bad drawings.
+- A crash in one sheet does not stop the others.
+- Parsing runs in a subprocess with a timeout and memory guard, as protection against malformed PDFs.
+- A failure becomes an `UNSUPPORTED` or `MISSING_INFO` status that appears in the UI and in the Excel review sheet. It never becomes a silent zero.
+
+### 7.7 Scaling without premature complexity
+
+| Trigger | Change |
+|---|---|
+| Single user, local | SQLite, in-process worker (MVP) |
+| First hosted pilot, a few users | Same app on a small VPS. SQLite is still fine at that load, or move to PostgreSQL (Alembic migrations make this a configuration change). |
+| Concurrent heavy processing | Separate worker process; still no Redis, because the jobs table is the queue |
+| Many tenants | PostgreSQL, object storage, authentication; reconsider a queue only when measured contention exists |
+
+---
+
+## 8. Technology stack and decisions
+
+| Concern | Choice | Why | Rejected or deferred |
+|---|---|---|---|
+| Language | **Python** (one version pinned with `uv`: the newest one all dependencies ship Windows wheels for; your installed 3.14 already runs PyMuPDF) | Best ecosystem for PDF, CAD, geometry and Excel; strong support from AI coding agents; one language for pipeline and API | Node/TS backend (weak CAD and geometry libraries); C#/.NET AutoCAD plugin (needs an AutoCAD licence and ties you to Autodesk; a possible future channel) |
+| Vector PDF text, paths, layers, rendering | **PyMuPDF** | [Verified] gives the layer of every path, text with coordinates, table geometry and fast rendering | pdfminer.six / pdfplumber (MIT; I did not verify they expose layer membership); pypdfium2 (rendering and text, weaker path access). Kept as licence fallbacks behind an adapter. |
+| DXF | **ezdxf** (MIT) | Mature; entities, blocks, DIMENSION, HATCH; can render to SVG/PDF for the viewer | — |
+| DWG | **ODA File Converter** (freeware, installed by the user) → DXF → ezdxf | Free; ezdxf has an add-on for it | LibreDWG (GPL, licensing friction); commercial ODA SDK later if needed |
+| Geometry | **shapely 2 + numpy** | Polygonize, buffer, union, STRtree spatial index | CGAL (heavy); custom code (bug-prone) |
+| Raster CV (later) | OpenCV | Standard | — |
+| OCR (later) | PaddleOCR or Tesseract, plus a vision LLM for hard crops, all decided by benchmark | Free and local | Cloud OCR (cost and privacy) |
+| Schemas | **Pydantic v2** | Validation; the same JSON Schemas drive LLM structured output | Plain dataclasses |
+| API | **FastAPI** | Typed, Pydantic-native, small | Django (heavy), Flask (less typing) |
+| Database | **SQLite (WAL) + SQLAlchemy 2 + Alembic**; PostgreSQL when hosted | Zero setup; backup is a file copy; migration path ready | PostgreSQL from day 1 (operations overhead); MongoDB (relations and audit fit SQL) |
+| Jobs | In-process worker + jobs table | Drawings take seconds to minutes; no infrastructure | Celery, Redis, RQ (not needed until there are many users) |
+| Excel | **openpyxl** | Formulas, styles, merged cells, number formats, print setup, **loads existing templates** | XlsxWriter (cannot edit templates; possible fast path for huge outputs); pandas (no formatting control) |
+| Excel verification | **LibreOffice headless** recalculation in tests | Free; proves the formulas match Python's values | formulas / pycel libraries (partial function coverage) |
+| Frontend | **React + TypeScript + Vite**; **PDF.js** viewer with SVG overlay; TanStack Table or AG Grid Community | Interactive drawing and table review; a static build served by FastAPI | Next.js (no server-side rendering needed); Streamlit or Gradio (too limited for a synchronised viewer and tables); Electron (only for later packaging) |
+| LLM access | A **thin in-house provider interface** (about 200 lines) over the official SDKs, using JSON-schema structured output | No lock-in, testable, cacheable | LangChain / LlamaIndex (heavy and fast-changing); **autonomous agent frameworks** (a takeoff must be deterministic and auditable, so no long-running autonomous agent is needed) |
+| Testing | pytest, hypothesis (property tests), golden files, Playwright (end-to-end) | Free | — |
+| Tooling | uv, ruff, pyright/mypy, pre-commit, Git with a private GitHub repo | Free | — |
+
+**Licensing flags to resolve before selling** [Public / General knowledge; verify]
+- **PyMuPDF** is dual-licensed: **AGPL-3.0** or a **commercial licence** from Artifex. It is fine for prototyping. Before a closed-source *hosted* product, either buy the commercial licence, release your source under AGPL, or switch implementations behind the `PdfVectorSource` adapter.
+- **ODA File Converter** is free to download, but its terms for commercial use and redistribution must be checked. Do not bundle it; let users install it.
+- **LibreDWG** is GPLv3. Avoid linking it into proprietary code.
+
+---
+
+## 9. Drawing-processing strategy
+
+### 9.1 Input formats: reliability and order of support
+
+| Format | Geometry reliability | Text | Layers / semantics | Support |
+|---|---|---|---|---|
+| **DXF** (exported from DWG) | Exact (model units) | Exact | Layers, **blocks with names and attributes**, DIMENSION entities with measured values | **MVP** |
+| **Layered vector PDF** (AutoCAD plot with layer info) | Exact on paper, scaled by calibration | Exact (TrueType text) | Layers preserved (verified); blocks *exploded* into loose paths | **MVP, first priority** (what contractors actually receive) |
+| **DWG** | Exact | Exact | Full | MVP-optional via ODA → DXF |
+| **Vector PDF without layers** | Exact on paper | Exact | None; inferred from line weight, colour, hatch, arcs | Phase 6+ |
+| **Vector PDF with SHX text drawn as strokes** | Exact | **No text layer**; OCR on a render | Varies | Detect in MVP and route to OCR later |
+| **Scanned PDF / photo** | Approximate (skew, distortion, resolution) | OCR | None | Phase 10, *assisted* mode first |
+
+**First supported format:** [Recommendation] layered vector PDF *and* DXF, because the downstream model is the same for both. Your sample proves the PDF route. DXF gives even more: block names, exact model units, and DIMENSION entities.
+
+### 9.2 Evidence from your GF plan [Verified]
+
+| Property | Value |
+|---|---|
+| Producer | AutoCAD 2022 (pdfplot16), single page, 2384 × 1684 pt = A1 (841 × 594 mm) |
+| Layers (optional content groups) | 36, e.g. `WALL` (2,645 paths), `brick hatch` (4,760), `DOOR` (274), `WINDOW` (2,946), `COL` (131), `coloumn hatch` (131), `BEAM` (132), `AR - Col-Grid` (2,221), `A-Anno-Dims` (2,316), `DIMENSIONS` (925), `DOOR WINDOW TAGS` (112), `furniture` (6,080, which is noise and can be filtered by layer) |
+| Vector content | 31,559 paths, 84,210 segments (77,137 lines, 6,724 Bézier curves for door swings and similar, 349 quads) |
+| Text | 1,428 words with exact coordinates; mostly horizontal, with 323 vertical lines of text |
+| Stated scale | `A2-1:200` |
+| Calibrated scale | **1:112.49** from 20 grid bays (Y1 to Y20, total 47,975 mm); 19 of 20 bays within ±0.2%; the shortest bay (315 mm) at +0.48% |
+| Door/window schedule | 12 types extracted from the table: D1 2000×2100 … V2 600×600, with sill and lintel levels |
+| Tag counts on plan | D1 5, D2 4, D3 34, D4 27, D5 4, W1 8, W2 30, W2′ 2, W3′ 1, W4 2, V1 2, V2 1, **G1 2 (not in the schedule)** |
+| Room labels | Inconsistent formats in the same sheet (`3000X4200`, `4200x3000`, `4200X3000`) |
+| Label vs geometry (crude ray test) | Exact where geometry is clean (e.g. the lift `1900x2500` measured 1899 × 2500; several rooms measured exactly 3000 or 2999 in one direction). Off where rays escape through door gaps or stop at wardrobe niches. This confirms the need for gap closing and a label-first approach. |
+
+### 9.3 Vector pipeline (layered PDF and DXF)
+
+1. **Ingest:** SHA-256 hash, page count, vector/raster ratio, layer list, text density. Detect SHX text drawn as geometry: many tiny stroke paths and almost no text spans.
+2. **Primitive extraction:** every path segment → `{layer, kind, points, width, colour, dash}`; every text span → `{text, bbox, rotation, font size}`. For DXF: entities in model space with block references resolved but **block names kept**.
+3. **Region segmentation:** a sheet usually contains several "views": the main plan, the schedule table, the title block, key plans and details, *possibly at different scales*. Find the title-block and table frames from long straight lines on the `Format` layer and table grids. Cluster the remaining geometry into view regions.
+4. **Title block parsing:** labelled fields (DRG NO, DRG TITLE, SCALE, REV, DATE) by spatial key-value matching. Floor and discipline come from the title text, e.g. "BLOCK GROUND FLOOR PLAN" → level GF, architectural.
+5. **Scale calibration per region** (§9.4).
+6. **Text classification:** done mostly by rules.
+
+   | Class | Example |
+   |---|---|
+   | Dimension | `4315` near a dimension line |
+   | Room label | `ROOM` + `4200x3000` |
+   | Opening tag | `D3`, `W2'` |
+   | Grid label | `X13'`, `Y8'` |
+   | Level | `+600MM`, `±0.00` |
+   | Note | — |
+
+7. **Table extraction:** cells from line geometry, then text assigned to cells, then rows → typed records (opening types).
+8. **Layer profile:** map each layer name to a semantic class (`WALL` → wall, `brick hatch` → wall fill, `furniture` → ignore). Start from a built-in dictionary. Unknown layers go to the user, with AI suggestions in Phase 6. Save one **profile per consultant** for reuse.
+9. **Geometry reconstruction** (§9.6) → FloorModel.
+10. **Validation** (§9.10) → issues.
+
+### 9.4 Scale identification and verification
+
+- **Never trust the title-block scale alone.** It was wrong in your sample, probably because the sheet was plotted "fit to paper" or the text is stale [Assumption].
+- **Primary method:** pair dimension *text* values with their dimension-line *lengths* in the same region. Fit mm-per-point with a robust median, and report the residual of every sample. In your file, the grid chain alone gave 20 consistent samples.
+- **DXF:** model units are real units. Verify `$INSUNITS` and also check against dimension values, because drafters sometimes **override** dimension text. An override is reported as a conflict.
+- **Accept** when at least 5 samples agree within 0.5%. Otherwise mark the region `NEEDS_REVIEW` and offer two-point manual calibration.
+- **Multiple scales on one sheet:** calibrate each view region separately.
+
+### 9.5 Dimension extraction
+
+- **PDF:** a dimension is a text span plus a nearby dimension line (often two extension lines and tick marks or arrows, on a dimension layer). Associate them by proximity and orientation. Check the parsed value against the measured length × scale, and report disagreement above tolerance as `DIM_TEXT_GEOMETRY_CONFLICT`. Such disagreements are common where drafters hand-edit dimension text.
+- **DXF:** DIMENSION entities give definition points and the actual measurement. Compare that with any text override.
+- **Chains:** sum chained dimensions and compare with the overall dimension (e.g. the Y1 to Y20 chain sums to 47,975).
+
+### 9.6 Geometry reconstruction (layered vector)
+
+| Element | Method |
+|---|---|
+| **Grid** | Long dashed lines on the grid layer (cluster dashed segments by x or y; this worked in the spike) + bubble labels → named axes with real-world positions |
+| **Columns** | Closed shapes on the COL and column-hatch layers → rectangles with size; snapped to grid intersections |
+| **Walls** | The union of wall-hatch regions plus pairs of parallel lines on the WALL layer at standard spacings (115, 230, 300 mm …) → wall footprint polygons. Wall centrelines and thickness class come from the medial axis of the footprint. Split walls at columns and junctions. |
+| **Wall grid reference** | Nearest grid axis + span between bounding axes → `Grid X1 / Y8 to Y9`, the engineer's own description format |
+| **Openings** | A gap in the wall footprint + a door arc (Bézier on the DOOR layer) or window lines (WINDOW/GLASS) + the nearest tag (assignment by distance with uniqueness constraints) → opening `{type, width, host wall, side}`. Width checked against the schedule. |
+| **Rooms** | Free space = floor region − walls − columns, with opening gaps **closed by virtual lines**. Then `polygonize` → faces. Each label is assigned by point-in-polygon. Faces with no label become `UNLABELLED_SPACE` issues (corridor, shaft …). |
+| **Adjacency** | Each opening links the 1–2 rooms on its sides. This drives the "−0.5 per adjoining room" plaster deductions and door sills. |
+| **Label vs geometry** | Compare label dimensions with the polygon's bounding dimensions. Outside tolerance → issue. Which value is *billed* is a rule-set choice (§11). |
+
+### 9.7 Unlayered PDFs, SHX text, and blocks
+
+- **No layers:** classify by line weight (in your sheet, walls are drawn heavier), hatch patterns, arcs for doors, and text cues. This is less reliable, so surface the classification to the user. Phase 6 can add a small learned classifier or vision-LLM labelling of *regions*, always confirmed by the user.
+- **SHX text drawn as strokes:** detect it, render the page, OCR the text-shaped clusters, and mark that text `OCR` provenance, which always needs review.
+- **Blocks:** PDFs lose block identity, so doors are identified by arcs and tags. DXF keeps it: `INSERT` names such as `DOOR-1000` and their attributes are strong evidence.
+
+### 9.8 Raster and scanned drawings (later)
+
+Pipeline: render → deskew → denoise → OCR (labels, dimensions) → line detection (LSD/Hough) → wall segmentation (an ML model would need training data) → calibration.
+
+[Recommendation] Ship **assisted measuring** first: the user clicks corners and the app snaps to detected lines, with OCR-prefilled labels. Full automation only if a benchmark proves it.
+
+### 9.9 Incomplete drawing sets: the required-information matrix
+
+Each calculator declares what it needs. If an input is missing, every line it would produce becomes `MISSING_INFO`, with a specific request such as *"Provide beam depth for walls on grid Y9 (structural drawing) or enter parameter"*.
+
+| Item | From plan | From schedule | From sections / structural | From engineer / parameters |
+|---|---|---|---|---|
+| Flooring | Rooms (labels, polygons), doors | Door widths | — | Finish per room type; wall thickness at sills |
+| Skirting | Room perimeters, doors | Door widths | — | Skirting height; which rooms |
+| Internal plaster | Perimeters, openings, column offsets | Opening sizes | Ceiling / slab soffit height, beam drops | Plaster height convention, deduction rule |
+| Ceiling plaster | Room areas | — | Beam sides and soffits | Rule |
+| Painting | (from plaster) | — | — | Coats, which rooms |
+| Brickwork | Walls (length, thickness, grid ref), openings | Opening sizes, lintel levels | Floor heights, beam depths | Thresholds; lintels measured separately? |
+
+### 9.10 Conflict and missing-information detection (examples)
+
+- Stated scale ≠ calibrated scale. **Seen in your sheet.**
+- A tag on the plan is missing from the schedule. **Seen: `G1`.**
+- A schedule type is never used on the plan.
+- An opening's gap width differs from its schedule width.
+- Room label ≠ polygon dimensions beyond tolerance.
+- Dimension text ≠ measured length (an overridden dimension).
+- A dimension chain sum ≠ the overall dimension.
+- Grid labels differ between architectural and structural sheets. **Seen:** the estimate's brickwork references grids `X0` and `Y20'`, which do not exist on this plan (it has X1–X20, X13′, Y1–Y20, Y8′). The estimate was therefore prepared from a different grid set or revision.
+- A floor has no section or structural data for heights.
+- Two sheets claim the same floor and revision with different content.
+
+### 9.11 Revisions
+
+- Each upload is a `DrawingRevision` linked to a sheet identity (drawing no.).
+- Entity IDs are stable hashes of (sheet identity, type, rounded geometry), so unchanged rooms keep their IDs.
+- Corrections are **patches keyed by entity ID**. On a new revision they re-apply where the entity still matches; patches that no longer match become issues.
+- A diff (rooms added or resized, openings changed) produces changed measurement lines. This later feeds the deviation statement.
+
+### 9.12 Automatic vs requires confirmation
+
+| Automatic (still shown) | Requires engineer confirmation |
+|---|---|
+| Text, schedule rows, tag counts, scale *calculation*, grid, layer-based geometry, quantities from verified inputs | Sheet → floor and revision mapping; accepting the calibrated scale; layer profile for a new consultant; label-vs-geometry conflicts; all heights; finish per room; BOQ mapping; rule-set choice; any AI-suggested value; anything `MISSING_INFO` |
+
+---
+
+## 10. AI model strategy
+
+### 10.1 Where AI is and is not used
+
+| Task | AI needed? | Approach |
+|---|---|---|
+| Text and geometry from vector PDF / DXF | **No** | PyMuPDF / ezdxf (verified) |
+| Scale calibration | **No** | Dimension and grid fitting |
+| Schedule tables | Mostly no | Table geometry + text; text-only LLM fallback for irregular tables |
+| Layer name → semantic class | Helpful | Dictionary first; LLM suggestion for unknown names (text only); user confirms; saved per consultant |
+| Room-name and label normalisation | Mostly no | Regex; LLM only for odd vocabulary |
+| Wall, room and opening reconstruction (vector) | **No** | Computational geometry |
+| General notes and specs → assumptions (e.g. "all internal walls 115 thk unless noted") | **Yes** | LLM extracts structured assumptions **with a quote of the source text**; user confirms |
+| BOQ item description → calculator + parameters (e.g. "12 mm cement plaster 1:6" → `plaster_internal`, t = 12, mix 1:6) | **Yes** (high value) | LLM suggestion + confirmation; cached per SOR item; reusable across projects |
+| Unlayered PDF element classification | Maybe | Heuristics first; vision model on cropped regions, confirmed by the user |
+| Raster title block, page type and labels | Yes (later) | OCR + vision model |
+| **Quantity arithmetic** | **Never** | Deterministic engine |
+| Review summaries ("what changed since revision R0") | Optional | Generated from structured diffs, not from images |
+
+**Long-running autonomous agents:** not used in the product. The workflow is a fixed pipeline with a few AI calls. An autonomous agent would add non-determinism and audit problems for no gain. ("AI agent" can still be the product's marketing description.)
+
+### 10.2 Provider-independent design
+
+- **One interface:** `complete_structured(task, schema, inputs) → (object, evidence, usage)`. Adapters for Gemini, Claude, any OpenAI-compatible endpoint, and local models (Ollama).
+- **Task registry:** each AI task has a prompt version, a JSON schema, a default model tier, an eval set and a cost log.
+- **Model tiers:** choose per task by benchmark, *not by price or brand*.
+  - small and cheap (classification, names);
+  - mid (BOQ mapping, notes);
+  - multimodal (raster only).
+- **Local models:** the GTX 1650 (4 GB) can run only small quantised models. CPU with 16 GB RAM can run about 7–8B quantised models slowly. That is good enough for layer-name classification of confidential projects; not for drawing vision. [General knowledge; measure on your machine]
+
+### 10.3 Preventing inconsistent outputs
+
+- Structured output against a JSON schema, temperature 0, versioned prompts.
+- **Grounding rule:** every AI-extracted value must cite a source (text span ID, table cell, or quoted note). A value that does not exist in the source is rejected.
+- Domain validators (a door width must be a schedule value; a layer class must be from the enum).
+- For high-impact tasks, run twice or across two models. Disagreement → `NEEDS_REVIEW`.
+- AI output is always a *suggestion* with provenance `AI_INFERRED`, and is never auto-`VERIFIED`.
+- Cache by `(task, prompt version, model, input hash)`, so reruns are free and identical.
+
+### 10.4 Cost control
+
+- The core MVP pipeline makes **zero** AI calls.
+- Send **text, not images**, wherever possible: layer lists, BOQ descriptions and notes are a few KB each.
+- When vision is needed, send **cropped regions** at the lowest resolution that works.
+- Batch similar items (e.g. 300 BOQ descriptions in a few calls). Cache permanently.
+- A per-project token budget, with usage logged in the audit table.
+
+### 10.5 Confidentiality
+
+See §16. In short:
+- AI is **off by default** per project.
+- The Gemini **unpaid** tier may use submitted content to improve Google's products, including human review, and its terms say not to submit confidential information. Use it only on your own or public test data. [Public; check the current terms]
+- Client drawings require providers whose terms exclude training use (paid tiers), or local models.
+- Your **Claude Pro / Google AI Pro subscriptions are development tools** for coding with agents. They are generally not a licensed runtime backend for your own application; the app needs API keys. [General knowledge; check current terms]
+
+### 10.6 Benchmarking models
+
+For each AI task, an eval set with gold answers. Examples:
+
+| Eval set | Size |
+|---|---|
+| Layer names across consultants | 300 |
+| BOQ descriptions → calculator + parameters | 150 |
+| Title blocks | 50 |
+| Notes → assumptions | 50 |
+
+Measure accuracy, abstention rate (correctly saying "not sure"), cost per item and latency. Rerun whenever a prompt or model changes. Ship an AI task only if it **beats the rules baseline** on its eval set.
+
+---
+
+## 11. Engineering calculation strategy
+
+### 11.1 Principles
+
+1. The **measurement line** is the atomic unit: description, Nos, L, B, H, quantity, unit, sign, rule references, input provenance, status.
+2. **Calculators are plain, tested Python functions** per item family. Each declares its required inputs (§9.9). No formula DSL in the MVP; that would be disproportionate effort.
+3. **Rule sets are versioned YAML** of parameters and thresholds. Each rule carries a citation field and a `confirmed_by` field. A project binds to one rule-set version.
+4. **Units:** model in mm internally (integers where possible) and output in m with 3 decimals, as the reference does. Rounding is a rule-set setting (§11.4).
+5. **Recalculate everything** after any correction. It is fast. Then diff against the previous lines to show what changed. Changed lines that were `VERIFIED` revert to `NEEDS_REVIEW`.
+
+### 11.2 Quantity categories
+
+Deduction thresholds marked *TBC* follow common IS 1200 / CPWD practice as I understand it. **All are [Engineer to confirm]** against the governing contract and specification.
+
+| Category | Required drawing info | Formula (core) | Unit | Depends on | Deductions / additions (TBC) | Validation | Phase |
+|---|---|---|---|---|---|---|---|
+| Room areas | Room polygons / labels | L × B (or polygon area) | m² | Rooms | — | Label vs polygon; Σ rooms + walls ≈ gross floor area | MVP |
+| Wall lengths and areas | Walls, grid, columns | Clear length between columns × H | m, m² | Grid, columns | Openings per item rule | Per-grid totals vs grid spacing | MVP |
+| **Flooring** | Rooms, doors, finish per room | Σ(Nos × L × B) + door sills (W × wall t) − areas with a different finish | m² | Rooms, openings, finishes | Observed: door sills added (`D3 35 × 1.000 × 0.115`) | Floor area ≈ Σ room areas | MVP |
+| **Skirting** | Room perimeters, doors | (Perimeter − door widths) × height (or running metre) | m² or m (per BOQ unit) | Rooms, openings | Door widths deducted; jambs? *TBC* | ≤ perimeter | MVP |
+| Dado | Rooms (toilets, kitchen), openings | (Perimeter − openings) × dado height | m² | Rooms, openings | Openings within dado height *TBC* | ≤ wall area | MVP stretch |
+| **Internal plaster** | Room perimeters, openings, column offsets | Σ(2 × L × H) + Σ(2 × B × H) + column offsets − openings | m² | Rooms, openings, heights | Common rule *TBC*: ≤ 0.5 m² no deduction; 0.5–3 m² deduct one face, no jambs added; > 3 m² deduct both faces, add jambs/soffits/sills. **Observed:** shared doors −0.5 per adjoining room. | Each room ≥ 0 | MVP |
+| Ceiling plaster | Room areas, beams | L × B (+ beam sides and soffits per rule) | m² | Rooms, structure | — | ≈ floor area | MVP |
+| External plaster | Elevations, external perimeter, heights | Perimeter × height − openings + projections | m² | Elevations | As per plaster *TBC* | — | Post-MVP |
+| Painting (internal / external) | From plaster | = plaster area (× coefficient for some finishes) | m² | Plaster | Per spec *TBC* | ≈ plaster area | MVP (internal) |
+| Doors and windows | Tags, schedule | Count × W × H; frame lengths | Nos, m² | Openings | — | Tag count vs detected openings | MVP |
+| **Brickwork** | Walls, grid, openings, heights | Nos × clear L × t × (floor-to-beam-bottom height) − openings (W × H × t) | m³ | Walls, heights, openings | Small-opening threshold *TBC*; lintels and bands measured separately? *TBC* | Σ wall length per thickness class | MVP |
+| Excavation | Footing layout + schedule, depths | Nos × (L + working space) × (B + ws) × D | m³ | Footings | Per spec | ≥ footing volume | Phase 7 |
+| PCC | Footing schedule | Nos × L × B × t | m³ | Footings | — | — | Phase 7 |
+| RCC footings | Footing schedule | Block: L × B × D; sloped: h/3 (A1 + A2 + √(A1·A2)) | m³ | Footings | — | — | Phase 7 |
+| Columns | Column schedule, heights | Nos × b × d × clear height | m³ | Floors | — | — | Phase 7 |
+| Beams | Beam layout and schedule | Clear span × b × (D − slab t) per convention | m³ | Grid, columns | Junction convention *TBC* | — | Phase 7 |
+| Slabs | Panels, thickness, openings | Panel area × t − openings > threshold | m³ | Grid, beams | Threshold *TBC* | — | Phase 7 |
+| Staircases | Stair details | Waist slab + steps (½ × R × T × width × n) | m³ | Sections | — | — | Phase 7 |
+| Shuttering / formwork | From concrete elements | Contact areas per element type | m² | Concrete | Per item (the reference splits by element type) | — | Phase 7 |
+| Reinforcement / BBS | Bar details per member | Bars × cutting length; CL = Σ segments + hooks − bend deductions + laps | m → kg | Concrete members | Conventions *TBC* (IS 2502 / project) | Steel kg/m³ per member type within typical bands | Phase 8 |
+| Steel weight | BBS | Length × d²/162 kg/m (the reference uses 0.395, 0.617, 0.888, 1.580, 2.470, 3.850) | kg, MT | BBS | — | Totals by dia | Phase 8 |
+| Material consumption | Quantities + coefficient table | Qty × coefficient (cement, sand, aggregate, bricks per unit) | various | All items | — | — | Phase 9 |
+| Extra items | Drawings + new item definitions | As per item | as per item | — | — | — | Phase 9 |
+| Floor-wise abstract | All lines | Σ by item × floor × block | — | All | — | Ties to measurement totals | MVP |
+| Deviation statement | Quantities over revisions + BOQ + rates + progress | Δqty × rate | ₹ | Revisions | — | — | Phase 9 |
+| BOQ | Contract BOQ import | Quantities linked to items | — | Mapping | — | — | MVP (quantity column) |
+
+**Standards** [Engineer to confirm which apply]
+- IS 1200 (method of measurement, by part: earthwork, concrete, brickwork, plastering, flooring, painting and so on).
+- CPWD Specifications and the CPWD analysis practice.
+- State or department schedules of rates (the reference appears to be a JSBCCL project).
+- IS 2502 for bar bending.
+
+**Do not assume universality.** The rule set is bound per project and shows "unconfirmed" until an engineer confirms it.
+
+### 11.3 Rule-set configuration (illustrative)
+
+```yaml
+ruleset: india_pwd_default
+version: 0.1.0
+status: DRAFT_UNCONFIRMED          # becomes CONFIRMED only with engineer + date
+rounding:
+  dimension_decimals: 3            # reference records 3 decimals (e.g. 5.240, 0.230, 2.700)
+  quantity_decimals: 3
+  round_at: line                   # line | item_total   -- TBC
+flooring:
+  dimension_source: room_label     # observed convention; alternative: geometry
+  label_geometry_tolerance_mm: 50  # beyond this -> NEEDS_REVIEW
+  include_door_sills: true         # observed: "Door (D3) 35 x 1.000 x 0.115"
+plaster_internal:
+  height_param: plaster_height     # reference uses 3.050 m
+  shared_opening_factor: 0.5       # observed: -0.5 per adjoining room
+  opening_bands:                   # TBC: IS 1200 Pt 12 as commonly applied
+    - { max_area_m2: 0.5,  deduct_faces: 0, add_jambs: false }
+    - { max_area_m2: 3.0,  deduct_faces: 1, add_jambs: false }
+    - { max_area_m2: null, deduct_faces: 2, add_jambs: true }
+  citation: "IS 1200 Pt 12 (TBC); reference estimate PDF p.459"
+brickwork:
+  height_rule: floor_to_beam_bottom   # reference uses 2.700 / 2.850 m
+  min_deductible_opening_m2: 0.1      # TBC (IS 1200 Pt 3 / contract)
+  measure_between: columns
+```
+
+### 11.4 Rounding and units
+
+- Compute in mm and m² at full precision.
+- Apply rounding *only* where the rule set says: per line or per total, and to how many decimals. The reference shows 3-decimal dimensions and quantities [Verified]. IS 1200's general rules specify their own rounding; which convention applies is *TBC*.
+- Excel shows the same rounding through `ROUND` in formulas, so the workbook and the engine agree.
+
+### 11.5 Calculation flow: worked example (Hostel GF)
+
+**Flooring, BOQ item 63** (600 × 600 vitrified tiles) [Verified against the reference values]
+
+```
+Input  : 14 rooms labelled 4200 x 3000 (CAD_TEXT), finish = vitrified (project parameter)
+Line   : "Room (4200 X 3000)"   Nos 14 × L 4.200 × B 3.000            = 176.400 m²  ✓ matches reference
+Input  : 35 openings of type D3 (width 1000 from schedule), host walls 115 thick
+Line   : "Door (D3)"            Nos 35 × L 1.000 × B 0.115            =   4.025 m²
+...
+Total Qty (A) = Σ lines  →  linked to Abstract item 63
+```
+
+**Internal plaster, one hostel room** (illustrative; the external-window convention is *TBC*)
+
+```
+Room 4200 x 3000, plaster height 3.050 (parameter)
+  Walls     2 × 4.200 × 3.050 = 25.620
+            2 × 3.000 × 3.050 = 18.300
+  D3 (1.0 × 2.1 = 2.10 m², band 0.5–3, shared with corridor) : −0.5 × 1.000 × 2.100 = −1.050
+  W2 (1.5 × 1.9 = 2.85 m², band 0.5–3, external wall)         : −1   × 1.500 × 1.900 = −2.850   (TBC)
+  Room total = 40.020 m²
+```
+
+**Observed point for the engineer:** in the Dining Hall the reference also applies −0.5 to **D1 (2.0 × 2.1 = 4.2 m², i.e. > 3 m²)**. That appears to differ from the ">3 m² → both faces + jambs" rule as commonly stated. Either the project follows a different practice, or I am reading the sheet wrongly. This is exactly why rules must be configurable and confirmed (Appendix A, Q4).
+
+### 11.6 Validation checks (deterministic)
+
+- Σ room areas + wall footprint + shafts ≈ gross floor area (within tolerance).
+- Every opening tag maps to a schedule type, and each type is used.
+- Opening count by type equals the tag count; each opening has 1–2 adjoining spaces.
+- Wall heights ≤ floor height; plaster height ≥ brick height.
+- No room's plaster quantity is negative; no item total is negative.
+- Floor-to-floor consistency: typical floors give similar quantities (outliers are flagged).
+- Steel ratios (kg/m³) per member type within configurable sanity bands (Phase 8).
+
+---
+
+## 12. Excel generation strategy
+
+### 12.1 Template approach
+
+- [Recommendation] **Our own default template** that mirrors the reference format: an `SL | BOQ No | Description | Nos | L | B | H | Qty | Unit` block, `A > Ground Floor` group headers, `Total Qty. .......... (A)` rows, and a header block with name of work, agency and agreement no.
+- **User templates later**, through *template profiles*: a mapping from logical fields to columns and styles, for the 2–3 department formats you meet most often. Filling arbitrary user workbooks is high effort and fragile, so it is postponed.
+- Excel is an **output, not the source of truth**. Corrections happen in the app, and the app regenerates the workbook. Engineers can still edit the exported workbook, because its formulas are live. Importing edited workbooks back into the app is postponed.
+
+### 12.2 Smallest useful workbook (MVP)
+
+```
+BuildMetric_<Project>_<Building>_<date>_v<N>.xlsx
+├── 1  Project Summary        header, drawing register (no., rev, file hash), rule-set version, parameters
+├── 2  Measurement - <Block>  detailed Nos×L×B×H lines grouped BOQ item → floor → room/grid, live formulas
+├── 3  Abstract               item, description, unit, qty per floor + total (formula links to sheet 2)
+├── 4  Room Schedule          room, floor, label size, polygon size, finish, status
+├── 5  Door-Window Schedule   type, size, sill, lintel, counts per floor (from drawing schedule + tags)
+├── 6  Review & Assumptions   every non-VERIFIED line, MISSING_INFO, conflicts, assumptions with sources
+└── 7  Trace (hidden-able)    line ID → sheet, drawing no., page, entity IDs, bbox, rule refs, provenance
+```
+
+**Later sheets:**
+
+| Sheet | Phase |
+|---|---|
+| BOQ with rates and amounts | Phase 6/9 |
+| Floor-wise quantities pivot | Phase 5 |
+| Plaster & painting and flooring & tiles detail views | Phase 5 |
+| Concrete measurements | Phase 7 |
+| Reinforcement / BBS | Phase 8 |
+| Material consumption | Phase 9 |
+| Extra items | Phase 9 |
+| Deviations and comparisons | Phase 9 |
+| Change log | Phase 9 |
+
+### 12.3 Formulas and references
+
+| Cell | Formula | Notes |
+|---|---|---|
+| Qty (row 12) | `=IF(COUNT(D12:G12)=0,"",ROUND(PRODUCT(D12:G12),3))` | Blanks are ignored by PRODUCT; deduction rows carry a negative Nos |
+| Item total | `=SUM(H10:H40)` | Within the item block |
+| Abstract qty | `='Measurement - Hostel'!H41` | Never retyped |
+| Amount (later) | `=ROUND(D5*E5,2)` | Qty × rate |
+
+- Python computes every value independently. Tests recalculate the workbook in **LibreOffice headless** and assert that the formula results equal the Python values.
+- Number formats are `0.000` for dimensions and quantities and `#,##0.00` for amounts, with units in their own column.
+- Formatting: openpyxl styles, merged header cells, borders, wrapped descriptions, print titles (repeating header rows), A4 portrait/landscape, and footers `Page &P of &N` as in the reference.
+
+### 12.4 Traceability, corrections and audit
+
+- Each line has a **Ref** column (`ML-000412`). A cell comment carries a short provenance note ("label `4200x3000` on P-01 R0; count 14 rooms"). Status is shown by colour: no fill = verified, amber = needs review, red = missing info.
+- Optionally, a **marked-up drawing PDF** with numbered highlights matching the Ref IDs (PyMuPDF annotations). This is one of the cheapest and strongest trust builders.
+- The app keeps an append-only correction log. The workbook's Summary records drawing hashes, rule-set version and export version, so any workbook can be reproduced.
+
+---
+
+## 13. User experience and application modules
+
+### 13.1 Platform
+
+[Recommendation] A **local-first web app**: FastAPI serves the React UI on `localhost`.
+- ₹0 hosting, and drawings never leave the machine.
+- Works on any OS.
+- Becomes hosted later without a rewrite, and can be packaged as a desktop app if users want one.
+
+Rejected for now:
+- **AutoCAD plugin:** needs an AutoCAD licence and .NET work, and excludes users who only receive PDFs.
+- **Pure desktop:** more packaging effort, harder to iterate.
+
+### 13.2 Screens
+
+1. **Projects:** create a project (name of work, client, agreement, buildings, floors, rule-set preset).
+2. **Drawings and sheet register:** upload. The auto-detected drawing no., title, revision, floor, discipline, vector/layer status and scale status are shown in a table and confirmed by the user (gate 1).
+3. **Sheet setup:** calibrated scale with a residual chart, layer mapping panel (toggle layers on the drawing), and view regions (gate 2).
+4. **Floor review (the main screen):** see the wireframe below.
+5. **Parameters and finishes:** heights per floor, finish per room type (vitrified for rooms, ceramic for toilets …), skirting and dado heights.
+6. **BOQ and mapping:** import BOQ Excel; map items to calculators (AI suggestions in Phase 6).
+7. **Takeoff lines:** grouped by BOQ item → floor → room/grid, with provenance badges. Clicking a line highlights its sources on the drawing.
+8. **Export:** preflight (unresolved issues, unverified lines), sheet selection, download, plus the marked-up PDF.
+
+```
+┌ BSC Nursing ▸ Hostel ▸ GF Plan P-01 R0 │ Scale 1:112.49 ✓ (20 samples) │ Issues 3 ┐
+│ ┌──────── Drawing (PDF.js + overlay) ────────┐ ┌ Rooms 27 │ Openings │ Walls │ Issues ┐│
+│ │ [Layers▾] [Fit] [+] [-]                     │ │ ROOM 4200×3000  12.600 m² ✓ Verified  ││
+│ │   ▭ selected room polygon (blue)            │ │ ROOM 3000×4200  12.600 m² ⚠ Δ label   ││
+│ │   ◯ D3 tag ─ host wall highlighted          │ │ DINING 18420×10890 200.594 • Calc     ││
+│ │   ▲ G1 issue marker                         │ │ ...                                   ││
+│ └─────────────────────────────────────────────┘ └───────────────────────────────────────┘│
+│ Selected: rm_0014 · label "4200x3000" (txt_0881) · polygon 4200×2999 (Δ −1 mm)            │
+│ Finish: Vitrified 600×600 (BOQ 63) · Openings: D3 (corridor), W2 (external)               │
+│ [Edit] [Mark verified ✓] [Next issue ⏎]                                                   │
+└───────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**Design principles:**
+- Dense, keyboard-driven tables (Enter = next issue, V = verify).
+- Engineering number formatting.
+- Every number links to its evidence.
+- Nothing is hidden behind "AI magic".
+
+---
+
+## 14. Data models and structured extraction schema
+
+### 14.1 Entities
+
+```mermaid
+erDiagram
+    PROJECT ||--o{ BUILDING : has
+    BUILDING ||--o{ LEVEL : has
+    PROJECT ||--o{ DRAWING_FILE : uploads
+    DRAWING_FILE ||--o{ SHEET : contains
+    SHEET }o--|| LEVEL : depicts
+    SHEET ||--o{ ENTITY : yields
+    ENTITY ||--o{ CORRECTION : "patched by"
+    PROJECT ||--o{ BOQ_ITEM : "contract BOQ"
+    BOQ_ITEM ||--o{ ITEM_MAPPING : "mapped to"
+    ITEM_MAPPING ||--o{ MEASUREMENT_LINE : produces
+    MEASUREMENT_LINE }o--o{ ENTITY : "traces to"
+    LEVEL ||--o{ PARAMETER : "heights etc"
+    PROJECT ||--|| RULESET_BINDING : uses
+    PROJECT ||--o{ EXPORT : "workbook versions"
+    PROJECT ||--o{ AUDIT_EVENT : logs
+```
+
+`ENTITY` is a typed union: `Room | Opening | OpeningType | Wall | Column | GridAxis | TextSpan | Issue`. Each entity has a stable ID, provenance, status, confidence and source references (sheet, entity or path IDs, bbox).
+
+### 14.2 Statuses and provenance
+
+| Status | Meaning |
+|---|---|
+| `EXTRACTED` | Read directly from the drawing (text, table, geometry) |
+| `CALCULATED` | Derived deterministically from inputs that pass all checks |
+| `NEEDS_REVIEW` | Low confidence, a failed cross-check, or a conflict |
+| `MISSING_INFO` | A required input is absent; a specific request is shown |
+| `UNSUPPORTED` | No calculator, or an unsupported format or geometry (e.g. a curved wall) |
+| `VERIFIED` | Approved by a named user, with a timestamp; **only a human can set this** |
+| `OVERRIDDEN` (flag) | Value changed manually; the original is kept in the audit log |
+
+Provenance values: `CAD_TEXT`, `CAD_GEOMETRY`, `SCHEDULE_TABLE`, `DXF_DIMENSION`, `OCR`, `USER_INPUT`, `PARAMETER`, `RULE_DEFAULT`, `AI_INFERRED`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> EXTRACTED: read from drawing
+    [*] --> MISSING_INFO: required input absent
+    [*] --> UNSUPPORTED: no calculator or format
+    EXTRACTED --> CALCULATED: checks pass
+    EXTRACTED --> NEEDS_REVIEW: low confidence or conflict
+    CALCULATED --> NEEDS_REVIEW: cross-check fails
+    MISSING_INFO --> CALCULATED: engineer supplies value
+    NEEDS_REVIEW --> CALCULATED: engineer corrects
+    CALCULATED --> VERIFIED: engineer approves
+    NEEDS_REVIEW --> VERIFIED: engineer accepts as-is
+    VERIFIED --> NEEDS_REVIEW: upstream input or revision changed
+```
+
+### 14.3 Example extraction JSON (values from your GF plan where marked)
+
+```json
+{
+  "schema_version": "0.1",
+  "sheet": {
+    "id": "sht_p01_r0",
+    "file_sha256": "…",
+    "page": 1,
+    "kind": "VECTOR_PDF_LAYERED",
+    "producer": "AutoCAD 2022 / pdfplot16",
+    "paper_mm": [841.0, 594.1],
+    "title_block": {
+      "drawing_no": "2023/MNV/JSBCCL/BSC/KOD/HS/WD/AR/P-01",
+      "title": "BSC. NURSING HOSTEL BLOCK GROUND FLOOR PLAN",
+      "revision": "R0",
+      "issued": "2024-07-15",
+      "stated_scale": "A2-1:200",
+      "provenance": "CAD_TEXT",
+      "status": "EXTRACTED"
+    },
+    "classification": { "discipline": "ARCHITECTURAL", "view": "FLOOR_PLAN", "level": "GF", "status": "NEEDS_REVIEW" },
+    "scale": {
+      "ratio": 112.49,
+      "mm_per_pt": 39.684,
+      "method": "GRID_DIMENSION_CHAIN",
+      "samples": 20,
+      "max_residual_pct": 0.48,
+      "stated_ratio": 200,
+      "status": "CALCULATED",
+      "issues": ["ISS-001"]
+    }
+  },
+  "layer_profile": {
+    "WALL": "wall", "wall thin": "wall_thin", "brick hatch": "wall_fill",
+    "COL": "column", "coloumn hatch": "column_fill", "BEAM": "beam_projection",
+    "DOOR": "door", "WINDOW": "window", "AR - Window": "window", "GLASS": "glazing",
+    "DOOR WINDOW TAGS": "opening_tag", "AR - Col-Grid": "grid",
+    "A-Anno-Dims": "dimension", "DIMENSIONS": "dimension",
+    "furniture": "ignore", "FUR": "ignore", "d-fittings": "ignore"
+  },
+  "grid": {
+    "y_axes": [
+      { "label": "Y1", "pos_mm": 0 }, { "label": "Y2", "pos_mm": 4315 },
+      { "label": "Y3", "pos_mm": 6945 }, { "label": "Y20", "pos_mm": 47975 }
+    ],
+    "x_axes": "…"
+  },
+  "opening_types": [
+    { "tag": "D3", "width_mm": 1000, "height_mm": 2100, "sill_mm": null, "lintel_mm": 2100,
+      "source": { "type": "SCHEDULE_TABLE", "row": 3 }, "status": "EXTRACTED" },
+    { "tag": "W2", "width_mm": 1500, "height_mm": 1900, "sill_mm": 900, "lintel_mm": 2800,
+      "source": { "type": "SCHEDULE_TABLE", "row": 8 }, "status": "EXTRACTED" },
+    { "tag": "G1", "status": "MISSING_INFO", "issues": ["ISS-002"] }
+  ],
+  "openings": [
+    { "id": "opn_7c21", "tag": "D3", "type_ref": "D3", "host_wall": "wal_0331",
+      "adjoining": ["rm_0014", "sp_corridor_02"], "gap_width_mm": 1000,
+      "provenance": "CAD_GEOMETRY", "status": "CALCULATED" }
+  ],
+  "rooms": [
+    { "id": "rm_0014", "name": "ROOM", "label_text": "4200x3000", "label_dims_mm": [4200, 3000],
+      "polygon_dims_mm": [4200, 2999], "area_m2_label": 12.600,
+      "dimension_source": "LABEL",
+      "checks": [{ "rule": "label_vs_geometry", "delta_mm": [0, -1], "result": "PASS" }],
+      "finish": { "floor": "BOQ-63", "status": "PARAMETER" },
+      "status": "CALCULATED" }
+  ],
+  "issues": [
+    { "id": "ISS-001", "severity": "WARNING", "type": "SCALE_CONFLICT",
+      "message": "Title block states A2-1:200; geometry calibrates to 1:112.49 on this A1 sheet (20 samples, max residual 0.48%). Using calibrated scale.",
+      "needs": "CONFIRM" },
+    { "id": "ISS-002", "severity": "ERROR", "type": "TAG_NOT_IN_SCHEDULE",
+      "message": "Tag G1 (structural glazing) appears 2x on plan but is absent from DOOR-WINDOW SCHEDULE. Size unknown; dependent deductions cannot be computed.",
+      "needs": "INPUT" },
+    { "id": "ISS-003", "severity": "ERROR", "type": "MISSING_INFO",
+      "message": "Floor height, beam depths and plaster height are not on this sheet. Brickwork and plaster lines for GF are blocked until a section/structural drawing is added or parameters are entered.",
+      "needs": "INPUT" }
+  ]
+}
+```
+
+(Values such as `rm_0014`'s polygon size are illustrative of the structure. The scale, schedule, tag and issue facts are verified.)
+
+### 14.4 Example measurement line
+
+```json
+{
+  "id": "ML-000412",
+  "boq_item": "63",
+  "calculator": "flooring@1.0.0",
+  "ruleset": "india_pwd_default@0.1.0",
+  "group": { "building": "Hostel", "level": "GF" },
+  "description": "Room (4200 X 3000)",
+  "nos": 14, "length_m": 4.200, "breadth_m": 3.000, "height_m": null,
+  "quantity": 176.400, "unit": "Sqm",
+  "inputs": [
+    { "field": "length_m", "value": 4.2, "provenance": "CAD_TEXT",
+      "source": { "sheet": "sht_p01_r0", "entities": ["txt_0881"] } },
+    { "field": "nos", "value": 14, "provenance": "CAD_GEOMETRY",
+      "source": { "rooms": ["rm_0014", "rm_0015", "…"] } }
+  ],
+  "rule_refs": ["flooring.dimension_source=room_label"],
+  "status": "CALCULATED",
+  "verified": null,
+  "corrections": []
+}
+```
+
+---
+
+## 15. API and module boundaries
+
+### 15.1 Internal module contracts (pure functions; each stage's output is persisted)
+
+| Stage | Contract |
+|---|---|
+| ingest | `inspect(file) → FileInfo` (type, pages, vector/raster, layers, text density) |
+| extract | `extract_primitives(file, page) → PrimitiveSet` |
+| sheet | `understand_sheet(PrimitiveSet) → SheetModel` (regions, title block, tables, scale per region) |
+| semantics | `apply_layer_profile(SheetModel, LayerProfile) → ClassifiedSheet`; `classify_text(...)` |
+| geometry | `reconstruct_floor(ClassifiedSheet) → FloorModel` |
+| validate | `check(FloorModel, Schedules, context) → list[Issue]` |
+| review | `apply_patches(FloorModel, list[Correction]) → FloorModel` |
+| takeoff | `run_takeoff(models, params, ruleset, mappings) → list[MeasurementLine]` |
+| excel | `write_workbook(lines, project, template_profile) → bytes` |
+| ai | `complete_structured(task, schema, inputs) → Suggestion` (never called from `takeoff`) |
+
+**Dependency rule:** `takeoff` and `excel` must not import `ai`. Enforce this with an import-linter check in CI.
+
+### 15.2 REST API (MVP)
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST / GET | `/projects`, `/projects/{id}` | Create and read projects |
+| POST | `/projects/{id}/drawings` | Upload → returns a job |
+| GET | `/jobs/{id}` | Processing status |
+| GET / PATCH | `/sheets/{id}` | Sheet register fields, scale, layer profile |
+| GET | `/sheets/{id}/overlay` | Entities in sheet coordinates for the viewer |
+| GET | `/projects/{id}/model?level=` | Rooms, openings, walls with status |
+| PATCH | `/entities/{id}` | Correction → audited patch |
+| POST | `/entities/{id}/verify` | Human verification |
+| GET | `/projects/{id}/issues` | Issues queue |
+| PUT | `/projects/{id}/parameters` | Heights, finishes |
+| POST / PUT | `/projects/{id}/boq`, `/projects/{id}/mappings` | BOQ import and mapping |
+| POST | `/projects/{id}/takeoff` | Run takeoff → lines + diff |
+| GET | `/projects/{id}/export.xlsx`, `/projects/{id}/markup.pdf` | Outputs |
+
+### 15.3 Suggested repository structure (not created yet)
+
+```
+BuildMetric/
+├── docs/                       # this plan, split per §25 recommendation
+├── backend/
+│   ├── buildmetric/
+│   │   ├── ingest/             # intake, hashing, type & layer detection
+│   │   ├── extract/            # pdf_vector.py (adapter), dxf.py, raster/ (later)
+│   │   ├── sheet/              # title block, regions, scale calibration, tables
+│   │   ├── semantics/          # layer profiles, text classifiers
+│   │   ├── geometry/           # grid, walls, columns, openings, rooms, adjacency
+│   │   ├── model/              # Pydantic domain + JSON schemas
+│   │   ├── validate/           # cross-checks → issues
+│   │   ├── review/             # patches, stable IDs, revision matching
+│   │   ├── rules/              # rule-set loader + YAML presets
+│   │   ├── takeoff/            # calculators per item family
+│   │   ├── excel/              # writer, styles, template profiles
+│   │   ├── ai/                 # gateway, provider adapters, tasks, prompts, eval
+│   │   ├── store/              # SQLAlchemy models, repositories, file store
+│   │   ├── jobs/               # worker
+│   │   └── api/                # FastAPI routers
+│   └── tests/{unit,golden,excel,api}/
+├── frontend/                   # React + Vite + TS
+├── benchmarks/
+│   ├── projects/<id>/{drawings/, reference.xlsx, ground_truth/*.json}
+│   └── runs/<date>/report.html
+├── rules/                      # india_pwd_default.yaml, <dept>_variant.yaml
+├── templates/                  # measurement_v1.xlsx styles
+└── AGENTS.md / CLAUDE.md       # rules for AI coding agents (see §23)
+```
+
+---
+
+## 16. Security and privacy
+
+- **Confidential by nature** [Verified]: your plan's title block states that it is the sole property of the design consultant and must not be reproduced or used for other purposes. Get the client's permission before using any drawing as test data, and never put client drawings in a public repo.
+- **Local-first:** files, database and exports stay on the engineer's machine. No telemetry.
+- **AI is off by default** per project. When enabled:
+  - send minimal data (text snippets, cropped regions), never whole drawing sets;
+  - log exactly what was sent;
+  - use providers whose terms exclude training on your data (paid tiers), or local models;
+  - use the **Gemini unpaid tier** only with your own or public data. Its terms allow use of content for product improvement and human review, and advise against submitting confidential information. [Public; verify the current terms]
+- **Integrity:** hash every upload; store rule-set versions; exported workbooks embed hashes, so results are reproducible and evidence is tamper-evident.
+- **File safety:** parse in a subprocess with timeouts; validate type by content sniffing and size limits.
+- **Secrets:** API keys in environment variables or the OS keychain; never committed.
+- **When hosted (later):**
+  - authentication with argon2 password hashing or an OSS identity provider;
+  - per-tenant data isolation;
+  - TLS (Let's Encrypt);
+  - encrypted disks and backups;
+  - retention and deletion policy;
+  - access logs;
+  - dependency vulnerability scanning;
+  - a data-processing agreement with clients.
+
+---
+
+## 17. Accuracy and benchmarking strategy
+
+### 17.1 Benchmark dataset
+
+- **Unit of benchmark:** a project = drawing set + the engineer's native `.xlsx` measurement workbook + the rule set the engineer confirmed.
+- **Start with what you have:** Hostel Block GF (the plan + the reference rows). The **native `.xlsx`** and the **exact drawing revision** are needed: the PDF printout can be parsed, but columns are messy, and the grid labels differ between plan and sheet.
+- **Grow to** at least 3 projects from at least 2 consultants before calling the MVP done, then about 10 for production. Include flawed drawings on purpose.
+- **Ground truth for extraction:** annotate rooms, openings and walls using BuildMetric's own review UI. A corrected model *is* the annotation.
+- **The reference is not automatically the truth:** an engineer adjudicates differences, and the golden set records the adjudicated value.
+
+### 17.2 Metrics (separate per layer)
+
+| Layer | Metric |
+|---|---|
+| Text extraction | Span recall (vector: expected ~100%, since text is embedded); character error rate for OCR (raster) |
+| Dimension extraction | % of dimension strings associated with the correct dimension line; exact value match rate; override conflicts found |
+| Scale | Residual % across samples; count of wrong-scale incidents (target: 0 undetected) |
+| Room detection | Precision and recall (matched by label + polygon IoU ≥ threshold); mean and max area error % |
+| Geometry reconstruction | Wall-length error per wall and per thickness class; column count accuracy |
+| Opening detection | Count precision and recall per type; host-wall and adjacency accuracy |
+| Quantity calculation | Exact match to hand calculations in golden tests (**must be 100%**, deterministic) |
+| Excel correctness | Formula recalculation equals engine values; structure checks (totals linked, headers, print setup) |
+| End-to-end | Per-item total Δ%; line match rate; missing lines (false negatives); extra lines (false positives); **value-weighted error** = Σ\|Δqty × rate\| / Σ(qty × rate) |
+| Effort | Review and correction minutes per floor vs the engineer's manual baseline; corrections per 100 lines; % of lines accepted unchanged |
+
+### 17.3 Comparing against the engineer's workbook
+
+1. Parse the reference `.xlsx` into normalised lines `{item, block, level, location text, nos, L, B, H, qty}`.
+2. Normalise location keys: room names with sizes; grid references such as `X1/Y8-Y9`.
+3. Align lines within each item and level by optimal assignment (cost = text distance + dimension distance).
+4. Classify each difference:
+
+   | Class | Meaning |
+   |---|---|
+   | exact | Same line, same values |
+   | dimension Δ | Same location, different L, B or H |
+   | Nos Δ | Same location, different count |
+   | missing | In the reference only (false negative) |
+   | extra | In BuildMetric only (false positive) |
+   | convention Δ | Explained by a rule toggle |
+   | reference error | Adjudicated in BuildMetric's favour |
+
+5. Report per item (Δ and Δ%), counts per class, the top root causes, and a clickable HTML report plus an `.xlsx` diff.
+6. Track trends across runs. A regression fails CI.
+
+### 17.4 Thresholds
+
+Do not promise percentages. Set the MVP acceptance thresholds **after a measured baseline in Phase 5**, together with the engineer.
+
+Candidate targets to validate (not guarantees):
+- 0 undetected scale errors;
+- 0 silent errors, meaning every difference traces to a flagged line or a documented convention;
+- per-item totals within a tolerance the engineer accepts for supported items;
+- review time a clear fraction of manual preparation time.
+
+---
+
+## 18. Phase-wise implementation roadmap
+
+### 18.1 Why the order differs from the suggested phases
+
+| Your phase | Where it goes | Why |
+|---|---|---|
+| P4 calculation engine, P5 Excel | **Moved to Phase 1** | They define the target contract (what "correct" means). They do not depend on extraction, are useful on their own, and let the benchmark run from week 3. |
+| P1 + P2 ingestion and extraction | Merged into Phase 2 | One coherent "drawing → scaled, classified primitives" stage |
+| P6 review UI | Phase 4, **before** broad extraction work | Extraction will never be 100%; review is the product |
+| P7 benchmarking | **Continuous from Phase 0**, formalised in Phase 5 | Accuracy is the top priority, so it must be measured from the start |
+| P8 structural + BBS | Split into Phase 7 (concrete) and Phase 8 (BBS) | BBS alone is a large module |
+| P9 production | Phases 9 (lifecycle) and 10 (production and inputs) | Different risks |
+
+### 18.2 Overview
+
+| Phase | Name | Full-time weeks | Direct cost |
+|---|---|---|---|
+| 0 | Discovery, rules and golden benchmark | 2 | ₹0 |
+| 1 | Domain model, takeoff engine and Excel (no drawings yet) | 3–4 | ₹0 |
+| 2 | Vector ingestion and sheet understanding | 4–5 | ₹0 |
+| 3 | Geometry reconstruction | 6–8 | ₹0 |
+| 4 | Review and correction workspace | 4–6 | ₹0 |
+| 5 | Pilot, benchmarking and **MVP release** | 3–4 | ₹0 |
+| 6 | AI assistance layer | 3–5 | ₹0, then small |
+| 7 | Structural concrete, excavation and formwork | 5–7 | ₹0 |
+| 8 | Reinforcement and BBS | 6–10 | ₹0 |
+| 9 | Lifecycle: revisions, deviation, materials, templates, external finishes | 5–7 | ₹0 |
+| 10 | Production readiness and broader inputs | 6–10+ | Hosting, licences |
+
+```mermaid
+gantt
+    title BuildMetric roadmap, full-time solo estimate (multiply by 1.7 to 2 if part-time)
+    dateFormat YYYY-MM-DD
+    axisFormat %b %y
+    section MVP
+    P0 Discovery and golden benchmark          :p0, 2026-12-14, 2w
+    P1 Takeoff engine and Excel                :p1, after p0, 4w
+    P2 Vector ingestion and sheet model        :p2, after p1, 5w
+    P3 Geometry reconstruction                 :p3, after p2, 8w
+    P4 Review and correction workspace         :p4, after p3, 5w
+    P5 Pilot benchmark and MVP release         :p5, after p4, 4w
+    section Post-MVP
+    P6 AI assistance layer                     :p6, after p5, 4w
+    P7 Structural concrete and formwork        :p7, after p6, 6w
+    P8 Reinforcement and BBS                   :p8, after p7, 8w
+    P9 Lifecycle revisions deviation materials :p9, after p8, 6w
+    P10 Production and broader inputs          :p10, after p9, 8w
+```
+
+Some overlap is possible and sensible. For example, the viewer part of Phase 4 can start during Phase 3.
+
+### 18.3 Phase details
+
+#### Phase 0: Discovery, rules and golden benchmark (2 weeks, ₹0)
+
+| Aspect | Detail |
+|---|---|
+| Objective | Define "correct" before building anything. |
+| Features / work | Engineer interview (Appendix A). Obtain the native `.xlsx` + the exact drawing set and revisions (all floors, sections, structural). Rank items by the engineer's manual effort to confirm the MVP list. Write rule book v0 per MVP item. Transcribe the reference lines for the MVP items (Hostel GF, ideally all floors) into golden JSON. Write the benchmark protocol. |
+| Technical implementation | A small script to parse the reference `.xlsx` into normalised lines (the first code written, in Phase 0's last days). |
+| Modules | `benchmarks/`, `docs/` |
+| Dependencies | Engineer availability; client permission to use the drawings |
+| Deliverables | `PRODUCT_REQUIREMENTS.md`, `ENGINEERING_RULES_DISCOVERY.md` (each rule marked confirmed or unconfirmed), `ACCURACY_BENCHMARK_PLAN.md`, golden dataset v0 |
+| Acceptance criteria | Golden lines re-sum exactly to the reference item totals. The engineer has answered Q1–Q8. The MVP item list is agreed. |
+| Testing | Checks on the golden data (totals, units, no orphan lines) |
+| Risks | No engineer access; no `.xlsx`. Fallback: parse the PDF printout. |
+| Definition of done | The rule book and golden set are committed, and the engineer has signed off the MVP item list. |
+
+#### Phase 1: Domain model, takeoff engine and Excel (3–4 weeks, ₹0). **First milestone**
+
+| Aspect | Detail |
+|---|---|
+| Objective | Given a *correct* building model entered by hand (YAML or an Excel input template), produce measurement lines identical to the engineer's. |
+| Features | Pydantic domain models. Rule-set loader. Calculators: flooring, skirting, internal plaster, ceiling plaster, internal painting, door/window schedule, brickwork. Provenance on every line. Excel writer (Summary, Measurement, Abstract, Schedules, Review). CLI: `buildmetric takeoff model.yaml -o out.xlsx`. |
+| Technical implementation | Pure functions; mm integers internally; openpyxl with style presets; LibreOffice headless recalculation in tests. |
+| Modules | `model`, `rules`, `takeoff`, `excel` |
+| Dependencies | Phase 0 golden set and rule book |
+| Deliverables | A working CLI. This is **already useful**: an engineer fills the input template and gets formatted, formula-driven sheets. |
+| Acceptance criteria | For the golden MVP items, every line matches the reference (Nos, L, B, H, Qty), or the difference is explained by a documented rule toggle. Item totals match to 0.001. Formula recalculation equals engine values. |
+| Testing | Unit tests per formula; property tests (deductions never make a room negative; totals equal Σ lines); golden tests; Excel recalculation tests |
+| Risks | Unclear conventions (handled by rule flags); scope creep into a formula DSL (refuse it) |
+| Definition of done | Golden tests green in CI; the engineer has looked at the output workbook and accepts the format. |
+
+#### Phase 2: Vector ingestion and sheet understanding (4–5 weeks, ₹0)
+
+| Aspect | Detail |
+|---|---|
+| Objective | Turn a layered PDF or DXF into a normalised, scaled, classified sheet model. |
+| Features | Upload and hash. File and page type detection (including SHX-as-geometry). Primitive extraction with layers. Region segmentation. Title-block parsing. Scale calibration per region with residuals. Text classification. Schedule-table extraction. Layer-profile dictionary and editor. DXF adapter (DIMENSION, INSERT, HATCH, LWPOLYLINE). Optional DWG via ODA. Debug overlay renders. **First vertical slice:** rooms from labels → flooring lines → Excel, with no polygons yet. |
+| Technical implementation | PyMuPDF behind a `PdfVectorSource` adapter; ezdxf; shapely for regions. Stage outputs saved as JSON. |
+| Modules | `ingest`, `extract`, `sheet`, `semantics` |
+| Dependencies | Phase 1 models |
+| Deliverables | `buildmetric inspect <file>` → SheetModel JSON + an HTML/PNG debug report; end-to-end flooring from drawing labels |
+| Acceptance criteria | On benchmark sheets: 100% of embedded text spans captured. Scale calibrated with at least 5 samples, residual ≤ 0.5%, or flagged. Schedule rows extracted equal the rows on the drawing. Tag and room-label recall measured (expected ≈ 100% for embedded text). Title-block conflicts flagged. |
+| Testing | Fixture sheets (your GF plan + synthetic DXFs); snapshot tests of SheetModel JSON |
+| Risks | Multiple viewports at different scales; rotated text; unlayered PDFs; SHX text |
+| Definition of done | Your GF plan and at least 2 other sheets produce correct SheetModels; the flooring slice matches the golden lines that use labels. |
+
+#### Phase 3: Geometry reconstruction (6–8 weeks, ₹0). **Highest technical risk**
+
+| Aspect | Detail |
+|---|---|
+| Objective | Build the FloorModel: grid, columns, walls (thickness, grid reference), openings (type, host, adjoining rooms), rooms (polygon + label). |
+| Features | §9.6 algorithms; label-vs-geometry checks; adjacency; wall descriptions in the engineer's grid format |
+| Technical implementation | shapely (union, buffer, polygonize, STRtree); robust snapping tolerances in real mm; optimal assignment for tag association |
+| Modules | `geometry`, `validate` |
+| Dependencies | Phase 2 |
+| Deliverables | FloorModel JSON + overlay render; issues list; plaster, skirting and brickwork now driven from the drawing |
+| Acceptance criteria | Measured on benchmark floors and *recorded*, not promised: room precision and recall; area error; opening count by type vs tags; adjacency accuracy; wall length by thickness class vs reference. **Hard rule: no labelled room or tagged opening is dropped silently.** Each is matched or raised as an issue. |
+| Testing | Synthetic DXF floor plans with known answers (generated programmatically: exact ground truth for free); real sheets with annotations; regression snapshots |
+| Risks | Drafting variability (duplicate or overlapping lines, gaps, exploded hatches, curved walls, labels outside rooms) |
+| Definition of done | Benchmark metrics recorded; the top 10 failure causes fixed or turned into flagged issues. |
+
+#### Phase 4: Review and correction workspace (4–6 weeks, ₹0)
+
+| Aspect | Detail |
+|---|---|
+| Objective | Let the engineer verify and correct quickly, with every quantity traceable. |
+| Features | FastAPI + SQLite persistence; screens 1–8 (§13.2); patches and audit; statuses; issues queue; parameters; manual BOQ mapping; takeoff lines with trace; export with preflight; marked-up PDF (stretch) |
+| Technical implementation | React/Vite/TS; PDF.js + SVG overlay in PDF coordinates; DXF rendered to PDF via ezdxf's drawing add-on, so there is one viewer for both |
+| Modules | `api`, `store`, `review`, `jobs`, `frontend` |
+| Dependencies | Phases 1–3 |
+| Deliverables | A local app started with one command |
+| Acceptance criteria | Every Excel line opens its evidence on the drawing. Corrections persist, recompute and are logged. No line is exported as `VERIFIED` without a user action. The engineer completes the GF hostel review unaided. |
+| Testing | API tests; Playwright end-to-end tests for upload → review → export; a usability session with the engineer |
+| Risks | UI scope creep. Mitigation: build only the screens in §13.2. |
+| Definition of done | The engineer can complete one full floor end to end. |
+
+#### Phase 5: Pilot, benchmarking and MVP release (3–4 weeks, ₹0)
+
+| Aspect | Detail |
+|---|---|
+| Objective | Measure real accuracy and effort; fix the top causes; release the MVP. |
+| Features | Benchmark harness (§17.3) with HTML diff reports; run on at least 3 floor sets from at least 2 projects; timed review sessions; floor-wise abstract; packaging (one-command start; installer later) |
+| Dependencies | Phase 4; benchmark data |
+| Deliverables | Benchmark report v1; MVP release; short user guide |
+| Acceptance criteria | Thresholds agreed with the engineer *after* the baseline; zero silent errors; the engineer gives a go or no-go for real use |
+| Testing | The benchmark suite in CI as a regression gate |
+| Risks | Results below expectations. Response: narrow the supported items rather than widen. |
+| Definition of done | Report published; go/no-go decision recorded. |
+
+#### Phase 6: AI assistance layer (3–5 weeks, ₹0, then small)
+
+- **Objective:** reduce setup effort without risking accuracy.
+- **Features:**
+  - provider-agnostic gateway;
+  - BOQ description → calculator mapping;
+  - layer-name mapping for new consultants;
+  - notes → assumptions (grounded quotes);
+  - unlayered-PDF classification assist;
+  - eval sets and cost logs.
+- **Acceptance:** each task beats its rules baseline on its eval set; all output is labelled `AI_INFERRED` and requires confirmation; core takeoff has no import path to `ai`.
+- **Risks:** terms of free tiers; model drift. Mitigate with eval reruns and caching.
+
+#### Phase 7: Structural concrete, excavation and formwork (5–7 weeks)
+
+- **Inputs:** footing layout + footing schedule; column schedule; beam layouts and schedules; slab panels; sections.
+- **Outputs:** excavation, PCC, RCC by element, shuttering by element type, all in the reference format (`Footing (F1) 4 × 2.000 × 2.600 × 2.500`).
+- **Note:** footing and column quantities from *schedules* are largely text and table work. They may be faster to deliver than architectural geometry. **If the engineer says structural takeoff costs them the most time, swap Phase 7 ahead of parts of the architectural scope.**
+
+#### Phase 8: Reinforcement and BBS (6–10 weeks)
+
+- Bar shapes (shape codes), cutting-length conventions, hooks, bend deductions, laps, chairs, distribution bars.
+- Output in the reference BBS layout: dimensions a–f, cutting length, length distributed by diameter, totals × unit weight → kg and MT.
+- Validation by steel ratio bands per member type.
+- **Requires** confirmed conventions (Q11).
+
+#### Phase 9: Project lifecycle (5–7 weeks)
+
+Multiple blocks; revision diff and patch re-application; deviation / comparative statement (original vs revised vs executed, with progress entered by the user); materials consumption (coefficient tables); extra items; department template profiles; external plaster and painting from elevations.
+
+#### Phase 10: Production readiness and broader inputs (6–10+ weeks)
+
+Hosting (VPS), authentication, backups, PostgreSQL, installers, licence decisions (PyMuPDF, ODA), DWG robustness, assisted raster measuring, OCR, monitoring.
+
+### 18.4 Explicitly postponed
+
+- Automatic takeoff from scans.
+- MEP quantities.
+- BIM/IFC.
+- Filling arbitrary user templates.
+- Excel round-trip import.
+- Multi-user cloud.
+- Mobile.
+- A formula DSL.
+- An AutoCAD plugin.
+- Rate analysis.
+- RA bill work-done tracking (beyond user-entered progress).
+
+---
+
+## 19. Time and cost estimates
+
+### 19.1 Time (solo developer with AI coding agents)
+
+| Milestone | Full-time (~40 h/week) | Part-time (~20 h/week) |
+|---|---|---|
+| First useful tool (Phase 1 CLI: input model → department-format Excel) | ~6 weeks | ~3 months |
+| First drawing → Excel slice (flooring from labels) | ~2.5–3 months | ~5 months |
+| **MVP** (Phases 0–5) | **~5–7 months** | **~10–14 months** |
+| Structural + BBS + lifecycle (Phases 6–9) | +5–8 months | +10–15 months |
+| Production readiness (Phase 10) | +2–3 months | +4–6 months |
+
+AI coding agents speed up boilerplate: API, UI, Excel styling, tests. They do not remove the time-dominant parts: geometry edge cases, engineering conventions, and feedback cycles with the engineer. Those are limited by test data and access to the engineer.
+
+### 19.2 Direct costs (separated)
+
+| Bucket | MVP | Later | Notes |
+|---|---|---|---|
+| Development | **₹0 incremental** | ₹0 | Existing laptop; VS Code / Antigravity; Python and open-source libraries; free private GitHub repo. Your Claude Pro / Google AI Pro subscriptions are existing costs. |
+| AI API | **₹0** (the core pipeline uses no AI) | Small for text tasks; more for vision | Phase 6 starts on a free tier with **non-confidential data only**. Client data needs a paid tier with no-training terms or local models. Set a monthly cap and log tokens per project. |
+| Hosting | **₹0** (local-first) | Small VPS for a pilot (indicative: low thousands of ₹ per month; verify current prices) + domain | TLS is free (Let's Encrypt). |
+| Production | — | VPS or managed DB, backups, monitoring (free tiers exist), paid AI, **PyMuPDF commercial licence** (or switch), ODA terms if bundling, code-signing certificate for a desktop installer | Get quotes when needed. |
+
+### 19.3 When spending becomes justified
+
+1. **Paid AI API:** when a pilot client's confidential drawings need an AI task that has **proven** better than the rules baseline on its eval set.
+2. **Hosting:** when at least one pilot customer needs remote or multi-user access. Until then, run locally on their machine.
+3. **PyMuPDF commercial licence:** before selling a closed-source *hosted* product, unless you have switched the PDF backend.
+4. **General rule:** spend only after the Phase 5 benchmark shows a measurable time saving on real projects.
+
+---
+
+## 20. Technical risks and mitigation
+
+| # | Risk | Likelihood / impact | Mitigation |
+|---|---|---|---|
+| 1 | **Geometry reconstruction does not generalise across consultants' drafting styles** | High / High | Per-consultant layer profiles; label-first quantities with geometry as a cross-check; synthetic DXF tests; benchmarking diverse drawings early; review UI; flag rather than guess |
+| 2 | **Output does not match the engineer's conventions** | High / High | Phase 0 + Phase 1 golden tests; configurable, versioned rules; engineer sign-off |
+| 3 | **Incomplete drawing sets** (heights, beam depths, finishes) | High / Med | Required-information matrix; `MISSING_INFO`; parameters with provenance |
+| 4 | **Input variety** (unlayered PDFs, SHX text, scans) | Med-High / Med | Detect and route; clear "unsupported" messages; assisted mode later |
+| 5 | **Wrong scale** | Med / High | Calibration with residuals; multi-region support; never trust the title block alone |
+| 6 | **Revision drift breaks corrections** | Med / Med | Stable IDs; patch re-matching; conflicts raised as issues |
+| 7 | **Licensing** (PyMuPDF AGPL, ODA terms) | Med / Med | Adapter interface; decide before commercial launch |
+| 8 | **Confidentiality / AI terms** | Med / High | Local-first; AI off by default; paid or local for client data |
+| 9 | **Solo-developer scope creep** | High / High | Strict MVP; go/no-go phase gates; "postponed" list |
+| 10 | **Errors in the reference workbook** | Med / Med | Adjudication step; golden set stores adjudicated values |
+| 11 | **Quality of AI-generated code** | Med / Med | Tests first; golden tests; small modules; import-linter boundaries; reviewing every diff |
+| 12 | **Department format expectations** | Low-Med / Med | Template profiles; early engineer review of output |
+| 13 | **User trust** | Med / High | Traceability; marked-up PDF; statuses; no silent verification |
+
+---
+
+## 21. MVP definition
+
+**BuildMetric MVP** is a local web app. An engineer:
+1. uploads **layered AutoCAD-plotted PDFs or DXFs** of the **architectural floor plans of one building**;
+2. confirms the sheet register, scale and layer profile;
+3. reviews the auto-detected rooms, openings and walls and resolves the issues;
+4. enters heights and per-room finishes;
+5. maps BOQ items to calculators (manually);
+6. exports an Excel workbook (§12.2) plus a marked-up drawing PDF (stretch).
+
+**Supported items:**
+- flooring (with door sills);
+- skirting;
+- internal wall plaster;
+- ceiling plaster;
+- internal painting;
+- door/window counts and areas;
+- brickwork (115 and 230 mm).
+
+**Success criteria (measured in Phase 5, thresholds agreed with the engineer):**
+- reproduces the adjudicated reference on at least 3 benchmark floors from at least 2 projects, within the agreed tolerances;
+- zero silent errors;
+- review and correction time is clearly below manual preparation time, timed against the engineer's own baseline.
+
+**Not in the MVP:** structural, BBS, external finishes, scans, DWG robustness, AI features, hosting, deviation statements.
+
+## 22. Future expansion roadmap
+
+1. Structural concrete and formwork (Phase 7), possibly earlier if engineer effort data supports it.
+2. BBS and steel abstract (Phase 8).
+3. Revisions, deviation statements, materials consumption, extra items, department templates, external finishes (Phase 9).
+4. Hosted multi-user version; DWG robustness; assisted raster takeoff (Phase 10).
+5. Possible later directions:
+   - learned classifiers trained on corrected review data (your own data becomes the moat);
+   - MEP counts and lengths from MEP drawings;
+   - IFC/BIM import for projects that have models;
+   - an AutoCAD plugin channel for firms that work in DWG;
+   - a rate-library integration for complete BOQ amounts.
+
+---
+
+## 23. Final recommended development sequence
+
+1. **Week 0–1:** share Appendix A with the engineer. Get the native `.xlsx`, the full drawing set and revisions for the Hostel Block (all floors, sections, structural), plus 1–2 more projects if possible. Get permission to use them.
+2. Set up the repository and tooling: uv, ruff, pyright, pytest, pre-commit, and an `AGENTS.md` / `CLAUDE.md` with these rules for coding agents:
+   - no arithmetic outside `takeoff`;
+   - `takeoff` must not import `ai`;
+   - every calculator ships with golden tests;
+   - never mark anything `VERIFIED` in code.
+3. Parse the reference workbook into the golden set (Phase 0).
+4. **Phase 1:** flooring calculator → Excel → golden test green. Then skirting, plaster, ceiling plaster, painting, brickwork. The engineer reviews the workbook format.
+5. **Phase 2:** primitive extraction + scale calibration + schedule, tag and label extraction (the analysis scripts from this session are a starting point). Ship the flooring-from-labels slice.
+6. **Phase 3:** grid → columns → walls → openings → rooms → adjacency, each with synthetic-DXF tests first and then real sheets.
+7. **Phase 4:** viewer + tables + patches + export.
+8. **Phase 5:** benchmark on at least 3 floors; fix the top failure causes; MVP go/no-go.
+9. Only then: AI assistance (Phase 6), then structural or BBS according to the engineer's priorities.
+
+---
+
+## 24. Final answers
+
+**A. Recommended MVP**
+- **Input:** layered vector PDF or DXF architectural floor plans for one building.
+- **Process:** engineer-reviewed extraction of rooms, openings and walls.
+- **Output:** a department-format Excel workbook (Detailed Measurement Nos × L × B × H with live formulas, Abstract, Room and Door/Window schedules, Review & Assumptions, Trace).
+- **Items:** flooring, skirting, internal plaster, ceiling plaster, internal painting, door/window, brickwork.
+- **Runs** locally at ₹0.
+
+**B. The single most important first development milestone**
+**"Same numbers as the engineer"** (Phase 1). Given a correct model of the Hostel GF, BuildMetric's Excel reproduces the reference measurement lines for flooring, plaster, skirting and brickwork. Every line must match exactly, or the difference must be explained by a documented, engineer-confirmed rule. Until this exists, extraction work has no target.
+
+**C. The biggest technical risk**
+Reliable **geometry reconstruction across different consultants' drafting styles**: turning raw lines into correct walls, openings, rooms and adjacency. It is closely followed by the product risk of **not matching the engineer's measurement conventions**.
+
+**D. The most important information to obtain from the civil engineer**
+The **matched pair**: the **native Excel measurement workbook** together with **the exact drawing set and revisions it was prepared from**, plus their **confirmation of the measurement conventions**: plaster deduction bands, which room sizes are billed, how heights are derived, and rounding. This pair is both the specification and the test.
+
+**E. Realistic solo-developer timeline**
+
+| Milestone | Full-time | Part-time |
+|---|---|---|
+| Useful CLI | ~6 weeks | — |
+| First drawing → Excel slice | ~2.5–3 months | — |
+| MVP | ~5–7 months | ~10–14 months |
+| Structural + BBS + lifecycle | +5–8 months | — |
+| Production | +2–3 months | — |
+
+**F. Should development begin?**
+**Yes. Begin with Phase 0 now and Phase 1 immediately after**, on two conditions:
+- you can obtain the native `.xlsx` + the matching drawing set;
+- you get roughly 2–4 hours of an engineer's time up front, plus short reviews at each phase gate.
+
+Do **not** start with the UI or with AI features. Re-decide at the Phase 1 gate (can we reproduce the engineer?) and at the Phase 5 gate (does it save measurable time on real projects?).
+
+---
+
+## 25. Recommended documents to save (after you approve this plan)
+
+Split this file into:
+
+| File | Contents |
+|---|---|
+| `docs/PRODUCT_REQUIREMENTS.md` | §§1–6, 13, 21 |
+| `docs/SYSTEM_ARCHITECTURE.md` | §§7, 14, 15 |
+| `docs/TECHNOLOGY_DECISIONS.md` | §8 + licensing; as ADR-style entries |
+| `docs/ENGINEERING_RULES_DISCOVERY.md` | §11 + Appendix A answers; becomes the confirmed rule book |
+| `docs/ACCURACY_BENCHMARK_PLAN.md` | §17 |
+| `docs/IMPLEMENTATION_ROADMAP.md` | §§18–20, 23 |
+
+---
+
+## Appendix A: Questions for the civil / billing engineer (prioritised)
+
+1. **Source data:**
+   - Can we have the **native `.xlsx`** of this revised estimate, and **the exact drawings and revisions** it was prepared from (all floors, sections, elevations, structural GA, footing, column and beam schedules)?
+   - The brickwork sheet refers to grids **X0** and **Y20′**, which are not on the GF plan we have (X1–X20, X13′, Y1–Y20, Y8′). Which grid set and revision did you use?
+2. **Priorities:** which items take you the most hours to measure manually? Please rank your top 10. This decides the MVP items.
+3. **Governing rules:** which method of measurement governs this client or department (IS 1200 parts, CPWD specifications, state rules), and where does your practice deviate?
+4. **Plaster deductions:**
+   - Your sheet deducts −0.5 per adjoining room for D3 (2.1 m²) and, it appears, also for D1 (4.2 m²). Do you apply the ">3 m²: both faces + jambs/soffits" rule?
+   - How do you treat windows in external walls for internal vs external plaster?
+5. **Heights:** how are brick heights (2.700 / 2.850 m) and plaster height (3.050 m) derived (floor-to-floor, beam depth, slab thickness)? Do they vary by floor or wall?
+6. **Room sizes:** do you always bill flooring from the labelled size (e.g. "4200 X 3000")? What do you do when the label and the actual dimensions differ?
+7. **Rounding:** 3 decimals for dimensions and quantities? Rounded per line or at the totals?
+8. **Finishes:** where is the per-room finish specified (flooring type, skirting and dado heights): a finish schedule, the specifications, or your judgement?
+9. **Inputs:** what do consultants usually send you: DWG, layered PDF, flattened PDF or scans? Roughly in what proportions?
+10. **Brickwork:**
+    - What are the small-opening deduction thresholds?
+    - Are lintels and bands measured separately and deducted?
+    - Are walls always measured clear between columns?
+11. **BBS conventions:** hook lengths, bend deductions, lap length, chairs, rounding of cutting length.
+12. **Formats:** is any measurement-sheet or abstract format **mandated** by the department? Please send a blank template.
+13. **Sign-off and trust:** who verifies the measurements? What evidence would make you trust the output (for example a marked-up PDF with numbered lines)?
+14. **Baseline:** how many hours does a manual measurement take for a building like the Hostel Block, per item group? How many such projects do you handle per month?
+15. **Data gaps:** what is the size of **G1** (structural glazing)? It is tagged on the GF plan but missing from the door-window schedule.
+
+## Appendix B: Feasibility evidence (what was actually run)
+
+Read-only analysis with PyMuPDF and pdftotext, in a temporary folder. Nothing was installed and no project code was created.
+
+| Check | Result |
+|---|---|
+| PDF metadata | AutoCAD 2022 plot, 1 page, A1 |
+| Layers (OCGs) | 36 layers; **every vector path carries its layer name** (`get_drawings()["layer"]`) |
+| Text | 1,428 words with coordinates; schedule table readable |
+| Scale | Grid layer dashed segments clustered into 21 axes; ratio per bay = dimension ÷ paper distance → 1:112.42 to 1:113.03, overall **1:112.49**; title block says 1:200 |
+| Room label vs geometry | Crude ray-casting from each label to WALL/COL/WINDOW layers: exact matches where geometry is clean (lift 1900 × 2500 → 1899 × 2500; several rooms exactly 3000 or 2999); misses through door gaps and wardrobe niches. This motivates gap closing and label-first quantities. |
+| Tags vs schedule | All schedule types used; **G1 is on the plan but not in the schedule** |
+| Estimate structure | 654 pages; Excel-generated (`EXCEL.EXE`); nine sections mapped by page headers (§2.2) |
+| Measurement format | Hostel brickwork (PDF pp. ~433–434), flooring (~451) and plaster (~459) examined: grid-referenced walls, negative-Nos deductions, label-based room sizes, heights 2.700 / 2.850 / 3.050 m |
+| BOQ composition | Revised Bill Abstract: about 553 line items; about 89 in m³, m², kg, MT, quintal ≈ ₹12.5 cr of ≈ ₹16.4 cr (≈ 76%) by BOQ amount. **Approximate**, from text-position parsing. |
+| BBS | Unit weights 0.395 / 0.617 / 0.888 / 1.580 / 2.470 / 3.850 kg/m; hostel total ≈ 272 t |
+
+## Appendix C: Sources (public)
+
+- AutoScan listings: [SourceForge](https://www.sourceforge.net/software/product/AutoScan), [Capterra](https://www.capterra.com/p/146715/AutoScan/)
+- Togal.AI: [How it works](https://togal.ai/how-it-works), [togal.ai/llms.txt](https://www.togal.ai/llms.txt), [Blog: workflow](https://www.togal.ai/blog/supercharge-your-estimating-workflow-using-togal-ai), [G2 reviews](https://g2.com/products/togal-ai/reviews?page=3), [Capterra](https://www.capterra.com/p/10001876/Togal-AI/)
+- Kreo: [Kreo site](https://kreo.net), [AI-powered tools (help)](https://intercom.help/kreo-software-ltd/en/collections/3084772-ai-powered-tools), [How AI works in Kreo](https://www.kreo.net/news-2d-takeoff/how-does-artificial-intelligence-work-in-kreo), [Capterra reviews](https://www.capterra.com/p/231342/Kreo-2D-Takeoff/reviews/)
+- Gemini API terms (unpaid vs paid data use): [Terms archive](https://ai.google.dev/gemini-api/terms-archive/terms_09_25_25), [Terms preview](https://ai.google.dev/gemini-api/terms_preview)
+- DWG handling: [ezdxf ODA File Converter add-on](https://ezdxf.readthedocs.io/en/stable/addons/odafc.html), [ezdxf introduction](https://ezdxf.readthedocs.io/en/stable/introduction.html), [GNU LibreDWG](https://www.gnu.org/software/libredwg/), [FreeCAD: DWG import](https://wiki.freecad.org/FreeCAD_and_DWG_Import)

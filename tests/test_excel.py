@@ -1,0 +1,181 @@
+"""The workbook: every formula carries a cached value, and both reproduce the engine."""
+
+import re
+from collections import defaultdict
+from datetime import datetime
+from decimal import Decimal as D
+
+import openpyxl
+import pytest
+
+from buildmetric.excel import SHEETS, write_workbook
+from buildmetric.inputs import load_model
+from buildmetric.model.enums import Status
+from buildmetric.rules import load_ruleset
+from buildmetric.takeoff import run_takeoff
+from buildmetric.units import round_half_up
+from tests.helpers import SAMPLE, item, make_model, room, takeoff
+
+GENERATED_AT = datetime(2026, 12, 6, 9, 30)
+# 1-based column numbers of the Measurement sheet.
+C_SL, C_BOQ, C_DESC, C_NOS, C_L, C_B, C_H, C_QTY = range(1, 9)
+C_REF, C_ITEM, C_LEVEL = 10, 13, 14
+
+
+@pytest.fixture(scope="module")
+def result():
+    model, sha256 = load_model(SAMPLE)
+    return run_takeoff(model, load_ruleset(model.ruleset), input_sha256=sha256)
+
+
+@pytest.fixture(scope="module")
+def path(result, tmp_path_factory):
+    out = tmp_path_factory.mktemp("xlsx") / "sample.xlsx"
+    write_workbook(result, out, generated_at=GENERATED_AT)
+    return out
+
+
+@pytest.fixture(scope="module")
+def cached(path):
+    """Values as stored in the file: what Excel shows without recalculating (Protected View)."""
+    return openpyxl.load_workbook(path, data_only=True)
+
+
+@pytest.fixture(scope="module")
+def formulas(path):
+    return openpyxl.load_workbook(path)
+
+
+def _dec(value) -> D:
+    return D(str(value))
+
+
+def _is_number(value) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _texts(ws) -> list[str]:
+    return [c.value for row in ws.iter_rows() for c in row if isinstance(c.value, str)]
+
+
+def _total_rows(ws) -> dict[str, int]:
+    """BOQ code -> row number of its "Total Qty." row on the Measurement sheet."""
+    rows, code = {}, None
+    for sl, boq, desc in ws.iter_rows(min_col=C_SL, max_col=C_DESC):
+        if isinstance(sl.value, int) and boq.value:
+            code = boq.value
+        if desc.value == "Total Qty.":
+            rows[code] = sl.row
+    return rows
+
+
+def test_sheets_in_order(cached):
+    assert cached.sheetnames == list(SHEETS)
+
+
+def test_every_line_formula_reproduces_the_engine(result, cached, formulas):
+    engine = {ln.id: ln for ln in result.all_lines()}
+    ws, wf = cached["Measurement"], formulas["Measurement"]
+    seen = set()
+    for r in range(1, ws.max_row + 1):
+        ref = ws.cell(r, C_REF).value
+        if not (isinstance(ref, str) and ref.startswith("ML-")):
+            continue
+        seen.add(ref)
+        line, qty = engine[ref], ws.cell(r, C_QTY).value
+        if line.quantity is None:
+            assert qty == "MISSING", ref
+            continue
+        assert wf.cell(r, C_QTY).value == f"=ROUND(PRODUCT(D{r}:G{r}),3)"
+        product = D(1)
+        for col in (C_NOS, C_L, C_B, C_H):
+            value = ws.cell(r, col).value
+            if value is not None:  # PRODUCT ignores blank cells
+                product *= _dec(value)
+        assert round_half_up(product, 3) == _dec(qty) == line.quantity, ref
+    assert seen == set(engine)
+
+
+def test_item_totals_sum_their_lines(result, cached, formulas):
+    ws, wf = cached["Measurement"], formulas["Measurement"]
+    total_rows = _total_rows(ws)
+    for item_result in result.items:
+        r = total_rows[item_result.item.code]
+        match = re.fullmatch(r"=ROUND\(SUM\(H(\d+):H(\d+)\),3\)", wf.cell(r, C_QTY).value)
+        first, last = map(int, match.groups())
+        values = [ws.cell(i, C_QTY).value for i in range(first, last + 1)]
+        summed = sum((_dec(v) for v in values if _is_number(v)), D(0))
+        assert round_half_up(summed, 3) == _dec(ws.cell(r, C_QTY).value) == item_result.total
+
+
+def test_helper_columns_are_hidden(formulas):
+    assert formulas["Measurement"].column_dimensions["M"].hidden
+
+
+def test_abstract_matches_the_measurement_sheet(result, cached, formulas):
+    meas = cached["Measurement"]
+    sumifs: dict[tuple[str, str], D] = defaultdict(D)  # what SUMIFS adds up per item and level
+    for r in range(1, meas.max_row + 1):
+        code, level_id = meas.cell(r, C_ITEM).value, meas.cell(r, C_LEVEL).value
+        qty = meas.cell(r, C_QTY).value
+        if code is not None and _is_number(qty):
+            sumifs[(code, level_id)] += _dec(qty)
+
+    ws, wf = cached["Abstract"], formulas["Abstract"]
+    level_ids = [lv.id for lv in result.model.levels]
+    total_col = 5 + len(level_ids)
+    total_rows = _total_rows(meas)
+    by_code = {r.item.code: r for r in result.items}
+    checked = 0
+    for r in range(1, ws.max_row + 1):
+        code = ws.cell(r, 2).value
+        if code not in by_code:
+            continue
+        expected = by_code[code]
+        for j, level_id in enumerate(level_ids):
+            cell = ws.cell(r, 5 + j)
+            assert wf.cell(r, 5 + j).value == (
+                f'=SUMIFS(Measurement!$H:$H,Measurement!$M:$M,$B{r},Measurement!$N:$N,"{level_id}")'
+            )
+            assert _dec(cell.value) == expected.level_totals[level_id]
+            assert round_half_up(sumifs[(code, level_id)], 3) == expected.level_totals[level_id]
+        assert wf.cell(r, total_col).value == f"=Measurement!$H${total_rows[code]}"
+        assert _dec(ws.cell(r, total_col).value) == expected.total
+        assert ws.cell(r, total_col + 1).value == 0  # the "Check (must be 0)" column
+        checked += 1
+    assert checked == len(result.items)
+
+
+def test_review_sheet_lists_issues_flagged_lines_and_rules(result, cached):
+    texts = _texts(cached["Review"])
+    assert {"TAG_NOT_IN_SCHEDULE", "RULESET_UNCONFIRMED"} <= set(texts)
+    for ref in result.rules_used():
+        assert ref in texts
+        assert result.ruleset.citations[ref] in texts
+    flagged = [ln.id for ln in result.all_lines() if ln.status != Status.CALCULATED]
+    assert flagged
+    assert set(flagged) <= set(texts)
+
+
+def test_schedule_shows_the_unscheduled_tag(cached):
+    g2 = next(row for row in cached["Schedules"].iter_rows() if row[0].value == "G2")
+    assert g2[1].value == "NOT IN SCHEDULE - size unknown"
+
+
+def test_summary_records_provenance(result, cached):
+    texts = _texts(cached["Summary"])
+    assert result.input_sha256 in texts
+    assert "2026-12-06 09:30:00" in texts
+    assert "india_pwd_default@0.1.0 (DRAFT_UNCONFIRMED)" in texts
+
+
+def test_text_from_the_model_never_becomes_a_formula(tmp_path):
+    model = make_model(
+        rooms=[room("R", label='=HYPERLINK("http://example.invalid")', finishes={"flooring": "v"})],
+        items=[item("5", "flooring", finish="v")],
+    )
+    out = write_workbook(takeoff(model), tmp_path / "injection.xlsx")
+    ws = openpyxl.load_workbook(out)["Measurement"]
+    cells = [c for row in ws.iter_rows() for c in row if str(c.value).startswith("=HYPERLINK")]
+    assert cells
+    assert all(c.data_type == "s" for c in cells)

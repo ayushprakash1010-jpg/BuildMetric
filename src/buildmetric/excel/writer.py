@@ -1,0 +1,435 @@
+"""Workbook writer.
+
+Every formula is written together with its cached value from the engine, so the workbook shows
+correct numbers even where Excel does not recalculate (Protected View, previews, other parsers).
+This module performs no quantity arithmetic: all numbers come from the TakeoffResult.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+import xlsxwriter
+from xlsxwriter.utility import xl_col_to_name
+from xlsxwriter.worksheet import Worksheet
+
+from buildmetric.excel.styles import FILL_FOR_SEVERITY, FILL_FOR_STATUS, Styles
+from buildmetric.model.enums import Severity, Status
+from buildmetric.model.results import TakeoffResult
+
+MEASUREMENT = "Measurement"
+SHEETS = ("Summary", MEASUREMENT, "Abstract", "Schedules", "Review")
+
+# Measurement sheet columns (0-based). M and N are hidden helper columns used by the Abstract.
+COL_SL, COL_BOQ, COL_DESC, COL_NOS, COL_L, COL_B, COL_H, COL_QTY, COL_UNIT = range(9)
+COL_REF, COL_STATUS, COL_NOTES, COL_ITEM, COL_LEVEL = range(9, 14)
+MEAS_HEADERS = (
+    "SL No.",
+    "BOQ No.",
+    "Description of work",
+    "Nos",
+    "Length (m)",
+    "Width (m)",
+    "Height (m)",
+    "Quantity",
+    "Unit",
+    "Ref",
+    "Status",
+    "Notes",
+)
+
+
+def write_workbook(
+    result: TakeoffResult, path: str | Path, *, generated_at: datetime | None = None
+) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    when = generated_at or datetime.now().replace(microsecond=0)
+    places = result.ruleset.rounding.quantity_decimals
+
+    # Text from the model (later: from drawings) must never become a formula or a hyperlink.
+    workbook = xlsxwriter.Workbook(
+        str(path), {"strings_to_formulas": False, "strings_to_urls": False}
+    )
+    try:
+        workbook.set_properties(
+            {
+                "title": result.model.project.name_of_work,
+                "subject": f"Detailed measurement - {result.model.project.building}",
+                "author": "BuildMetric",
+                "comments": f"BuildMetric {result.engine_version}; rule set {result.ruleset.ref}",
+                "created": when,
+            }
+        )
+        styles = Styles(workbook, places)
+        sheets = {name: workbook.add_worksheet(name) for name in SHEETS}
+        total_cells = _measurement(sheets[MEASUREMENT], styles, result, places)
+        _abstract(sheets["Abstract"], styles, result, total_cells, places)
+        _schedules(sheets["Schedules"], styles, result)
+        _review(sheets["Review"], styles, result)
+        _summary(sheets["Summary"], styles, result, when)
+        sheets["Summary"].activate()
+    finally:
+        workbook.close()
+    return path
+
+
+def _title(ws: Worksheet, styles: Styles, result: TakeoffResult, subtitle: str, width: int) -> int:
+    """Writes title rows; returns the next free row."""
+    ws.merge_range(0, 0, 0, width - 1, result.model.project.name_of_work, styles.get("title"))
+    ws.merge_range(1, 0, 1, width - 1, subtitle, styles.get("subtitle"))
+    row = 2
+    if result.ruleset.status != "CONFIRMED":
+        ws.merge_range(
+            row,
+            0,
+            row,
+            width - 1,
+            f"Rule set {result.ruleset.ref} is {result.ruleset.status}: measurement conventions "
+            "must be confirmed by the engineer-in-charge. See the Review sheet.",
+            styles.get("warn"),
+        )
+        ws.set_row(row, 30)
+        row += 1
+    return row + 1
+
+
+def _measurement(
+    ws: Worksheet, styles: Styles, result: TakeoffResult, places: int
+) -> dict[str, str]:
+    """Writes the detailed measurement sheet; returns BOQ code -> absolute total cell reference."""
+    project = result.model.project
+    for col, width in enumerate((6, 8, 46, 7, 10, 10, 10, 11, 7, 10, 14, 40)):
+        ws.set_column(col, col, width)
+    ws.set_column(COL_ITEM, COL_LEVEL, 8, None, {"hidden": True})
+
+    header_row = _title(ws, styles, result, f"Detailed Measurement - {project.building}", 9)
+    for col, text in enumerate(MEAS_HEADERS):
+        ws.write_string(header_row, col, text, styles.get("header"))
+    ws.freeze_panes(header_row + 1, 0)
+    ws.repeat_rows(header_row)
+
+    levels = result.model.levels
+    level_label = {
+        lv.id: f"{chr(ord('A') + i) if i < 26 else i + 1} > {lv.name}"
+        for i, lv in enumerate(levels)
+    }
+    totals: dict[str, str] = {}
+    row = header_row + 1
+
+    for sl, item_result in enumerate(result.items, start=1):
+        item = item_result.item
+        ws.write_number(row, COL_SL, sl, styles.get("center"))
+        ws.write_string(row, COL_BOQ, item.code, styles.get("center"))
+        ws.write_string(row, COL_DESC, item.description, styles.get("item"))
+        for col in range(COL_NOS, COL_NOTES + 1):
+            ws.write_blank(row, col, None, styles.get("text"))
+        row += 1
+        first_row = row
+        current_level: str | None = None
+
+        for line in item_result.lines:
+            if line.level != current_level:
+                current_level = line.level
+                for col in range(COL_SL, COL_NOTES + 1):
+                    ws.write_blank(row, col, None, styles.get("text"))
+                ws.write_string(row, COL_DESC, level_label[line.level], styles.get("level"))
+                row += 1
+            fill = FILL_FOR_STATUS.get(line.status)
+            excel_row = row + 1
+            ws.write_blank(row, COL_SL, None, styles.get("text", fill))
+            ws.write_blank(row, COL_BOQ, None, styles.get("text", fill))
+            ws.write(row, COL_DESC, line.description or None, styles.get("text", fill))
+            ws.write_number(row, COL_NOS, float(line.nos), styles.get("nos", fill))
+            for col, value in (
+                (COL_L, line.length_m),
+                (COL_B, line.breadth_m),
+                (COL_H, line.height_m),
+            ):
+                if value is None:
+                    ws.write_blank(row, col, None, styles.get("dim", fill))
+                else:
+                    ws.write_number(row, col, float(value), styles.get("dim", fill))
+            if line.quantity is None:
+                ws.write_string(row, COL_QTY, "MISSING", styles.get("text", fill))
+            else:
+                ws.write_formula(
+                    row,
+                    COL_QTY,
+                    f"=ROUND(PRODUCT(D{excel_row}:G{excel_row}),{places})",
+                    styles.get("qty", fill),
+                    float(line.quantity),
+                )
+            ws.write_blank(row, COL_UNIT, None, styles.get("text", fill))
+            ws.write_string(row, COL_REF, line.id, styles.get("text", fill))
+            ws.write_string(row, COL_STATUS, line.status.value, styles.get("text", fill))
+            ws.write(row, COL_NOTES, "; ".join(line.notes) or None, styles.get("text", fill))
+            ws.write_string(row, COL_ITEM, item.code)
+            ws.write_string(row, COL_LEVEL, line.level)
+            row += 1
+
+        last_row = row - 1
+        for col in range(COL_SL, COL_NOTES + 1):
+            ws.write_blank(row, col, None, styles.get("text"))
+        ws.write_string(row, COL_DESC, "Total Qty.", styles.get("total_label"))
+        if item_result.lines:
+            ws.write_formula(
+                row,
+                COL_QTY,
+                f"=ROUND(SUM(H{first_row + 1}:H{last_row + 1}),{places})",
+                styles.get("total"),
+                float(item_result.total),
+            )
+        else:
+            ws.write_number(row, COL_QTY, 0, styles.get("total"))
+        ws.write_string(row, COL_UNIT, item.unit.value, styles.get("total_label"))
+        ws.write_string(row, COL_STATUS, item_result.status.value, styles.get("text"))
+        totals[item.code] = f"{MEASUREMENT}!$H${row + 1}"
+        row += 2
+
+    ws.print_area(0, 0, row, COL_UNIT)
+    _print_setup(ws, landscape=False)
+    return totals
+
+
+def _abstract(
+    ws: Worksheet,
+    styles: Styles,
+    result: TakeoffResult,
+    totals: dict[str, str],
+    places: int,
+) -> None:
+    levels = result.model.levels
+    n_cols = 4 + len(levels) + 2
+    header_row = _title(
+        ws, styles, result, f"Abstract of Quantities - {result.model.project.building}", n_cols
+    )
+    headers = ["SL No.", "BOQ No.", "Description of work", "Unit"]
+    headers += [lv.name for lv in levels] + ["Total", "Check (must be 0)"]
+    for col, text in enumerate(headers):
+        ws.write_string(header_row, col, text, styles.get("header"))
+    ws.set_column(0, 1, 8)
+    ws.set_column(2, 2, 50)
+    ws.set_column(3, 3, 7)
+    ws.set_column(4, n_cols - 1, 13)
+    ws.freeze_panes(header_row + 1, 0)
+
+    total_col = 4 + len(levels)
+    first_level = xl_col_to_name(4)
+    last_level = xl_col_to_name(total_col - 1)
+    total_name = xl_col_to_name(total_col)
+    row = header_row + 1
+    for sl, item_result in enumerate(result.items, start=1):
+        item = item_result.item
+        excel_row = row + 1
+        ws.write_number(row, 0, sl, styles.get("center"))
+        ws.write_string(row, 1, item.code, styles.get("center"))
+        ws.write_string(row, 2, item.description, styles.get("text"))
+        ws.write_string(row, 3, item.unit.value, styles.get("center"))
+        for j, level in enumerate(levels):
+            formula = (
+                f"=SUMIFS({MEASUREMENT}!$H:$H,{MEASUREMENT}!$M:$M,$B{excel_row},"
+                f'{MEASUREMENT}!$N:$N,"{level.id}")'
+            )
+            cached = item_result.level_totals.get(level.id, 0)
+            ws.write_formula(row, 4 + j, formula, styles.get("qty"), float(cached))
+        ws.write_formula(
+            row, total_col, f"={totals[item.code]}", styles.get("total"), float(item_result.total)
+        )
+        ws.write_formula(
+            row,
+            total_col + 1,
+            f"=ROUND(SUM({first_level}{excel_row}:{last_level}{excel_row})"
+            f"-{total_name}{excel_row},{places})",
+            styles.get("qty"),
+            0.0,
+        )
+        row += 1
+    _print_setup(ws, landscape=True)
+
+
+def _schedules(ws: Worksheet, styles: Styles, result: TakeoffResult) -> None:
+    levels = result.model.levels
+    headers = ["Tag", "Kind", "Width (mm)", "Height (mm)", "Sill (mm)", "Top (mm)", "Area (m2)"]
+    headers += [lv.name for lv in levels] + ["Total"]
+    row = _title(ws, styles, result, "Door / Window Schedule and Room Schedule", len(headers))
+    ws.set_column(0, 0, 14)
+    ws.set_column(1, len(headers) - 1, 12)
+    ws.set_column(2, 2, 30)
+
+    ws.write_string(row, 0, "Door / window schedule", styles.get("section"))
+    row += 1
+    for col, text in enumerate(headers):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    for entry in result.opening_schedule:
+        fill = None if entry.in_schedule else FILL_FOR_STATUS[Status.MISSING_INFO]
+        ws.write_string(row, 0, entry.tag, styles.get("center", fill))
+        if entry.in_schedule:
+            ws.write_string(row, 1, entry.kind.label if entry.kind else "", styles.get("text"))
+            for col, value in enumerate(
+                (entry.width_mm, entry.height_mm, entry.sill_mm, entry.top_mm), start=2
+            ):
+                ws.write_number(row, col, value or 0, styles.get("int"))
+            ws.write_number(row, 6, float(entry.area_m2 or 0), styles.get("dim"))
+        else:
+            ws.merge_range(
+                row, 1, row, 6, "NOT IN SCHEDULE - size unknown", styles.get("text", fill)
+            )
+        for j, level in enumerate(levels):
+            ws.write_number(row, 7 + j, entry.counts.get(level.id, 0), styles.get("int", fill))
+        ws.write_number(row, 7 + len(levels), entry.total, styles.get("int", fill))
+        row += 1
+
+    row += 2
+    finish_keys = sorted({key for r in result.room_schedule for key in r.finishes})
+    room_headers = ["Room ID", "Level", "Description", "Length (mm)", "Breadth (mm)", "Count"]
+    room_headers += ["Area each (m2)", *finish_keys]
+    ws.write_string(row, 0, "Room schedule", styles.get("section"))
+    row += 1
+    for col, text in enumerate(room_headers):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    level_names = {lv.id: lv.name for lv in levels}
+    for room in result.room_schedule:
+        ws.write_string(row, 0, room.id, styles.get("text"))
+        ws.write_string(row, 1, level_names[room.level], styles.get("text"))
+        ws.write_string(row, 2, room.description, styles.get("text"))
+        ws.write_number(row, 3, room.length_mm, styles.get("int"))
+        ws.write_number(row, 4, room.breadth_mm, styles.get("int"))
+        ws.write_number(row, 5, room.count, styles.get("int"))
+        ws.write_number(row, 6, float(room.area_each_m2), styles.get("dim"))
+        for j, key in enumerate(finish_keys):
+            ws.write(row, 7 + j, room.finishes.get(key) or None, styles.get("text"))
+        row += 1
+    _print_setup(ws, landscape=True)
+
+
+def _review(ws: Worksheet, styles: Styles, result: TakeoffResult) -> None:
+    row = _title(ws, styles, result, "Review & Assumptions", 6)
+    ws.set_column(0, 0, 12)
+    ws.set_column(1, 1, 26)
+    ws.set_column(2, 2, 80)
+    ws.set_column(3, 5, 22)
+
+    ws.write_string(row, 0, "1. Issues", styles.get("section"))
+    row += 1
+    for col, text in enumerate(("Severity", "Code", "Message", "Entities")):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    order = {Severity.ERROR: 0, Severity.WARNING: 1, Severity.INFO: 2}
+    for issue in sorted(result.issues, key=lambda i: order[i.severity]):
+        fill = FILL_FOR_SEVERITY.get(issue.severity)
+        ws.write_string(row, 0, issue.severity.value, styles.get("text", fill))
+        ws.write_string(row, 1, issue.code, styles.get("text", fill))
+        ws.write_string(row, 2, issue.message, styles.get("text", fill))
+        ws.write(row, 3, ", ".join(issue.entities) or None, styles.get("text", fill))
+        row += 1
+    if not result.issues:
+        ws.write_string(row, 0, "No issues.", styles.get("value"))
+        row += 1
+
+    row += 1
+    ws.write_string(row, 0, "2. Lines needing attention", styles.get("section"))
+    row += 1
+    for col, text in enumerate(("Ref", "BOQ / Level", "Description and notes", "Status")):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    flagged = [
+        ln for ln in result.all_lines() if ln.status not in (Status.CALCULATED, Status.VERIFIED)
+    ]
+    for line in flagged:
+        fill = FILL_FOR_STATUS.get(line.status)
+        text = line.description or line.location
+        if line.notes:
+            text += " - " + "; ".join(line.notes)
+        ws.write_string(row, 0, line.id, styles.get("text", fill))
+        ws.write_string(row, 1, f"{line.item_code} / {line.level}", styles.get("text", fill))
+        ws.write_string(row, 2, text, styles.get("text", fill))
+        ws.write_string(row, 3, line.status.value, styles.get("text", fill))
+        row += 1
+    if not flagged:
+        ws.write_string(row, 0, "All lines calculated from complete inputs.", styles.get("value"))
+        row += 1
+
+    row += 1
+    ws.write_string(row, 0, "3. Measurement rules used", styles.get("section"))
+    row += 1
+    for col, text in enumerate(("Status", "Rule", "Value", "Source / justification")):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    unconfirmed = result.ruleset.status != "CONFIRMED"
+    for ref in result.rules_used():
+        fill = FILL_FOR_STATUS[Status.NEEDS_REVIEW] if unconfirmed else None
+        ws.write_string(row, 0, result.ruleset.status, styles.get("text", fill))
+        ws.write_string(row, 1, ref, styles.get("text", fill))
+        ws.write_string(row, 2, result.ruleset.describe(ref), styles.get("text", fill))
+        ws.write_string(
+            row, 3, result.ruleset.citations.get(ref, "(no citation)"), styles.get("text", fill)
+        )
+        row += 1
+    _print_setup(ws, landscape=True)
+
+
+def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetime) -> None:
+    project = result.model.project
+    row = _title(ws, styles, result, "Project Summary", 4)
+    ws.set_column(0, 0, 26)
+    ws.set_column(1, 1, 60)
+    ws.set_column(2, 3, 18)
+
+    lines = list(result.all_lines())
+    count = {status: sum(1 for ln in lines if ln.status == status) for status in Status}
+    severity = {s: sum(1 for i in result.issues if i.severity == s) for s in Severity}
+    facts = [
+        ("Name of work", project.name_of_work),
+        ("Building", project.building),
+        ("Client", project.client or ""),
+        ("Agency", project.agency or ""),
+        ("Agreement no.", project.agreement_no or ""),
+        ("Rule set", f"{result.ruleset.ref} ({result.ruleset.status})"),
+        ("Engine", f"BuildMetric {result.engine_version}"),
+        ("Input model SHA-256", result.input_sha256 or "(not recorded)"),
+        ("Generated", when.isoformat(sep=" ")),
+        ("BOQ items", str(len(result.items))),
+        ("Measurement lines", str(len(lines))),
+        ("Lines needing review", str(count[Status.NEEDS_REVIEW])),
+        ("Lines with missing info", str(count[Status.MISSING_INFO] + count[Status.UNSUPPORTED])),
+        (
+            "Issues",
+            f"{severity[Severity.ERROR]} error(s), {severity[Severity.WARNING]} warning(s), "
+            f"{severity[Severity.INFO]} info",
+        ),
+    ]
+    for key, value in facts:
+        ws.write_string(row, 0, key, styles.get("key"))
+        ws.write_string(row, 1, value, styles.get("value"))
+        row += 1
+
+    row += 1
+    ws.write_string(row, 0, "Level parameters", styles.get("section"))
+    row += 1
+    for col, text in enumerate(("Level", "Name", "Plaster height (mm)", "Brick height (mm)")):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    for level in result.model.levels:
+        ws.write_string(row, 0, level.id, styles.get("text"))
+        ws.write_string(row, 1, level.name, styles.get("text"))
+        for col, value in ((2, level.plaster_height_mm), (3, level.brick_height_mm)):
+            if value is None:
+                ws.write_string(row, col, "not given", styles.get("text"))
+            else:
+                ws.write_number(row, col, value, styles.get("int"))
+        row += 1
+    _print_setup(ws, landscape=False)
+
+
+def _print_setup(ws: Worksheet, *, landscape: bool) -> None:
+    ws.set_paper(9)  # A4
+    if landscape:
+        ws.set_landscape()
+    else:
+        ws.set_portrait()
+    ws.fit_to_pages(1, 0)
+    ws.set_footer("&L&A&CPage &P of &N&RBuildMetric")

@@ -41,6 +41,56 @@ def test_rules_are_described_for_the_review_sheet():
     )
     assert rules.describe("wall_plaster.shared_split") == "0.5"
     assert rules.describe("flooring.sill_opening_kinds") == "door"
+    assert rules.describe("wall_plaster.sill_surface_kinds") == "window, ventilator, glazing"
+    assert rules.describe("skirting.rmt_max_sill_mm") == "0"
+
+
+def test_every_convention_in_the_preset_has_a_citation():
+    rules = load_ruleset(PRESET)
+    refs = rules.rule_refs()
+    assert "wall_paint.sill_surface_kinds" in refs and "skirting.rmt_max_sill_mm" in refs
+    assert "status" not in refs and "citations" not in refs
+    assert rules.citation_problems() == []
+
+
+def test_missing_and_stale_citations_are_named():
+    data = load_ruleset(PRESET).model_dump(mode="json")
+    del data["citations"]["skirting.rmt_max_sill_mm"]
+    data["citations"]["skirting.no_such_rule"] = "a typo"
+    assert RuleSet.model_validate(data).citation_problems() == [
+        "skirting.rmt_max_sill_mm: no citation",
+        "citations.skirting.no_such_rule: no such rule",
+    ]
+
+
+def test_same_rules_ignores_names_but_not_values_or_citations():
+    from datetime import date
+
+    preset = load_ruleset(PRESET)
+    renamed = preset.model_copy(update={"id": "block_c", "based_on": preset.ref})
+    assert renamed.same_rules(preset)
+    assert preset.confirmed("A. Engineer", date(2026, 12, 6)).same_rules(preset)
+    assert "based_on" not in preset.rule_refs()  # an identity, not a convention to cite
+    data = preset.model_dump(mode="json")
+    data["skirting"]["rmt_max_sill_mm"] = 900
+    assert not RuleSet.model_validate(data).same_rules(preset)
+    data = preset.model_dump(mode="json")
+    data["citations"]["skirting.rmt_max_sill_mm"] = "another clause"
+    assert not RuleSet.model_validate(data).same_rules(preset)
+
+
+def test_confirming_names_the_engineer_and_the_date():
+    from datetime import date
+
+    rules = load_ruleset(PRESET).confirmed(" A. Engineer ", date(2026, 12, 6))
+    assert (rules.status, rules.confirmed_by, rules.confirmed_on) == (
+        "CONFIRMED",
+        "A. Engineer",
+        date(2026, 12, 6),
+    )
+    again = rules.unconfirmed()
+    assert again.status == "DRAFT_UNCONFIRMED"
+    assert (again.confirmed_by, again.confirmed_on) == (None, None)
 
 
 def _wall_finish_rules(bands):
@@ -50,6 +100,7 @@ def _wall_finish_rules(bands):
         single_side_factor=1,
         exclude_dado_zone=True,
         exclude_skirting_zone=False,
+        sill_surface_kinds=["window"],
     )
 
 

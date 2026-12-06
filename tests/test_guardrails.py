@@ -34,13 +34,75 @@ def test_excel_and_cli_do_no_quantity_arithmetic():
         assert "buildmetric.units" not in _imported_modules(path), path
 
 
+#: Applies stored human verifications (fingerprint match) to takeoff lines; nothing else may.
+HUMAN_REVIEW = PACKAGE / "app" / "review.py"
+
+
 def test_no_code_sets_a_verified_status():
     def is_verified(node: ast.AST | None) -> bool:
-        return isinstance(node, ast.Attribute) and node.attr == "VERIFIED"
+        if isinstance(node, ast.Attribute) and node.attr == "VERIFIED":
+            return True
+        # Status("VERIFIED") would be the same thing spelt differently.
+        return isinstance(node, ast.Call) and any(
+            isinstance(a, ast.Constant) and a.value == "VERIFIED" for a in node.args
+        )
 
     for path in _modules():
+        if path == HUMAN_REVIEW:
+            continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.keyword) and node.arg == "status":
                 assert not is_verified(node.value), f"{path}:{node.value.lineno}"
             if isinstance(node, ast.Assign | ast.AnnAssign):
                 assert not is_verified(node.value), f"{path}:{node.lineno}"
+
+
+def test_verified_is_applied_only_from_a_recorded_decision():
+    # In the review module, VERIFIED is assigned once, inside apply_review, guarded by a lookup
+    # of the line's fingerprint in the stored human decisions.
+    tree = ast.parse(HUMAN_REVIEW.read_text(encoding="utf-8"))
+    assigns = [
+        (fn.name, node)
+        for fn in tree.body
+        if isinstance(fn, ast.FunctionDef)
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "VERIFIED"
+    ]
+    assert [name for name, _ in assigns] == ["apply_review"]
+    source = ast.unparse(tree)
+    assert "if mark in verified and line.status in VERIFIABLE" in source
+
+
+#: Where a rule set may be marked CONFIRMED: the RuleSet method, called only by the app's
+#: confirm route with the engineer's name and date.
+RULESET = PACKAGE / "rules" / "ruleset.py"
+API = PACKAGE / "app" / "api.py"
+
+
+def test_rule_sets_are_confirmed_only_by_a_named_person():
+    def confirms(node: ast.AST) -> bool:
+        return isinstance(node, ast.Constant) and node.value == "CONFIRMED"
+
+    for path in _modules():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            # {"status": "CONFIRMED"} or status="CONFIRMED" outside RuleSet.confirmed().
+            if isinstance(node, ast.Dict):
+                for key, value in zip(node.keys, node.values, strict=True):
+                    if isinstance(key, ast.Constant) and key.value == "status":
+                        assert not confirms(value) or path == RULESET, f"{path}:{node.lineno}"
+            if isinstance(node, ast.keyword) and node.arg == "status":
+                assert not confirms(node.value), f"{path}:{node.value.lineno}"
+        callers = [
+            n
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "confirmed"
+        ]
+        assert not callers or path == API, path
+    source = ast.unparse(ast.parse(API.read_text(encoding="utf-8")))
+    assert "rules.confirmed(body.confirmed_by, body.confirmed_on)" in source
+    assert "if not body.checked:" in source

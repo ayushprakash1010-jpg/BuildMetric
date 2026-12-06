@@ -14,6 +14,7 @@ def skirting(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
     by_area = item.unit == Unit.SQM
     deduct = ctx.rules.skirting.deduct_openings_below_skirting
     rule_ref = "skirting.deduct_openings_below_skirting"
+    rmt_ref = "skirting.rmt_max_sill_mm"
     lines: list[MeasurementLine] = []
 
     for level in ctx.model.levels:
@@ -51,7 +52,7 @@ def skirting(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
 
             if not deduct:
                 continue
-            limit = height if height is not None else 1
+            refs = [rule_ref] if by_area else [rule_ref, rmt_ref]
             for op in ctx.openings_by_room.get(room.id, []):
                 otype = ctx.types.get(op.type)
                 if otype is None:
@@ -68,7 +69,11 @@ def skirting(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                         )
                     )
                     continue
-                if otype.sill_mm >= limit:
+                if by_area:
+                    cuts = otype.sill_mm < height  # the opening interrupts the skirting band
+                else:
+                    cuts = otype.sill_mm <= ctx.rules.skirting.rmt_max_sill_mm
+                if not cuts:
                     continue
                 lines.append(
                     factory.line(
@@ -79,7 +84,7 @@ def skirting(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                         length_mm=otype.width_mm,
                         height_mm=height if by_area else None,
                         sources=[op.id, room.id],
-                        rule_refs=[rule_ref],
+                        rule_refs=list(refs),
                     )
                 )
     return lines

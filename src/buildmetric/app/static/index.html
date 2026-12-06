@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BuildMetric</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#/">BuildMetric</a>
+    <span id="project-name" class="project-name"></span>
+    <nav id="tabs" class="tabs" hidden>
+      <a data-tab="project">Project</a>
+      <a data-tab="drawings">Drawings</a>
+      <a data-tab="rooms">Rooms</a>
+      <a data-tab="openings">Openings</a>
+      <a data-tab="walls">Walls</a>
+      <a data-tab="boq">BOQ items</a>
+      <a data-tab="takeoff">Takeoff</a>
+      <a data-tab="history">History</a>
+    </nav>
+    <span id="save-state" class="save-state"></span>
+    <a id="settings-link" class="settings-link" href="#/settings" title="Settings">Settings</a>
+  </header>
+  <section id="problems" class="problems" hidden></section>
+  <main id="main"></main>
+  <script src="app.js"></script>
+</body>
+</html>

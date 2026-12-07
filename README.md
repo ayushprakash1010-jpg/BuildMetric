@@ -75,6 +75,9 @@ Supported items:
   counts of openings or of their leaves (Nos)
 - footings, from a footing schedule entered in the model: excavation with working space, the
   PCC bed, footing concrete (pad, sloped top, pedestal) and its formwork
+- the frame: columns (rectangular or circular), beams (tie and plinth beams too), slabs with
+  their openings, and lintels over openings, in concrete and formwork, with configurable
+  junction rules
 - manual items, and items derived from other items' totals (such as the filling of the
   foundation trenches: excavation less the PCC and the footing concrete)
 

@@ -1,8 +1,9 @@
 # SYNTHETIC SAMPLE: invented demonstration data, not taken from any real project.
 #
-# The foundations of a small RCC frame (milestone M5a-2): the footing schedule, the footings,
-# and the items that measure them - excavation, PCC bed, footing concrete, its formwork, and
-# the filling of the excavation, derived from the other items.
+# A small RCC frame: the footing schedule and footings (M5a-2), and the frame above them
+# (M5a-3) - columns, beams, slabs and lintels - with the items that measure them. RCC is billed
+# in two items split by level (up to plinth / above it) through `levels` and `also`; formwork in
+# one item per kind of member.
 # All lengths are in millimetres. Quote BOQ codes so YAML keeps them as text.
 #
 # Hand-worked totals (rule set india_pwd_default: working space 300 mm beyond the PCC bed):
@@ -24,6 +25,32 @@
 #               FC pad 3 x 2(1.2 + 1.2) x 0.3 = 4.320; pedestal 3 x 2(0.45 + 0.45) x 0.6 = 3.240;
 #               PCC 3 x 2(1.4 + 1.4) x 0.1 = 1.680                          total 32.640
 #   Filling     91.818 - 3.202 - 10.576 = 78.040
+#
+# The frame (rule set: columns their full storey height, beams their full depth, beam formwork
+# soffit + sides below the slab, tie beams formed on their two sides only):
+#   Columns  FDN CA 4 x 0.300 x 0.450 x 1.200 = 0.648; CR 2 x pi x 0.450^2 / 4 x 1.200
+#                 = 0.1215 pi = 0.38170 -> 0.382
+#            GF  CA 4 x 0.300 x 0.450 x 3.200 = 1.728; CR 2 x pi x 0.050625 x 3.2 = 0.324 pi
+#                 = 1.01788 -> 1.018
+#   Beams    TB-1 2 x 4.200 x 0.230 x 0.450 = 0.8694 -> 0.869
+#            FB-1 4 x 4.200 x 0.230 x 0.450 = 1.7388 -> 1.739
+#            FB-2 2 x 3.600 x 0.230 x 0.380 = 0.62928 -> 0.629
+#   Slabs    S-1 2 x 4.200 x 3.600 x 0.125 = 3.780; less the 0.48 m2 shaft 2 x 0.6 x 0.8 x 0.125
+#                 = 0.120 and the 0.35 m2 opening 2 x 0.5 x 0.7 x 0.125 = 0.0875 -> 0.088;
+#                 the 0.09 m2 duct is not deducted (up to 0.1 m2)
+#            S-2 chhajjas 4 x 1.600 x 0.600 x 0.100 = 0.384             slabs 3.956
+#   Lintels  D1 3 x (1.000 + 2 x 0.150) x 0.115 x 0.150 = 0.067275 -> 0.067
+#            W1 4 x (1.200 + 0.300) x 0.230 x 0.150 = 0.207
+#   RCC-1 (up to plinth, FDN): footings 10.576 + columns 1.030 + tie beam 0.869 = 12.475
+#   RCC-2 (above plinth): columns 2.746 + beams 2.368 + slabs 3.956 + lintels 0.274 = 9.344
+#   FW-2 columns: FDN CA 4 x 2(0.3 + 0.45) x 1.2 = 7.200; CR 2 x pi x 0.45 x 1.2 = 1.08 pi
+#        = 3.39292 -> 3.393; GF CA 4 x 1.5 x 3.2 = 19.200; CR 2.88 pi = 9.04779 -> 9.048
+#                                                                          total 38.841
+#   FW-3 beams: TB-1 2 x 2 x 4.2 x 0.45 = 7.560; FB-1 4 x 4.2 x (0.23 + 2 x 0.325) = 14.784;
+#        FB-2 2 x 3.6 x (0.23 + 2 x 0.255) = 5.328; lintels D1 3 x 1.3 x (0.115 + 0.3)
+#        = 1.6185 -> 1.619, W1 4 x 1.5 x (0.23 + 0.3) = 3.180          total 32.471
+#   FW-4 slabs: S-1 2 x 4.2 x 3.6 = 30.240 less the shaft 2 x 0.48 = 0.960 (the 0.35 m2 opening
+#        is not deducted: up to 0.4 m2 each); chhajjas 4 x 1.6 x 0.6 = 3.840  total 33.120
 schema_version: "0.1"
 
 project:
@@ -33,7 +60,10 @@ project:
 ruleset: india_pwd_default
 
 levels:
-  - {id: FDN, name: Foundation}
+  # Columns from the top of the footings (and of FC's pedestals) to the plinth: 1200 mm.
+  - {id: FDN, name: Foundation to plinth, storey_height_mm: 1200}
+  - {id: GF, name: Ground Floor, storey_height_mm: 3200}
+  - {id: FF, name: First Floor}
 
 footing_types:
   # A sloped footing: a 300 mm pad, then a slope 250 mm high up to 500 x 500.
@@ -55,6 +85,55 @@ footings:
   - {id: F-3, level: FDN, type: FB, count: 2, excavation_depth_mm: 1800}
   - {id: F-4, level: FDN, type: FC, count: 3, excavation_depth_mm: 1500}
 
+column_types:
+  - {tag: CA, width_mm: 300, depth_mm: 450}
+  - {tag: CR, diameter_mm: 450}
+
+columns:
+  - {id: C-1, level: FDN, type: CA, count: 4}
+  - {id: C-2, level: FDN, type: CR, count: 2}
+  - {id: C-3, level: GF, type: CA, count: 4, slab_thickness_mm: 125}
+  - {id: C-4, level: GF, type: CR, count: 2, slab_thickness_mm: 125}
+
+frame_beams:
+  - {id: TB-1, level: FDN, description: "Tie beam (TB1)", length_mm: 4200, width_mm: 230,
+     depth_mm: 450, count: 2, on_ground: true}
+  - {id: FB-1, level: FF, description: "Floor beam (FB1)", length_mm: 4200, width_mm: 230,
+     depth_mm: 450, count: 4, slab_thickness_mm: 125}
+  - {id: FB-2, level: FF, description: "Floor beam (FB2)", length_mm: 3600, width_mm: 230,
+     depth_mm: 380, count: 2, slab_thickness_mm: 125}
+
+slabs:
+  - id: S-1
+    level: FF
+    description: "Slab S1 (4200 X 3600)"
+    length_mm: 4200
+    breadth_mm: 3600
+    thickness_mm: 125
+    count: 2
+    openings:
+      - {description: Duct, length_mm: 300, breadth_mm: 300}
+      - {description: Opening, length_mm: 500, breadth_mm: 700}
+      - {description: Shaft, length_mm: 600, breadth_mm: 800}
+  - {id: S-2, level: FF, description: "Chhajja over W1", length_mm: 1600, breadth_mm: 600,
+     thickness_mm: 100, count: 4}
+
+# Openings in the ground-floor walls, for their lintels.
+opening_types:
+  - {tag: D1, kind: door, width_mm: 1000, height_mm: 2100}
+  - {tag: W1, kind: window, width_mm: 1200, height_mm: 1500, sill_mm: 900}
+
+walls:
+  - {id: W-1, level: GF, description: "External wall", length_mm: 16000, thickness_mm: 230}
+  - {id: W-2, level: GF, description: "Partition", length_mm: 8000, thickness_mm: 115}
+
+openings:
+  - {id: O-1, type: D1, level: GF, count: 3, wall: W-2}
+  - {id: O-2, type: W1, level: GF, count: 4, wall: W-1}
+
+lintels:
+  - {kinds: [door, window], depth_mm: 150, bearing_mm: 150}
+
 boq_items:
   - code: "EW-1"
     description: Earthwork in excavation in foundation trenches, including disposal (demonstration)
@@ -74,10 +153,39 @@ boq_items:
     unit: Cum
     calculator: footing_pcc
   - code: "RCC-1"
-    description: Reinforced cement concrete in footings and pedestals (demonstration)
+    description: Reinforced cement concrete up to plinth level - footings, pedestals, columns
+      and tie beams (demonstration)
     unit: Cum
     calculator: footing_concrete
+    levels: [FDN]
+    also:
+      - {calculator: column_concrete}
+      - {calculator: beam_concrete}
+  - code: "RCC-2"
+    description: Reinforced cement concrete above plinth level - columns, beams, slabs and
+      lintels (demonstration)
+    unit: Cum
+    calculator: column_concrete
+    levels: [GF, FF]
+    also:
+      - {calculator: beam_concrete}
+      - {calculator: slab_concrete}
+      - {calculator: lintel_concrete}
   - code: "FW-1"
     description: Formwork to foundations, footings and bases of columns (demonstration)
     unit: Sqm
     calculator: footing_formwork
+  - code: "FW-2"
+    description: Formwork to columns (demonstration)
+    unit: Sqm
+    calculator: column_formwork
+  - code: "FW-3"
+    description: Formwork to beams, tie beams and lintels (demonstration)
+    unit: Sqm
+    calculator: beam_formwork
+    also:
+      - {calculator: lintel_formwork}
+  - code: "FW-4"
+    description: Formwork to suspended floors and chhajjas (demonstration)
+    unit: Sqm
+    calculator: slab_formwork

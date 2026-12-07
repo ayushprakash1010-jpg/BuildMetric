@@ -20,9 +20,13 @@ from tests.workbook_check import C_B, C_H, C_L, C_QTY, excel_eval, rows_by_ref
 FRAME = Path(__file__).resolve().parents[1] / "examples" / "sample_frame.yaml"
 
 
-def rows(result, code):
-    """(description, Nos, quantity) of an item's lines."""
-    return [(ln.description, ln.nos, ln.quantity) for ln in item_result(result, code).lines]
+def rows(result, code, group=None):
+    """(description, Nos, quantity) of an item's lines (of one group)."""
+    return [
+        (ln.description, ln.nos, ln.quantity)
+        for ln in item_result(result, code).lines
+        if group is None or ln.group == group
+    ]
 
 
 @pytest.fixture(scope="module")
@@ -61,7 +65,8 @@ def test_pcc_bed(frame):
 
 
 def test_footing_concrete_pad_slope_and_pedestal(frame):
-    assert rows(frame, "RCC-1") == [
+    # RCC-1 also measures the foundation columns and tie beam (M5a-3): its Footings group.
+    assert rows(frame, "RCC-1", "Footings") == [
         ("Footing (FA) pad", D(6), D("4.050")),  # 6 x 1.5 x 1.5 x 0.3
         # 6 x (2.25 + 0.25 + sqrt(2.25 x 0.25)) x 0.25 / 3 = 6 x 3.25 x 0.25 / 3 = 1.625
         ("Footing (FA) slope", D(6), D("1.625")),
@@ -70,8 +75,7 @@ def test_footing_concrete_pad_slope_and_pedestal(frame):
         ("Footing (FC) pedestal", D(3), D("0.365")),  # 3 x 0.45 x 0.45 x 0.6 = 0.3645 -> 0.365
     ]
     concrete = item_result(frame, "RCC-1")
-    assert concrete.total == D("10.576")
-    assert concrete.group_totals == {"Footings": D("10.576")}
+    assert concrete.group_totals["Footings"] == D("10.576")
     slope = concrete.lines[1]
     assert slope.form == LineForm.FRUSTUM
     # L = A1 + A2 = 2.25 + 0.25 = 2.5; B = sqrt(0.5625) = 0.75; H = 0.25 / 3
@@ -253,10 +257,10 @@ def test_round_at_item_total_keeps_the_lines_whole():
     model_, _ = load_model(FRAME)
     result = takeoff(model_, rules({"rounding.round_at": "item_total"}))
     concrete = item_result(result, "RCC-1")
-    assert concrete.lines[-1].quantity == D("0.3645")  # the pedestal, not rounded
-    # 4.050 + 1.625 + 3.240 + 1.296 + 0.3645 = 10.5755 (group), 10.576 (item total)
-    assert concrete.group_totals == {"Footings": D("10.5755")}
-    assert concrete.total == D("10.576")
+    pedestal = next(ln for ln in concrete.lines if ln.description == "Footing (FC) pedestal")
+    assert pedestal.quantity == D("0.3645")  # not rounded
+    # 4.050 + 1.625 + 3.240 + 1.296 + 0.3645 = 10.5755, the group left whole
+    assert concrete.group_totals["Footings"] == D("10.5755")
     # The filling takes the group whole: 91.818 - 3.202 - 10.5755 = 78.0405 -> 78.041
     assert item_result(result, "EW-2").total == D("78.041")
 
@@ -323,7 +327,9 @@ def test_footing_types_are_checked(data, message):
 def test_footing_selectors_and_levels_are_checked():
     with pytest.raises(ValidationError, match="unknown level 'GF'"):
         model([ftype()], footings=[{"id": "F1", "level": "GF", "type": "FZ"}])
-    with pytest.raises(ValidationError, match="'tags' only apply to openings and footings"):
+    with pytest.raises(
+        ValidationError, match="'tags' only apply to openings, footings, columns and lintels"
+    ):
         model([ftype()], items=[item("B1", "brickwork", "Cum", tags=["FZ"])])
 
 

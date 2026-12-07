@@ -37,6 +37,14 @@ CalculatorName = Literal[
     "footing_pcc",
     "footing_concrete",
     "footing_formwork",
+    "column_concrete",
+    "column_formwork",
+    "beam_concrete",
+    "beam_formwork",
+    "slab_concrete",
+    "slab_formwork",
+    "lintel_concrete",
+    "lintel_formwork",
     "manual",
     "derived",
 ]
@@ -47,6 +55,23 @@ FOOTING_CALCULATORS: tuple[str, ...] = (
     "footing_pcc",
     "footing_concrete",
     "footing_formwork",
+)
+#: Frame calculators, as (concrete, formwork) pairs of each element.
+FRAME_ELEMENTS: dict[str, tuple[str, str]] = {
+    "column": ("column_concrete", "column_formwork"),
+    "beam": ("beam_concrete", "beam_formwork"),
+    "slab": ("slab_concrete", "slab_formwork"),
+    "lintel": ("lintel_concrete", "lintel_formwork"),
+}
+#: Calculators whose ``tags`` select by type: openings and lintels by opening type, footings by
+#: footing type, columns by column type.
+TAGGED_CALCULATORS: tuple[str, ...] = (
+    "openings",
+    *FOOTING_CALCULATORS,
+    "column_concrete",
+    "column_formwork",
+    "lintel_concrete",
+    "lintel_formwork",
 )
 
 #: Calculators that measure rooms. A room opts in through ``finishes[<calculator>] = <finish>``.
@@ -74,6 +99,14 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "footing_pcc": frozenset({Unit.CUM}),
     "footing_concrete": frozenset({Unit.CUM}),
     "footing_formwork": frozenset({Unit.SQM}),
+    "column_concrete": frozenset({Unit.CUM}),
+    "column_formwork": frozenset({Unit.SQM}),
+    "beam_concrete": frozenset({Unit.CUM}),
+    "beam_formwork": frozenset({Unit.SQM}),
+    "slab_concrete": frozenset({Unit.CUM}),
+    "slab_formwork": frozenset({Unit.SQM}),
+    "lintel_concrete": frozenset({Unit.CUM}),
+    "lintel_formwork": frozenset({Unit.SQM}),
     "manual": frozenset(Unit),
     #: Lines from other items' totals, in this item's unit (the same unit as theirs).
     "derived": frozenset(Unit),
@@ -117,6 +150,9 @@ class Level(_Strict):
     #: Default height of the external faces measured with this level (e.g. floor to floor; for
     #: the top level, to the top of the parapet).
     external_height_mm: PositiveInt | None = None
+    #: Default height of the columns of this level's storey: from the top of this floor (or of
+    #: the footing or pedestal) to the top of the floor above.
+    storey_height_mm: PositiveInt | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -397,6 +433,136 @@ class Footing(_Strict):
         return self.label or f"Footing ({self.type})"
 
 
+class ColumnType(_Strict):
+    """One row of the column schedule: rectangular (width x depth) or circular (diameter)."""
+
+    tag: str
+    width_mm: PositiveInt | None = None
+    depth_mm: PositiveInt | None = None
+    diameter_mm: PositiveInt | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _shape(self) -> ColumnType:
+        rectangular = self.width_mm is not None and self.depth_mm is not None
+        partial = (self.width_mm is None) != (self.depth_mm is None)
+        if partial or rectangular == (self.diameter_mm is not None):
+            raise ValueError(f"column type {self.tag}: give width_mm and depth_mm, or diameter_mm")
+        return self
+
+    @property
+    def circular(self) -> bool:
+        return self.diameter_mm is not None
+
+    @property
+    def size(self) -> str:
+        if self.diameter_mm is not None:
+            return f"{self.diameter_mm} dia"
+        return f"{self.width_mm} X {self.depth_mm}"
+
+
+class Column(_Strict):
+    """``count`` columns of one type through one storey. A column on a footing with a pedestal
+    starts on top of the pedestal (which is measured with the footing)."""
+
+    id: str
+    level: str
+    type: str
+    count: PositiveInt = 1
+    #: Full height through the storey: from the top of the floor, footing or pedestal below to
+    #: the top of the floor above. None: the level's storey_height_mm.
+    height_mm: PositiveInt | None = None
+    #: Thickness of the slab the column stops under, needed when the rule set measures columns
+    #: to the slab soffit.
+    slab_thickness_mm: NonNegativeInt | None = None
+    #: Printed description; defaults to "Column (<type>) <size>".
+    label: str | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+
+class FrameBeam(_Strict):
+    """``count`` beams of the frame (not the ``beams`` measured with ceiling plaster). Beams
+    cast on the ground or a PCC bed (tie and plinth beams) have ``on_ground``."""
+
+    id: str
+    level: str
+    #: Location as written in the measurement sheet, e.g. "Grid B/1 to 4 (FB1)".
+    description: str
+    #: Length measured: clear between the faces of the columns.
+    length_mm: PositiveInt
+    width_mm: PositiveInt
+    #: Overall depth, the slab's thickness included.
+    depth_mm: PositiveInt
+    count: PositiveInt = 1
+    on_ground: bool = False
+    #: Thickness of the slab the beam carries (0: none), needed where the rule set measures the
+    #: beam, or its formed sides, below the slab.
+    slab_thickness_mm: NonNegativeInt | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _slab_within_depth(self) -> FrameBeam:
+        # A beam as deep as its slab (a band in the slab) has no sides below it: allowed.
+        if self.slab_thickness_mm is not None and self.slab_thickness_mm > self.depth_mm:
+            raise ValueError(f"frame beam {self.id}: the slab is deeper than the beam")
+        return self
+
+
+class SlabOpening(_Strict):
+    """An opening through a slab (a duct, a stair well): deducted where large enough."""
+
+    description: str = "Opening"
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    #: Openings like this in each slab of the entry.
+    count: PositiveInt = 1
+
+
+class Slab(_Strict):
+    """``count`` slab panels L x B, thickness_mm thick, as measured (clear between beams where
+    beams are measured their full depth). A projection (chhajja, sunshade) is a slab too."""
+
+    id: str
+    level: str
+    description: str
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    thickness_mm: PositiveInt
+    count: PositiveInt = 1
+    openings: list[SlabOpening] = Field(default_factory=list)
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _openings_fit(self) -> Slab:
+        area = sum(o.length_mm * o.breadth_mm * o.count for o in self.openings)
+        if area >= self.length_mm * self.breadth_mm:
+            raise ValueError(f"slab {self.id}: the openings are as large as the slab")
+        return self
+
+
+class LintelRule(_Strict):
+    """Lintels over the openings of these types (``tags``) or kinds: Nos x (width + 2 x
+    bearing) x wall thickness x depth. Depth and bearing are not assumed: blank, the lines say
+    MISSING_INFO."""
+
+    tags: list[str] | None = None
+    kinds: list[OpeningKind] | None = None
+    depth_mm: PositiveInt | None = None
+    #: On each side of the opening (0: none, e.g. a lintel cast with a beam).
+    bearing_mm: NonNegativeInt | None = None
+
+    @model_validator(mode="after")
+    def _selects(self) -> LintelRule:
+        if not (self.tags or self.kinds):
+            raise ValueError("a lintel rule needs 'tags' or 'kinds' to say which openings")
+        return self
+
+    def selects(self, otype: OpeningType | None, tag: str) -> bool:
+        if self.tags and tag in self.tags:
+            return True
+        return bool(self.kinds and otype is not None and otype.kind in self.kinds)
+
+
 class ExternalFace(_Strict):
     """The outside faces of walls along one outline: round the building, or round a courtyard,
     duct or light well inside it. Measured by external finish items through ``finish``."""
@@ -477,8 +643,11 @@ class BoqItem(_Strict):
             raise ValueError(
                 f"BOQ item {self.code}: 'material'/'thickness_mm' only apply to brickwork"
             )
-        if self.calculator not in ("openings", *FOOTING_CALCULATORS) and self.tags:
-            raise ValueError(f"BOQ item {self.code}: 'tags' only apply to openings and footings")
+        if self.calculator not in TAGGED_CALCULATORS and self.tags:
+            raise ValueError(
+                f"BOQ item {self.code}: 'tags' only apply to openings, footings, columns and "
+                "lintels"
+            )
         if self.calculator != "openings" and (self.kinds or self.frame_mm or self.per_leaf):
             raise ValueError(
                 f"BOQ item {self.code}: 'kinds', 'frame_mm' and 'per_leaf' only apply to openings"
@@ -532,6 +701,12 @@ class ProjectModel(_Strict):
     #: The footing schedule and the footings (structural).
     footing_types: list[FootingType] = Field(default_factory=list)
     footings: list[Footing] = Field(default_factory=list)
+    #: The frame: column schedule and columns, beams, slab panels, and lintel rules.
+    column_types: list[ColumnType] = Field(default_factory=list)
+    columns: list[Column] = Field(default_factory=list)
+    frame_beams: list[FrameBeam] = Field(default_factory=list)
+    slabs: list[Slab] = Field(default_factory=list)
+    lintels: list[LintelRule] = Field(default_factory=list)
     boq_items: list[BoqItem] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -547,6 +722,12 @@ class ProjectModel(_Strict):
         _require_unique(problems, "BOQ code", [i.code for i in self.boq_items])
         _require_unique(problems, "footing type tag", [t.tag for t in self.footing_types])
         _require_unique(problems, "footing id", [f.id for f in self.footings])
+        _require_unique(problems, "column type tag", [t.tag for t in self.column_types])
+        _require_unique(
+            problems,
+            "frame element id",
+            [e.id for e in [*self.columns, *self.frame_beams, *self.slabs]],
+        )
 
         level_ids = {lv.id for lv in self.levels}
         rooms = {r.id: r for r in self.rooms}
@@ -604,9 +785,15 @@ class ProjectModel(_Strict):
                         f"opening {op.id}: wall '{op.wall}' is on level {wall.level}, "
                         f"the opening is on {op.level}"
                     )
-        for footing in self.footings:
-            if footing.level not in level_ids:
-                problems.append(f"footing {footing.id}: unknown level '{footing.level}'")
+        for what, entries in (
+            ("footing", self.footings),
+            ("column", self.columns),
+            ("frame beam", self.frame_beams),
+            ("slab", self.slabs),
+        ):
+            for entry in entries:
+                if entry.level not in level_ids:
+                    problems.append(f"{what} {entry.id}: unknown level '{entry.level}'")
         for beam in self.beams:
             if beam.room not in rooms:
                 problems.append(f"beam {beam.id}: unknown room '{beam.room}'")

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 
-from buildmetric.model.building import FOOTING_CALCULATORS, BoqItem
+from buildmetric.model.building import FOOTING_CALCULATORS, FRAME_ELEMENTS, BoqItem
 from buildmetric.model.enums import Severity
 from buildmetric.model.results import Issue
 from buildmetric.takeoff.context import Context
@@ -102,7 +103,7 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
 
-    if rules.flooring.include_door_sills:
+    if rules.flooring.include_door_sills and any(p.calculator == "flooring" for p in parts):
         floor_finishes = {p.finish for p in parts if p.calculator == "flooring"}
         for op in model.openings:
             otype = ctx.types.get(op.type)
@@ -249,6 +250,7 @@ def check_model(ctx: Context) -> list[Issue]:
             )
 
     issues += _footing_checks(ctx, parts)
+    issues += _frame_checks(ctx, parts)
 
     if brick_items:
         for wall in model.walls:
@@ -359,4 +361,126 @@ def _footing_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
                         entities=[f"boq:{part.code}"],
                     )
                 )
+    return issues
+
+
+def _frame_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
+    """Column types not in the schedule or not used; columns, beams, slabs and lintels no item
+    measures, or two items measure; lintel rules that overlap; junction rules that measure a
+    junction twice or not at all."""
+    model, rules = ctx.model, ctx.rules
+    issues: list[Issue] = []
+    unknown: dict[str, list[str]] = defaultdict(list)
+    for column in model.columns:
+        if column.type not in ctx.column_types:
+            unknown[column.type].append(column.id)
+    for tag, ids in unknown.items():
+        issues.append(
+            Issue(
+                severity=Severity.ERROR,
+                code="COLUMN_TYPE_NOT_IN_SCHEDULE",
+                message=f"Column type {tag} is used by {', '.join(ids)} but is not in the column "
+                "schedule. Its size is unknown, so its lines have no quantity.",
+                entities=ids,
+            )
+        )
+    used = {c.type for c in model.columns}
+    for ctype in model.column_types:
+        if ctype.tag not in used:
+            issues.append(
+                Issue(
+                    severity=Severity.INFO,
+                    code="COLUMN_TYPE_UNUSED",
+                    message=f"Column type {ctype.tag} is not used by any column.",
+                    entities=[ctype.tag],
+                )
+            )
+
+    Selected = Callable[[BoqItem], bool]
+    every: Selected = lambda part: True  # noqa: E731 - beams and slabs have no selector
+    elements: dict[str, list[tuple[str, str, str, Selected]]] = {
+        "column": [
+            (c.id, c.level, f"column {c.id}", lambda part, c=c: ctx.column_selected(part, c))
+            for c in model.columns
+        ],
+        "beam": [
+            (b.id, b.level, f"beam {b.id} ({b.description})", every) for b in model.frame_beams
+        ],
+        "slab": [(s.id, s.level, f"slab {s.id} ({s.description})", every) for s in model.slabs],
+        "lintel": [
+            (
+                op.id,
+                op.level,
+                f"the lintel over opening {op.id} ({op.type})",
+                lambda part, op=op: part.tags is None or op.type in part.tags,
+            )
+            for op in model.openings
+            if ctx.lintel_rule(op) is not None
+        ],
+    }
+    present = {p.calculator for p in parts}
+    for element, (concrete, formwork) in FRAME_ELEMENTS.items():
+        for entity_id, level_id, label, selected in elements[element]:
+            for calculator in (concrete, formwork):
+                covering = [
+                    p
+                    for p in parts
+                    if p.calculator == calculator and selected(p) and _covers(p, level_id)
+                ]
+                if len(covering) > 1:
+                    codes = list(dict.fromkeys(p.code for p in covering))
+                    issues.append(
+                        Issue(
+                            severity=Severity.WARNING,
+                            code="FRAME_MEASURED_TWICE",
+                            message=f"{label[0].upper()}{label[1:]} is selected {len(covering)} "
+                            f"times by {calculator} item(s) {', '.join(codes)}, so it is "
+                            "measured more than once.",
+                            entities=[entity_id, *(f"boq:{c}" for c in codes)],
+                        )
+                    )
+                if not covering and (calculator == concrete or calculator in present):
+                    issues.append(
+                        Issue(
+                            severity=Severity.WARNING,
+                            code="FRAME_NOT_MEASURED",
+                            message=f"{label[0].upper()}{label[1:]} is not selected by any "
+                            f"{calculator} item, so it is not measured for it.",
+                            entities=[entity_id],
+                        )
+                    )
+
+    for tag in sorted({op.type for op in model.openings}):
+        otype = ctx.types.get(tag)
+        rules_for = [i for i, r in enumerate(model.lintels) if r.selects(otype, tag)]
+        if len(rules_for) > 1:
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="LINTEL_RULES_OVERLAP",
+                    message=f"Opening type {tag} is selected by {len(rules_for)} lintel rules; "
+                    "the first is used.",
+                    entities=[tag],
+                )
+            )
+
+    concrete_rules = rules.concrete
+    if model.columns and concrete_rules is not None:
+        mixed = (concrete_rules.column_height, concrete_rules.beam_depth)
+        if mixed in {("storey", "below_slab"), ("to_slab_soffit", "overall")}:
+            if mixed == ("storey", "below_slab"):
+                columns, beams, effect = "the full storey", "below the slab", "twice"
+            else:
+                columns, beams, effect = "the slab soffit", "their full depth", "by no member"
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="JUNCTION_RULES_MIXED",
+                    message=f"The rule set measures columns to {columns} and beams {beams}: "
+                    f"the slab over each column is measured {effect}. Use storey with overall "
+                    "(slabs clear between beams), or to_slab_soffit with below_slab (slabs "
+                    "measured through).",
+                    entities=["concrete.column_height", "concrete.beam_depth"],
+                )
+            )
     return issues

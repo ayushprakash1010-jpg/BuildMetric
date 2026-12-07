@@ -103,7 +103,9 @@ def make_model(
     external_faces: Iterable[dict[str, Any]] = (),
     footing_types: Iterable[dict[str, Any]] = (),
     footings: Iterable[dict[str, Any]] = (),
+    **sections: Iterable[dict[str, Any]],
 ) -> ProjectModel:
+    """``sections``: further lists of the model by their key (column_types, columns, ...)."""
     return ProjectModel.model_validate(
         {
             "project": {"name_of_work": "Synthetic test building", "building": "Block T"},
@@ -116,6 +118,7 @@ def make_model(
             "external_faces": list(external_faces),
             "footing_types": list(footing_types),
             "footings": list(footings),
+            **{key: list(entries) for key, entries in sections.items()},
             "boq_items": list(items),
         }
     )

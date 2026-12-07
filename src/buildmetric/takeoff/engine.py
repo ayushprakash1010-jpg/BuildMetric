@@ -23,6 +23,16 @@ from buildmetric.takeoff.footings import (
     footing_formwork,
     footing_pcc,
 )
+from buildmetric.takeoff.frame import (
+    beam_concrete,
+    beam_formwork,
+    column_concrete,
+    column_formwork,
+    lintel_concrete,
+    lintel_formwork,
+    slab_concrete,
+    slab_formwork,
+)
 from buildmetric.takeoff.openings import openings
 from buildmetric.takeoff.schedules import opening_schedule, room_schedule
 from buildmetric.takeoff.skirting import skirting
@@ -45,6 +55,14 @@ CALCULATORS: dict[str, Calculator] = {
     "footing_pcc": footing_pcc,
     "footing_concrete": footing_concrete,
     "footing_formwork": footing_formwork,
+    "column_concrete": column_concrete,
+    "column_formwork": column_formwork,
+    "beam_concrete": beam_concrete,
+    "beam_formwork": beam_formwork,
+    "slab_concrete": slab_concrete,
+    "slab_formwork": slab_formwork,
+    "lintel_concrete": lintel_concrete,
+    "lintel_formwork": lintel_formwork,
     "manual": lambda item, ctx: [],
     "derived": lambda item, ctx: [],
 }

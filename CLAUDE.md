@@ -7,7 +7,8 @@ Built:
   measure with several calculators (`also` parts);
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
-  door/window layers);
+  door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
+  edge-layer lines or boundary lines a person draws, and their open sides get no wall finish;
 - a local web app with:
   - review, verification and history;
   - a scale set by hand;
@@ -19,8 +20,8 @@ Built:
 - a benchmark comparison, whole items or one floor (`--floor GF`), and line by line
   (`--report out.md`).
 
-Not built: scanned drawings (OCR), sloping or curved walls, sections and elevations, spaces
-that walls do not close (a corridor open to a courtyard), external plaster.
+Not built: scanned drawings (OCR), sloping or curved walls, sections and elevations, external
+plaster.
 
 ## Non-negotiable engineering rules
 

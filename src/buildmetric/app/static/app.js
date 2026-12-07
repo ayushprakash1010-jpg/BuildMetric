@@ -659,7 +659,9 @@ async function viewDrawings() {
 }
 
 function drawingReview(entry, ex) {
-  const view = viewer(ex);
+  // Boundary lines (page points): the stored ones, plus any drawn since; read again to use them.
+  const lines = (entry.boundaries || []).map((l) => [...l]);
+  const view = viewer(ex, lines);
   const g = ex.geometry;
   const schedRows = ex.schedules.flatMap((sc) => sc.rows);
   const tagGroups = new Map([...groupBy(ex.tags, (t) => t.tag)].sort(([a], [b]) => natural(a, b)));
@@ -707,6 +709,7 @@ function drawingReview(entry, ex) {
     ),
     scalePanel(entry, ex, view),
     g ? geometryPanels(g, view, spaceName) : null,
+    g ? boundaryPanel(entry, ex, view, lines) : null,
     panel(
       `Schedule (${schedRows.length})`,
       schedRows.length
@@ -839,6 +842,44 @@ function scalePanel(entry, ex, view) {
   );
 }
 
+function boundaryPanel(entry, ex, view, lines) {
+  const k = ex.scale.mm_per_pt;
+  const stored = JSON.stringify(entry.boundaries || []);
+  const list = h("div");
+  const draw = () => {
+    const changed = JSON.stringify(lines) !== stored;
+    list.replaceChildren(
+      lines.length
+        ? table(["Line", "Length", ""], lines.map((l, i) => h(
+            "tr",
+            { class: "clickable", onclick: () => view.highlight([[Math.min(l[0], l[2]), Math.min(l[1], l[3]), Math.max(l[0], l[2]), Math.max(l[1], l[3])]]) },
+            h("td", {}, `${i + 1}`),
+            h("td", { class: "num" }, k ? `≈ ${Math.round((Math.abs(l[2] - l[0]) + Math.abs(l[3] - l[1])) * k)} mm` : ""),
+            h("td", {}, h("button", { class: "small", onclick: (e) => { e.stopPropagation(); lines.splice(i, 1); view.showLines(); draw(); } }, "Remove")),
+          )), { num: ["Length"] })
+        : h("p", { class: "muted" }, "No boundary lines."),
+      changed ? h("p", { class: "warn" }, "Changed: read again to use these lines.") : null,
+    );
+  };
+  view.onLines(draw);
+  draw();
+  const reread = async () => {
+    try {
+      await api("POST", projectUrl(`/drawings/${entry.id}/read`), { boundaries: lines });
+      await loadProject(state.pid);
+      render();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  return panel(
+    "Boundary lines",
+    h("p", { class: "hint" }, "Where a space has no wall on one side (a corridor open to a courtyard, an entrance with no door), nothing on the drawing closes it. Tick “boundary” under the drawing and click the two ends of the open side; a line clicked a little short of a wall is taken to the wall (up to 600 mm). Read again: the space is found, open on that side, and no wall finish is measured along it. The line is kept with this drawing."),
+    list,
+    h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: reread }, "Read again with these boundaries")),
+  );
+}
+
 function layerPanel(entry, ex) {
   const roles = state.info.layer_roles;
   const chosen = { ...ex.layer_profile };
@@ -883,7 +924,7 @@ function layerPanel(entry, ex) {
     "details",
     { class: "panel", open: !ex.geometry && Object.keys(chosen).length ? true : null },
     h("summary", {}, `Layers (${Object.keys(chosen).length}): what each holds`),
-    h("p", { class: "hint" }, "Walls and rooms are read from the layers marked wall (and column). Roles are guessed from the layer names; correct them and read again. AI suggestions send the layer names only."),
+    h("p", { class: "hint" }, "Walls and rooms are read from the layers marked wall (and column). Lines on layers marked edge (the outline of a cut-out, courtyard or void) close a space without being a wall: that side of the space is open, so no wall finish is measured on it. Roles are guessed from the layer names; correct them and read again. AI suggestions send the layer names only."),
     Object.keys(chosen).length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Layer"), h("th", {}, "Role"), h("th"))), rows) : h("p", { class: "muted" }, "The PDF has no layers: export it from CAD with layers (PDF/A off, layers on)."),
     h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: reread }, "Read again with these roles"), h("button", { onclick: suggest }, "Suggest roles (AI)")),
   );
@@ -899,7 +940,7 @@ function groupBy(list, key) {
   return map;
 }
 
-function viewer(ex) {
+function viewer(ex, lines = null) {
   const W = ex.width_pt;
   const H = ex.height_pt;
   const g = ex.geometry;
@@ -910,7 +951,12 @@ function viewer(ex) {
     layers.walls = s("g", {}, g.walls.map((w) => rect(w.bbox, "ov-wall", 0, `${w.description} · ${w.length_mm} × ${w.thickness_mm}`)));
     layers.openings = s("g", {}, g.openings.map((o) => rect(o.bbox, o.tag ? "ov-opening" : "ov-opening untagged", 0.5, `${o.tag ?? "no tag"} · ${o.width_mm}`)));
     if (g.unexplained_gaps.length) layers.gaps = s("g", {}, g.unexplained_gaps.map((b) => rect(b, "ov-gap", 2, "gap in one wall face")));
+    if (g.open_areas?.length) layers.open = s("g", {}, g.open_areas.map((b) => rect(b, "ov-open", 0, "open area: closed only by edge or boundary lines, not a room")));
   }
+  const drawnLines = s("g");
+  if (lines) layers.boundaries = drawnLines;
+  const showLines = () => drawnLines.replaceChildren(...lines.map((l, i) => s("line", { x1: l[0], y1: l[1], x2: l[2], y2: l[3], class: "ov-boundary" }, s("title", {}, `boundary line ${i + 1}`))));
+  if (lines) showLines();
   layers.schedule = s("g", {}, ex.schedules.map((sc) => rect(sc.bbox, "ov-schedule", 4)));
   layers.tags = s("g", {}, ex.tags.map((t) => rect(t.bbox, t.in_schedule ? "ov-tag" : "ov-tag unknown")));
   layers.labels = s("g", {}, ex.rooms.map((r) => rect(r.bbox, r.name ? "ov-room" : "ov-room unnamed")));
@@ -944,12 +990,32 @@ function viewer(ex) {
   }, { passive: false });
 
   let drag = null;
-  let measuring = false;
+  let tool = null; // "measure" or "boundary": two clicks each
   let start = null;
   let measured = null;
   const readout = h("div", { class: "readout" }, "Scroll to zoom, drag to pan; hover a shape for its size.");
+  const mm = (d) => (ex.scale.mm_per_pt ? `≈ ${Math.round(d * ex.scale.mm_per_pt)} mm` : "scale not set");
   svg.addEventListener("pointerdown", (e) => {
-    if (measuring) {
+    if (tool === "boundary") {
+      const p = toSvg(e);
+      if (!start) {
+        start = p;
+        measure.replaceChildren(s("circle", { cx: p.x, cy: p.y, r: 2, class: "ov-boundary" }));
+        readout.textContent = "Now click the other end of the open side.";
+      } else {
+        // Horizontal or vertical, whichever the two clicks are nearer to.
+        const across = Math.abs(p.x - start.x) >= Math.abs(p.y - start.y);
+        const line = across ? [start.x, start.y, p.x, start.y] : [start.x, start.y, start.x, p.y];
+        lines.push(line.map((v) => Math.round(v * 100) / 100));
+        measure.replaceChildren();
+        showLines();
+        onLines();
+        readout.textContent = `Boundary line ${lines.length} drawn (${mm(Math.abs(line[2] - line[0]) + Math.abs(line[3] - line[1]))}). Read again under Boundary lines to use it.`;
+        start = null;
+      }
+      return;
+    }
+    if (tool === "measure") {
       const p = toSvg(e);
       if (!start) {
         start = p;
@@ -980,18 +1046,31 @@ function viewer(ex) {
   const toggles = Object.entries(layers).map(([name, layer]) =>
     h("label", {}, h("input", { type: "checkbox", checked: true, onchange: (e) => (layer.style.display = e.target.checked ? "" : "none") }), ` ${name}`),
   );
-  const measureToggle = h("label", {}, h("input", { type: "checkbox", onchange: (e) => {
-    measuring = e.target.checked;
-    start = null;
-    svg.classList.toggle("measuring", measuring);
-    readout.textContent = measuring ? "Click two points to measure." : "Scroll to zoom, drag to pan.";
-  } }), " measure");
+  const hints = { measure: "Click two points to measure.", boundary: "Click the two ends of an open side (a line clicked a little short of a wall is taken to it)." };
+  const tools = {};
+  const toolToggle = (name) => {
+    tools[name] = h("input", { type: "checkbox", onchange: (e) => {
+      tool = e.target.checked ? name : null;
+      for (const [other, box] of Object.entries(tools)) if (other !== name) box.checked = false;
+      start = null;
+      measure.replaceChildren();
+      svg.classList.toggle("measuring", tool !== null);
+      readout.textContent = hints[tool] || "Scroll to zoom, drag to pan.";
+    } });
+    return h("label", {}, tools[name], ` ${name}`);
+  };
   const reset = h("button", { class: "small", onclick: () => { vb = { x: 0, y: 0, w: W, h: H }; setVb(); hi.replaceChildren(); } }, "Fit");
 
-  const el = h("div", { class: "viewer" }, svg, h("div", { class: "toolbar" }, toggles, measureToggle, reset), readout);
+  let onLines = () => {};
+  const el = h("div", { class: "viewer" }, svg, h("div", { class: "toolbar" }, toggles, toolToggle("measure"), lines ? toolToggle("boundary") : null, reset), readout);
   return {
     el,
     measured: () => measured,
+    // The boundary panel redraws its list when a line is drawn, and the viewer when one goes.
+    onLines(fn) {
+      onLines = fn;
+    },
+    showLines,
     highlight(boxes) {
       if (!boxes.length) return;
       hi.replaceChildren(...boxes.map((b) => rect(b, "ov-highlight", 4)));

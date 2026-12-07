@@ -1,5 +1,6 @@
 """The web app in a real browser, on synthetic data: upload a drawing, calibrate its scale from
-a measured line, apply it, confirm the rule set, import a BOQ, add extra lines, set up a door
+a measured line, close a space with a boundary line drawn on the plan, apply it, confirm the rule
+set, import a BOQ, add extra lines, set up a door
 item by kind and frame width, run the takeoff, verify lines, export the workbook and the
 marked-up drawing, set wall heights in bulk, restore an earlier version and read a BOQ workbook
 sheet by sheet. Any script error in the page fails the test.
@@ -24,7 +25,7 @@ import openpyxl
 import pytest
 
 from buildmetric.app import create_app
-from tests.drawing_builder import build_floor_plan
+from tests.drawing_builder import MM_PER_PT, build_floor_plan
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
@@ -125,6 +126,29 @@ def test_journey(server, browser, tmp_path):
     assert "1:100" in panel("Scale").locator("p").first.inner_text()
     panel("Scale").get_by_role("button", name="Back to the dimension text").click()
     panel("Scale").get_by_text("read from the dimension text").wait_for(timeout=60000)
+
+    # -- a boundary line across the corridor: two spaces, open there; then removed ----------
+    tool = page.locator(".toolbar label").filter(has_text=re.compile(r"^\s*boundary$"))
+    tool.locator("input").check()
+    view = page.locator(".viewer svg").bounding_box()
+    fit = min(view["width"] / 1190, view["height"] / 842)  # the 1190 x 842 pt page, "meet"
+
+    def click(x_mm, y_mm):  # build_floor_plan's origin is at (150, 260) pt; it is at 1:100
+        page.mouse.click(
+            view["x"] + (view["width"] - 1190 * fit) / 2 + (150 + x_mm / MM_PER_PT) * fit,
+            view["y"] + (view["height"] - 842 * fit) / 2 + (260 + y_mm / MM_PER_PT) * fit,
+        )
+
+    click(10500, 3800)  # 140 mm short of each corridor wall: taken to the walls
+    click(10500, 5300)
+    panel("Boundary lines").get_by_text("Changed: read again").wait_for()
+    panel("Boundary lines").get_by_role("button", name="Read again with these boundaries").click()
+    page.get_by_role("heading", name="Rooms found (8)").wait_for(timeout=60000)
+    # The corridor (1800 wide) in two pieces, each open on one 1800 stretch.
+    assert panel("Rooms found (8)").inner_text().count("Open on 1 stretch(es) (1800 mm)") == 2
+    panel("Boundary lines").get_by_role("button", name="Remove").click()
+    panel("Boundary lines").get_by_role("button", name="Read again with these boundaries").click()
+    page.get_by_role("heading", name="Rooms found (7)").wait_for(timeout=60000)
 
     page.get_by_role("button", name="Apply to model").click()
     page.get_by_text("room group(s) from").wait_for(timeout=30000)

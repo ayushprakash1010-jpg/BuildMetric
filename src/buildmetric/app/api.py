@@ -16,6 +16,7 @@ from typing import Annotated, Any, Literal
 
 import yaml
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -66,6 +67,9 @@ class ScaleChoice(BaseModel):
     ratio: float | None = Field(default=None, gt=0)
 
 
+_Finite = Annotated[float, Field(allow_inf_nan=False)]
+
+
 class ReadOptions(BaseModel):
     #: 1-based page; None keeps the current page.
     page: int | None = None
@@ -73,6 +77,11 @@ class ReadOptions(BaseModel):
     profile: dict[str, str] | None = None
     #: A new scale choice; None keeps the stored one.
     scale: ScaleChoice | None = None
+    #: Lines a person drew across open sides of spaces (x0, y0, x1, y1 in page points); None
+    #: keeps the stored ones, an empty list removes them.
+    boundaries: list[tuple[_Finite, _Finite, _Finite, _Finite]] | None = Field(
+        default=None, max_length=500
+    )
 
 
 class ConfirmRules(BaseModel):
@@ -110,6 +119,12 @@ def create_app(data_dir: str | Path) -> FastAPI:
     @app.exception_handler(NotFound)
     def _not_found(_: Request, exc: NotFound) -> JSONResponse:
         return JSONResponse({"detail": f"not found: {exc}"}, status_code=404)
+
+    @app.exception_handler(RequestValidationError)
+    def _invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # Without the input echoed back: a NaN in it cannot be written as JSON.
+        detail = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
+        return JSONResponse({"detail": detail}, status_code=422)
 
     # -- projects ------------------------------------------------------------------------------
 
@@ -357,8 +372,20 @@ def create_app(data_dir: str | Path) -> FastAPI:
             choice = _scale_choice(options.scale)
             store.update_drawing(pid, did, scale=choice)
             store.audit(pid, "drawing scale set", f"{entry['filename']}: {_describe(choice)}")
+        target = number - 1 if number else entry.get("page", 0)
+        if options.boundaries is not None:
+            store.update_drawing(pid, did, boundaries=[list(b) for b in options.boundaries])
+            store.audit(
+                pid,
+                "boundary lines set",
+                f"{entry['filename']}: {len(options.boundaries)} line(s)",
+            )
+        elif target != entry.get("page", 0) and entry.get("boundaries"):
+            # Lines drawn on one page mean nothing on another.
+            store.update_drawing(pid, did, boundaries=[])
+            store.audit(pid, "boundary lines removed", f"{entry['filename']}: page changed")
         try:
-            return _read_drawing(store, pid, did, number - 1 if number else entry.get("page", 0))
+            return _read_drawing(store, pid, did, target)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
@@ -729,6 +756,7 @@ def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]
         known_ratio=None if choice.get("source") == "dimensions" else entry.get("known_ratio"),
         manual_ratio=choice["ratio"] if manual else None,
         manual_note=how if manual else "",
+        boundaries=[(x0, y0, x1, y1) for x0, y0, x1, y1 in entry.get("boundaries") or []],
     )
     store.save_extraction(pid, did, extraction)
     store.drawing_path(pid, did, ".png").unlink(missing_ok=True)

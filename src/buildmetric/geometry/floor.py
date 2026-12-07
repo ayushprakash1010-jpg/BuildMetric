@@ -10,6 +10,9 @@
    lost, also where the walls were drafted as rectangles overlapping at every junction.
 5. Wall, column and opening lines (each opening closed by its face lines) are turned into closed
    faces. A face with a room label is that room; other large faces are unlabelled spaces.
+   Lines on edge layers (a railing, the outline of a cut-out or courtyard) and boundary lines
+   drawn by a person close a space without being walls: the stretches of a space along them are
+   open (no wall finish there), and an area closed by them alone is an open area, not a room.
 6. A gap in one face that could not be paired, where a door or window is drawn on a door or
    window layer, is an opening as wide as that drawing (within the gap). Where both faces run
    on unbroken (sill or threshold lines drawn on a wall layer), a door or window drawn inside
@@ -31,7 +34,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from shapely import LineString, Point, Polygon, box, make_valid, unary_union
-from shapely.ops import polygonize
+from shapely.ops import linemerge, polygonize
 
 from buildmetric.drawing.layers import layers_with
 from buildmetric.drawing.models import RoomLabel, TagHit
@@ -57,6 +60,15 @@ PROBE = 150.0  # mm beyond the wall face to find the room on each side
 #: (a column, a recess, a missing corner) and becomes a cut-out; thinner parts are drawing slop
 #: (faces a few mm out of line). Whether a notch is deducted is for the rule set and the human.
 NOTCH_MIN = 20.0
+#: mm: a boundary line drawn by a person is lengthened at each end to the nearest wall, column or
+#: edge line this far away (a click a little short of a wall still closes the space).
+REACH = 600.0
+#: A face with less than this share of its outline along walls, columns or openings is an open
+#: area (a courtyard, a cut-out, a step in one), not a room.
+OPEN_AREA_WALLED = 0.1
+#: mm: a space closed but for gaps narrower than twice this is closed (a line that stops short of
+#: the one it meets, two lines side by side leaving a thin channel). No opening is this narrow.
+HAIRLINE = 25.0
 COMMON_THICKNESS = {75, 100, 110, 115, 125, 150, 200, 225, 230, 250, 300, 345, 350, 375, 450}
 _GRID_LABEL = re.compile(r"[A-Z]{1,2}\d{0,2}'?|\d{1,3}'?")
 
@@ -149,11 +161,15 @@ def read_floor(
     widths: dict[str, int],
     oblique: dict[str, int] | None = None,
     marks: list[Mark] | None = None,
+    boundaries: list[tuple[float, float, float, float]] | None = None,
 ) -> FloorGeometry:
+    """``boundaries`` are lines a person drew to close a space where nothing on the drawing does
+    (page points, x0, y0, x1, y1); each is taken as horizontal or vertical."""
     k = mm_per_pt
     issues: list[str] = []
     wall_layers = layers_with(profile, "wall")
     column_layers = layers_with(profile, "column")
+    edge_layers = layers_with(profile, "edge")
 
     sloping = sum(n for layer, n in (oblique or {}).items() if layer in wall_layers)
     if sloping:
@@ -212,11 +228,32 @@ def read_floor(
 
     # Closed faces: wall + column lines, each opening closed along both faces.
     lines = _lines(wall_axes, SNAP) + _lines(column_axes, SNAP)
+    closing = []
     for op in openings:
         for at in (op.a, op.b):
-            lines.append(_segment(op.horizontal, at, op.lo, op.hi))
+            closing.append(_segment(op.horizontal, at, op.lo, op.hi))
         for at, lo, hi in op.closes:
-            lines.append(_segment(op.horizontal, at, lo, hi))
+            closing.append(_segment(op.horizontal, at, lo, hi))
+    lines += closing
+    # Lines that close a space without being walls: edge layers, and boundaries drawn by hand.
+    edge_axes = _merge([_to_mm(g, k) for g in segments if g.layer in edge_layers])
+    edge_lines = _lines(edge_axes, SNAP)
+    by_hand = [_boundary(b, k) for b in boundaries or []]
+    short = [b for b in by_hand if b[3] - b[2] < NOTCH_MIN]
+    if short:
+        issues.append(
+            f"{len(short)} boundary line(s) shorter than {NOTCH_MIN:g} mm were left out: draw "
+            "each across the whole open side."
+        )
+    by_hand = [b for b in by_hand if b[3] - b[2] >= NOTCH_MIN]
+    hand_lines = []
+    if by_hand:
+        barrier = unary_union(lines + edge_lines)
+        hand_lines = [_segment(*b) for b in _reach(by_hand, barrier)]
+        edge_lines += hand_lines
+    lines += edge_lines
+    # The same lines as drawn, not lengthened at their ends: for the hairline gaps.
+    as_drawn = _lines(wall_axes) + _lines(column_axes) + closing + _lines(edge_axes) + hand_lines
     pieces = (
         [w.rect for w in walls]
         + [_rect(b.horizontal, b.a, b.b, b.lo, b.hi) for b in bands]
@@ -225,14 +262,29 @@ def read_floor(
     )
     material = unary_union(pieces) if pieces else Polygon()
     faces: list[Polygon] = []
+    open_areas: list[Polygon] = []
     if lines:
-        faces = [
-            f
-            for f in polygonize(unary_union(lines))
-            if f.area >= MIN_SPACE_M2 * 1e6 and f.intersection(material).area < 0.5 * f.area
-        ]
+        joined = unary_union(lines)
+        every = list(polygonize(joined))
+        faces = [f for f in every if _is_space(f, material)]
+        nearly = [f for f in _nearly_closed(unary_union(as_drawn), every) if _is_space(f, material)]
+        if nearly:
+            faces += nearly
+            issues.append(
+                f"{len(nearly)} space(s) are closed except for gaps under {2 * HAIRLINE:g} mm in "
+                "the drawing (a line that stops just short of the one it meets, or two lines side "
+                "by side); they were read as closed. Check their outlines."
+            )
+    if edge_lines:
+        faces, open_areas = _open_areas(faces, material)
+        if open_areas:
+            issues.append(
+                f"{len(open_areas)} area(s) closed only by edge or boundary lines (courtyards, "
+                "cut-outs) are open areas, not rooms."
+            )
 
-    spaces = _spaces(faces, room_labels, k, issues)
+    edges = unary_union(edge_lines) if edge_lines else None
+    spaces = _spaces(faces, room_labels, k, issues, edges, material)
     _connect(openings, faces)
     grid = _grid(segments, spans, profile, k)
     wall_out = _wall_models(walls, grid, k)
@@ -271,6 +323,7 @@ def read_floor(
         openings=opening_out,
         grid=[GridLine(label=g[0], horizontal=g[1], at_pt=g[2] / k) for g in grid],
         unexplained_gaps=[_gap_box(g, k) for g in loose],
+        open_areas=[tuple(v / k for v in a.bounds) for a in open_areas],
         issues=issues,
     )
 
@@ -351,6 +404,52 @@ def _rect(horizontal: bool, a: float, b: float, lo: float, hi: float) -> Polygon
     return box(lo, a, hi, b) if horizontal else box(a, lo, b, hi)
 
 
+def _boundary(
+    line: tuple[float, float, float, float], k: float
+) -> tuple[bool, float, float, float]:
+    """A boundary line drawn by hand (page points), taken as horizontal or vertical, in mm."""
+    x0, y0, x1, y1 = (v * k for v in line)
+    if abs(x1 - x0) >= abs(y1 - y0):
+        return (True, (y0 + y1) / 2, min(x0, x1), max(x0, x1))
+    return (False, (x0 + x1) / 2, min(y0, y1), max(y0, y1))
+
+
+def _reach(
+    drawn: list[tuple[bool, float, float, float]], barrier
+) -> list[tuple[bool, float, float, float]]:
+    """Each line lengthened at both ends to the nearest line of ``barrier``, or of another drawn
+    line it turns a corner with, within REACH (else by SNAP): a line clicked a little short of a
+    wall, or of the line across its end, still meets it."""
+    out = []
+    for n, (horizontal, at, lo, hi) in enumerate(drawn):
+        # Where the drawn lines across this one (reaching it within REACH) cross it.
+        across = [
+            o_at
+            for m, (o_horizontal, o_at, o_lo, o_hi) in enumerate(drawn)
+            if m != n and o_horizontal != horizontal and o_lo - REACH <= at <= o_hi + REACH
+        ]
+        before = _hits(_segment(horizontal, at, lo - REACH, lo + TOL), barrier, horizontal)
+        after = _hits(_segment(horizontal, at, hi - TOL, hi + REACH), barrier, horizontal)
+        before += [c for c in across if lo - REACH <= c <= lo + TOL]
+        after += [c for c in across if hi - TOL <= c <= hi + REACH]
+        out.append(
+            (
+                horizontal,
+                at,
+                max(before) if before else lo - SNAP,
+                min(after) if after else hi + SNAP,
+            )
+        )
+    return out
+
+
+def _hits(ray: LineString, barrier, horizontal: bool) -> list[float]:
+    """Where the ray meets the barrier lines, along the ray."""
+    cut = ray.intersection(barrier)
+    points = [p for g in getattr(cut, "geoms", [cut]) if not g.is_empty for p in g.coords]
+    return [x if horizontal else y for x, y in points]
+
+
 # -- openings and wall bands -----------------------------------------------------------------
 
 
@@ -391,10 +490,11 @@ def _openings(axes: list[_Axis], bands: list[_Band]) -> tuple[list[_Opening], li
                 ends.append(inner)
             else:
                 misfit = abs(g[2] - h[2]) + abs(g[3] - h[3])
-                candidates.append((misfit, h[1] - g[1], i, j, ends[0], ends[1]))
+                walled = _walled(g, h, (ends[0], ends[1]), bands)
+                candidates.append((not walled, misfit, h[1] - g[1], i, j, ends[0], ends[1]))
     used: set[int] = set()
     openings = []
-    for _, _, i, j, lo, hi in sorted(candidates):
+    for *_, i, j, lo, hi in sorted(candidates):
         if i in used or j in used:
             continue
         used |= {i, j}
@@ -402,6 +502,22 @@ def _openings(axes: list[_Axis], bands: list[_Band]) -> tuple[list[_Opening], li
         aligned = abs(g[2] - h[2]) <= ALIGN and abs(g[3] - h[3]) <= ALIGN
         openings.append(_Opening(g[0], g[1], h[1], lo, hi, junction=not aligned))
     return openings, [g for i, g in enumerate(gaps) if i not in used and g[3] - g[2] <= OPENING[1]]
+
+
+def _walled(g: _Gap, h: _Gap, span: tuple[float, float], bands: list[_Band]) -> bool:
+    """A wall (a band on these two faces, longer than it is thick) runs on beside the opening
+    over ``span``. Where one face gap could pair with two others (a 230 wall, and a pier drawn
+    against its face beside a window), the opening is in the wall, not between the piers."""
+    lo, hi = span
+    return any(
+        b.horizontal == g[0]
+        and abs(b.a - g[1]) <= TOL
+        and abs(b.b - h[1]) <= TOL
+        and b.hi - b.lo > b.b - b.a + TOL
+        and b.hi >= lo - JUNCTION_MAX
+        and b.lo <= hi + JUNCTION_MAX
+        for b in bands
+    )
 
 
 def _junction(gap: _Gap, span: tuple[float, float], bands: list[_Band]) -> bool:
@@ -594,7 +710,10 @@ def _bands(axes: list[_Axis]) -> list[_Band]:
                             candidates.append((gap, i, j, lo, hi))
     used: dict[int, list[tuple[float, float]]] = {}
     bands = []
-    for _, i, j, lo, hi in sorted(candidates):
+    # Nearest pairs first, but a block no longer than it is thick (a pier drawn against a wall
+    # face) leaves a face line it shares with a longer band to that band.
+    order = sorted((hi - lo <= gap + TOL, gap, i, j, lo, hi) for gap, i, j, lo, hi in candidates)
+    for _, _, i, j, lo, hi in order:
         for piece in _subtract(lo, hi, used.get(i, []) + used.get(j, [])):
             bands.append(_Band(axes[i].horizontal, axes[i].at, axes[j].at, *piece))
             used.setdefault(i, []).append(piece)
@@ -683,12 +802,44 @@ def _walls(
                 w.openings.append(i)
                 break
 
+    piers = _piers(walls)
+    if piers:
+        walls = [w for w in walls if all(w is not p for p in piers)]
+        issues.append(
+            f"{len(piers)} block(s) no longer than they are thick stand against wall faces "
+            "(piers or projections, such as beside window jambs); they are not taken as walls. "
+            "If they are brickwork, add them as extra lines."
+        )
     _fill_corners(walls, axes)
     walls = _resolve_overlaps(walls, openings, issues)
     for w_index, w in enumerate(walls):
         for i in w.openings:
             openings[i].wall = w_index
     return walls
+
+
+def _piers(walls: list[_Wall]) -> list[_Wall]:
+    """Walls no longer than they are thick, holding no opening, that stand against a face of a
+    longer wall (outside it, within its length): piers or projections drawn on the wall layer,
+    not walls of their own. A free-standing pillar is kept, and so is a block at the end of a
+    wall."""
+
+    def block(w: _Wall) -> bool:
+        return w.hi - w.lo <= w.b - w.a + TOL
+
+    def against(w: _Wall, v: _Wall) -> bool:
+        x0, y0, x1, y1 = w.rect.bounds
+        along, across = ((x0, x1), (y0, y1)) if v.horizontal else ((y0, y1), (x0, x1))
+        within = along[0] >= v.lo - TOL and along[1] <= v.hi + TOL
+        return within and (abs(across[0] - v.b) <= TOL or abs(across[1] - v.a) <= TOL)
+
+    return [
+        w
+        for w in walls
+        if block(w)
+        and not w.openings
+        and any(v is not w and not block(v) and against(w, v) for v in walls)
+    ]
 
 
 def _resolve_overlaps(
@@ -857,8 +1008,89 @@ def _fill_corners(walls: list[_Wall], axes: list[_Axis]) -> None:
 # -- spaces and openings ---------------------------------------------------------------------
 
 
+def _is_space(face: Polygon, material) -> bool:
+    """Large enough, and not mostly wall: a wall body between its two faces is not a space."""
+    return face.area >= MIN_SPACE_M2 * 1e6 and face.intersection(material).area < 0.5 * face.area
+
+
+def _nearly_closed(lines, faces: list[Polygon]) -> list[Polygon]:
+    """Spaces that ``faces`` (the areas the lines close exactly) miss because of hairline gaps.
+
+    What no face covers is narrowed by HAIRLINE from every line (as drawn: a line lengthened
+    past a corner would bite into the space), so that gaps up to twice that close; each part
+    that no longer reaches the outside is widened back by the same amount (square corners stay
+    square) and is a space.
+    """
+    x0, y0, x1, y1 = lines.bounds
+    frame = box(x0 - 1000, y0 - 1000, x1 + 1000, y1 + 1000)
+    rest = frame.difference(unary_union(faces)) if faces else frame
+    narrowed = rest.difference(lines.buffer(HAIRLINE, cap_style="square", join_style="mitre"))
+    found = []
+    for part in getattr(narrowed, "geoms", [narrowed]):
+        if part.is_empty or part.distance(frame.exterior) < HAIRLINE:
+            continue
+        widened = part.buffer(HAIRLINE, join_style="mitre").intersection(rest)
+        pieces = [g for g in getattr(widened, "geoms", [widened]) if isinstance(g, Polygon)]
+        if pieces:
+            found.append(max(pieces, key=lambda g: g.area))
+    return found
+
+
+def _open_areas(faces: list[Polygon], material) -> tuple[list[Polygon], list[Polygon]]:
+    """Faces with (almost) no wall, column or opening along their outline are open areas (a
+    courtyard, a cut-out, a step inside one), not rooms. Returns (rooms, open areas)."""
+    near = material.buffer(TOL)
+    rooms: list[Polygon] = []
+    open_areas: list[Polygon] = []
+    for face in faces:
+        walled = face.exterior.intersection(near).length
+        (rooms if walled >= OPEN_AREA_WALLED * face.exterior.length else open_areas).append(face)
+    return rooms, open_areas
+
+
+def _open_pieces(face: Polygon, edges, material) -> list[LineString]:
+    """The stretches of the face's outline along edge or boundary lines and away from walls,
+    columns and openings: its open sides. Each ends TOL short of the wall it meets."""
+    part = face.exterior.intersection(edges.buffer(TOL)).difference(material.buffer(TOL))
+    found = [g for g in getattr(part, "geoms", [part]) if isinstance(g, LineString) and g.length]
+    if not found:
+        return []
+    merged = linemerge(found)
+    return [g for g in getattr(merged, "geoms", [merged]) if g.length >= NOTCH_MIN]
+
+
+def _walled_lengths(outline: Polygon, open_pieces: list[LineString]) -> list[int]:
+    """The outline's side lengths less their open stretches (each taken TOL longer at both ends,
+    up to the walls it meets); sides left shorter than NOTCH_MIN are dropped (wholly open)."""
+    out = []
+    for p, q in itertools.pairwise(outline.exterior.coords):
+        horizontal, vertical = abs(q[1] - p[1]) < 1.0, abs(q[0] - p[0]) < 1.0
+        lo, hi = sorted((p[0], q[0]) if horizontal else (p[1], q[1]))
+        at = p[1] if horizontal else p[0]
+        lost = 0.0
+        for piece in open_pieces:
+            for a, b in itertools.pairwise(piece.coords):
+                if horizontal and abs(a[1] - b[1]) < 1.0 and abs(a[1] - at) <= NOTCH_MIN:
+                    lost += _overlap(lo, hi, min(a[0], b[0]) - TOL, max(a[0], b[0]) + TOL)
+                elif vertical and abs(a[0] - b[0]) < 1.0 and abs(a[0] - at) <= NOTCH_MIN:
+                    lost += _overlap(lo, hi, min(a[1], b[1]) - TOL, max(a[1], b[1]) + TOL)
+        walled = Point(p).distance(Point(q)) - lost
+        if walled >= NOTCH_MIN:
+            out.append(round(walled))
+    return out
+
+
+def _overlap(lo: float, hi: float, a: float, b: float) -> float:
+    return max(0.0, min(hi, b) - max(lo, a))
+
+
 def _spaces(
-    faces: list[Polygon], labels: list[RoomLabel], k: float, issues: list[str]
+    faces: list[Polygon],
+    labels: list[RoomLabel],
+    k: float,
+    issues: list[str],
+    edges=None,
+    material=None,
 ) -> list[SpaceGeom]:
     label_points = [
         Point((lb.bbox[0] + lb.bbox[2]) / 2 * k, (lb.bbox[1] + lb.bbox[3]) / 2 * k) for lb in labels
@@ -884,6 +1116,13 @@ def _spaces(
                 "Wall lengths are as drawn: steps under "
                 f"{NOTCH_MIN:.0f} mm in its faces could not be tidied away; check them."
             )
+        opened = _open_pieces(face, edges, material) if edges is not None else []
+        if opened:
+            lengths = " + ".join(str(round(p.length + 2 * TOL)) for p in opened)
+            notes.append(
+                f"Open on {len(opened)} stretch(es) ({lengths} mm) along edge or boundary lines: "
+                "no wall there, so no wall finish."
+            )
         coords = list(face.simplify(1.0).exterior.coords)
         spaces.append(
             SpaceGeom(
@@ -898,7 +1137,8 @@ def _spaces(
                 length_mm=round(max(x1 - x0, y1 - y0)),
                 breadth_mm=round(min(x1 - x0, y1 - y0)),
                 rectangular=rectangular,
-                edges_mm=_lengths(outline),
+                edges_mm=_walled_lengths(outline, opened) if opened else _lengths(outline),
+                open_mm=[round(p.length + 2 * TOL) for p in opened],
                 notes=notes,
             )
         )
@@ -958,7 +1198,7 @@ def _tidy_outline(face: Polygon) -> Polygon | None:
         snapped.is_empty
         or not isinstance(snapped, Polygon)
         or not snapped.is_valid
-        or abs(snapped.area - face.area) > NOTCH_MIN * face.exterior.length
+        or abs(snapped.area - Polygon(face.exterior).area) > NOTCH_MIN * face.exterior.length
     ):
         return None
     return snapped

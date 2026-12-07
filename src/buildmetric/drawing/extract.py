@@ -31,13 +31,15 @@ def extract_drawing(
     known_ratio: float | None = None,
     manual_ratio: float | None = None,
     manual_note: str = "",
+    boundaries: list[tuple[float, float, float, float]] | None = None,
 ) -> DrawingExtraction:
     """Reads one page.
 
     ``profile`` (layer -> role) overrides the roles guessed from layer names. ``known_ratio``
     is an exact scale (100.0 for 1:100) that the caller knows, e.g. for a PDF made from a DXF.
     ``manual_ratio`` is a scale a human set (``manual_note`` says how); it wins over both. The
-    dimensions are always read as a cross-check.
+    dimensions are always read as a cross-check. ``boundaries`` are lines a human drew (page
+    points) to close spaces where nothing on the drawing does (an open side of a corridor).
     """
     path = Path(path)
     content = read_page(path, page)
@@ -95,6 +97,7 @@ def extract_drawing(
             widths=widths,
             oblique=content.oblique,
             marks=content.marks,
+            boundaries=boundaries,
         )
     extraction.issues = _issues(extraction)
     return extraction

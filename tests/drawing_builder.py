@@ -342,6 +342,11 @@ def scanned(src: Path, dest: Path, dpi: int = 72) -> Path:
     return dest
 
 
+def page_pt(x: float, y: float) -> tuple[float, float]:
+    """A point of a ``build_walls`` drawing (mm) on its page (points)."""
+    return (100 + x / MM_PER_PT, 100 + y / MM_PER_PT)
+
+
 def build_walls(
     path: Path,
     region,
@@ -352,6 +357,7 @@ def build_walls(
     rectangles: list[tuple[float, float, float, float]] = (),
     windows: list[tuple[float, float, float, float]] = (),
     doors: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]] = (),
+    edges: list[tuple[float, float, float, float]] = (),
 ) -> Path:
     """Draws the outline of a shapely wall ``region`` (mm) on layer WALL at 1:100 with a 1 pt
     pen, with room labels (name, size, centre) on TEXT and column rectangles on COLUMN.
@@ -360,14 +366,14 @@ def build_walls(
     two walls meet: walls drafted one rectangle per wall, never trimmed at the junctions.
     ``windows`` (mm rectangles) go on WINDOW as a frame with a glazing line along it; ``doors``
     (hinge, open leaf end, closed leaf end) go on DOOR as the leaf and a quarter-circle swing.
-    No dimensions: read it with ``known_ratio=100``."""
+    ``edges`` (mm rectangles) go on OTS CUTOUT, an edge layer: the outline of a cut-out open to
+    the sky. No dimensions: read it with ``known_ratio=100``; ``page_pt`` gives page points."""
     doc = pymupdf.open()
     page = doc.new_page(width=1190, height=842)
     wall, text, column = doc.add_ocg("WALL"), doc.add_ocg("TEXT"), doc.add_ocg("COLUMN")
     window, door = doc.add_ocg("WINDOW"), doc.add_ocg("DOOR")
-
-    def pt(x, y):
-        return (100 + x / MM_PER_PT, 100 + y / MM_PER_PT)
+    edge = doc.add_ocg("OTS CUTOUT")
+    pt = page_pt
 
     for poly in getattr(region, "geoms", [region]):
         for ring in [poly.exterior, *poly.interiors]:
@@ -379,6 +385,8 @@ def build_walls(
         corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
         for a, b in itertools.pairwise(corners):
             page.draw_line(pt(*a), pt(*b), oc=wall, width=1.0)
+    for x0, y0, x1, y1 in edges:
+        page.draw_rect(pymupdf.Rect(*pt(x0, y0), *pt(x1, y1)), oc=edge, width=0.3)
     for x0, y0, x1, y1 in windows:
         page.draw_rect(pymupdf.Rect(*pt(x0, y0), *pt(x1, y1)), oc=window, width=0.3)
         if x1 - x0 > y1 - y0:

@@ -34,6 +34,10 @@ _ENTITY_KEYS = ("rooms", "openings", "walls")
 _SIZE_TOLERANCE = 30
 #: A size label this many times larger than its closed space probably names a group of rooms.
 _GROUP_LABEL_RATIO = 1.5
+#: mm: a notch in a space no deeper than this in one direction (a pier, a column, a cupboard, a
+#: wall offset) is a feature of its walls; one deeper in both directions is part of the space's
+#: shape (the missing corner of an L-shaped hall). As thick as the thickest wall read.
+_WALL_FEATURE_MM = 460
 
 
 class DraftConflict(ValueError):
@@ -308,15 +312,30 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
 
 def _label_is_outline(space: SpaceGeom, label: RoomLabel) -> bool:
     """The size label gives the whole outline of the space (e.g. an L-shaped hall's overall
-    size), rather than the clear size of its main rectangle."""
+    size), rather than the clear size of its main rectangle: it matches the overall size, and
+    the space lacks a part of it larger than a wall feature. A room notched only by piers,
+    columns or cupboards keeps its written size (its notches are pointed out)."""
+    shaped = space.cutouts_mm is None or any(
+        min(cutout) > _WALL_FEATURE_MM for cutout in space.cutouts_mm
+    )
     return (
-        abs(space.length_mm - label.length_mm) <= _SIZE_TOLERANCE
+        shaped
+        and abs(space.length_mm - label.length_mm) <= _SIZE_TOLERANCE
         and abs(space.breadth_mm - label.breadth_mm) <= _SIZE_TOLERANCE
     )
 
 
 def _space_key(space: SpaceGeom, labels: list[RoomLabel]) -> tuple:
     label = labels[space.label] if space.label is not None else None
+    if space.open_mm:
+        # Open on a side: measured as drawn, its wall lengths leaving the open stretches out.
+        return (
+            label.name if label else None,
+            space.length_mm,
+            space.breadth_mm,
+            tuple(space.edges_mm),
+            tuple(space.cutouts_mm or ()),
+        )
     if label is not None and (space.rectangular or not _label_is_outline(space, label)):
         # Written dimensions govern; differences (recesses, column notches) are noted.
         return (label.name, label.length_mm, label.breadth_mm, (), ())
@@ -335,6 +354,13 @@ def _space_key(space: SpaceGeom, labels: list[RoomLabel]) -> tuple:
 def _room_notes(entry, members: list[SpaceGeom], labels: list[RoomLabel], notes: list[str]):
     first = members[0]
     label = labels[first.label] if first.label is not None else None
+    if first.open_mm:
+        notes.append(
+            f"{entry['id']} is open on {len(first.open_mm)} stretch(es) "
+            f"({' + '.join(str(v) for v in first.open_mm)} mm) along edge or boundary lines: "
+            "there is no wall there, so its wall lengths leave them out and no wall finish is "
+            "measured on them."
+        )
     if (
         first.rectangular
         and label is not None
@@ -359,7 +385,7 @@ def _room_notes(entry, members: list[SpaceGeom], labels: list[RoomLabel], notes:
             f"{entry['id']}: the label {label.length_mm} x {label.breadth_mm} "
             f"({label_m2:.3f} m2) was used. The closed space as drawn is not a plain rectangle "
             f"({first.length_mm} x {first.breadth_mm} overall, {first.area_m2:.3f} m2): check "
-            "for recesses, cupboards or column notches to add or deduct."
+            "for recesses, cupboards, piers or column notches to add or deduct."
         )
         return
     if not first.rectangular:

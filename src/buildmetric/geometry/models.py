@@ -36,8 +36,12 @@ class SpaceGeom(BaseModel):
     length_mm: int
     breadth_mm: int
     rectangular: bool
-    #: Wall face lengths around the space (for non-rectangular rooms).
+    #: Wall face lengths around the space (for non-rectangular rooms, and rooms open on a side:
+    #: the open stretches are left out).
     edges_mm: list[int] = Field(default_factory=list)
+    #: Stretches of the outline with no wall: along an edge-layer line (a railing, a cut-out or
+    #: courtyard outline) or a boundary line drawn by a person.
+    open_mm: list[int] = Field(default_factory=list)
     #: Rectangles (length, breadth) of the bounding box that are not part of the space; None
     #: when they cannot be split into rectangles (sloping sides).
     cutouts_mm: list[tuple[int, int]] | None = Field(default_factory=list)
@@ -73,4 +77,7 @@ class FloorGeometry(BaseModel):
     grid: list[GridLine]
     #: Breaks in one wall face that were not read as openings (page points, for the overlay).
     unexplained_gaps: list[Box] = Field(default_factory=list)
+    #: Areas closed only by edge or boundary lines (courtyards, cut-outs): not rooms (page
+    #: points, for the overlay).
+    open_areas: list[Box] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)

@@ -54,6 +54,13 @@ Some things are read from how plans are usually drafted:
   is taken as wide as that drawing. Such openings carry a note, "Found from the drawing on
   layer ...": check their widths.
 - **Faces a few mm out of line** are ignored when listing a room's wall lengths.
+- **Hairline gaps**: a space that would be closed but for a gap under 50 mm (a line that stops
+  just short of the one it meets, or two lines drawn side by side) is read as closed. No door or
+  window is that narrow. The Findings say how many spaces this was done for.
+- **Piers beside window jambs**: short blocks of wall no longer than they are thick, standing
+  against a longer wall's face, are set aside rather than read as walls (they would otherwise
+  split the wall at the window). The Findings count them; add them as extra lines if they are
+  brickwork.
 
 The panels on the right list what was read: rooms with sizes and areas, walls, openings,
 schedule rows and the **Findings**. Click any row to see it on the plan. Read the Findings:
@@ -62,7 +69,22 @@ outside any closed space, or dimensions that disagree with the stated scale.
 
 - **measure**: tick it and click two points to check a length on the plan.
 - **Layers**: if a layer was read wrongly, for example furniture taken as walls, give it the
-  right role and press **Read again with these roles**.
+  right role and press **Read again with these roles**. A layer marked **edge** holds lines
+  that close a space without being a wall: the outline of a cut-out, courtyard or void open to
+  the sky. Layers named like `CUTOUT`, `OTS`, `COURTYARD` or `VOID` are marked edge for you;
+  railings are not, because a stair railing would split the stair hall.
+- **Boundary lines**: a space that no wall closes on one side, such as a corridor open to a
+  courtyard or an entrance with no door, is not found as a room. Tick **boundary** under the
+  drawing and click the two ends of the open side. The line is drawn horizontal or vertical,
+  and a line clicked a little short of a wall (up to 600 mm) is taken to the wall. Press
+  **Read again with these boundaries**. The space is then found:
+  - its open side is listed in the room's notes ("Open on 1 stretch(es) ...");
+  - the open side is left out of its wall lengths, so no plaster, paint, skirting or tiles are
+    measured along it;
+  - areas closed only by edge or boundary lines (the courtyard itself) are shown as open areas,
+    not rooms.
+
+  The lines are kept with the drawing. Remove one in the list and read again to undo it.
 - **Scale**: the scale used, and where it came from (the dimension text, the units a DXF states,
   or you). Walls, rooms and openings are read at this scale, so check it first. If it is wrong,
   you can do any of these:
@@ -300,6 +322,6 @@ committed.
 - Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster,
   brickwork, and door and window shutters, frames and fittings. Others are entered as manual
   items.
-- Spaces that walls do not close, such as a corridor open on one side to a courtyard: they are
-  not read as rooms. Enter them as rooms by hand, or their lines as extra lines.
+- Spaces that walls do not close are found only where an edge layer or a boundary line you
+  draw closes them (see Boundary lines in section 2).
 - Beam sides for ceiling plaster: enter them as extra lines.

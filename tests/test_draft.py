@@ -291,3 +291,38 @@ def test_column_notch_in_an_unlabelled_space_is_a_cutout(tmp_path):
     (room,) = draft.model["rooms"]
     assert (room["length_mm"], room["breadth_mm"]) == (4200, 3600)
     assert room["cutouts"] == [{"length_mm": 300, "breadth_mm": 300}]
+
+
+def test_rooms_with_piers_beside_their_windows_are_one_group(tmp_path):
+    from shapely import box
+
+    # Two 4000 x 3000 rooms, each with a 900 window in the 230 wall and a 115 x 115 pier
+    # against the inner face beside each jamb; the windows sit at different places. The piers
+    # are features of the walls, not the shape of the rooms: the written size governs, and the
+    # identical rooms are one group.
+    inside = box(0, 0, 8115, 3000)
+    windows = [box(1000, -230, 1900, 0), box(6000, -230, 6900, 0)]
+    piers = [(885, 0, 1000, 115), (1900, 0, 2015, 115), (5885, 0, 6000, 115), (6900, 0, 7015, 115)]
+    region = inside.buffer(230, join_style="mitre").difference(inside)
+    region = region.union(box(4000, 0, 4115, 3000))
+    for window in windows:
+        region = region.difference(window)
+    labels = [("ROOM", "4000X3000", (2000, 1500)), ("ROOM", "4000X3000", (6057, 1500))]
+    path = build_walls(tmp_path / "piers.pdf", region, labels=labels, rectangles=piers)
+    ex = extract_drawing(path, known_ratio=100)
+    assert all(not s.rectangular for s in ex.geometry.spaces)  # the piers notch both rooms
+    draft = apply_extraction(starter_model("Synthetic"), ex, "GF")
+    (room,) = draft.model["rooms"]
+    assert (room["name"], room["length_mm"], room["breadth_mm"], room["count"]) == (
+        "ROOM",
+        4000,
+        3000,
+        2,
+    )
+    assert "cutouts" not in room and "wall_lengths_mm" not in room
+    (note,) = [n for n in draft.notes if "not a plain rectangle" in n]
+    # Each room: 4.0 x 3.0 less two piers of 0.115 x 0.115 = 12 - 0.026 = 11.974 m2
+    assert "4000 x 3000 overall, 11.974 m2" in note
+    # Both windows are in the 230 wall.
+    found = sorted((o.width_mm, o.thickness_mm) for o in ex.geometry.openings)
+    assert found == [(900, 230), (900, 230)]

@@ -493,3 +493,116 @@ def test_an_outline_folded_by_snapping_is_repaired():
     (space,) = _spaces([neck], [], 1.0, [])
     assert sum(space.edges_mm) == round(neck.exterior.length)
     assert any("Wall lengths are as drawn" in n for n in space.notes)
+
+
+def test_piers_beside_a_window_do_not_take_it_from_the_wall(tmp_path):
+    # A 900 window in a 230 wall, with a 115 x 115 pier drawn on the wall layer against the
+    # inner face beside each jamb. The piers' faces break over the same stretch as the wall's
+    # faces, and nearer (115 apart, not 230), but they are blocks, not a wall: the window is in
+    # the 230 wall, which runs on through it, and the piers are reported, not measured.
+    inside = box(0, 0, 4000, 3000)
+    ring = inside.buffer(230, join_style="mitre").difference(inside)
+    path = build_walls(
+        tmp_path / "piers.pdf",
+        ring.difference(box(1500, -230, 2400, 0)),
+        labels=[("ROOM", "4000X3000", (2000, 1500))],
+        rectangles=[(1385, 0, 1500, 115), (2400, 0, 2515, 115)],
+        windows=[(1500, -230, 2400, 0)],
+    )
+    ex = extract_drawing(path, known_ratio=100)
+    g = ex.geometry
+    (window,) = g.openings
+    assert (window.width_mm, window.thickness_mm) == (900, 230)
+    assert sorted(w.thickness_mm for w in g.walls) == [230, 230, 230, 230]
+    host = next(w for w in g.walls if w.id == window.wall)
+    # The top wall runs through the window from corner to corner: 4000 + 2 x 230 = 4460.
+    assert (host.horizontal, host.length_mm, host.openings) == (True, 4460, [window.id])
+    assert any("2 block(s) no longer than they are thick" in i for i in ex.issues)
+
+
+def test_a_corridor_around_a_cut_out_open_to_the_sky(tmp_path):
+    # An 8000 x 6000 hall in a 230 ring wall, with a 4000 x 2000 cut-out open to the sky in the
+    # middle, its outline drawn on an edge layer (OTS CUTOUT) with a step 150 inside it. The
+    # corridor around the cut-out is the space; the cut-out and its step are open areas.
+    inside = box(0, 0, 8000, 6000)
+    path = build_walls(
+        tmp_path / "cutout.pdf",
+        inside.buffer(230, join_style="mitre").difference(inside),
+        edges=[(2000, 2000, 6000, 4000), (2150, 2150, 5850, 3850)],
+    )
+    ex = extract_drawing(path, known_ratio=100)
+    assert ex.layer_profile["OTS CUTOUT"] == "edge"
+    g = ex.geometry
+    (corridor,) = g.spaces
+    # 8.0 x 6.0 - 4.0 x 2.0 = 40.000 m2; the cut-out is a hole, deducted as a cut-out.
+    assert corridor.area_m2 == 40.0
+    assert corridor.cutouts_mm == [(4000, 2000)]
+    # Walls all round the outside; the cut-out's edge is not a wall, so it is no wall length.
+    assert sorted(corridor.edges_mm) == [6000, 6000, 8000, 8000]
+    assert corridor.open_mm == []
+    assert len(g.open_areas) == 2  # the cut-out, and the step around it
+    assert any("2 area(s) closed only by edge or boundary lines" in i for i in ex.issues)
+
+
+def test_a_boundary_drawn_by_hand_closes_an_open_corridor(tmp_path):
+    from tests.drawing_builder import page_pt
+
+    # A corridor 8000 x 2000 between two 230 walls, closed at its left end and open at its
+    # right end: nothing on the drawing closes it, so no space is found.
+    walls = unary_union(
+        [box(-230, -230, 8000, 0), box(-230, 2000, 8000, 2230), box(-230, 0, 0, 2000)]
+    )
+    path = build_walls(tmp_path / "open.pdf", walls)
+    assert extract_drawing(path, known_ratio=100).geometry.spaces == []
+    # A person draws the open end, clicking 150 short of each wall: the line is lengthened to
+    # the walls it was drawn to, and closes the corridor.
+    line = (*page_pt(8000, 150), *page_pt(8000, 1850))
+    ex = extract_drawing(path, known_ratio=100, boundaries=[line])
+    (corridor,) = ex.geometry.spaces
+    assert (corridor.length_mm, corridor.breadth_mm, corridor.rectangular) == (8000, 2000, True)
+    assert corridor.open_mm == [2000]
+    # Wall lengths: the two long walls and the closed end, not the open end (8000 + 8000 + 2000).
+    assert sorted(corridor.edges_mm) == [2000, 8000, 8000]
+    assert any("Open on 1 stretch(es) (2000 mm)" in n for n in corridor.notes)
+
+
+def test_boundary_lines_drawn_round_a_corner_meet(tmp_path):
+    from tests.drawing_builder import page_pt
+
+    # Walls on two sides only (top and left, 230 thick); the space is open on the right and at
+    # the bottom. Two lines are drawn across the open sides, each clicked short of the wall it
+    # starts from and short of the other line at the corner: both are taken to the walls and to
+    # the corner (5000, 4000), and close a 5000 x 4000 space.
+    walls = unary_union([box(-230, -230, 5500, 0), box(-230, 0, 0, 4500)])
+    path = build_walls(tmp_path / "corner.pdf", walls)
+    right = (*page_pt(5000, 150), *page_pt(5000, 3900))
+    bottom = (*page_pt(100, 4000), *page_pt(4950, 4000))
+    ex = extract_drawing(path, known_ratio=100, boundaries=[right, bottom])
+    (space,) = ex.geometry.spaces
+    assert (space.length_mm, space.breadth_mm, space.area_m2) == (5000, 4000, 20.0)
+    # One open stretch round the corner: 4000 + 5000 = 9000. Walled: the top 5000, the left 4000.
+    assert space.open_mm == [9000]
+    assert sorted(space.edges_mm) == [4000, 5000]
+
+
+def test_a_room_closed_but_for_a_hairline_gap(tmp_path):
+    # A 4000 x 3000 room in a 230 ring, but its right wall stops 45 mm short of the bottom wall:
+    # no opening is that narrow, so the room is read as closed, with a finding.
+    walls = unary_union(
+        [
+            box(-230, -230, 4230, 0),
+            box(-230, 0, 0, 3230),
+            box(0, 3000, 4230, 3230),
+            box(4000, 0, 4230, 2955),
+        ]
+    )
+    ex = extract_drawing(build_walls(tmp_path / "gap.pdf", walls), known_ratio=100)
+    (room,) = ex.geometry.spaces
+    # 4.0 x 3.0 = 12.000 m2, square corners kept.
+    assert (room.length_mm, room.breadth_mm, room.area_m2, room.rectangular) == (
+        4000,
+        3000,
+        12.0,
+        True,
+    )
+    assert any("closed except for gaps under 50 mm" in i for i in ex.issues)

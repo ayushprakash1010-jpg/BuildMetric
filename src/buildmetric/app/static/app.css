@@ -114,5 +114,7 @@ ul.issues li { margin: 2px 0; }
 .ov-opening { fill: rgba(233,30,99,.35); stroke: #ad1457; stroke-width: 1; vector-effect: non-scaling-stroke; }
 .ov-opening.untagged { fill: rgba(179,38,30,.55); }
 .ov-gap { fill: rgba(179,38,30,.35); stroke: #b3261e; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.ov-boundary { stroke: #6a1b9a; fill: #6a1b9a; stroke-width: 3; stroke-dasharray: 6 3; vector-effect: non-scaling-stroke; }
+.ov-open { fill: rgba(106,27,154,.08); stroke: #6a1b9a; stroke-width: 1; stroke-dasharray: 2 3; vector-effect: non-scaling-stroke; }
 .viewer .toolbar { flex-wrap: wrap; max-width: calc(100% - 16px); }
 a.button.small { padding: 2px 8px; font-size: 12px; }

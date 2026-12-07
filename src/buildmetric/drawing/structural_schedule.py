@@ -40,11 +40,12 @@ _INCH_ONLY = re.compile(r"""(\d{1,3}(?:\.\d+)?)\s*(?:"|'')\s*""")
 
 
 def _pair(text: str) -> tuple[int, int] | None:
-    """A written size in mm: millimetres, metres, feet and inches, or inches alone."""
-    found = parse_size(text)
+    """A written size in mm: millimetres ("230mm X 450mm"), metres, feet and inches, or inches."""
+    cleaned = re.sub(r"\s*mm\b", "", plain_text(text).strip(), flags=re.I)
+    found = parse_size(cleaned)
     if found is not None:
         return found
-    m = _INCHES.fullmatch(plain_text(text).strip())
+    m = _INCHES.fullmatch(cleaned)
     if m:
         return round(float(m.group(1)) * 25.4), round(float(m.group(2)) * 25.4)
     return None
@@ -185,7 +186,10 @@ def _read_rows(
     headers = [
         s
         for s in region
-        if heading.y1 - 1 <= s.cy <= first_top and not is_mark(s.text) and s.cx > kept[0].x1
+        if heading.y1 - 1 <= s.cy <= first_top
+        and not is_mark(s.text)
+        and s.cx > kept[0].x1
+        and "SCHEDULE" not in plain_text(s.text).upper()
     ]
     fields = {id(h): _field(h.text, kind, headers) for h in headers}
     columns = [h for h in headers if fields[id(h)] is not None]
@@ -300,8 +304,15 @@ def _matches_schedule_kind(mark: str, kind: str) -> bool:
     return False
 
 
+_HEADER_UNIT = re.compile(r"\s*\((?:MM|M|CM|FT|IN|INCHES)\)\s*$", re.I)
+
+
+def _strip_header_unit(text: str) -> str:
+    return _HEADER_UNIT.sub("", plain_text(text).strip()).strip()
+
+
 def _field(text: str, kind: str, headers: list[Span]) -> str | None:
-    raw = plain_text(text).strip()
+    raw = _strip_header_unit(text)
     t = raw.upper()
     if kind == "footing":
         if "SIZE" in t or re.fullmatch(r"L\s*[X×]\s*B", t):
@@ -316,7 +327,7 @@ def _field(text: str, kind: str, headers: list[Span]) -> str | None:
             return "breadth"
         if raw == "D":
             # D beside a d column is the overall depth; alone it is the depth.
-            return "total" if any(plain_text(h.text).strip() == "d" for h in headers) else "depth"
+            return "total" if any(_strip_header_unit(h.text) == "d" for h in headers) else "depth"
         if re.search(r"DEPTH|THICK", t):
             return "depth"
         return None

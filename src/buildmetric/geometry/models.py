@@ -271,12 +271,57 @@ class ColumnGeom(BaseModel):
     on_wall_layer: bool = False
 
 
+class SlabOpeningGeom(BaseModel):
+    """An opening or cut-out inside a slab panel (page points and real mm)."""
+
+    bbox: Box
+    description: str = "Opening"
+    length_mm: int
+    breadth_mm: int
+
+
+class BeamGeom(BaseModel):
+    """A beam read on a structural framing drawing: either two parallel face lines (a band)
+    or a single centre line on a beam layer. Length is clear between column faces."""
+
+    id: str
+    horizontal: bool
+    bbox: Box
+    #: Clear length along the beam (between column faces where columns sit), mm.
+    length_mm: int
+    #: Width read from parallel beam lines or an inline note (None for a plain single line).
+    width_mm: int | None = None
+    #: Depth read from an inline note (e.g. "FB1 (230x450)"); None in plan.
+    depth_mm: int | None = None
+    tag: str | None = None
+    layer: str = ""
+    #: True when read from a single centre line rather than two parallel face lines.
+    centreline: bool = False
+
+
+class SlabGeom(BaseModel):
+    """A slab panel bounded by beams, walls or slab outlines."""
+
+    id: str
+    bbox: Box
+    length_mm: int
+    breadth_mm: int
+    #: Thickness read from an inline slab note ("125 THK"); None when not shown in plan.
+    thickness_mm: int | None = None
+    tag: str | None = None
+    layer: str = ""
+    rectangular: bool = True
+    openings: list[SlabOpeningGeom] = Field(default_factory=list)
+
+
 class StructureGeometry(BaseModel):
-    """What a structural drawing shows (footings and columns so far), measured on the drawing.
-    Sizes only: no quantity is computed here."""
+    """What a structural drawing shows (footings, columns, beams and slabs), measured on the
+    drawing. Sizes only: no quantity is computed here."""
 
     mm_per_pt: float
     footings: list[FootingGeom] = Field(default_factory=list)
     columns: list[ColumnGeom] = Field(default_factory=list)
+    beams: list[BeamGeom] = Field(default_factory=list)
+    slabs: list[SlabGeom] = Field(default_factory=list)
     grid: list[GridLine] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)

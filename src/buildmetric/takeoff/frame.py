@@ -131,31 +131,42 @@ def beam_concrete(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                 refs = ["concrete.landing_beam_depth"]
             else:
                 refs = ["concrete.beam_depth"]
+            notes: list[str] = []
             if rules is None:
-                lines.append(_beam_missing(factory, beam, [_no_rules(ctx, "concrete")], refs))
+                notes.append(_no_rules(ctx, "concrete"))
+            if beam.width_mm is None or beam.depth_mm is None:
+                notes.append(f"Beam size unknown: set width_mm and depth_mm on beam {beam.id}.")
+            depth: int | None = None
+            if not notes or (rules is not None and beam.depth_mm is not None):
+                assert beam.depth_mm is not None
+                if rules is not None:
+                    if beam.landing:
+                        below = rules.landing_beam_depth == "below_waist"
+                    else:
+                        below = not beam.on_ground and rules.beam_depth == "below_slab"
+                    depth = _beam_depth(beam, below)
+                    if depth is None:
+                        notes.append(_slab_unknown(beam, "concrete"))
+            if notes or depth is None:
+                lines.append(_beam_missing(factory, beam, notes, refs))
                 continue
-            if beam.landing:
-                below = rules.landing_beam_depth == "below_waist"
-            else:
-                below = not beam.on_ground and rules.beam_depth == "below_slab"
-            depth = _beam_depth(beam, below)
-            if depth is None:
-                lines.append(_beam_missing(factory, beam, [_slab_unknown(beam, "concrete")], refs))
-                continue
-            lines.append(
-                factory.line(
-                    level=beam.level,
-                    location=beam.description,
-                    description=beam.description,
-                    nos=beam.count,
-                    length_mm=beam.length_mm,
-                    breadth_mm=beam.width_mm,
-                    height_mm=depth,
-                    sources=[beam.id],
-                    rule_refs=refs,
-                    group="Beams",
-                )
+            assert beam.width_mm is not None
+            line = factory.line(
+                level=beam.level,
+                location=beam.description,
+                description=beam.description,
+                nos=beam.count,
+                length_mm=beam.length_mm,
+                breadth_mm=beam.width_mm,
+                height_mm=depth,
+                sources=[beam.id],
+                rule_refs=refs,
+                group="Beams",
             )
+            if beam.review_note and line.status == Status.CALCULATED:
+                line.status = Status.NEEDS_REVIEW
+                line.notes.append(beam.review_note)
+            lines.append(line)
     return lines
 
 
@@ -169,35 +180,42 @@ def beam_formwork(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
     for level in ctx.model.levels:
         for beam in _beams(ctx, level.id):
             ref = "formwork.ground_beam_soffit" if beam.on_ground else "formwork.beam_sides"
+            notes: list[str] = []
             if rules is None:
-                lines.append(_beam_missing(factory, beam, [_no_rules(ctx, "formwork")], [ref]))
+                notes.append(_no_rules(ctx, "formwork"))
+            if beam.width_mm is None or beam.depth_mm is None:
+                notes.append(f"Beam size unknown: set width_mm and depth_mm on beam {beam.id}.")
+            form = LineForm.U_SECTION
+            side: int | None = None
+            if rules is not None and beam.depth_mm is not None:
+                if beam.on_ground:
+                    form = LineForm.U_SECTION if rules.ground_beam_soffit else LineForm.TWO_SIDES
+                    side = beam.depth_mm
+                else:
+                    form = LineForm.U_SECTION
+                    side = _beam_depth(beam, rules.beam_sides == "below_slab")
+                    if side is None:
+                        notes.append(_slab_unknown(beam, "formwork"))
+            if notes or side is None:
+                lines.append(_beam_missing(factory, beam, notes, [ref]))
                 continue
-            if beam.on_ground:
-                form = LineForm.U_SECTION if rules.ground_beam_soffit else LineForm.TWO_SIDES
-                side: int | None = beam.depth_mm
-            else:
-                form = LineForm.U_SECTION
-                side = _beam_depth(beam, rules.beam_sides == "below_slab")
-                if side is None:
-                    lines.append(
-                        _beam_missing(factory, beam, [_slab_unknown(beam, "formwork")], [ref])
-                    )
-                    continue
-            lines.append(
-                factory.line(
-                    level=beam.level,
-                    location=beam.description,
-                    description=beam.description,
-                    nos=beam.count,
-                    length_mm=beam.length_mm,
-                    breadth_mm=None if form == LineForm.TWO_SIDES else beam.width_mm,
-                    height_mm=side,
-                    form=form,
-                    sources=[beam.id],
-                    rule_refs=[ref],
-                    group="Beams",
-                )
+            line = factory.line(
+                level=beam.level,
+                location=beam.description,
+                description=beam.description,
+                nos=beam.count,
+                length_mm=beam.length_mm,
+                breadth_mm=None if form == LineForm.TWO_SIDES else beam.width_mm,
+                height_mm=side,
+                form=form,
+                sources=[beam.id],
+                rule_refs=[ref],
+                group="Beams",
             )
+            if beam.review_note and line.status == Status.CALCULATED:
+                line.status = Status.NEEDS_REVIEW
+                line.notes.append(beam.review_note)
+            lines.append(line)
     return lines
 
 
@@ -207,6 +225,8 @@ def _beams(ctx: Context, level_id: str) -> list[FrameBeam]:
 
 def _beam_depth(beam: FrameBeam, below_slab: bool) -> int | None:
     """The beam's depth, less its slab when measured below the slab (None: slab unknown)."""
+    if beam.depth_mm is None:
+        return None
     if not below_slab:
         return beam.depth_mm
     if beam.slab_thickness_mm is None:
@@ -257,8 +277,12 @@ def _slabs(
     for level in ctx.model.levels:
         for slab in (s for s in ctx.model.slabs if s.level == level.id):
             refs = [ref] if slab.openings else []
+            notes: list[str] = []
             if slab.openings and threshold is None:
-                notes = [_no_rules(ctx, section)]
+                notes.append(_no_rules(ctx, section))
+            if volume and slab.thickness_mm is None:
+                notes.append(f"Slab thickness unknown: set thickness_mm on slab {slab.id}.")
+            if notes:
                 lines.append(
                     _missing(
                         factory,
@@ -277,22 +301,26 @@ def _slabs(
                 for o in slab.openings
                 if threshold is not None and mm2_to_m2(o.length_mm, o.breadth_mm) <= threshold
             ]
-            lines.append(
-                factory.line(
-                    level=level.id,
-                    location=slab.description,
-                    description=slab.description,
-                    nos=slab.count,
-                    length_mm=slab.length_mm,
-                    breadth_mm=slab.breadth_mm,
-                    height_mm=slab.thickness_mm if volume else None,
-                    sources=[slab.id],
-                    rule_refs=refs,
-                    notes=[_kept_note(o) for o in kept],
-                    group="Slabs",
-                )
+            slab_notes = [_kept_note(o) for o in kept]
+            main = factory.line(
+                level=level.id,
+                location=slab.description,
+                description=slab.description,
+                nos=slab.count,
+                length_mm=slab.length_mm,
+                breadth_mm=slab.breadth_mm,
+                height_mm=slab.thickness_mm if volume else None,
+                sources=[slab.id],
+                rule_refs=refs,
+                notes=slab_notes,
+                group="Slabs",
             )
-            lines += _slab_deductions(factory, level.id, slab, kept, volume, refs)
+            deductions = _slab_deductions(factory, level.id, slab, kept, volume, refs)
+            for line in (main, *deductions):
+                if slab.review_note and line.status == Status.CALCULATED:
+                    line.status = Status.NEEDS_REVIEW
+                    line.notes.append(slab.review_note)
+                lines.append(line)
     return lines
 
 

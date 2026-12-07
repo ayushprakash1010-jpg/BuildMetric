@@ -252,9 +252,18 @@ def _structural_extract(
                 f"{row.diameter_mm} dia" if row.diameter_mm else f"{row.width_mm} x {row.depth_mm}"
             )
             print(f"  {row.tag:<6}{size}{f'  ({row.levels})' if row.levels else ''}")
+        for row in schedule.beams:
+            slab = f", slab {row.slab_thickness_mm}" if row.slab_thickness_mm else ""
+            ground = " (ground)" if row.on_ground else ""
+            print(f"  {row.tag:<6}{row.width_mm} x {row.depth_mm}{slab}{ground}")
+        for row in schedule.slabs:
+            print(f"  {row.tag:<6}{row.thickness_mm} mm")
     if ex.structure is not None:
         st = ex.structure
-        print(f"Structure: {len(st.footings)} footings, {len(st.columns)} columns")
+        print(
+            f"Structure: {len(st.footings)} footings, {len(st.columns)} columns, "
+            f"{len(st.beams)} beams, {len(st.slabs)} slabs"
+        )
     print(f"Scale: {ex.scale.note or 'not calibrated'}")
     for issue in ex.issues:
         print(f"  ! {issue}")

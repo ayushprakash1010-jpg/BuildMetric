@@ -261,9 +261,9 @@ plans:
     format: dxf
     units: drafted in mm with $INSUNITS=6 (metres); scale set by hand
     scenario: >
-      Structural sketch with FOOTINGS, COLUMNS and BEAMS layers (closed polylines, no text, so
-      no marks and no schedules): footing and column outlines read from geometry alone, their
-      types left unmarked for a person to choose.
+      Structural sketch with FOOTINGS, COLUMNS and BEAMS layers (closed polylines and single
+      beam centrelines, no text, so no marks and no schedules): footing and column outlines plus
+      clear beam spans and slab bays read from geometry alone.
     read_params:
       page: 1
       region: null
@@ -282,6 +282,10 @@ plans:
         footing_size: [1500, 1500]
         columns: 6
         column_size: [300, 300]
+        beams: 7
+        beam_lengths: [3700, 4700]
+        slabs: 2
+        slab_size: [5000, 4000]
 
   - id: structoptima_preplaced_columns
     filename: structoptima_preplaced_columns.dxf
@@ -297,7 +301,8 @@ plans:
     units: drafted in mm with $INSUNITS=6 (metres); scale set by hand
     scenario: >
       Column layout with walls and beams (COLUMNS, WALLS, BEAMS layers, no text): nine column
-      outlines on a column layer, no footings.
+      outlines on a column layer, twelve single-line clear beam spans and four slab bays, no
+      footings.
     read_params:
       page: 1
       region: null
@@ -315,6 +320,10 @@ plans:
         footings: 0
         columns: 9
         column_size: [300, 300]
+        beams: 12
+        beam_lengths: [3700, 4700]
+        slabs: 4
+        slab_size: [5000, 4000]
 
   - id: innerscene_factory
     filename: innerscene_factory.dxf
@@ -350,3 +359,5 @@ plans:
         footings: 0
         columns: 21
         column_size: [400, 400]
+        beams: 0
+        slabs: 0

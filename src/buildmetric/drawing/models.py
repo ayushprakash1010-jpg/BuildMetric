@@ -75,12 +75,35 @@ class ColumnScheduleRow(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class BeamScheduleRow(BaseModel):
+    """One row of a beam schedule: mark (B1, FB1, PB1) and section width x depth (mm)."""
+
+    tag: str
+    width_mm: int | None = None
+    depth_mm: int | None = None
+    slab_thickness_mm: int | None = None
+    on_ground: bool = False
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
+class SlabScheduleRow(BaseModel):
+    """One row of a slab schedule: mark (S1, SL1) and thickness (mm)."""
+
+    tag: str
+    thickness_mm: int | None = None
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
 class StructuralSchedule(BaseModel):
-    kind: Literal["footing", "column"]
+    kind: Literal["footing", "column", "beam", "slab"]
     heading: str
     bbox: Box
     footings: list[FootingScheduleRow] = Field(default_factory=list)
     columns: list[ColumnScheduleRow] = Field(default_factory=list)
+    beams: list[BeamScheduleRow] = Field(default_factory=list)
+    slabs: list[SlabScheduleRow] = Field(default_factory=list)
     #: Marks across the top and floors down the side (column schedules).
     transposed: bool = False
 
@@ -155,7 +178,8 @@ class DrawingExtraction(BaseModel):
     vector_lines: int = 0
     images: int = 0
     schedules: list[Schedule]
-    #: Footing and column schedules (read on every drawing; used by structural readings).
+    #: Footing, column, beam and slab schedules (read on every drawing; used by structural
+    #: readings).
     structural_schedules: list[StructuralSchedule] = Field(default_factory=list)
     tags: list[TagHit]
     rooms: list[RoomLabel]
@@ -175,7 +199,7 @@ class DrawingExtraction(BaseModel):
     unlayered: bool = False
     #: Walls, spaces and openings read from the drawing lines (None if not possible).
     geometry: FloorGeometry | None = None
-    #: Footings and columns read from a structural drawing (None for an architectural one).
+    #: Footings, columns, beams and slabs read from a structural drawing (None for architectural).
     structure: StructureGeometry | None = None
     #: Edits a person made on the drawing (stored with it, applied on every reading), and what
     #: each found in this reading.

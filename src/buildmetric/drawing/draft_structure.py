@@ -22,18 +22,27 @@ from collections import defaultdict
 from typing import Any
 
 from buildmetric.drawing.draft import DRAWING_PROVENANCE, Draft, DraftConflict
-from buildmetric.drawing.models import Box, ColumnScheduleRow, DrawingExtraction
-from buildmetric.geometry.models import ColumnGeom, FootingGeom
+from buildmetric.drawing.models import (
+    BeamScheduleRow,
+    Box,
+    ColumnScheduleRow,
+    DrawingExtraction,
+    SlabScheduleRow,
+)
+from buildmetric.geometry.models import BeamGeom, ColumnGeom, FootingGeom, SlabGeom
 from buildmetric.model.enums import Provenance
 
 #: mm: a drawn size and its schedule may differ by this much before it is a doubt.
 SIZE_TOLERANCE_MM = 25
-#: What a person sets on footings and columns read from a drawing: kept when read again.
+#: What a person sets on structural members read from a drawing: kept when read again.
 _KEPT = {
     "footings": ("excavation_depth_mm", "label"),
     "columns": ("height_mm", "slab_thickness_mm", "label"),
+    "frame_beams": ("width_mm", "depth_mm", "slab_thickness_mm", "on_ground", "landing"),
+    "slabs": ("thickness_mm", "edge_mm", "openings"),
 }
-_INSTANCE_KEYS = ("footings", "columns")
+_LEVEL_ONLY_KEYS = ("footings", "frame_beams", "slabs")
+_INSTANCE_KEYS = ("footings", "columns", "frame_beams", "slabs")
 
 
 def apply_structure(
@@ -43,13 +52,20 @@ def apply_structure(
     *,
     replace: bool = False,
     previous_evidence: dict[str, list[Box]] | None = None,
+    columns_level: str | None = None,
 ) -> Draft:
     """Returns the updated model (a copy), notes for the reviewer and the evidence boxes (entry
-    id or type mark -> where it is on the page)."""
+    id or type mark -> where it is on the page).
+
+    When ``columns_level`` is passed, columns shown on the drawing go onto that level ("" skips
+    drafting columns). Without ``columns_level``, columns shown on an upper-floor framing plan
+    are skipped with a note because columns sit on the storey below."""
     if ex.kind != "structural":
         raise ValueError("this drawing was read as architectural: read it as structural first")
     if not level or not re.fullmatch(r"[A-Za-z0-9_.-]+", level):
         raise ValueError("level id must be letters, digits, '-', '_' or '.'")
+    if columns_level and not re.fullmatch(r"[A-Za-z0-9_.-]+", columns_level):
+        raise ValueError("columns_level id must be letters, digits, '-', '_' or '.'")
     out = copy.deepcopy(model)
     for key in ("levels", "footing_types", "column_types", *_INSTANCE_KEYS):
         out.setdefault(key, [])
@@ -58,43 +74,107 @@ def apply_structure(
     level_entry = next((lv for lv in out["levels"] if lv.get("id") == level), None)
 
     _footing_types(out, ex, notes, evidence)
-    tag_map = _column_types(out, ex, level, level_entry, notes, evidence)
+    col_level, col_target_entry = _resolve_column_level(out, ex, level, columns_level, notes)
+    tag_map = _column_types(
+        out, ex, col_level or level, col_target_entry or level_entry, notes, evidence
+    )
+    beam_sched = _beam_schedule(ex, notes, evidence)
+    slab_sched = _slab_schedule(ex, notes, evidence)
 
     if ex.structure is None:
-        notes.append("No footings or columns were read from this drawing (no scale): types only.")
+        notes.append(
+            "Structural members were not read from this drawing (no scale): schedules only."
+        )
         return Draft(out, notes, evidence)
 
-    earlier = {
+    earlier: dict[str, list[dict[str, Any]]] = {
         key: [
             e
             for e in out[key]
             if e.get("level") == level and e.get("provenance") in DRAWING_PROVENANCE
         ]
-        for key in _INSTANCE_KEYS
+        for key in _LEVEL_ONLY_KEYS
     }
+    earlier["columns"] = (
+        [
+            e
+            for e in out["columns"]
+            if e.get("level") == col_level and e.get("provenance") in DRAWING_PROVENANCE
+        ]
+        if col_level is not None
+        else []
+    )
     count = sum(len(v) for v in earlier.values())
     if count and not replace:
+        where = f"{level}" + (
+            f" (or columns on {col_level})" if col_level and col_level != level else ""
+        )
         raise DraftConflict(
-            f"Level {level} already has {count} footing(s) or column(s) read from a drawing. "
+            f"Level {where} already has {count} structural member(s) read from a drawing. "
             "Applying again replaces them; depths, heights and other values set by hand are "
             "kept where the same entry is read again."
         )
     for key in _INSTANCE_KEYS:
         out[key] = [e for e in out[key] if not any(e is x for x in earlier[key])]
     if count:
-        notes.append(f"Replaced {count} footing(s) and column(s) read earlier on {level}.")
+        notes.append(f"Replaced {count} structural member(s) read earlier on {level}.")
     if level_entry is None:
         out["levels"].append({"id": level, "name": level})
+    if col_level and not any(lv.get("id") == col_level for lv in out["levels"]):
+        out["levels"].append({"id": col_level, "name": col_level})
 
     taken = {e["id"] for key in _INSTANCE_KEYS for e in out[key]}
+    auto_desc: dict[str, str] = {}
+    beams, beam_auto = _frame_beams(ex, level, taken, notes, evidence, beam_sched)
+    slabs, slab_auto = _slabs(ex, level, taken, notes, evidence, slab_sched)
+    auto_desc |= beam_auto | slab_auto
+    cols = (
+        _columns(out, ex, col_level, taken, notes, evidence, tag_map=tag_map)
+        if col_level is not None
+        else []
+    )
     new = {
         "footings": _footings(out, ex, level, taken, notes, evidence),
-        "columns": _columns(out, ex, level, taken, notes, evidence, tag_map=tag_map),
+        "columns": cols,
+        "frame_beams": beams,
+        "slabs": slabs,
     }
-    notes += _carry_over(earlier, new, previous_evidence or {}, evidence)
+    notes += _carry_over(earlier, new, previous_evidence or {}, evidence, auto_desc)
     for key in _INSTANCE_KEYS:
         out[key] += new[key]
     return Draft(out, notes, evidence)
+
+
+def _resolve_column_level(
+    out: dict[str, Any],
+    ex: DrawingExtraction,
+    level: str,
+    columns_level: str | None,
+    notes: list[str],
+) -> tuple[str | None, dict[str, Any] | None]:
+    def find_lv(lv_id: str) -> dict[str, Any] | None:
+        return next((lv for lv in out["levels"] if lv.get("id") == lv_id), None)
+
+    if columns_level == "":
+        return None, None
+    if columns_level is not None:
+        return columns_level, find_lv(columns_level)
+    if ex.structure is not None and ex.structure.columns:
+        has_framing = bool(ex.structure.beams or ex.structure.slabs)
+        has_footings = bool(ex.structure.footings)
+        first_level = out["levels"][0]["id"] if out["levels"] else None
+        other_cols = any(c.get("level") != level for c in out["columns"])
+        if (
+            has_framing
+            and not has_footings
+            and ((first_level and level != first_level) or other_cols)
+        ):
+            notes.append(
+                f"Skipped {len(ex.structure.columns)} column(s) shown on framing plan {level}: "
+                "columns sit on the storey below (choose a lower storey to draft them there)."
+            )
+            return None, None
+    return level, find_lv(level)
 
 
 # ------------------------------------------------------------------------------------------
@@ -379,8 +459,9 @@ def _record_doubt(
     source: str,
     notes: list[str],
     sep: str,
+    tol: int = SIZE_TOLERANCE_MM,
 ) -> None:
-    if all(abs(a - b) <= SIZE_TOLERANCE_MM for a, b in zip(drawn, scheduled, strict=True)):
+    if all(abs(a - b) <= tol for a, b in zip(drawn, scheduled, strict=True)):
         if (entry.get("review_note") or "").startswith("Drawn"):
             entry.pop("review_note")  # the drawing agrees now
         return
@@ -396,6 +477,198 @@ def _set_doubt(entry: dict[str, Any], tag: str, text: str, notes: list[str]) -> 
     notes.append(f"Type {tag}: {text} Its lines need review until verified or the note cleared.")
 
 
+def _beam_schedule(
+    ex: DrawingExtraction, notes: list[str], evidence: dict[str, list[Box]]
+) -> dict[str, BeamScheduleRow]:
+    rows: dict[str, BeamScheduleRow] = {}
+    for schedule in ex.structural_schedules:
+        for row in schedule.beams:
+            if row.tag in rows:
+                notes.append(
+                    f"Beam {row.tag} is in the schedules more than once: the first is used."
+                )
+                continue
+            rows[row.tag] = row
+            evidence[row.tag] = [row.bbox]
+    return rows
+
+
+def _slab_schedule(
+    ex: DrawingExtraction, notes: list[str], evidence: dict[str, list[Box]]
+) -> dict[str, SlabScheduleRow]:
+    rows: dict[str, SlabScheduleRow] = {}
+    for schedule in ex.structural_schedules:
+        for row in schedule.slabs:
+            if row.tag in rows:
+                notes.append(
+                    f"Slab {row.tag} is in the schedules more than once: the first is used."
+                )
+                continue
+            rows[row.tag] = row
+            evidence[row.tag] = [row.bbox]
+    return rows
+
+
+def _frame_beams(
+    ex: DrawingExtraction,
+    level: str,
+    taken: set[str],
+    notes: list[str],
+    evidence: dict[str, list[Box]],
+    schedule: dict[str, BeamScheduleRow],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    assert ex.structure is not None
+    groups: dict[tuple[str, int, int | None, int | None], list[BeamGeom]] = defaultdict(list)
+    for b in ex.structure.beams:
+        key = (b.tag or "", b.length_mm, b.width_mm, b.depth_mm)
+        groups[key].append(b)
+    entries: list[dict[str, Any]] = []
+    auto_desc: dict[str, str] = {}
+    for (tag, length_mm, drawn_w, drawn_d), members in sorted(
+        groups.items(),
+        key=lambda kv: (0 if kv[0][0] else 1, kv[0][0], kv[0][1]),
+    ):
+        sched = schedule.get(tag) if tag else None
+        width_mm = sched.width_mm if sched and sched.width_mm is not None else drawn_w
+        depth_mm = sched.depth_mm if sched and sched.depth_mm is not None else drawn_d
+        base = f"{level}-{tag}" if tag else f"{level}-B-{length_mm}"
+        entry_id = _unique(base, taken)
+        if tag and sched is not None:
+            desc = (
+                f"Beam ({tag}) {width_mm} X {depth_mm}"
+                if width_mm and depth_mm
+                else f"Beam ({tag})"
+            )
+        elif tag:
+            desc = f"Beam ({tag})"
+        else:
+            desc = f"Beam ({length_mm} mm)"
+        provenance = (
+            Provenance.CAD_TEXT.value if tag or sched is not None else Provenance.CAD_GEOMETRY.value
+        )
+        entry: dict[str, Any] = {
+            "id": entry_id,
+            "level": level,
+            "description": desc,
+            "length_mm": length_mm,
+            "width_mm": width_mm,
+            "depth_mm": depth_mm,
+            "count": len(members),
+            "on_ground": sched.on_ground if sched else False,
+            "landing": False,
+            "slab_thickness_mm": sched.slab_thickness_mm if sched else None,
+            "provenance": provenance,
+        }
+        if tag and sched is None and schedule:
+            notes.append(
+                f"Beam {tag} is not in a schedule: size left empty for you to set."
+                if width_mm is None or depth_mm is None
+                else f"Beam {tag} is not in a schedule: its size came from the drawing."
+            )
+        if (
+            sched is not None
+            and sched.width_mm is not None
+            and not all(m.centreline for m in members)
+        ):
+            band_w = next((m.width_mm for m in members if not m.centreline and m.width_mm), None)
+            if band_w is not None:
+                drawn_pair = [band_w, drawn_d] if drawn_d and sched.depth_mm else [band_w]
+                sched_pair = (
+                    [sched.width_mm, sched.depth_mm]
+                    if drawn_d and sched.depth_mm
+                    else [sched.width_mm]
+                )
+                _record_doubt(entry, tag, drawn_pair, sched_pair, members, ex.source, notes, "x")
+        elif (
+            sched is not None
+            and sched.width_mm is not None
+            and sched.depth_mm is not None
+            and drawn_w is not None
+            and drawn_d is not None
+        ):
+            _record_doubt(
+                entry,
+                tag,
+                [drawn_w, drawn_d],
+                [sched.width_mm, sched.depth_mm],
+                members,
+                ex.source,
+                notes,
+                "x",
+            )
+        auto_desc[entry_id] = desc
+        entries.append(entry)
+        evidence[entry_id] = [m.bbox for m in members]
+    return entries, auto_desc
+
+
+def _slabs(
+    ex: DrawingExtraction,
+    level: str,
+    taken: set[str],
+    notes: list[str],
+    evidence: dict[str, list[Box]],
+    schedule: dict[str, SlabScheduleRow],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    assert ex.structure is not None
+    groups: dict[Any, list[SlabGeom]] = defaultdict(list)
+    for s in ex.structure.slabs:
+        op_sig = tuple(sorted((o.description, o.length_mm, o.breadth_mm) for o in s.openings))
+        key = (s.tag or "", s.length_mm, s.breadth_mm, s.thickness_mm, s.rectangular, op_sig)
+        groups[key].append(s)
+    entries: list[dict[str, Any]] = []
+    auto_desc: dict[str, str] = {}
+    for (tag, length_mm, breadth_mm, drawn_t, rectangular, _), members in sorted(
+        groups.items(),
+        key=lambda kv: (0 if kv[0][0] else 1, kv[0][0], -kv[0][1], -kv[0][2]),
+    ):
+        sched = schedule.get(tag) if tag else None
+        thickness_mm = sched.thickness_mm if sched and sched.thickness_mm is not None else drawn_t
+        base = f"{level}-{tag}" if tag else f"{level}-S-{length_mm}x{breadth_mm}"
+        entry_id = _unique(base, taken)
+        desc = f"Slab ({tag})" if tag else f"Slab ({length_mm} X {breadth_mm})"
+        op_counts: dict[tuple[str, int, int], int] = defaultdict(int)
+        for o in members[0].openings:
+            op_counts[(o.description, o.length_mm, o.breadth_mm)] += 1
+        openings = [
+            {"description": d, "length_mm": ol, "breadth_mm": ob, "count": cnt}
+            for (d, ol, ob), cnt in sorted(op_counts.items())
+        ]
+        provenance = (
+            Provenance.CAD_TEXT.value
+            if tag or sched is not None or drawn_t is not None
+            else Provenance.CAD_GEOMETRY.value
+        )
+        entry: dict[str, Any] = {
+            "id": entry_id,
+            "level": level,
+            "description": desc,
+            "length_mm": length_mm,
+            "breadth_mm": breadth_mm,
+            "thickness_mm": thickness_mm,
+            "count": len(members),
+            "openings": openings,
+            "provenance": provenance,
+        }
+        if sched is not None and sched.thickness_mm is not None and drawn_t is not None:
+            _record_doubt(
+                entry, tag, [drawn_t], [sched.thickness_mm], members, ex.source, notes, "mm", tol=5
+            )
+        if not rectangular:
+            extra_note = (
+                f"Non-rectangular slab panel ({entry_id}): bounding size and cut-out "
+                "openings read from drawing; confirm dimensions."
+            )
+            entry["review_note"] = (
+                f"{entry['review_note']} {extra_note}" if entry.get("review_note") else extra_note
+            )
+            notes.append(extra_note)
+        auto_desc[entry_id] = desc
+        entries.append(entry)
+        evidence[entry_id] = [m.bbox for m in members]
+    return entries, auto_desc
+
+
 # ------------------------------------------------------------------------------------------
 
 
@@ -404,10 +677,12 @@ def _carry_over(
     new: dict[str, list[dict[str, Any]]],
     old_evidence: dict[str, list[Box]],
     new_evidence: dict[str, list[Box]],
+    auto_desc: dict[str, str] | None = None,
 ) -> list[str]:
     def place(boxes: list[Box] | None) -> frozenset | None:
         return frozenset(tuple(round(v, 1) for v in b) for b in boxes) if boxes else None
 
+    auto_desc = auto_desc or {}
     kept = 0
     for key, entries in new.items():
         by_id = {e["id"]: e for e in earlier[key]}
@@ -419,18 +694,35 @@ def _carry_over(
                 continue
             carried = False
             for name in _KEPT[key]:
-                if old.get(name) is not None and entry.get(name) is None:
+                if name in ("on_ground", "landing"):
+                    if old.get(name) is True and not entry.get(name):
+                        entry[name] = True
+                        carried = True
+                elif name == "openings":
+                    if old.get(name) and not entry.get(name):
+                        entry[name] = copy.deepcopy(old[name])
+                        carried = True
+                elif old.get(name) is not None and entry.get(name) is None:
                     entry[name] = copy.deepcopy(old[name])
                     carried = True
-            if entry.get("type") is None and old.get("type") is not None:
+            if key in ("frame_beams", "slabs"):
+                old_desc = old.get("description")
+                if (
+                    old_desc
+                    and old_desc != auto_desc.get(entry["id"])
+                    and not old_desc.startswith(("Beam (", "Slab ("))
+                ):
+                    entry["description"] = old_desc
+                    carried = True
+            if key in ("footings", "columns") and entry.get("type") is None and old.get("type"):
                 entry["type"] = old["type"]
                 carried = True
             kept += carried
     if kept:
         return [
-            f"Kept what was set by hand on {kept} footing(s) or column(s) read again "
-            "(excavation depths, heights, slab thicknesses, labels, types chosen); sizes and "
-            "counts come from the drawing."
+            f"Kept what was set by hand on {kept} structural member(s) read again "
+            "(depths, heights, slab thicknesses, beam/slab settings, labels, types chosen); "
+            "sizes and counts come from the drawing."
         ]
     return []
 

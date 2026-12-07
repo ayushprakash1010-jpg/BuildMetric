@@ -55,6 +55,8 @@ class NewProject(BaseModel):
 class ApplyDrawing(BaseModel):
     level: str
     replace: bool = False
+    #: Optional level id for columns shown on a framing plan ("" skips columns).
+    columns_level: str | None = None
 
 
 class ScaleChoice(BaseModel):
@@ -511,6 +513,7 @@ def create_app(data_dir: str | Path) -> FastAPI:
             if isinstance(v, dict) and v.get("drawing") == did
         }
         apply = apply_structure if extraction.kind == "structural" else apply_extraction
+        extra = {"columns_level": body.columns_level} if extraction.kind == "structural" else {}
         try:
             draft = apply(
                 store.model(pid),
@@ -518,6 +521,7 @@ def create_app(data_dir: str | Path) -> FastAPI:
                 body.level,
                 replace=body.replace,
                 previous_evidence=before,
+                **extra,
             )
         except DraftConflict as exc:
             raise HTTPException(409, str(exc)) from exc
@@ -912,6 +916,8 @@ def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]
         suggested_kind=extraction.suggested_kind,
         footings=len(extraction.structure.footings) if extraction.structure else None,
         columns=len(extraction.structure.columns) if extraction.structure else None,
+        beams=len(extraction.structure.beams) if extraction.structure else None,
+        slabs=len(extraction.structure.slabs) if extraction.structure else None,
     )
     return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
 

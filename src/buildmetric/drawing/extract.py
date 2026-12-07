@@ -52,8 +52,11 @@ _STRUCTURAL_TITLE = (
     "COLUMN LAYOUT",
     "COLUMN PLAN",
     "FRAMING PLAN",
+    "FLOOR FRAMING",
     "BEAM LAYOUT",
+    "PLINTH BEAM",
     "SLAB LAYOUT",
+    "ROOF SLAB",
     "STRUCTURAL LAYOUT",
 )
 
@@ -215,6 +218,8 @@ def extract_drawing(
                 mm_per_pt=scale.mm_per_pt,
                 footing_marks={r.tag for s in structural for r in s.footings},
                 column_marks={r.tag for s in structural for r in s.columns},
+                beam_marks={r.tag for s in structural for r in s.beams},
+                slab_marks={r.tag for s in structural for r in s.slabs},
                 exclude=exclude,
             )
         if edits:
@@ -364,24 +369,41 @@ def _structural_issues(ex: DrawingExtraction) -> list[str]:
     issues: list[str] = []
     footing_rows = [r for s in ex.structural_schedules for r in s.footings]
     column_rows = [r for s in ex.structural_schedules for r in s.columns]
+    beam_rows = [r for s in ex.structural_schedules for r in s.beams]
+    slab_rows = [r for s in ex.structural_schedules for r in s.slabs]
     if not ex.structural_schedules:
         issues.append(
-            "No footing or column schedule found (looked for a heading containing SCHEDULE and "
-            "FOOTING or COLUMN). Sizes come from the drawing alone; depths must be entered."
+            "No structural schedule found (looked for a heading containing SCHEDULE and "
+            "FOOTING, COLUMN, BEAM or SLAB). Sizes come from the drawing alone; depths must be "
+            "entered."
         )
-    for row in [*footing_rows, *column_rows]:
+    for row in [*footing_rows, *column_rows, *beam_rows, *slab_rows]:
         issues += [f"Schedule {row.tag}: {note}" for note in row.notes]
     if ex.scale.ratio is None:
         issues.append(f"Scale not calibrated: {ex.scale.note}")
     if ex.structure is None:
         issues.append(
-            "Footings and columns were not read from the drawing (the scale is not "
-            "calibrated): set the scale, or enter them by hand."
+            "Structural members were not read from the drawing (the scale is not calibrated): "
+            "set the scale, or enter them by hand."
         )
         return issues
     issues += [f"Structure: {issue}" for issue in ex.structure.issues]
-    scheduled = {r.tag for r in footing_rows} | {r.tag for r in column_rows}
-    drawn = Counter(e.tag for e in [*ex.structure.footings, *ex.structure.columns] if e.tag)
+    scheduled = (
+        {r.tag for r in footing_rows}
+        | {r.tag for r in column_rows}
+        | {r.tag for r in beam_rows}
+        | {r.tag for r in slab_rows}
+    )
+    drawn = Counter(
+        e.tag
+        for e in [
+            *ex.structure.footings,
+            *ex.structure.columns,
+            *ex.structure.beams,
+            *ex.structure.slabs,
+        ]
+        if e.tag
+    )
     for tag, n in sorted(drawn.items()):
         if scheduled and tag not in scheduled:
             issues.append(f"Mark {tag} is used {n} time(s) on the plan but is not in a schedule.")

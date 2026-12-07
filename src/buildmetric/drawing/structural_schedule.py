@@ -1,11 +1,12 @@
-"""Footing and column schedules on structural drawings.
+"""Structural schedules on structural drawings: footings, columns, beams and slabs.
 
 A footing schedule gives each mark its size (L x B in one cell, or in columns of their own) and
 depth; a sloped footing has an overall depth D and an edge depth d. A column schedule gives each
 mark b x d or a diameter, either one row per mark or, as many Indian sheets do, the marks across
-the top and the floor ranges down the side (one size per mark and range). Sizes may be in
-millimetres, metres or feet and inches. A value the schedule does not give stays None: nothing
-is assumed here, and nothing is computed.
+the top and the floor ranges down the side (one size per mark and range). Beam schedules give mark
+b x d (and slab thickness or ground-beam status where noted); slab schedules give mark and
+thickness. Sizes may be in millimetres, metres or feet and inches. A value the schedule does
+not give stays None: nothing is assumed here, and nothing is computed.
 """
 
 from __future__ import annotations
@@ -15,21 +16,27 @@ import re
 import statistics
 
 from buildmetric.drawing.models import (
+    BeamScheduleRow,
     ColumnScheduleRow,
     FootingScheduleRow,
+    SlabScheduleRow,
     StructuralSchedule,
 )
 from buildmetric.drawing.patterns import parse_imperial_mm, parse_size, plain_text
 from buildmetric.drawing.pdf import Span
 
-#: Structural marks: F1, CF2, C1A, C-3, PF4.
+#: Structural marks: F1, CF2, C1A, C-3, PF4, FB1, PB1, S1, SL2.
 MARK_RE = re.compile(r"[A-Z]{1,3}-?\d{1,3}[A-Z]?")
 _FOOTING_HEAD = re.compile(r"FOOTING|FOUNDATION", re.I)
 _COLUMN_HEAD = re.compile(r"COLUMN", re.I)
+_BEAM_HEAD = re.compile(r"BEAM", re.I)
+_SLAB_HEAD = re.compile(r"SLAB", re.I)
+_SLAB_PREFIXES = {"S", "SL", "CS", "SS", "BS", "PS", "WS", "OS", "RS"}
 #: "1500 X 1800 X 450": L x B x depth in one cell.
 _THREE = re.compile(r"(\d{3,5})\s*[Xx×]\s*(\d{3,5})\s*[Xx×]\s*(\d{3,5})")
-#: Inches only: 12" X 18" (sizes of columns in feet-and-inch schedules).
+#: Inches only: 12" X 18" (sizes in feet-and-inch schedules) or 5" (slab thickness).
 _INCHES = re.compile(r"""(\d{1,3}(?:\.\d+)?)\s*(?:"|'')\s*[Xx×]\s*(\d{1,3}(?:\.\d+)?)\s*(?:"|'')""")
+_INCH_ONLY = re.compile(r"""(\d{1,3}(?:\.\d+)?)\s*(?:"|'')\s*""")
 
 
 def _pair(text: str) -> tuple[int, int] | None:
@@ -60,33 +67,44 @@ def is_mark(text: str) -> bool:
     return MARK_RE.fullmatch(plain_text(text).strip().upper()) is not None
 
 
+def parse_inline_size(text: str) -> tuple[int, int] | None:
+    """A written size pair in mm: millimetres, metres, feet and inches, or inches alone."""
+    return _pair(text)
+
+
 def mark_family(mark: str) -> str | None:
-    """footing for F-marks (F1, CF2, PF3, IF4), column for C-marks (C1, C2A), else None."""
+    """footing (F1, CF2), beam (B1, FB1, PB1), slab (S1, SL1), column (C1, C2A), else None."""
     prefix = re.match(r"[A-Z]+", mark)
     if prefix is None:
         return None
     letters = prefix.group(0)
+    if letters.endswith("B") or letters == "BM":
+        return "beam"
+    if letters in _SLAB_PREFIXES:
+        return "slab"
     if "F" in letters:
         return "footing"
-    if letters.startswith("C"):
+    if letters.startswith("C") or letters in {"PC", "SC"}:
         return "column"
     return None
 
 
 def find_structural_schedules(spans: list[Span]) -> list[StructuralSchedule]:
     schedules: list[StructuralSchedule] = []
+    patterns = (
+        ("footing", _FOOTING_HEAD),
+        ("column", _COLUMN_HEAD),
+        ("beam", _BEAM_HEAD),
+        ("slab", _SLAB_HEAD),
+    )
     for heading in spans:
         text = plain_text(heading.text).upper()
         if not heading.horizontal or "SCHEDULE" not in text:
             continue
-        footing = _FOOTING_HEAD.search(text)
-        column = _COLUMN_HEAD.search(text)
-        if footing and (not column or footing.start() < column.start()):
-            kind = "footing"
-        elif column:
-            kind = "column"
-        else:
+        hits = [(m.start(), kind) for kind, pat in patterns if (m := pat.search(text)) is not None]
+        if not hits:
             continue
+        _, kind = min(hits, key=lambda item: item[0])
         schedule = _read(heading, spans, kind)
         if schedule is not None:
             schedules.append(schedule)
@@ -107,7 +125,9 @@ def _read(heading: Span, spans: list[Span], kind: str) -> StructuralSchedule | N
         and heading.y0 - 1 <= s.y0 <= heading.y1 + 40 * unit
         and heading.x0 - reach <= s.cx <= heading.x1 + reach
     ]
-    marks = [s for s in region if is_mark(s.text) and mark_family(normal_mark(s.text)) == kind]
+    marks = [
+        s for s in region if is_mark(s.text) and _matches_schedule_kind(normal_mark(s.text), kind)
+    ]
     if not marks:
         return None
     down = _nearest_group(heading, marks, key=lambda s: s.x0, tol=0.8 * unit, unit=unit)
@@ -172,6 +192,9 @@ def _read_rows(
     used = [heading, *headers, *kept]
     footings: list[FootingScheduleRow] = []
     column_rows: list[ColumnScheduleRow] = []
+    beams: list[BeamScheduleRow] = []
+    slabs: list[SlabScheduleRow] = []
+    on_ground_heading = bool(re.search(r"PLINTH|TIE|GRADE|GROUND", plain_text(heading.text), re.I))
     for mark in kept:
         band = [
             s
@@ -186,6 +209,8 @@ def _read_rows(
                 field = fields[id(header)]
                 if field is not None and field not in cells:
                     cells[field] = s
+            elif kind == "slab" and "thickness" not in cells and _length(s) is not None:
+                cells["thickness"] = s
             elif "size" not in cells and _looks_like_size(s.text):
                 cells["size"] = s
         used += list(cells.values())
@@ -193,14 +218,20 @@ def _read_rows(
         tag = normal_mark(mark.text)
         if kind == "footing":
             footings.append(_footing_row(tag, cells, box))
-        else:
+        elif kind == "column":
             column_rows.append(_column_row(tag, cells, box, None))
+        elif kind == "beam":
+            beams.append(_beam_row(tag, cells, box, on_ground=on_ground_heading))
+        else:
+            slabs.append(_slab_row(tag, cells, box))
     return StructuralSchedule(
         kind=kind,  # type: ignore[arg-type]
         heading=heading.text,
         bbox=_box(used),
         footings=footings,
         columns=column_rows,
+        beams=beams,
+        slabs=slabs,
     )
 
 
@@ -256,6 +287,19 @@ def _read_transposed(
 # Headers and cells
 
 
+def _matches_schedule_kind(mark: str, kind: str) -> bool:
+    fam = mark_family(mark)
+    if fam == kind:
+        return True
+    prefix = re.match(r"[A-Z]+", mark)
+    letters = prefix.group(0) if prefix else ""
+    if kind == "beam":
+        return "B" in letters
+    if kind == "slab":
+        return "S" in letters and not letters.endswith("F")
+    return False
+
+
 def _field(text: str, kind: str, headers: list[Span]) -> str | None:
     raw = plain_text(text).strip()
     t = raw.upper()
@@ -276,6 +320,22 @@ def _field(text: str, kind: str, headers: list[Span]) -> str | None:
         if re.search(r"DEPTH|THICK", t):
             return "depth"
         return None
+    if kind == "beam":
+        if "SIZE" in t or re.fullmatch(r"[BW]\s*[X×]\s*D", t):
+            return "size"
+        if "SLAB" in t:
+            return "slab_thickness"
+        if t in {"B", "W", "WIDTH", "BREADTH"} or t.startswith(("WIDTH", "BREADTH")):
+            return "width"
+        if t in {"D", "DEPTH"} or t.startswith("DEPTH"):
+            return "depth"
+        if re.search(r"LOCATION|TYPE|LEVEL|REMARK", t):
+            return "location"
+        return None
+    if kind == "slab":
+        if t in {"T", "D", "THK", "THICKNESS", "DEPTH"} or re.search(r"THICK|THK|DEPTH", t):
+            return "thickness"
+        return None
     if "SIZE" in t:
         return "size"
     if re.search(r"DIA|Ø|Φ", t):
@@ -293,14 +353,17 @@ def _looks_like_size(text: str) -> bool:
 
 
 def _length(cell: Span | None) -> int | None:
-    """One length in mm: "450", "0.45" (metres), "1'-6"" (feet and inches)."""
+    """One length in mm: "450", "125 THK", "0.45" (metres), "1'-6"" or 5" (feet/inches)."""
     if cell is None:
         return None
-    t = plain_text(cell.text).strip().upper().removesuffix("MM").strip()
+    t = plain_text(cell.text).strip().upper()
+    t = re.sub(r"\s*(?:MM|THICKNESS|THICK|THK)\b\.?", "", t).strip()
     if re.fullmatch(r"\d{2,5}", t):
         return int(t)
     if re.fullmatch(r"\d{1,2}\.\d{1,3}\s*M?", t):
         return round(float(t.rstrip("M ")) * 1000)
+    if (inch := _INCH_ONLY.fullmatch(t)) is not None:
+        return round(float(inch.group(1)) * 25.4)
     return parse_imperial_mm(t)
 
 
@@ -352,6 +415,35 @@ def _column_row(tag: str, cells: dict[str, Span], box, levels: str | None) -> Co
     row.depth_mm = row.depth_mm or _length(cells.get("depth"))
     if row.diameter_mm is None and (row.width_mm is None or row.depth_mm is None):
         row.notes.append(f"Column {tag}: size not read from the schedule.")
+    return row
+
+
+def _beam_row(tag: str, cells: dict[str, Span], box, *, on_ground: bool) -> BeamScheduleRow:
+    loc = plain_text(cells["location"].text).upper() if "location" in cells else ""
+    ground = on_ground or bool(re.search(r"PLINTH|TIE|GRADE|GROUND", loc))
+    row = BeamScheduleRow(tag=tag, bbox=box, on_ground=ground)
+    size = cells.get("size")
+    if size is not None:
+        text = plain_text(size.text)
+        if (pair := _pair(text)) is not None:
+            row.width_mm, row.depth_mm = pair
+        else:
+            row.notes.append(f"Size '{size.text}' not read.")
+    row.width_mm = row.width_mm or _length(cells.get("width"))
+    row.depth_mm = row.depth_mm or _length(cells.get("depth"))
+    slab_thk = _length(cells.get("slab_thickness"))
+    if slab_thk is not None:
+        row.slab_thickness_mm = slab_thk
+    if row.width_mm is None or row.depth_mm is None:
+        row.notes.append(f"Beam {tag}: size not read from the schedule.")
+    return row
+
+
+def _slab_row(tag: str, cells: dict[str, Span], box) -> SlabScheduleRow:
+    row = SlabScheduleRow(tag=tag, bbox=box)
+    row.thickness_mm = _length(cells.get("thickness"))
+    if row.thickness_mm is None:
+        row.notes.append(f"Slab {tag}: thickness not read from the schedule.")
     return row
 
 

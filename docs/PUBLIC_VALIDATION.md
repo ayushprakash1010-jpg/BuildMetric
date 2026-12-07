@@ -1,6 +1,6 @@
 # M4 / M5b Public Cross-Building Validation Report
 
-Milestone 4 validates BuildMetric end-to-end across **8 diverse, openly licensed architectural drawings**, and Milestone 5b-1 adds **3 public structural/CAD plans** (`StructOptima` MIT + `Innerscene` CC0-1.0), all collected from public repositories/libraries outside `benchmarks/private/`. Every downloaded drawing stays git-ignored under `benchmarks/public/`, while provenance, SHA-256 checksums, test scenarios, and baseline expectations are committed in [`benchmarks/public_manifest.yaml`](../benchmarks/public_manifest.yaml).
+Milestone 4 validates BuildMetric end-to-end across **8 diverse, openly licensed architectural drawings**, and Milestones 5b-1 & 5b-2 add **3 public structural/CAD plans** (`StructOptima` MIT + `Innerscene` CC0-1.0), all collected from public repositories/libraries outside `benchmarks/private/`. Every downloaded drawing stays git-ignored under `benchmarks/public/`, while provenance, SHA-256 checksums, test scenarios, and baseline expectations are committed in [`benchmarks/public_manifest.yaml`](../benchmarks/public_manifest.yaml).
 
 To reproduce the suite cleanly:
 
@@ -14,7 +14,7 @@ For each plan, the runner drives the local FastAPI app end-to-end: upload (`POST
 
 ## 1. Tested Drawings & Results
 
-All 8 public plans carry explicit `MIT` repository licenses and verified SHA-256 digests (`benchmarks/public/` stays separate from `benchmarks/private/`):
+All 11 public plans carry verified licenses (`MIT` or `CC0-1.0`) and SHA-256 digests (`benchmarks/public/` stays separate from `benchmarks/private/`):
 
 | ID | Source & License | Format & Units | Scenario Exercised | Read Output (Scale, Layers, Geom) | Pipeline & Export | Status |
 |---|---|---|---|---|---|---|
@@ -26,6 +26,9 @@ All 8 public plans carry explicit `MIT` repository licenses and verified SHA-256
 | `pdf2skp_demo_flat` | `jakubkowalczyk-builds/PDF2SKP` (`examples/demo-flat.dxf`), MIT | DXF (`$INSUNITS=5`, cm) | Compound NCS/ISO layers (`A-WALL-EXT-EXST`, `A-WALL-INT-EXST`, `A-WALL-OPEN-DOOR`, `A-WALL-OPEN-WIND`) | 5 layers, `1:100.0` (units), 9 walls, 5 spaces, 11 openings, 1 ext loop | 7 BOQ items, 94 lines, 122 formulas, PNG + markup PDF | **Pass** |
 | `jscad_floorplan` | `jscad/sample-files` (`dxf/dxf-parser/floorplan.dxf`), MIT | DXF (`$INSUNITS=4` header, drafted in inches) | Wrong `$INSUNITS` override to dimension scale (`1:254.01`), XREF layers (`A-OPENING`), `%%u` codes, inline-gapped AutoCAD dims, 14 sloping wall lines | 17 layers, 164 spans (0 dropped), `1:254.01` (dims), 52 walls, 16 spaces, 28 openings | 7 BOQ items, 319 lines, 347 formulas, PNG + markup PDF | **Pass** |
 | `bartu_2plus1_turkish` | `BartuOzasci/plan-to-walkthrough-demo` (`public/2plus1_kat_plani.dxf`), MIT | DXF (`$INSUNITS=6`, m) | Non-English Turkish CAD layers (`A-DUVAR`, `A-DUVAR-TARAMA`, `A-KAPI`, `A-PENCERE`, `A-OLCU`, `A-AKS`, `A-METIN`) auto-profiled | 10 layers, `1:100.0` (units), 21 walls, 5 spaces, 20 openings, 1 ext loop | 7 BOQ items, 145 lines, 173 formulas, PNG + markup PDF | **Pass** |
+| `structoptima_sample_design` | `Ameerpeta-Srinidh/StructOptima` (`samples/sample_design.dxf`), MIT | DXF (`1:10` manual; drafted mm) | Structural layout with `FOOTINGS`, `COLUMNS`, single-line `BEAMS` (clear spans between columns) and slab bays | 5 layers, `1:10.0` (manual), 6 footings, 6 columns, 7 beams, 2 slabs | 10 BOQ items, 13 lines, 63 formulas, PNG + markup PDF | **Pass** |
+| `structoptima_preplaced_columns` | `Ameerpeta-Srinidh/StructOptima` (`samples/plans/preplaced_columns.dxf`), MIT | DXF (`1:10` manual; drafted mm) | Column + single-line beam grid (`3 x 3` columns, `12` clear beam spans `3700`/`4700`, `4` bays) | 3 layers, `1:10.0` (manual), 0 footings, 9 columns, 12 beams, 4 slabs | 6 BOQ items, 8 lines, 38 formulas, PNG + markup PDF | **Pass** |
+| `innerscene_factory` | Innerscene library (`factory-site-and-floor-plan-1-200`), CC0-1.0 | DXF (`$INSUNITS=4`, mm) | Free-standing `400 x 400` column squares on `A-WALL` (with finding), grid bubbles, wall hatch | 10 layers, `1:100.0` (units), 21 columns, 0 beams, 0 slabs | 2 BOQ items, 2 lines, 12 formulas, PNG + markup PDF | **Pass** |
 
 ### Ground-Truth Geometry Spot Checks on Public Sheets
 

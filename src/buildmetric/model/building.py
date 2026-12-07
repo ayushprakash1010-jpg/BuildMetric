@@ -512,9 +512,9 @@ class FrameBeam(_Strict):
     description: str
     #: Length measured: clear between the faces of the columns.
     length_mm: PositiveInt
-    width_mm: PositiveInt
-    #: Overall depth, the slab's thickness included.
-    depth_mm: PositiveInt
+    width_mm: PositiveInt | None = None
+    #: Overall depth, the slab's thickness included. None: depth unknown (MISSING_INFO).
+    depth_mm: PositiveInt | None = None
     count: PositiveInt = 1
     on_ground: bool = False
     #: A stair landing beam: its depth follows concrete.landing_beam_depth, with
@@ -523,6 +523,8 @@ class FrameBeam(_Strict):
     #: Thickness of the slab the beam carries (0: none), needed where the rule set measures the
     #: beam, or its formed sides, below the slab.
     slab_thickness_mm: NonNegativeInt | None = None
+    #: Doubt recorded when read from a drawing; clears once a person checks it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -530,7 +532,11 @@ class FrameBeam(_Strict):
         if self.landing and self.on_ground:
             raise ValueError(f"frame beam {self.id}: a landing beam is not cast on the ground")
         # A beam as deep as its slab (a band in the slab) has no sides below it: allowed.
-        if self.slab_thickness_mm is not None and self.slab_thickness_mm > self.depth_mm:
+        if (
+            self.slab_thickness_mm is not None
+            and self.depth_mm is not None
+            and self.slab_thickness_mm > self.depth_mm
+        ):
             raise ValueError(f"frame beam {self.id}: the slab is deeper than the beam")
         return self
 
@@ -554,11 +560,13 @@ class Slab(_Strict):
     description: str
     length_mm: PositiveInt
     breadth_mm: PositiveInt
-    thickness_mm: PositiveInt
+    thickness_mm: PositiveInt | None = None
     count: PositiveInt = 1
     openings: list[SlabOpening] = Field(default_factory=list)
     #: Length of the slab's free edges (formed, measured in running metres when thin enough).
     edge_mm: PositiveInt | None = None
+    #: Doubt recorded when read from a drawing; clears once a person checks it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")

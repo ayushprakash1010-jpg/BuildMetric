@@ -150,6 +150,30 @@ def test_journey(server, browser, tmp_path):
     panel("Boundary lines").get_by_role("button", name="Read again with these boundaries").click()
     page.get_by_role("heading", name="Rooms found (7)").wait_for(timeout=60000)
 
+    # -- crop the plan out of the sheet; the schedule beside it is still read ---------------
+    page.locator(".toolbar label").filter(has_text=re.compile(r"^\s*crop$")).locator(
+        "input"
+    ).check()
+    click(-3500, -3500)  # outside the grid bubbles, dimensions and the plan...
+    click(12800, 10000)  # ...to the opposite corner
+    region = panel("Plan region")
+    region.get_by_text("New region drawn").wait_for()
+    region.get_by_role("button", name="Read this region").click()
+    region.get_by_text("Reading a region of the page").wait_for(timeout=60000)
+    page.get_by_role("heading", name="Rooms found (7)").wait_for()
+    page.get_by_role("heading", name="Schedule (6)").wait_for()
+    assert page.locator("table tr", has_text="floor.pdf").first.inner_text().count("region") == 1
+
+    # -- a copy for another plan on the sheet, then deleted ----------------------------------
+    region.get_by_role("button", name="Copy this drawing for another plan").click()
+    page.get_by_text("Reading the whole page.").wait_for(timeout=60000)
+    rows = page.locator("table tr", has_text="floor.pdf")
+    assert rows.count() == 2
+    page.locator("tr.sub").get_by_role("button", name="Delete").click()  # confirm accepted
+    page.wait_for_function("document.querySelectorAll('tr.sub').length === 0")
+    page.locator("table tr", has_text="floor.pdf").first.locator("a").click()
+    region.get_by_text("Reading a region of the page").wait_for(timeout=60000)
+
     page.get_by_role("button", name="Apply to model").click()
     page.get_by_text("room group(s) from").wait_for(timeout=30000)
 

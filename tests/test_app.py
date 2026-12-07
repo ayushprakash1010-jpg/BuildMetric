@@ -444,6 +444,57 @@ def test_boundary_lines_stay_with_their_page(client, tmp_path):
     assert "boundary lines removed" in actions
 
 
+def test_one_plan_cropped_out_of_a_sheet_of_two(client, tmp_path):
+    from tests.drawing_builder import PLAN_STEP, build_floor_plan
+
+    pid = _create(client)
+    sheet = build_floor_plan(tmp_path / "sheet.pdf", plans=2).read_bytes()
+    first = _upload(client, pid, sheet, name="sheet.pdf").json()
+    did = first["entry"]["id"]
+    assert first["entry"]["spaces"] == 14  # both plans, read as one
+    url = f"/api/projects/{pid}/drawings/{did}/read"
+    # Boundary lines drawn on the whole sheet are dropped when a region is set.
+    assert client.post(url, json={"boundaries": [[400, 360, 400, 420]]}).status_code == 200
+
+    upper = [40, 160, 520, 560]  # around the first plan, its dimensions and its title
+    read = client.post(url, json={"region": upper}).json()
+    assert read["entry"]["region"] == upper
+    assert read["entry"]["boundaries"] == []
+    assert (read["entry"]["spaces"], read["entry"]["schedule_rows"]) == (7, 6)
+    assert read["entry"]["suggested_level"] == "GF"
+    assert read["extraction"]["region"] == upper
+    assert client.post(url).json()["entry"]["region"] == upper  # kept
+
+    # The second plan of the sheet: a copy of the drawing, cropped to it.
+    copy = client.post(f"/api/projects/{pid}/drawings/{did}/copy").json()
+    other = copy["entry"]["id"]
+    assert other != did and copy["entry"].get("region") is None
+    assert copy["entry"]["spaces"] == 14
+    lower = [40, 160 + PLAN_STEP, 520, 560 + PLAN_STEP]
+    second = client.post(
+        f"/api/projects/{pid}/drawings/{other}/read", json={"region": lower}
+    ).json()
+    assert (second["entry"]["spaces"], second["entry"]["schedule_rows"]) == (7, 6)
+    assert (second["entry"]["title"], second["entry"]["suggested_level"]) == (
+        "FIRST FLOOR PLAN",
+        "FF",
+    )
+    # Deleting the first drawing leaves the copy its file.
+    assert client.delete(f"/api/projects/{pid}/drawings/{did}").status_code == 204
+    assert client.post(f"/api/projects/{pid}/drawings/{other}/read").status_code == 200
+
+    whole = client.post(f"/api/projects/{pid}/drawings/{other}/read", json={"region": []})
+    assert whole.json()["entry"]["region"] is None
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    for done in ("plan region set", "boundary lines removed", "drawing copied"):
+        assert done in actions
+    assert "plan region removed (whole page read)" in actions
+
+    for bad in ([1, 2, 3], [10, 10, 15, 15], [5000, 5000, 6000, 6000]):
+        assert client.post(url.replace(did, other), json={"region": bad}).status_code == 400
+    assert client.post(url.replace(did, other), json={"region": [1, 2, 3, 4, 5]}).status_code == 422
+
+
 def _complete_floor(model):
     model["levels"] = [
         {"id": "GF", "name": "Ground", "plaster_height_mm": 3000, "brick_height_mm": 2800}

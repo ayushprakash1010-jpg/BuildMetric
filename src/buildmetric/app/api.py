@@ -82,6 +82,9 @@ class ReadOptions(BaseModel):
     boundaries: list[tuple[_Finite, _Finite, _Finite, _Finite]] | None = Field(
         default=None, max_length=500
     )
+    #: The part of the page to read (x0, y0, x1, y1 in page points): one plan cropped out of a
+    #: sheet of several. An empty list reads the whole page again; None keeps the stored one.
+    region: list[_Finite] | None = Field(default=None, max_length=4)
 
 
 class ConfirmRules(BaseModel):
@@ -373,6 +376,21 @@ def create_app(data_dir: str | Path) -> FastAPI:
             store.update_drawing(pid, did, scale=choice)
             store.audit(pid, "drawing scale set", f"{entry['filename']}: {_describe(choice)}")
         target = number - 1 if number else entry.get("page", 0)
+        page_changed = target != entry.get("page", 0)
+        region = entry.get("region")
+        if options.region is not None:
+            region = _region(options.region, store, pid, did) if options.region else None
+        elif page_changed:
+            region = None  # a region of one page means nothing on another
+        region_changed = region != entry.get("region")
+        if region_changed:
+            store.update_drawing(pid, did, region=region)
+            what = "plan region set" if region else "plan region removed (whole page read)"
+            if region:
+                where = "x0, y0, x1, y1 = " + ", ".join(f"{v:.1f}" for v in region)
+            else:
+                where = "asked for" if options.region is not None else "page changed"
+            store.audit(pid, what, f"{entry['filename']}: {where}")
         if options.boundaries is not None:
             store.update_drawing(pid, did, boundaries=[list(b) for b in options.boundaries])
             store.audit(
@@ -380,14 +398,36 @@ def create_app(data_dir: str | Path) -> FastAPI:
                 "boundary lines set",
                 f"{entry['filename']}: {len(options.boundaries)} line(s)",
             )
-        elif target != entry.get("page", 0) and entry.get("boundaries"):
-            # Lines drawn on one page mean nothing on another.
+        elif (page_changed or region_changed) and entry.get("boundaries"):
+            # Lines drawn for one page or plan region mean nothing on another.
+            why = "page changed" if page_changed else "plan region changed"
             store.update_drawing(pid, did, boundaries=[])
-            store.audit(pid, "boundary lines removed", f"{entry['filename']}: page changed")
+            store.audit(pid, "boundary lines removed", f"{entry['filename']}: {why}")
         try:
             return _read_drawing(store, pid, did, target)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
+
+    @app.post("/api/projects/{pid}/drawings/{did}/copy")
+    def copy_drawing(pid: str, did: str) -> dict[str, Any]:
+        """Another reading of the same page, for another plan on a sheet of several: it shares
+        the file, the page, the layer roles and the scale, and starts with the whole page (crop
+        it to its plan) and no boundary lines."""
+        entry = store.drawing_entry(pid, did)
+        keep = {k: entry[k] for k in _COPIED_FIELDS if k in entry}
+        other = store.add_drawing(
+            pid, entry["filename"], b"", shares=entry.get("file", did), **keep
+        )
+        page = entry.get("page", 0)
+        try:
+            result = _read_drawing(store, pid, other, page)
+        except (ValueError, RuntimeError) as exc:
+            store.delete_drawing(pid, other)
+            raise HTTPException(400, f"could not read the drawing: {exc}") from exc
+        store.audit(
+            pid, "drawing copied", f"{entry['filename']} page {page + 1}: another plan on it"
+        )
+        return result
 
     @app.delete("/api/projects/{pid}/drawings/{did}", status_code=204)
     def delete_drawing(pid: str, did: str) -> Response:
@@ -682,6 +722,32 @@ def _upload_dxf(store: Store, pid: str, filename: str, data: bytes) -> dict[str,
     return {**first, "added": [first["entry"]], "failed": []}
 
 
+#: What a copy of a drawing keeps: how to read the file, not what was drawn on it.
+_COPIED_FIELDS = ("page", "pages", "format", "known_ratio", "dxf", "profile", "scale")
+#: The smallest plan region (page points a side, about 7 mm).
+MIN_REGION_PT = 20.0
+
+
+def _region(values: list[float], store: Store, pid: str, did: str) -> list[float]:
+    """A region checked against the page: four numbers, inside the page (cut to it), and not
+    too small to hold a plan."""
+    if len(values) != 4:
+        raise HTTPException(400, "a plan region is four numbers: x0, y0, x1, y1 (page points)")
+    try:
+        page = store.extraction(pid, did)
+        width, height = page.width_pt, page.height_pt
+    except NotFound:
+        width = height = float("inf")
+    x0, y0, x1, y1 = values
+    x0, x1 = sorted((max(0.0, min(x0, width)), max(0.0, min(x1, width))))
+    y0, y1 = sorted((max(0.0, min(y0, height)), max(0.0, min(y1, height))))
+    if x1 - x0 < MIN_REGION_PT or y1 - y0 < MIN_REGION_PT:
+        raise HTTPException(
+            400, f"the plan region must be at least {MIN_REGION_PT:g} points a side on the page"
+        )
+    return [round(v, 2) for v in (x0, y0, x1, y1)]
+
+
 def _page_list(spec: str) -> list[int]:
     pages: list[int] = []
     for part in spec.replace(" ", "").split(","):
@@ -757,6 +823,7 @@ def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]
         manual_ratio=choice["ratio"] if manual else None,
         manual_note=how if manual else "",
         boundaries=[(x0, y0, x1, y1) for x0, y0, x1, y1 in entry.get("boundaries") or []],
+        region=tuple(entry["region"]) if entry.get("region") else None,
     )
     store.save_extraction(pid, did, extraction)
     store.drawing_path(pid, did, ".png").unlink(missing_ok=True)

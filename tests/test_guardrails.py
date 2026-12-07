@@ -106,3 +106,17 @@ def test_rule_sets_are_confirmed_only_by_a_named_person():
     source = ast.unparse(ast.parse(API.read_text(encoding="utf-8")))
     assert "rules.confirmed(body.confirmed_by, body.confirmed_on)" in source
     assert "if not body.checked:" in source
+
+
+#: Modules that talk to a network. The drawing reader, local OCR included, imports none.
+NETWORK = {"socket", "ssl", "http", "urllib", "requests", "httpx", "aiohttp", "ftplib", "smtplib"}
+
+
+def test_drawings_stay_on_this_computer():
+    """CLAUDE.md rule 2: drawings are never sent to the AI helper. The drawing reader and the
+    geometry never import it, and nothing in them (local OCR of SHX text included) imports a
+    network module."""
+    for path in _modules("drawing", "geometry"):
+        for name in _imported_modules(path):
+            assert not (name == "buildmetric.ai" or name.startswith("buildmetric.ai.")), path
+            assert name.split(".")[0] not in NETWORK and name != "google", (path, name)

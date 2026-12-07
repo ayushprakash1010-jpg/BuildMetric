@@ -11,6 +11,8 @@ from pathlib import Path
 import pymupdf
 
 MM_PER_PT = 25.4 / 72 * 100
+#: Page points between the origins of two plans on one sheet.
+PLAN_STEP = 440.0
 
 #: Schedule rows: tag, size text, sill cell, lintel cell.
 SCHEDULE = [
@@ -187,7 +189,14 @@ def build_floor_plan(
     title: str = "GROUND FLOOR PLAN",
     layered: bool = True,
     pages: int = 1,
+    plans: int = 1,
+    strokes: list[tuple[str, tuple[float, float, float, float]]] | None = None,
 ) -> Path:
+    """The FLOOR_* plan at 1:100. ``plans`` > 1 draws the plan again below the first on a taller
+    sheet (rooms named HALL instead of ROOM), each with its title under it, and one schedule
+    and title block for the sheet: a sheet of several plans, for cropping. With a ``strokes``
+    list, the room labels and tags are drawn as lines, the way CAD exports SHX-font text, and
+    each string drawn and its page box are appended to the list."""
     from shapely import box, unary_union
 
     doc = pymupdf.open()
@@ -202,89 +211,120 @@ def build_floor_plan(
         "A-FURN",
     ]
     oc = {n: (doc.add_ocg(n) if layered else 0) for n in names}
+    # Without layers, the plot keeps the drafting pens that tell the lines apart: cut walls
+    # heavy, everything else thin, grid lines dash-dot, doors as a leaf and a swing arc.
+    wall_pen = {} if layered else {"width": 1.0}
+    thin = {} if layered else {"width": 0.25}
+    grid_pen = {} if layered else {"width": 0.25, "dashes": "[6 2 1 2] 0"}
     for page_no in range(pages):
-        page = doc.new_page(width=1190, height=842)
-        ox, oy = 150.0, 260.0  # page position of the plan origin (points)
+        page = doc.new_page(width=1190, height=842 + PLAN_STEP * (plans - 1))
+        for copy in range(plans):
+            ox, oy = 150.0, 260.0 + PLAN_STEP * copy  # page position of the plan origin
 
-        def pt(x, y, ox=ox, oy=oy):
-            return (ox + x / MM_PER_PT, oy + y / MM_PER_PT)
+            def pt(x, y, ox=ox, oy=oy):
+                return (ox + x / MM_PER_PT, oy + y / MM_PER_PT)
 
-        region = unary_union([box(*w) for w in FLOOR_WALLS]).difference(
-            unary_union([box(*o[1]) for o in FLOOR_OPENINGS])
-        )
-        rings = []
-        for poly in getattr(region, "geoms", [region]):
-            rings.append(poly.exterior)
-            rings.extend(poly.interiors)
-        for ring in rings:
-            coords = list(ring.coords)
-            for a, b in itertools.pairwise(coords):
-                page.draw_line(pt(*a), pt(*b), oc=oc["A-WALL"])
-
-        for tag, (x0, y0, x1, y1), (tx, ty) in FLOOR_OPENINGS:
-            horizontal_wall = (x1 - x0) > (y1 - y0)
-            layer = oc["A-DOOR"] if tag.startswith("D") else oc["A-WINDOW"]
-            if tag.startswith("D"):  # door leaf drawn across the gap
-                page.draw_line(pt(x0, y0), pt(x1, y1), oc=layer)
-            elif horizontal_wall:  # window frame lines along the wall
-                for y in (y0, (y0 + y1) / 2, y1):
-                    page.draw_line(pt(x0, y), pt(x1, y), oc=layer)
-            else:
-                for x in (x0, (x0 + x1) / 2, x1):
-                    page.draw_line(pt(x, y0), pt(x, y1), oc=layer)
-            page.insert_text(pt(tx - 150, ty + 60), tag, fontsize=5, oc=oc["A-DOOR-TAGS"])
-
-        room_names = (
-            FLOOR_ROOMS
-            if page_no == 0
-            else [(["HALL"] if n == ["ROOM"] else n, s, c) for n, s, c in FLOOR_ROOMS]
-        )
-        for names_, size, (cx, cy) in room_names:
-            width = pymupdf.get_text_length(size, fontsize=5)
-            x, y = pt(cx, cy)
-            page.insert_text((x - width / 2, y + 2), size, fontsize=5, oc=oc["A-TEXT"])
-            for k, name in enumerate(reversed(names_)):
-                w = pymupdf.get_text_length(name, fontsize=5)
-                page.insert_text((x - w / 2, y - 5 - 6 * k), name, fontsize=5, oc=oc["A-TEXT"])
-        page.draw_rect(pymupdf.Rect(*pt(4800, 800), *pt(5800, 2800)), oc=oc["A-FURN"])  # a bed
-
-        # Dimension chains: three widths above the plan, three depths at its left.
-        for value, (a, b) in ((3600, (230, 3830)), (3600, (3945, 7545)), (3900, (7660, 11560))):
-            y = -1200
-            page.draw_line(pt(a, y), pt(b, y), oc=oc["A-DIMS"])
-            for x in (a, b):
-                page.draw_line(pt(x, y - 150), pt(x, y + 150), oc=oc["A-DIMS"])
-            w = pymupdf.get_text_length(str(value), fontsize=4)
-            x, yy = pt((a + b) / 2, y)
-            page.insert_text((x - w / 2, yy - 1.5), str(value), fontsize=4, oc=oc["A-DIMS"])
-        for value, (a, b) in ((3200, (230, 3430)), (1800, (3660, 5460)), (3000, (5690, 8690))):
-            x = -1200
-            page.draw_line(pt(x, a), pt(x, b), oc=oc["A-DIMS"])
-            for y in (a, b):
-                page.draw_line(pt(x - 150, y), pt(x + 150, y), oc=oc["A-DIMS"])
-            w = pymupdf.get_text_length(str(value), fontsize=4)
-            xx, y = pt(x, (a + b) / 2)
-            page.insert_text(
-                (xx - 1.5, y + w / 2), str(value), fontsize=4, rotate=90, oc=oc["A-DIMS"]
+            region = unary_union([box(*w) for w in FLOOR_WALLS]).difference(
+                unary_union([box(*o[1]) for o in FLOOR_OPENINGS])
             )
-        overall = 11790
-        page.draw_line(pt(0, -1800), pt(overall, -1800), oc=oc["A-DIMS"])
-        w = pymupdf.get_text_length(str(overall), fontsize=4)
-        x, y = pt(overall / 2, -1800)
-        page.insert_text((x - w / 2, y - 1.5), str(overall), fontsize=4, oc=oc["A-DIMS"])
-        for xx in (0, overall):
-            page.draw_line(pt(xx, -1950), pt(xx, -1650), oc=oc["A-DIMS"])
+            rings = []
+            for poly in getattr(region, "geoms", [region]):
+                rings.append(poly.exterior)
+                rings.extend(poly.interiors)
+            for ring in rings:
+                coords = list(ring.coords)
+                for a, b in itertools.pairwise(coords):
+                    page.draw_line(pt(*a), pt(*b), oc=oc["A-WALL"], **wall_pen)
 
-        for label, (horizontal, at) in FLOOR_GRID.items():
-            if horizontal:
-                page.draw_line(pt(-2500, at), pt(12300, at), oc=oc["A-GRID"])
-                cx, cy = pt(-2900, at)
-            else:
-                page.draw_line(pt(at, -2500), pt(at, 9500), oc=oc["A-GRID"])
-                cx, cy = pt(at, -2900)
-            page.draw_circle((cx, cy), 6, oc=oc["A-GRID"])
-            w = pymupdf.get_text_length(label, fontsize=6)
-            page.insert_text((cx - w / 2, cy + 2), label, fontsize=6, oc=oc["A-GRID"])
+            for tag, (x0, y0, x1, y1), (tx, ty) in FLOOR_OPENINGS:
+                horizontal_wall = (x1 - x0) > (y1 - y0)
+                layer = oc["A-DOOR"] if tag.startswith("D") else oc["A-WINDOW"]
+                if tag.startswith("D") and not layered:  # leaf open at 90 degrees, and its swing
+                    if horizontal_wall:
+                        hinge, open_end, closed_end = (x0, y1), (x0, y1 + x1 - x0), (x1, y1)
+                    else:
+                        hinge, open_end, closed_end = (x1, y0), (x1 + y1 - y0, y0), (x1, y1)
+                    page.draw_line(pt(*hinge), pt(*open_end), oc=layer, **thin)
+                    _swing(page, pt, hinge, open_end, closed_end, layer, thin)
+                elif tag.startswith("D"):  # door leaf drawn across the gap
+                    page.draw_line(pt(x0, y0), pt(x1, y1), oc=layer)
+                elif horizontal_wall:  # window frame lines along the wall
+                    for y in (y0, (y0 + y1) / 2, y1):
+                        page.draw_line(pt(x0, y), pt(x1, y), oc=layer, **thin)
+                else:
+                    for x in (x0, (x0 + x1) / 2, x1):
+                        page.draw_line(pt(x, y0), pt(x, y1), oc=layer, **thin)
+                if strokes is not None:
+                    x, y = pt(tx - 150, ty + 60)
+                    strokes.append((tag, draw_strokes(page, tag, x, y, 3.5, oc["A-DOOR-TAGS"])))
+                else:
+                    page.insert_text(pt(tx - 150, ty + 60), tag, fontsize=5, oc=oc["A-DOOR-TAGS"])
+
+            room_names = (
+                FLOOR_ROOMS
+                if page_no == 0 and copy == 0
+                else [(["HALL"] if n == ["ROOM"] else n, s, c) for n, s, c in FLOOR_ROOMS]
+            )
+            for names_, size, (cx, cy) in room_names:
+                x, y = pt(cx, cy)
+                if strokes is not None:
+                    for k, line in enumerate([size, *reversed(names_)]):
+                        w = 3.0 * len(line)
+                        base = y + 2 if k == 0 else y - 5 - 6 * (k - 1)
+                        strokes.append(
+                            (line, draw_strokes(page, line, x - w / 2, base, 3.5, oc["A-TEXT"]))
+                        )
+                    continue
+                width = pymupdf.get_text_length(size, fontsize=5)
+                page.insert_text((x - width / 2, y + 2), size, fontsize=5, oc=oc["A-TEXT"])
+                for k, name in enumerate(reversed(names_)):
+                    w = pymupdf.get_text_length(name, fontsize=5)
+                    page.insert_text((x - w / 2, y - 5 - 6 * k), name, fontsize=5, oc=oc["A-TEXT"])
+            bed = pymupdf.Rect(*pt(4800, 800), *pt(5800, 2800))
+            page.draw_rect(bed, oc=oc["A-FURN"], **thin)
+
+            # Dimension chains: three widths above the plan, three depths at its left.
+            for value, (a, b) in ((3600, (230, 3830)), (3600, (3945, 7545)), (3900, (7660, 11560))):
+                y = -1200
+                page.draw_line(pt(a, y), pt(b, y), oc=oc["A-DIMS"], **thin)
+                for x in (a, b):
+                    page.draw_line(pt(x, y - 150), pt(x, y + 150), oc=oc["A-DIMS"], **thin)
+                w = pymupdf.get_text_length(str(value), fontsize=4)
+                x, yy = pt((a + b) / 2, y)
+                page.insert_text((x - w / 2, yy - 1.5), str(value), fontsize=4, oc=oc["A-DIMS"])
+            for value, (a, b) in ((3200, (230, 3430)), (1800, (3660, 5460)), (3000, (5690, 8690))):
+                x = -1200
+                page.draw_line(pt(x, a), pt(x, b), oc=oc["A-DIMS"], **thin)
+                for y in (a, b):
+                    page.draw_line(pt(x - 150, y), pt(x + 150, y), oc=oc["A-DIMS"], **thin)
+                w = pymupdf.get_text_length(str(value), fontsize=4)
+                xx, y = pt(x, (a + b) / 2)
+                page.insert_text(
+                    (xx - 1.5, y + w / 2), str(value), fontsize=4, rotate=90, oc=oc["A-DIMS"]
+                )
+            overall = 11790
+            page.draw_line(pt(0, -1800), pt(overall, -1800), oc=oc["A-DIMS"], **thin)
+            w = pymupdf.get_text_length(str(overall), fontsize=4)
+            x, y = pt(overall / 2, -1800)
+            page.insert_text((x - w / 2, y - 1.5), str(overall), fontsize=4, oc=oc["A-DIMS"])
+            for xx in (0, overall):
+                page.draw_line(pt(xx, -1950), pt(xx, -1650), oc=oc["A-DIMS"], **thin)
+
+            for label, (horizontal, at) in FLOOR_GRID.items():
+                if horizontal:
+                    page.draw_line(pt(-2500, at), pt(12300, at), oc=oc["A-GRID"], **grid_pen)
+                    cx, cy = pt(-2900, at)
+                else:
+                    page.draw_line(pt(at, -2500), pt(at, 9500), oc=oc["A-GRID"], **grid_pen)
+                    cx, cy = pt(at, -2900)
+                page.draw_circle((cx, cy), 6, oc=oc["A-GRID"], **thin)
+                w = pymupdf.get_text_length(label, fontsize=6)
+                page.insert_text((cx - w / 2, cy + 2), label, fontsize=6, oc=oc["A-GRID"])
+
+            if plans > 1:  # each plan's title written under it
+                name = "GROUND FLOOR PLAN" if copy == 0 else "FIRST FLOOR PLAN"
+                x, y = pt(3000, 10600)
+                page.insert_text((x, y), name, fontsize=9, oc=oc["A-TEXT"])
 
         page.insert_text((880, 120), "DOOR AND WINDOW SCHEDULE", fontsize=8, oc=oc["A-TEXT"])
         for x, head in (
@@ -317,6 +357,169 @@ def build_floor_plan(
     path.write_bytes(doc.tobytes())
     doc.close()
     return path
+
+
+#: A small stroke font, like the SHX fonts CAD uses: polylines in a glyph box 0.6 wide and 1 high
+#: (y up). Curves are drawn as short sloping strokes, as SHX glyphs are.
+STROKE_FONT: dict[str, list[list[tuple[float, float]]]] = {
+    "0": [
+        [
+            (0.15, 0),
+            (0.45, 0),
+            (0.6, 0.2),
+            (0.6, 0.8),
+            (0.45, 1),
+            (0.15, 1),
+            (0, 0.8),
+            (0, 0.2),
+            (0.15, 0),
+        ]
+    ],
+    "1": [[(0.15, 0.8), (0.3, 1), (0.3, 0)], [(0.1, 0), (0.5, 0)]],
+    "2": [[(0, 0.8), (0.15, 1), (0.45, 1), (0.6, 0.8), (0.6, 0.6), (0, 0), (0.6, 0)]],
+    "3": [
+        [(0, 0.85), (0.15, 1), (0.45, 1), (0.6, 0.85), (0.6, 0.65), (0.45, 0.5), (0.2, 0.5)],
+        [(0.45, 0.5), (0.6, 0.35), (0.6, 0.15), (0.45, 0), (0.15, 0), (0, 0.15)],
+    ],
+    "5": [
+        [
+            (0.6, 1),
+            (0, 1),
+            (0, 0.55),
+            (0.45, 0.55),
+            (0.6, 0.4),
+            (0.6, 0.15),
+            (0.45, 0),
+            (0.15, 0),
+            (0, 0.15),
+        ]
+    ],
+    "6": [
+        [
+            (0.55, 1),
+            (0.2, 1),
+            (0, 0.75),
+            (0, 0.15),
+            (0.15, 0),
+            (0.45, 0),
+            (0.6, 0.15),
+            (0.6, 0.4),
+            (0.45, 0.55),
+            (0.15, 0.55),
+            (0, 0.4),
+        ]
+    ],
+    "7": [[(0, 1), (0.6, 1), (0.2, 0)]],
+    "8": [
+        [
+            (0.15, 0.5),
+            (0, 0.65),
+            (0, 0.85),
+            (0.15, 1),
+            (0.45, 1),
+            (0.6, 0.85),
+            (0.6, 0.65),
+            (0.45, 0.5),
+            (0.15, 0.5),
+            (0, 0.35),
+            (0, 0.15),
+            (0.15, 0),
+            (0.45, 0),
+            (0.6, 0.15),
+            (0.6, 0.35),
+            (0.45, 0.5),
+        ]
+    ],
+    "9": [
+        [
+            (0.6, 0.6),
+            (0.45, 0.45),
+            (0.15, 0.45),
+            (0, 0.6),
+            (0, 0.85),
+            (0.15, 1),
+            (0.45, 1),
+            (0.6, 0.85),
+            (0.6, 0.25),
+            (0.4, 0),
+            (0.05, 0),
+        ]
+    ],
+    "X": [[(0, 0), (0.6, 1)], [(0, 1), (0.6, 0)]],
+    "C": [
+        [(0.6, 0.85), (0.45, 1), (0.15, 1), (0, 0.8), (0, 0.2), (0.15, 0), (0.45, 0), (0.6, 0.15)]
+    ],
+    "D": [[(0, 0), (0, 1), (0.4, 1), (0.6, 0.75), (0.6, 0.25), (0.4, 0), (0, 0)]],
+    "E": [[(0.6, 1), (0, 1), (0, 0), (0.6, 0)], [(0, 0.5), (0.4, 0.5)]],
+    "F": [[(0.6, 1), (0, 1), (0, 0)], [(0, 0.5), (0.4, 0.5)]],
+    "I": [[(0.3, 0), (0.3, 1)], [(0.1, 1), (0.5, 1)], [(0.1, 0), (0.5, 0)]],
+    "L": [[(0, 1), (0, 0), (0.6, 0)]],
+    "M": [[(0, 0), (0, 1), (0.3, 0.5), (0.6, 1), (0.6, 0)]],
+    "O": [
+        [
+            (0.15, 0),
+            (0.45, 0),
+            (0.6, 0.2),
+            (0.6, 0.8),
+            (0.45, 1),
+            (0.15, 1),
+            (0, 0.8),
+            (0, 0.2),
+            (0.15, 0),
+        ]
+    ],
+    "R": [
+        [(0, 0), (0, 1), (0.45, 1), (0.6, 0.85), (0.6, 0.65), (0.45, 0.5), (0, 0.5)],
+        [(0.3, 0.5), (0.6, 0)],
+    ],
+    "S": [
+        [
+            (0.6, 0.85),
+            (0.45, 1),
+            (0.15, 1),
+            (0, 0.85),
+            (0, 0.65),
+            (0.15, 0.5),
+            (0.45, 0.5),
+            (0.6, 0.35),
+            (0.6, 0.15),
+            (0.45, 0),
+            (0.15, 0),
+            (0, 0.15),
+        ]
+    ],
+    "T": [[(0, 1), (0.6, 1)], [(0.3, 1), (0.3, 0)]],
+    "V": [[(0, 1), (0.3, 0), (0.6, 1)]],
+    "W": [[(0, 1), (0.15, 0), (0.3, 0.6), (0.45, 0), (0.6, 1)]],
+}
+
+
+def draw_strokes(
+    page, text: str, x: float, y: float, height: float, oc: int = 0, *, vertical: bool = False
+) -> tuple[float, float, float, float]:
+    """Draws ``text`` in STROKE_FONT as thin polylines, from (x, y) on its baseline; a vertical
+    string reads bottom to top. Returns the page box of the strokes."""
+    advance = 0.85 * height
+    points_drawn = []
+    for n, char in enumerate(text):
+        for line in STROKE_FONT.get(char.upper(), []):
+            points = []
+            for gx, gy in line:
+                along, up = n * advance + gx * height, gy * height
+                points.append((x - up, y - along) if vertical else (x + along, y - up))
+            page.draw_polyline(points, width=0.18, oc=oc)
+            points_drawn += points
+    xs, ys = [p[0] for p in points_drawn], [p[1] for p in points_drawn]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _swing(page, pt, hinge, open_end, closed_end, layer, pen) -> None:
+    """A quarter circle from the open leaf's end to the closed position (one Bezier curve)."""
+    kappa = 0.5523
+    (hx, hy), (ox, oy), (cx, cy) = hinge, open_end, closed_end
+    c1 = (ox + kappa * (cx - hx), oy + kappa * (cy - hy))
+    c2 = (cx + kappa * (ox - hx), cy + kappa * (oy - hy))
+    page.draw_bezier(pt(ox, oy), pt(*c1), pt(*c2), pt(cx, cy), oc=layer, **pen)
 
 
 def plotted_rotated(src: Path, dest: Path) -> Path:

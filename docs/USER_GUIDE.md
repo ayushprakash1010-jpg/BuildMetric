@@ -20,7 +20,7 @@ the workbook.
 On the **Drawings** tab, upload either of these:
 
 - **A PDF exported from CAD**: vector lines and real text, not a scan. A PDF that keeps the
-  CAD layers reads best.
+  CAD layers reads best; one without layers is read from its pens (see below).
 - **A DXF file**: model space is read. If the file states its drawing units, the scale is
   exact. If not, the scale is worked out from the dimension text.
 
@@ -28,6 +28,23 @@ For a PDF with several sheets, enter the pages to read: `1`, `1,3-5` or `all`. E
 read on its own.
 
 Scanned drawings and photos cannot be read. The app tells you when a page looks like one.
+
+**A PDF without layers** is read in *unlayered mode*, once the scale is known. The lines are
+sorted by how they are drawn: wall faces are the heaviest pen, in parallel pairs 60-460 mm
+apart, with their ends; filled small rectangles are columns; open arcs are door swings; thin
+lines in a wall gap, jamb to jamb, are windows. Dashed lines (beams, things above), thin lines
+and heavy lines with no partner are set aside, and so is the sheet frame. The groups appear
+under **Layers** as "(no layer) ..." and can be given other roles like CAD layers. The
+Findings start with what was sorted and how many lines went where. When every line has the
+same pen, the reader says so: check the walls closely.
+
+**Text drawn as lines.** CAD text in SHX fonts is often exported as strokes, not text. The
+reader finds rows of such strokes and marks them on the plan (*text as lines*). If the
+Tesseract OCR program is installed on this computer, it reads them there and its text is
+used like any other: check what it read. Nothing is sent online for this, and the AI helper is
+never used. Without Tesseract, the Findings say how many rows could not be read: re-export the
+PDF with TrueType fonts or SHX text as text, or install Tesseract (set `BUILDMETRIC_TESSERACT`
+to the program's path if it is not in the usual place; `off` turns OCR off).
 
 ## 2. Check what was read
 
@@ -40,6 +57,8 @@ be switched on or off:
 | walls | wall bands, from pairs of parallel lines |
 | openings | gaps in the walls where a door or window sits |
 | schedule, tags, labels | the door/window schedule, the D1/W1 tags and the room names with sizes |
+| region | the part of the sheet read, when you cropped one plan out of it |
+| text as lines | text drawn as strokes (SHX): green if local OCR read it, orange if not |
 
 Faint marks show gaps in a single wall face. These are often a drawing fault, an open front
 (a toilet cubicle, a passage) or an opening drawn without a jamb.
@@ -85,6 +104,14 @@ outside any closed space, or dimensions that disagree with the stated scale.
     not rooms.
 
   The lines are kept with the drawing. Remove one in the list and read again to undo it.
+- **Plan region**: for a sheet with several plans. Tick **crop** under the drawing and click
+  two opposite corners around one plan, with its dimensions and its title, then press **Read
+  this region**. The tags, room labels, scale and walls are read inside the region; the
+  door/window schedule and the title block are read from the whole sheet, wherever they sit. A
+  plan title written in or just under the region ("FIRST FLOOR PLAN") suggests the level.
+  Boundary lines are dropped when the region or the page changes. For the next plan on the
+  sheet, press **Copy this drawing for another plan** and crop the copy to it. **Read the whole
+  page** removes the region.
 - **Scale**: the scale used, and where it came from (the dimension text, the units a DXF states,
   or you). Walls, rooms and openings are read at this scale, so check it first. If it is wrong,
   you can do any of these:
@@ -316,7 +343,8 @@ committed.
 
 ## What BuildMetric does not do yet
 
-- Scanned drawings: they would need OCR.
+- Scanned drawings: they would need OCR of the whole sheet. Only text drawn as lines on a
+  vector PDF is read with OCR, and only by Tesseract on this computer.
 - Sloping or curved walls, and rooms that are not built from rectangles.
 - Sections and elevations: heights come from what you enter.
 - Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster,

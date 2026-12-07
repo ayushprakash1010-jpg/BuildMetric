@@ -25,6 +25,11 @@ corrects; nothing uncertain is silently marked as verified.
     window layers, where the two jambs do not line up);
   - the scale, title block and grid.
 
+  One plan can be cropped out of a sheet of several; the schedule and title block are still
+  read from the whole sheet. A PDF without CAD layers is read from its pens, dash patterns and
+  shapes. Text exported as lines (SHX fonts) is found, and read by the Tesseract OCR program if
+  it is installed on your computer; drawings are never sent anywhere to be read.
+
   It proposes model entries and never produces a quantity. Scanned drawings are not supported.
   If the scale it reads is wrong, you set it: type it, measure a dimension line, or (for a DXF)
   use the dimension text instead of the stated units.

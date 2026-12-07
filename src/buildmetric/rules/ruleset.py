@@ -53,20 +53,60 @@ class WallFinishRules(_Strict):
 
     @model_validator(mode="after")
     def _bands_ordered(self) -> WallFinishRules:
-        if self.bands[-1].max_area_m2 is not None:
-            raise ValueError("the last opening band must have max_area_m2: null (no upper limit)")
-        limits = [b.max_area_m2 for b in self.bands[:-1]]
-        if any(limit is None for limit in limits):
-            raise ValueError("only the last opening band may have max_area_m2: null")
-        if any(a >= b for a, b in pairwise(limits)):
-            raise ValueError("opening band limits must be strictly increasing")
+        _check_bands(self.bands)
         return self
 
     def band_for(self, area_m2: Decimal) -> OpeningBand:
-        for band in self.bands:
-            if band.max_area_m2 is None or area_m2 <= band.max_area_m2:
-                return band
-        raise AssertionError("unreachable: last band is unbounded")
+        return _band_for(self.bands, area_m2)
+
+
+class CeilingRules(_Strict):
+    """Rules for ceiling finishes."""
+
+    #: The sides of beams below the slab are finished with the ceiling and measured with it:
+    #: Nos (exposed sides x beams) x length x depth below the slab. Their soffits lie within
+    #: the room's L x B, which is measured already.
+    measure_beam_sides: bool
+
+
+class ExternalFinishRules(_Strict):
+    """Rules for finishes to the outside faces of walls (external plaster)."""
+
+    bands: list[OpeningBand] = Field(min_length=1)
+    #: one_face band: the share of an opening deducted from the outside face (the inside face
+    #: carries another finish).
+    one_face_factor: Dec
+    #: Bands that add jambs: the depth of the outside reveal as a share of the wall thickness.
+    reveal_depth_share: Dec
+    #: Opening kinds whose sill surface is finished with the reveals (doors have none).
+    sill_surface_kinds: list[OpeningKind]
+
+    @model_validator(mode="after")
+    def _bands_ordered(self) -> ExternalFinishRules:
+        _check_bands(self.bands)
+        if not 0 < self.reveal_depth_share <= 1:
+            raise ValueError("reveal_depth_share must be above 0 and at most 1")
+        return self
+
+    def band_for(self, area_m2: Decimal) -> OpeningBand:
+        return _band_for(self.bands, area_m2)
+
+
+def _check_bands(bands: list[OpeningBand]) -> None:
+    if bands[-1].max_area_m2 is not None:
+        raise ValueError("the last opening band must have max_area_m2: null (no upper limit)")
+    limits = [b.max_area_m2 for b in bands[:-1]]
+    if any(limit is None for limit in limits):
+        raise ValueError("only the last opening band may have max_area_m2: null")
+    if any(a >= b for a, b in pairwise(limits)):
+        raise ValueError("opening band limits must be strictly increasing")
+
+
+def _band_for(bands: list[OpeningBand], area_m2: Decimal) -> OpeningBand:
+    for band in bands:
+        if band.max_area_m2 is None or area_m2 <= band.max_area_m2:
+            return band
+    raise AssertionError("unreachable: last band is unbounded")
 
 
 class FlooringRules(_Strict):
@@ -123,6 +163,10 @@ class RuleSet(_Strict):
     #: the room's dado height. None in rule sets written before dado items existed: such a
     #: rule set cannot measure dado items (their lines say so).
     dado: WallFinishRules | None = None
+    #: Ceilings (beam sides) and external faces; None in rule sets written before they existed
+    #: (see dado).
+    ceiling: CeilingRules | None = None
+    external_plaster: ExternalFinishRules | None = None
     brickwork: BrickworkRules
     #: Door and window items; None in rule sets written before they existed (see dado).
     openings: OpeningsRules | None = None

@@ -3,18 +3,23 @@
 Design reference: `docs/BUILDMETRIC_TECHNICAL_PLAN.md` (v0.1); user guide: `docs/USER_GUIDE.md`.
 Built:
 - the takeoff engine and Excel output: flooring, skirting, wall plaster and paint, dado tiles,
-  ceiling plaster, brickwork, and door/window shutters, frames and counts; one BOQ item can
-  measure with several calculators (`also` parts);
+  ceiling plaster (with beam sides), external plaster, brickwork, and door/window shutters,
+  frames and counts; one BOQ item can measure with several calculators (`also` parts);
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
   edge-layer lines or boundary lines a person draws, and their open sides get no wall finish.
   One plan can be cropped out of a sheet of several (the schedule and title block are still read
-  from the whole sheet). A PDF without layers is sorted by pen, dash pattern and shape
+  from the whole sheet). External faces are outlined from the plan (`geometry/exterior.py`).
+  Edits a person makes on the drawing (name a space, mark it not a room or open to the sky,
+  retag an opening `like` another type, remove or add openings and walls, draw a room) are
+  stored with the drawing at page points and applied on every reading (`geometry/edits.py`);
+  applying again keeps values set by hand on the entries read again. A PDF without layers is sorted by pen, dash pattern and shape
   (`unlayered.py`). Text drawn as lines (SHX) is found (`strokes.py`) and read only by a local
   OCR program, Tesseract, if installed (`ocr.py`); drawings never leave the computer;
 - a local web app with:
   - review, verification and history;
+  - two-way links between drawing shapes, model rows and takeoff lines;
   - a scale set by hand;
   - BOQ import from every sheet, or the sheets chosen;
   - extra-line editors and bulk wall heights;
@@ -25,7 +30,7 @@ Built:
   (`--report out.md`).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
-elevations, external plaster.
+elevations (face heights are entered), beams read from drawings.
 
 ## Non-negotiable engineering rules
 
@@ -85,8 +90,8 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
 - `src/buildmetric/model/`: building input (`building.py`), enums, takeoff results.
 - `src/buildmetric/rules/`: rule-set schema and YAML presets.
 - `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
-  and dado, ceiling, brickwork, openings for doors and windows), checks, schedules, and the
-  engine.
+  and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
+  doors and windows), checks, schedules, and the engine.
 - `src/buildmetric/excel/`: workbook writer (XlsxWriter).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;
@@ -100,7 +105,8 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
   - `draft.py`: extraction → draft model entries. Unknowns stay `None`, so validation fails until
     a human fills them in.
 - `src/buildmetric/geometry/`: walls from parallel face pairs, rooms as closed spaces,
-  openings, cut-outs and grid-relative wall descriptions.
+  openings, cut-outs and grid-relative wall descriptions; `exterior.py` (outlines of the
+  outside faces) and `edits.py` (edits made on the drawing; they change the reading only).
 - `src/buildmetric/ai/`: the Gemini provider, settings (key in `data/`) and suggestion tasks.
 - `src/buildmetric/app/`:
   - `api.py`: the FastAPI app;

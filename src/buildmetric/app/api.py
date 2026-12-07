@@ -19,7 +19,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from buildmetric import __version__
 from buildmetric.app.review import apply_review, fingerprint, record
@@ -30,6 +30,8 @@ from buildmetric.drawing.dxf import DxfError, convert_dxf
 from buildmetric.drawing.layers import ROLES
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, check_ratio, ratio_from_points
 from buildmetric.excel import write_workbook
+from buildmetric.geometry.edits import describe as describe_edit
+from buildmetric.geometry.models import DrawingEdit
 from buildmetric.inputs import validate_model_data
 from buildmetric.model.enums import Severity, Status
 from buildmetric.model.results import TakeoffResult
@@ -39,6 +41,8 @@ from buildmetric.takeoff import run_takeoff
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_PAGES_PER_UPLOAD = 60
+#: Edits kept with one drawing (each may name up to 500 shapes).
+MAX_EDITS = 1000
 _RULESET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,59}")
 
 
@@ -403,6 +407,11 @@ def create_app(data_dir: str | Path) -> FastAPI:
             why = "page changed" if page_changed else "plan region changed"
             store.update_drawing(pid, did, boundaries=[])
             store.audit(pid, "boundary lines removed", f"{entry['filename']}: {why}")
+        if page_changed and entry.get("edits"):
+            # Edits made on one page mean nothing on another (a region of the same page keeps
+            # them: they are at page points).
+            store.update_drawing(pid, did, edits=[])
+            store.audit(pid, "drawing edits removed", f"{entry['filename']}: page changed")
         try:
             return _read_drawing(store, pid, did, target)
         except (ValueError, RuntimeError) as exc:
@@ -428,6 +437,39 @@ def create_app(data_dir: str | Path) -> FastAPI:
             pid, "drawing copied", f"{entry['filename']} page {page + 1}: another plan on it"
         )
         return result
+
+    @app.post("/api/projects/{pid}/drawings/{did}/edits")
+    def add_edit(pid: str, did: str, edit: Annotated[DrawingEdit, Body()]) -> dict[str, Any]:
+        """Stores an edit made on the drawing (a space named, an opening tagged, a wall drawn)
+        and reads the drawing again with it. Edits are kept with the drawing, at page points,
+        and applied on every reading until removed."""
+        entry = store.drawing_entry(pid, did)
+        edits = list(entry.get("edits") or [])
+        if len(edits) >= MAX_EDITS:
+            raise HTTPException(400, f"a drawing keeps at most {MAX_EDITS} edits")
+        numbers = [int(e["id"][1:]) for e in edits if str(e.get("id", ""))[1:].isdigit()]
+        edit.id = f"E{max(numbers, default=0) + 1}"
+        edits.append(edit.model_dump(mode="json"))
+        store.update_drawing(pid, did, edits=edits)
+        store.audit(pid, "drawing edited", f"{entry['filename']}: {edit.id}: {describe_edit(edit)}")
+        try:
+            return _read_drawing(store, pid, did, entry.get("page", 0))
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, f"could not read the drawing: {exc}") from exc
+
+    @app.delete("/api/projects/{pid}/drawings/{did}/edits/{eid}")
+    def remove_edit(pid: str, did: str, eid: str) -> dict[str, Any]:
+        entry = store.drawing_entry(pid, did)
+        edits = list(entry.get("edits") or [])
+        kept = [e for e in edits if e.get("id") != eid]
+        if len(kept) == len(edits):
+            raise NotFound(f"edit {eid}")
+        store.update_drawing(pid, did, edits=kept)
+        store.audit(pid, "drawing edit removed", f"{entry['filename']}: {eid}")
+        try:
+            return _read_drawing(store, pid, did, entry.get("page", 0))
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
     @app.delete("/api/projects/{pid}/drawings/{did}", status_code=204)
     def delete_drawing(pid: str, did: str) -> Response:
@@ -457,8 +499,19 @@ def create_app(data_dir: str | Path) -> FastAPI:
     def apply_drawing(pid: str, did: str, body: ApplyDrawing) -> dict[str, Any]:
         entry = store.drawing_entry(pid, did)
         extraction = store.extraction(pid, did)
+        before = {
+            k: [tuple(b) for b in v.get("boxes", [])]
+            for k, v in store.evidence(pid).items()
+            if isinstance(v, dict) and v.get("drawing") == did
+        }
         try:
-            draft = apply_extraction(store.model(pid), extraction, body.level, replace=body.replace)
+            draft = apply_extraction(
+                store.model(pid),
+                extraction,
+                body.level,
+                replace=body.replace,
+                previous_evidence=before,
+            )
         except DraftConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:
@@ -553,6 +606,7 @@ def create_app(data_dir: str | Path) -> FastAPI:
         kinds = {r.id: "room" for r in model.rooms}
         kinds.update({w.id: "wall" for w in model.walls})
         kinds.update({o.id: "opening" for o in model.openings})
+        kinds.update({f.id: "face" for f in model.external_faces})
         found: dict[str, list[Highlight]] = {}
         for entity, at in store.evidence(pid).items():
             if entity in kinds and isinstance(at, dict) and at.get("drawing"):
@@ -824,6 +878,7 @@ def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]
         manual_note=how if manual else "",
         boundaries=[(x0, y0, x1, y1) for x0, y0, x1, y1 in entry.get("boundaries") or []],
         region=tuple(entry["region"]) if entry.get("region") else None,
+        edits=[_EDIT.validate_python(e) for e in entry.get("edits") or []],
     )
     store.save_extraction(pid, did, extraction)
     store.drawing_path(pid, did, ".png").unlink(missing_ok=True)
@@ -845,8 +900,12 @@ def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]
     return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
 
 
+_EDIT: TypeAdapter[Any] = TypeAdapter(DrawingEdit)
+_ENTITY_KEYS = ("rooms", "openings", "walls", "external_faces", "beams")
+
+
 def _entity_ids(model: dict[str, Any]) -> set[str]:
-    ids = {str(e.get("id")) for key in ("rooms", "openings", "walls") for e in model.get(key, [])}
+    ids = {str(e.get("id")) for key in _ENTITY_KEYS for e in model.get(key, [])}
     return ids | {str(t.get("tag")) for t in model.get("opening_types", [])}
 
 

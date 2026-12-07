@@ -150,6 +150,24 @@ def test_journey(server, browser, tmp_path):
     panel("Boundary lines").get_by_role("button", name="Read again with these boundaries").click()
     page.get_by_role("heading", name="Rooms found (7)").wait_for(timeout=60000)
 
+    # -- select on the drawing and fix the reading: name a room, tag one door of three -------
+    click(1130, 7190)  # inside the TOILET
+    chosen = panel("Selected")
+    chosen.get_by_text("TOILET").first.wait_for()
+    chosen.locator("input[placeholder='e.g. ELECTRICAL']").fill("WASH")
+    chosen.get_by_role("button", name="Name", exact=True).click()
+    page.get_by_role("heading", name="Edits on the drawing (1)").wait_for(timeout=60000)
+    assert "WASH" in panel("Rooms found (7)").inner_text()
+    click(1450, 3545)  # the first of the three D2 doors
+    chosen = panel("Selected")
+    chosen.get_by_text(re.compile(r"Opening O\d+ · D2 · 900 wide")).wait_for()
+    chosen.locator("input[placeholder='e.g. D4P']").fill("D2P")
+    chosen.get_by_role("button", name="Set the tag").click()  # takes the size of D2
+    edits = panel("Edits on the drawing (2)")
+    edits.wait_for(timeout=60000)
+    assert edits.inner_text().count("1 of 1") == 2
+    assert "1 opening(s) tagged D2P (size as D2)" in edits.inner_text()
+
     # -- crop the plan out of the sheet; the schedule beside it is still read ---------------
     page.locator(".toolbar label").filter(has_text=re.compile(r"^\s*crop$")).locator(
         "input"
@@ -254,6 +272,10 @@ def test_journey(server, browser, tmp_path):
         ["door"],
         50,
     )
+    # The edits made on the drawing reached the model; the outside faces were read with it.
+    assert "D2P" in {t["tag"] for t in model["opening_types"]}
+    assert "WASH" in {r["name"] for r in model["rooms"]}
+    assert [f["length_mm"] for f in model["external_faces"]] == [41420]  # 2 x (11790 + 8920)
     ledge = [r for r in model["rooms"] if r.get("extra_lines")]
     assert [r["extra_lines"] for r in ledge] == [
         {"flooring": [{"description": "Ledge", "nos": 1, "length_mm": 1000, "breadth_mm": 300}]}
@@ -267,12 +289,14 @@ def test_journey(server, browser, tmp_path):
     totals = {i["code"]: i for i in result["items"]}
     assert totals["2"]["total"] == "4.000"  # 4 nos
     # The plan's doors inside 50 mm frames, (W - 2 x 50) x (H - 50):
-    # D1 3 x 0.900 x 2.050 = 5.535; D2 3 x 0.800 x 2.050 = 4.920;
-    # D3 1 x 0.650 x 2.050 = 1.3325 -> 1.333; 5.535 + 4.920 + 1.333 = 11.788
+    # D1 3 x 0.900 x 2.050 = 5.535; D2 2 x 0.800 x 2.050 = 3.280; D2P (one D2 tagged on the
+    # drawing, its size) 1 x 0.800 x 2.050 = 1.640; D3 1 x 0.650 x 2.050 = 1.3325 -> 1.333;
+    # 5.535 + 3.280 + 1.640 + 1.333 = 11.788
     doors = [(ln["description"], ln["quantity"]) for ln in totals["3"]["lines"]]
     assert doors == [
         ("D1 (1000 X 2100)", "5.535"),
-        ("D2 (900 X 2100)", "4.920"),
+        ("D2 (900 X 2100)", "3.280"),
+        ("D2P (900 X 2100)", "1.640"),
         ("D3 (750 X 2100)", "1.333"),
     ]
     assert totals["3"]["total"] == "11.788"
@@ -301,8 +325,26 @@ def test_journey(server, browser, tmp_path):
         page.get_by_role("button", name="Marked-up drawing (PDF)").click()
     assert Path(download.value.path()).read_bytes().startswith(b"%PDF")
 
+    # -- from a takeoff line to the drawing, and from the drawing to the model row ---------------
+    page.locator("a", has_text=re.compile(r"^WASH")).first.click()
+    chosen = panel("Selected")
+    chosen.get_by_text(re.compile(r"Space S\d+ · WASH")).wait_for(timeout=30000)
+    chosen.get_by_text(re.compile(r"Measured in \d+ line\(s\)")).wait_for()
+    chosen.locator("a", has_text="GF-WASH-3000x1800").click()
+    page.locator("tr.focus").first.wait_for()
+    assert page.evaluate("state.tab") == "rooms"
+    panel("Beams below the slab").wait_for()
+
     # -- walls: the 115 mm partitions get their own brick height -----------------------------------
     page.locator("#tabs a[data-tab=walls]").click()
+    faces = panel("External faces")
+    face = faces.locator("table.edit tbody tr").first
+    assert face.locator("td").nth(1).locator("input").input_value() == "GF-X1"
+    faces.locator("input[placeholder='finish key']").fill("ext-plaster")
+    faces.get_by_role("button", name="Apply").click()
+    saved()
+    model = _api(server, f"/api/projects/{pid}")["model"]
+    assert [f.get("finish") for f in model["external_faces"]] == ["ext-plaster"]
     bulk = panel("Set the height or material of many walls")
     bulk.locator("select").nth(1).select_option("115")
     bulk.locator("input[type=number]").fill("2100")

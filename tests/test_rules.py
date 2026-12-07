@@ -13,7 +13,7 @@ from tests.helpers import PRESET
 def test_default_preset_is_an_unconfirmed_draft():
     rules = load_ruleset(PRESET)
     assert PRESET in list_presets()
-    assert rules.ref == "india_pwd_default@0.2.0"
+    assert rules.ref == "india_pwd_default@0.3.0"
     assert rules.status == "DRAFT_UNCONFIRMED"
     assert rules.rounding.quantity_decimals == 3
 
@@ -173,3 +173,39 @@ def test_a_rule_set_written_before_dado_and_openings_rules_still_loads():
     # Its rules are all cited; the missing blocks are not rules that lack a citation.
     assert old.citation_problems() == []
     assert not any(ref.startswith(("dado.", "openings.")) for ref in old.rule_refs())
+
+
+def test_external_plaster_and_ceiling_rules_are_cited_and_checked():
+    rules = load_ruleset(PRESET)
+    refs = rules.rule_refs()
+    assert {
+        "ceiling.measure_beam_sides",
+        "external_plaster.bands",
+        "external_plaster.one_face_factor",
+        "external_plaster.reveal_depth_share",
+        "external_plaster.sill_surface_kinds",
+    } <= set(refs)
+    assert all("IS 1200 (Part 12)" in rules.citations[r] for r in refs if "external" in r)
+    assert rules.describe("external_plaster.one_face_factor") == "0.5"
+    data = rules.model_dump(mode="json")
+    for share in ("0", "1.5"):
+        data["external_plaster"]["reveal_depth_share"] = share
+        with pytest.raises(ValidationError, match="reveal_depth_share"):
+            RuleSet.model_validate(data)
+    data["external_plaster"]["reveal_depth_share"] = "0.5"
+    data["external_plaster"]["bands"] = [{"max_area_m2": "3", "mode": "none"}]
+    with pytest.raises(ValidationError, match="last opening band"):
+        RuleSet.model_validate(data)
+
+
+def test_a_rule_set_written_before_ceiling_and_external_rules_still_loads():
+    data = load_ruleset(PRESET).model_dump(mode="json")
+    del data["ceiling"], data["external_plaster"]
+    data["citations"] = {
+        ref: text
+        for ref, text in data["citations"].items()
+        if not ref.startswith(("ceiling.", "external_plaster."))
+    }
+    old = RuleSet.model_validate(data)
+    assert (old.ceiling, old.external_plaster) == (None, None)
+    assert old.citation_problems() == []

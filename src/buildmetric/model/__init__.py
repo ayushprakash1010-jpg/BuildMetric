@@ -1,8 +1,11 @@
 """Domain model: building input, enums."""
 
 from buildmetric.model.building import (
+    FINISH_CALCULATORS,
     ROOM_CALCULATORS,
+    Beam,
     BoqItem,
+    ExternalFace,
     ExtraLine,
     ItemExtraLine,
     Level,
@@ -16,8 +19,11 @@ from buildmetric.model.building import (
 from buildmetric.model.enums import OpeningKind, Provenance, Severity, Status, Unit
 
 __all__ = [
+    "FINISH_CALCULATORS",
     "ROOM_CALCULATORS",
+    "Beam",
     "BoqItem",
+    "ExternalFace",
     "ExtraLine",
     "ItemExtraLine",
     "Level",

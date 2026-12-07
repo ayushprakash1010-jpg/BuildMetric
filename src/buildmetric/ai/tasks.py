@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from buildmetric.ai.provider import CachedModel
 from buildmetric.boq import normal_unit
 from buildmetric.drawing.layers import ROLES
-from buildmetric.model.building import ALLOWED_UNITS, ROOM_CALCULATORS
+from buildmetric.model.building import ALLOWED_UNITS, FINISH_CALCULATORS, ROOM_CALCULATORS
 from buildmetric.model.enums import OpeningKind, Provenance
 
 CALCULATORS = list(ALLOWED_UNITS)
@@ -59,12 +59,14 @@ Calculators:
 - wall_plaster: plaster to internal walls, Sqm.
 - wall_paint: painting/distempering internal walls, Sqm.
 - ceiling_plaster: plaster to ceilings/soffits, Sqm.
+- external_plaster: plaster or other finish to the outside faces of external walls, Sqm.
 - brickwork: brick or block masonry walls, Cum (or Sqm for half-brick walls).
 - openings: door and window items measured per opening: shutters, windows, ventilators or
   glazing by area (Sqm), frames by length (Rmt), fittings counted per door or window (Nos).
 - none: anything else (earthwork, concrete, steel, electrical, plumbing, ...).
 
-For flooring, skirting, dado, wall_plaster, wall_paint and ceiling_plaster also give a short
+For flooring, skirting, dado, wall_plaster, wall_paint, ceiling_plaster and external_plaster
+also give a short
 finish key (lowercase letters/digits/underscore, e.g. vitrified, kota, ceramic, plaster12,
 emulsion) that will link rooms to the item; reuse one key for items describing the same material.
 For brickwork give the material (brick, block, ...) and the wall thickness in mm if the
@@ -184,7 +186,7 @@ def _check_boq(raw: dict[str, Any], item: dict[str, Any]) -> BoqSuggestion:
     if calculator and unit and unit not in {u.value for u in ALLOWED_UNITS[calculator]}:
         notes.append(f"Unit {unit} does not suit {calculator}; check the item.")
     finish = raw.get("finish")
-    if calculator in ROOM_CALCULATORS:
+    if calculator in FINISH_CALCULATORS:
         finish = (finish or "").strip().lower()
         if not _FINISH_KEY.fullmatch(finish):
             notes.append("No usable finish key suggested; enter one.")

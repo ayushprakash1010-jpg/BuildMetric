@@ -183,6 +183,11 @@ FLOOR_GRID = {  # label -> (horizontal, coordinate mm)
 }
 
 
+def floor_pt(x: float, y: float) -> tuple[float, float]:
+    """A point of the ``build_floor_plan`` plan (mm) on its page (points), first plan."""
+    return (150.0 + x / MM_PER_PT, 260.0 + y / MM_PER_PT)
+
+
 def build_floor_plan(
     path: Path,
     *,

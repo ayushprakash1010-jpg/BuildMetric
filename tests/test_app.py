@@ -166,7 +166,7 @@ def test_rule_set_is_confirmed_by_name_and_date(client):
     url = f"/api/projects/{pid}/ruleset"
     shown = client.get(url).json()
     assert (shown["ref"], shown["status"], shown["own"]) == (
-        "india_pwd_default@0.2.0",
+        "india_pwd_default@0.3.0",
         "DRAFT_UNCONFIRMED",
         False,
     )
@@ -218,8 +218,8 @@ def test_an_uploaded_rule_set_starts_unconfirmed(client):
     uploaded = client.post(f"{url}.yaml", files={"file": ("r.yaml", yaml.safe_dump(data))}).json()
     assert (uploaded["status"], uploaded["own"]) == ("DRAFT_UNCONFIRMED", True)
     assert (uploaded["ref"], uploaded["based_on"]) == (
-        "block_c_rules@0.2.0",
-        "india_pwd_default@0.2.0",
+        "block_c_rules@0.3.0",
+        "india_pwd_default@0.3.0",
     )
     sill = next(r for r in uploaded["rules"] if r["ref"] == "skirting.rmt_max_sill_mm")
     assert sill == {
@@ -238,7 +238,7 @@ def test_an_uploaded_rule_set_starts_unconfirmed(client):
     # The takeoff uses the edited rule set under its own name.
     _manual_model(client, pid)
     used = client.post(f"/api/projects/{pid}/takeoff").json()["ruleset"]
-    assert (used["ref"], used["based_on"]) == ("block_c_rules@0.2.0", "india_pwd_default@0.2.0")
+    assert (used["ref"], used["based_on"]) == ("block_c_rules@0.3.0", "india_pwd_default@0.3.0")
     broken = client.post(f"{url}.yaml", files={"file": ("r.yaml", "rounding: [")})
     assert broken.status_code == 400
 
@@ -442,6 +442,82 @@ def test_boundary_lines_stay_with_their_page(client, tmp_path):
     assert (moved["entry"]["page"], moved["entry"]["boundaries"]) == (1, [])
     actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
     assert "boundary lines removed" in actions
+
+
+def test_edits_made_on_the_drawing(client, tmp_path):
+    from tests.drawing_builder import floor_pt
+
+    pid = _create(client)
+    did = _upload(client, pid, _floor(tmp_path)).json()["entry"]["id"]
+    base = f"/api/projects/{pid}/drawings/{did}"
+    applied = client.post(f"{base}/apply", json={"level": "GF"}).json()["model"]
+    toilet = next(r for r in applied["rooms"] if r["name"] == "TOILET")
+    toilet["finishes"] = {"flooring": "anti-skid"}
+    client.put(f"/api/projects/{pid}/model", json=applied)
+
+    named = client.post(
+        f"{base}/edits",
+        json={"action": "name_space", "at": [list(floor_pt(1130, 7190))], "name": "WASH"},
+    ).json()
+    assert [e["id"] for e in named["entry"]["edits"]] == ["E1"]
+    names = {s["name"] for s in named["extraction"]["geometry"]["spaces"]}
+    assert "WASH" in names and "TOILET" not in names
+    tagged = client.post(
+        f"{base}/edits",
+        json={
+            "action": "tag_opening",
+            "at": [list(floor_pt(1450, 3545))],
+            "tag": "D2P",
+            "like": "D2",
+        },
+    ).json()
+    results = tagged["extraction"]["edit_results"]
+    assert [(r["id"], r["found"], r["of"]) for r in results] == [("E1", 1, 1), ("E2", 1, 1)]
+    # Reading again keeps the edits.
+    again = client.post(f"{base}/read").json()
+    assert [e["id"] for e in again["entry"]["edits"]] == ["E1", "E2"]
+
+    # Applied again: the renamed room keeps its finish; the D2P type is added like D2.
+    redo = client.post(f"{base}/apply", json={"level": "GF", "replace": True}).json()["model"]
+    wash = next(r for r in redo["rooms"] if r["name"] == "WASH")
+    assert wash["finishes"] == {"flooring": "anti-skid"}
+    assert "D2P" in {t["tag"] for t in redo["opening_types"]}
+    assert redo["external_faces"][0]["length_mm"] == 41420  # 2 x (11 790 + 8 920)
+
+    removed = client.delete(f"{base}/edits/E1").json()
+    assert [e["id"] for e in removed["entry"]["edits"]] == ["E2"]
+    assert "TOILET" in {s["name"] for s in removed["extraction"]["geometry"]["spaces"]}
+    assert client.delete(f"{base}/edits/E1").status_code == 404
+    third = client.post(f"{base}/edits", json={"action": "remove_opening", "at": [[1, 1]]})
+    assert [e["id"] for e in third.json()["entry"]["edits"]] == ["E2", "E3"]  # never reused
+
+    for bad in (
+        {"action": "name_space", "at": [[1, 2]], "name": " "},
+        {"action": "tag_opening", "at": [[1, 2]], "tag": "<b>"},
+        {"action": "add_wall", "a": [1, 2], "b": [3, 4], "thickness_mm": 5},
+        {"action": "explode", "at": [[1, 2]]},
+        {"action": "name_space", "at": [], "name": "X"},
+        {"action": "name_space", "at": [[1, 2]], "name": "X", "colour": "red"},
+    ):
+        assert client.post(f"{base}/edits", json=bad).status_code == 422, bad
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    assert {"drawing edited", "drawing edit removed"} <= set(actions)
+
+
+def test_edits_stay_with_their_page(client, tmp_path):
+    pid = _create(client)
+    response = client.post(
+        f"/api/projects/{pid}/drawings",
+        files={"file": ("set.pdf", io.BytesIO(_floor(tmp_path, pages=2)), "application/pdf")},
+        data={"pages": "all"},
+    )
+    base = f"/api/projects/{pid}/drawings/{response.json()['added'][0]['id']}"
+    edit = {"action": "remove_opening", "at": [[400, 360]]}
+    assert client.post(f"{base}/edits", json=edit).status_code == 200
+    moved = client.post(f"{base}/read", json={"page": 2}).json()
+    assert (moved["entry"]["page"], moved["entry"]["edits"]) == (1, [])
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    assert "drawing edits removed" in actions
 
 
 def test_one_plan_cropped_out_of_a_sheet_of_two(client, tmp_path):

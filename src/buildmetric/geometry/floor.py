@@ -39,7 +39,14 @@ from shapely.ops import linemerge, polygonize
 from buildmetric.drawing.layers import layers_with
 from buildmetric.drawing.models import RoomLabel, TagHit
 from buildmetric.drawing.pdf import Mark, Segment, Span
-from buildmetric.geometry.models import FloorGeometry, GridLine, OpeningGeom, SpaceGeom, WallGeom
+from buildmetric.geometry.models import (
+    PICK_PT,
+    FloorGeometry,
+    GridLine,
+    OpeningGeom,
+    SpaceGeom,
+    WallGeom,
+)
 
 TOL = 3.0  # mm: two lines this close are the same line
 JOIN = 5.0  # mm: collinear pieces this close are one line
@@ -162,9 +169,21 @@ def read_floor(
     oblique: dict[str, int] | None = None,
     marks: list[Mark] | None = None,
     boundaries: list[tuple[float, float, float, float]] | None = None,
+    added_walls: list[tuple[float, float, float, float, int]] | None = None,
+    removed_walls: list[tuple[float, float, float, float]] | None = None,
+    removed_openings: list[tuple[float, float]] | None = None,
 ) -> FloorGeometry:
     """``boundaries`` are lines a person drew to close a space where nothing on the drawing does
-    (page points, x0, y0, x1, y1); each is taken as horizontal or vertical."""
+    (page points, x0, y0, x1, y1); each is taken as horizontal or vertical.
+
+    ``added_walls`` are walls a person drew (centre line x0, y0, x1, y1 in page points, and the
+    thickness in mm); ``removed_walls`` are boxes (page points) round walls a person said are
+    not walls. Both change the wall faces before they are paired, so the rooms follow.
+
+    ``removed_openings`` are points (page points) on openings a person said are not openings
+    (a passage read as split, a recess's open side): the opening nearest each point is left
+    out before the spaces are closed, so the spaces either side join. A tag that would have
+    gone to it is set aside (``dismissed_tags``), never moved to another opening."""
     k = mm_per_pt
     issues: list[str] = []
     wall_layers = layers_with(profile, "wall")
@@ -179,8 +198,14 @@ def read_floor(
         )
 
     faces_in = _cut_faces([g for g in segments if g.layer in wall_layers], issues)
-    wall_axes = _merge([_to_mm(g, k) for g in faces_in])
+    wall_lines = [_to_mm(g, k) for g in faces_in]
     column_axes = _merge([_to_mm(g, k) for g in segments if g.layer in column_layers])
+    if removed_walls:
+        wall_lines = _without_walls(wall_lines, [tuple(v * k for v in b) for b in removed_walls])
+    if added_walls:
+        barrier = unary_union(_lines(_merge(wall_lines)) + _lines(column_axes))
+        wall_lines += _drawn_walls(added_walls, k, barrier)
+    wall_axes = _merge(wall_lines)
     columns: list[Polygon] = []
     if column_axes:
         outlines = polygonize(unary_union(_lines(column_axes, SNAP)))
@@ -224,6 +249,9 @@ def read_floor(
             f"{len(loose)} gap(s) in single wall faces were not recognised as openings "
             "(the two faces do not line up); they are marked on the drawing."
         )
+    gone = _picked(openings, removed_openings or [], k)
+    gone_openings = [op for i, op in enumerate(openings) if i in gone]
+    openings = [op for i, op in enumerate(openings) if i not in gone]
     walls = _walls(bands, openings, columns, wall_axes, issues)
 
     # Closed faces: wall + column lines, each opening closed along both faces.
@@ -288,7 +316,9 @@ def read_floor(
     _connect(openings, faces)
     grid = _grid(segments, spans, profile, k)
     wall_out = _wall_models(walls, grid, k)
-    opening_out = _opening_models(openings, walls, faces, tags, widths, k, issues)
+    opening_out, dismissed = _opening_models(
+        openings, walls, faces, tags, widths, k, issues, gone_openings
+    )
 
     for space in spaces:
         if space.label is None:
@@ -324,6 +354,9 @@ def read_floor(
         grid=[GridLine(label=g[0], horizontal=g[1], at_pt=g[2] / k) for g in grid],
         unexplained_gaps=[_gap_box(g, k) for g in loose],
         open_areas=[tuple(v / k for v in a.bounds) for a in open_areas],
+        solids=[tuple(v / k for v in p.bounds) for p in pieces if not p.is_empty],
+        dismissed_tags=dismissed,
+        removed_openings=[tuple(v / k for v in op.rect.bounds) for op in gone_openings],
         issues=issues,
     )
 
@@ -412,6 +445,48 @@ def _boundary(
     if abs(x1 - x0) >= abs(y1 - y0):
         return (True, (y0 + y1) / 2, min(x0, x1), max(x0, x1))
     return (False, (x0 + x1) / 2, min(y0, y1), max(y0, y1))
+
+
+def _without_walls(
+    lines: list[tuple[bool, float, float, float]], boxes: list[tuple[float, ...]]
+) -> list[tuple[bool, float, float, float]]:
+    """The wall-face lines with the faces of each removed wall cut out (lines along the box's
+    long side, inside it), and a line across each end of the box: where the removed wall met
+    another wall, that wall's face is closed again."""
+    out = list(lines)
+    for x0, y0, x1, y1 in boxes:
+        horizontal = (x1 - x0) >= (y1 - y0)
+        a, b, lo, hi = (y0, y1, x0, x1) if horizontal else (x0, x1, y0, y1)
+        kept = []
+        for line in out:
+            line_h, at, l_lo, l_hi = line
+            if line_h != horizontal or not a - TOL <= at <= b + TOL or l_hi <= lo or l_lo >= hi:
+                kept.append(line)
+                continue
+            if l_lo < lo - JOIN:
+                kept.append((line_h, at, l_lo, lo))
+            if l_hi > hi + JOIN:
+                kept.append((line_h, at, hi, l_hi))
+        kept += [(not horizontal, end, a, b) for end in (lo, hi)]
+        out = kept
+    return out
+
+
+def _drawn_walls(
+    walls: list[tuple[float, float, float, float, int]], k: float, barrier
+) -> list[tuple[bool, float, float, float]]:
+    """The face lines of walls drawn by a person (centre line in page points, thickness in mm):
+    each taken as horizontal or vertical, lengthened at each end to the wall it was clicked
+    near (within REACH), with both faces and both ends."""
+    centres = [_boundary((x0, y0, x1, y1), k) for x0, y0, x1, y1, _ in walls]
+    out = []
+    for (horizontal, at, lo, hi), (*_, thickness) in zip(
+        _reach(centres, barrier), walls, strict=True
+    ):
+        a, b = at - thickness / 2, at + thickness / 2
+        out += [(horizontal, a, lo, hi), (horizontal, b, lo, hi)]
+        out += [(not horizontal, end, a, b) for end in (lo, hi)]
+    return out
 
 
 def _reach(
@@ -1123,15 +1198,19 @@ def _spaces(
                 f"Open on {len(opened)} stretch(es) ({lengths} mm) along edge or boundary lines: "
                 "no wall there, so no wall finish."
             )
-        coords = list(face.simplify(1.0).exterior.coords)
+        simple = face.simplify(1.0)
+        coords = list(simple.exterior.coords)
+        inner = face.representative_point()
         spaces.append(
             SpaceGeom(
                 id=f"S{f_index + 1}",
+                point=(inner.x / k, inner.y / k),
                 label=label,
                 labels=inside,
                 cutouts_mm=[] if rectangular else _cutouts(face),
                 name=labels[label].name if label is not None else None,
                 polygon=[(x / k, y / k) for x, y in coords],
+                holes=[[(x / k, y / k) for x, y in ring.coords] for ring in simple.interiors],
                 bbox=(x0 / k, y0 / k, x1 / k, y1 / k),
                 area_m2=round(face.area / 1e6, 3),
                 length_mm=round(max(x1 - x0, y1 - y0)),
@@ -1268,6 +1347,18 @@ def _connect(openings: list[_Opening], faces: list[Polygon]) -> None:
                 op.spaces.append(hit)
 
 
+def _picked(openings: list[_Opening], points: list[tuple[float, float]], k: float) -> set[int]:
+    """The openings nearest the points (page points) a person clicked, within PICK_PT."""
+    found: set[int] = set()
+    for x, y in points:
+        at = Point(x * k, y * k)
+        near = [(op.rect.distance(at), i) for i, op in enumerate(openings)]
+        near = [(d, i) for d, i in near if d <= PICK_PT * k]
+        if near:
+            found.add(min(near, key=lambda n: (n[0], openings[n[1]].rect.centroid.distance(at)))[1])
+    return found
+
+
 def _opening_models(
     openings: list[_Opening],
     walls: list[_Wall],
@@ -1276,13 +1367,17 @@ def _opening_models(
     widths: dict[str, int],
     k: float,
     issues: list[str],
-) -> list[OpeningGeom]:
+    gone: list[_Opening] = (),
+) -> tuple[list[OpeningGeom], list[int]]:
+    """The openings, each with the tag nearest it; and the tags that went to the openings a
+    person removed (``gone``), set aside rather than given to another opening."""
     tag_points = [
         Point((t.bbox[0] + t.bbox[2]) / 2 * k, (t.bbox[1] + t.bbox[3]) / 2 * k) for t in tags
     ]
+    every = [*openings, *gone]
     candidates = []
     for ti, (tag, point) in enumerate(zip(tags, tag_points, strict=True)):
-        for oi, op in enumerate(openings):
+        for oi, op in enumerate(every):
             distance = op.rect.distance(point)
             if distance > TAG_REACH:
                 continue
@@ -1297,6 +1392,7 @@ def _opening_models(
         tag_of[oi] = ti
         taken.add(ti)
 
+    dismissed = sorted(ti for oi, ti in tag_of.items() if oi >= len(openings))
     out = []
     for oi, op in enumerate(openings):
         notes = []
@@ -1336,6 +1432,11 @@ def _opening_models(
             )
         )
     unmatched_tags = [tags[i].tag for i in range(len(tags)) if i not in taken]
+    if gone:
+        issues.append(
+            f"{len(gone)} opening(s) were removed by hand: the spaces either side are read as "
+            f"one{f', and {len(dismissed)} tag(s) near them are set aside' if dismissed else ''}."
+        )
     if unmatched_tags:
         issues.append(
             f"{len(unmatched_tags)} tag(s) have no opening found near them "
@@ -1350,7 +1451,7 @@ def _opening_models(
             f"{homeless} opening(s) are in no wall read from the drawing; their walls must be "
             "chosen by hand."
         )
-    return out
+    return out, dismissed
 
 
 # -- grid and descriptions -------------------------------------------------------------------

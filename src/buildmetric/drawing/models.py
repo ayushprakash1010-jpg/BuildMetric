@@ -12,13 +12,13 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from buildmetric.drawing.titleblock import TitleBlock
-from buildmetric.geometry.models import FloorGeometry
+from buildmetric.geometry.models import DrawingEdit, EditResult, FloorGeometry
 from buildmetric.model.enums import OpeningKind
 
 #: (x0, y0, x1, y1) in PDF points, origin top-left.
 Box = tuple[float, float, float, float]
 
-EXTRACTOR_VERSION = "0.2"
+EXTRACTOR_VERSION = "0.3"
 
 
 class ScheduleRow(BaseModel):
@@ -121,6 +121,10 @@ class DrawingExtraction(BaseModel):
     unlayered: bool = False
     #: Walls, spaces and openings read from the drawing lines (None if not possible).
     geometry: FloorGeometry | None = None
+    #: Edits a person made on the drawing (stored with it, applied on every reading), and what
+    #: each found in this reading.
+    edits: list[DrawingEdit] = Field(default_factory=list)
+    edit_results: list[EditResult] = Field(default_factory=list)
     #: Findings a human must look at (missing schedule rows, unnamed rooms, ...).
     issues: list[str] = Field(default_factory=list)
 

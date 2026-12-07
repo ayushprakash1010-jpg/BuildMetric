@@ -18,7 +18,7 @@ from buildmetric.model.enums import OpeningKind
 #: (x0, y0, x1, y1) in PDF points, origin top-left.
 Box = tuple[float, float, float, float]
 
-EXTRACTOR_VERSION = "0.1"
+EXTRACTOR_VERSION = "0.2"
 
 
 class ScheduleRow(BaseModel):
@@ -80,6 +80,15 @@ class ScaleEstimate(BaseModel):
     source: Literal["dimensions", "units", "manual"] = "dimensions"
 
 
+class StrokeTextHit(BaseModel):
+    """A row of text drawn as lines (SHX fonts), and what local OCR read there (None: not
+    read)."""
+
+    bbox: Box
+    vertical: bool = False
+    text: str | None = None
+
+
 class DrawingExtraction(BaseModel):
     extractor_version: str = EXTRACTOR_VERSION
     source: str
@@ -100,6 +109,16 @@ class DrawingExtraction(BaseModel):
     title_block: TitleBlock = Field(default_factory=TitleBlock)
     #: Layer -> role (wall, door, dimension, ...) used for this reading.
     layer_profile: dict[str, str] = Field(default_factory=dict)
+    #: The part of the page read (page points), when a person cropped one plan out of a
+    #: sheet; None reads the whole page. The schedule and title block are read from the whole
+    #: page either way.
+    region: Box | None = None
+    #: Text drawn as lines (SHX fonts), and the local OCR engine that read it (None: no engine).
+    stroke_text: list[StrokeTextHit] = Field(default_factory=list)
+    ocr_engine: str | None = None
+    #: The page has no CAD layers: its lines were sorted by pen, pattern and shape into
+    #: "(no layer) ..." groups (see ``drawing/unlayered.py``).
+    unlayered: bool = False
     #: Walls, spaces and openings read from the drawing lines (None if not possible).
     geometry: FloorGeometry | None = None
     #: Findings a human must look at (missing schedule rows, unnamed rooms, ...).

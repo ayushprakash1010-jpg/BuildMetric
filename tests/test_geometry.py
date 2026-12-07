@@ -12,6 +12,7 @@ from shapely import box, unary_union
 from buildmetric.drawing import extract_drawing
 from tests.drawing_builder import (
     FLOOR_WALLS,
+    PLAN_STEP,
     build_floor_plan,
     build_walls,
     plotted_rotated,
@@ -140,11 +141,49 @@ def test_rotated_plot_reads_the_same(floor_pdf, floor, tmp_path):
     )
 
 
-def test_unlayered_pdf_skips_geometry(tmp_path):
-    ex = extract_drawing(build_floor_plan(tmp_path / "flat.pdf", layered=False))
-    assert ex.geometry is None
-    assert len(ex.rooms) == 7  # labels are still read
-    assert any("no layer is mapped to walls" in i for i in ex.issues)
+@pytest.fixture(scope="module")
+def sheet_pdf(tmp_path_factory):
+    """Two plans on one sheet, one above the other, with one schedule and title block."""
+    return build_floor_plan(tmp_path_factory.mktemp("sheet") / "sheet.pdf", plans=2)
+
+
+def _plan_region(copy: int) -> tuple[float, float, float, float]:
+    """Page points around plan ``copy`` of the sheet: its dimensions, grid bubbles and title."""
+    oy = 260 + PLAN_STEP * copy
+    return (40.0, oy - 100, 520.0, oy + 300)
+
+
+def test_a_cropped_plan_reads_like_a_plan_on_its_own(sheet_pdf, floor):
+    ex = extract_drawing(sheet_pdf, region=_plan_region(1))
+    assert ex.region == _plan_region(1)
+    g, alone = ex.geometry, floor.geometry
+    # The second plan names its rooms HALL instead of ROOM; the shapes are the same.
+    assert sorted(s.area_m2 for s in g.spaces) == sorted(s.area_m2 for s in alone.spaces)
+    assert sorted(s.name for s in g.spaces).count("HALL") == 3
+    assert sorted((w.thickness_mm, w.length_mm) for w in g.walls) == sorted(
+        (w.thickness_mm, w.length_mm) for w in alone.walls
+    )
+    assert sorted((o.tag, o.width_mm) for o in g.openings) == sorted(
+        (o.tag, o.width_mm) for o in alone.openings
+    )
+    assert ex.tag_counts() == floor.tag_counts()
+    # The schedule and the title block sit outside the crop and are still read; the plan's own
+    # title, under it, names the level.
+    assert len(ex.schedule_rows) == 6
+    assert ex.title_block.drawing_no == "SYN/A/101"
+    assert (ex.title_block.title, ex.title_block.level) == ("FIRST FLOOR PLAN", "FF")
+    assert (ex.scale.ratio, ex.scale.stated) == (100.0, ["1:100"])
+    assert ex.issues[0].startswith("Only the cropped region of the page was read")
+
+
+def test_the_first_plan_of_the_sheet_and_the_whole_sheet(sheet_pdf):
+    first = extract_drawing(sheet_pdf, region=_plan_region(0))
+    assert (first.title_block.title, first.title_block.level) == ("GROUND FLOOR PLAN", "GF")
+    assert sorted(s.name for s in first.geometry.spaces).count("ROOM") == 3
+    whole = extract_drawing(sheet_pdf)
+    assert whole.region is None
+    assert len(whole.geometry.spaces) == 2 * len(first.geometry.spaces)
+    assert len(whole.tags) == 2 * len(first.tags)
 
 
 def test_layer_roles_can_be_overridden(floor_pdf):

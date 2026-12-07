@@ -61,8 +61,14 @@ def ratio_from_points(paper_pt: float, real_mm: float) -> float:
         raise ValueError(f"{exc}; check the points and the length") from exc
 
 
-def calibrate(spans: list[Span], segments: list[Segment]) -> ScaleEstimate:
-    stated = sorted({f"1:{m.group(1)}" for s in spans for m in STATED_SCALE_RE.finditer(s.text)})
+def calibrate(
+    spans: list[Span], segments: list[Segment], *, sheet: list[Span] | None = None
+) -> ScaleEstimate:
+    """``sheet`` is the text of the whole sheet when ``spans`` are those of one plan cropped
+    out of it: a scale stated on the sheet ("SCALE 1:100") may sit outside the plan."""
+    stated = sorted(
+        {f"1:{m.group(1)}" for s in sheet or spans for m in STATED_SCALE_RE.finditer(s.text)}
+    )
     has_dim_layers = any("DIM" in s.layer.upper() for s in spans)
 
     def on_dim_layer(layer: str) -> bool:

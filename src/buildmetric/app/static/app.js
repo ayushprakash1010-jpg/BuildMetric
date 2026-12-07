@@ -631,7 +631,7 @@ async function viewDrawings() {
           drawings.map((d) => h(
             "tr",
             { class: d.id === state.drawingId ? "sub" : null },
-            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : null),
+            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
             h("td", { class: "nowrap" }, d.page === undefined ? "" : `${d.page + 1} of ${d.pages}`),
             h("td", {}, fmt(d.title)),
             h("td", { class: "num" }, fmt(d.schedule_rows)),
@@ -708,6 +708,7 @@ function drawingReview(entry, ex) {
       ex.issues.length ? h("ul", { class: "issues" }, ex.issues.map((i) => h("li", {}, i))) : h("p", { class: "muted" }, "Nothing to report."),
     ),
     scalePanel(entry, ex, view),
+    regionPanel(entry, ex, view),
     g ? geometryPanels(g, view, spaceName) : null,
     g ? boundaryPanel(entry, ex, view, lines) : null,
     panel(
@@ -842,6 +843,51 @@ function scalePanel(entry, ex, view) {
   );
 }
 
+function regionPanel(entry, ex, view) {
+  const k = ex.scale.mm_per_pt;
+  const size = (b) => (k ? ` (≈ ${Math.round((b[2] - b[0]) * k)} × ${Math.round((b[3] - b[1]) * k)} mm)` : "");
+  const status = h("div");
+  const read = async (region) => {
+    try {
+      await api("POST", projectUrl(`/drawings/${entry.id}/read`), { region });
+      await loadProject(state.pid);
+      render();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  const draw = () => {
+    const drawn = view.cropped();
+    status.replaceChildren(
+      h("p", { class: "notes" }, ex.region ? `Reading a region of the page${size(ex.region)}; the schedule and title block come from the whole page.` : "Reading the whole page."),
+      drawn ? h("p", { class: "warn" }, `New region drawn${size(drawn)}: read it to use it.`) : null,
+      h(
+        "div",
+        { class: "row" },
+        drawn ? h("button", { class: "primary", onclick: () => read(drawn) }, "Read this region") : null,
+        ex.region ? h("button", { class: "small", onclick: () => read([]) }, "Read the whole page") : null,
+        h("button", { class: "small", onclick: copy }, "Copy this drawing for another plan"),
+      ),
+    );
+  };
+  const copy = async () => {
+    try {
+      const r = await api("POST", projectUrl(`/drawings/${entry.id}/copy`));
+      await loadProject(state.pid);
+      go("drawings", r.entry.id);
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  view.onCrop(draw);
+  draw();
+  return panel(
+    "Plan region",
+    h("p", { class: "hint" }, "A sheet with several plans: tick “crop” under the drawing and click two opposite corners around one plan (with its dimensions), then read that region. Tags, room labels, the scale and the walls are read inside it; the door/window schedule and the title block are read from the whole sheet, wherever they are. Boundary lines are dropped when the region changes. For the next plan on the sheet, copy this drawing and crop the copy to it."),
+    status,
+  );
+}
+
 function boundaryPanel(entry, ex, view, lines) {
   const k = ex.scale.mm_per_pt;
   const stored = JSON.stringify(entry.boundaries || []);
@@ -925,7 +971,10 @@ function layerPanel(entry, ex) {
     { class: "panel", open: !ex.geometry && Object.keys(chosen).length ? true : null },
     h("summary", {}, `Layers (${Object.keys(chosen).length}): what each holds`),
     h("p", { class: "hint" }, "Walls and rooms are read from the layers marked wall (and column). Lines on layers marked edge (the outline of a cut-out, courtyard or void) close a space without being a wall: that side of the space is open, so no wall finish is measured on it. Roles are guessed from the layer names; correct them and read again. AI suggestions send the layer names only."),
-    Object.keys(chosen).length ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Layer"), h("th", {}, "Role"), h("th"))), rows) : h("p", { class: "muted" }, "The PDF has no layers: export it from CAD with layers (PDF/A off, layers on)."),
+    ex.unlayered && Object.keys(chosen).length ? h("p", { class: "notes" }, "This PDF has no CAD layers. The “(no layer)” groups were made by the reader from how the lines are drawn: wall faces are heavy lines in parallel pairs, door swings open arcs, windows thin lines in wall gaps, and dashed, thin and unpaired heavy lines are set aside. Give a group another role if it is wrong.") : null,
+    Object.keys(chosen).length
+      ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Layer"), h("th", {}, "Role"), h("th"))), rows)
+      : h("p", { class: "muted" }, ex.unlayered ? "The PDF has no layers. Set the scale: the reader then sorts its lines by pen, dash pattern and shape into groups that can be given roles here. Or export it from CAD with layers." : "The PDF has no layers: export it from CAD with layers (PDF/A off, layers on)."),
     h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: reread }, "Read again with these roles"), h("button", { onclick: suggest }, "Suggest roles (AI)")),
   );
 }
@@ -957,6 +1006,8 @@ function viewer(ex, lines = null) {
   if (lines) layers.boundaries = drawnLines;
   const showLines = () => drawnLines.replaceChildren(...lines.map((l, i) => s("line", { x1: l[0], y1: l[1], x2: l[2], y2: l[3], class: "ov-boundary" }, s("title", {}, `boundary line ${i + 1}`))));
   if (lines) showLines();
+  if (ex.region) layers.region = s("g", {}, rect(ex.region, "ov-region", 0, "the plan region read"));
+  if (ex.stroke_text?.length) layers["text as lines"] = s("g", {}, ex.stroke_text.map((t) => rect(t.bbox, t.text ? "ov-stroke" : "ov-stroke unread", 1, t.text ? `text drawn as lines, read by local OCR: ${t.text}` : "text drawn as lines, not read")));
   layers.schedule = s("g", {}, ex.schedules.map((sc) => rect(sc.bbox, "ov-schedule", 4)));
   layers.tags = s("g", {}, ex.tags.map((t) => rect(t.bbox, t.in_schedule ? "ov-tag" : "ov-tag unknown")));
   layers.labels = s("g", {}, ex.rooms.map((r) => rect(r.bbox, r.name ? "ov-room" : "ov-room unnamed")));
@@ -970,8 +1021,16 @@ function viewer(ex, lines = null) {
     hi,
     measure,
   );
-  let vb = { x: 0, y: 0, w: W, h: H };
+  // A cropped drawing opens on its region.
+  const home = () => {
+    if (!ex.region) return { x: 0, y: 0, w: W, h: H };
+    const [x0, y0, x1, y1] = ex.region;
+    const pad = Math.max(10, (x1 - x0) * 0.05, (y1 - y0) * 0.05);
+    return { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
+  };
+  let vb = home();
   const setVb = () => svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+  setVb();
   const toSvg = (e) => {
     const p = svg.createSVGPoint();
     p.x = e.clientX;
@@ -990,12 +1049,30 @@ function viewer(ex, lines = null) {
   }, { passive: false });
 
   let drag = null;
-  let tool = null; // "measure" or "boundary": two clicks each
+  let tool = null; // "measure", "boundary" or "crop": two clicks each
   let start = null;
   let measured = null;
+  let cropped = null; // a region drawn with the crop tool, not yet read
+  let onCrop = () => {};
   const readout = h("div", { class: "readout" }, "Scroll to zoom, drag to pan; hover a shape for its size.");
   const mm = (d) => (ex.scale.mm_per_pt ? `≈ ${Math.round(d * ex.scale.mm_per_pt)} mm` : "scale not set");
   svg.addEventListener("pointerdown", (e) => {
+    if (tool === "crop") {
+      const p = toSvg(e);
+      if (!start) {
+        start = p;
+        measure.replaceChildren(s("circle", { cx: p.x, cy: p.y, r: 2, class: "ov-crop" }));
+        readout.textContent = "Now click the opposite corner of the plan.";
+      } else {
+        const box = [Math.min(start.x, p.x), Math.min(start.y, p.y), Math.max(start.x, p.x), Math.max(start.y, p.y)].map((v) => Math.round(v * 100) / 100);
+        cropped = box;
+        measure.replaceChildren(rect(box, "ov-crop", 0));
+        readout.textContent = "Region drawn. Read it under Plan region.";
+        start = null;
+        onCrop();
+      }
+      return;
+    }
     if (tool === "boundary") {
       const p = toSvg(e);
       if (!start) {
@@ -1046,26 +1123,32 @@ function viewer(ex, lines = null) {
   const toggles = Object.entries(layers).map(([name, layer]) =>
     h("label", {}, h("input", { type: "checkbox", checked: true, onchange: (e) => (layer.style.display = e.target.checked ? "" : "none") }), ` ${name}`),
   );
-  const hints = { measure: "Click two points to measure.", boundary: "Click the two ends of an open side (a line clicked a little short of a wall is taken to it)." };
+  const hints = { measure: "Click two points to measure.", boundary: "Click the two ends of an open side (a line clicked a little short of a wall is taken to it).", crop: "Click two opposite corners around one plan." };
   const tools = {};
   const toolToggle = (name) => {
     tools[name] = h("input", { type: "checkbox", onchange: (e) => {
       tool = e.target.checked ? name : null;
       for (const [other, box] of Object.entries(tools)) if (other !== name) box.checked = false;
       start = null;
-      measure.replaceChildren();
+      measure.replaceChildren(...(cropped && tool === "crop" ? [rect(cropped, "ov-crop", 0)] : []));
       svg.classList.toggle("measuring", tool !== null);
       readout.textContent = hints[tool] || "Scroll to zoom, drag to pan.";
     } });
     return h("label", {}, tools[name], ` ${name}`);
   };
-  const reset = h("button", { class: "small", onclick: () => { vb = { x: 0, y: 0, w: W, h: H }; setVb(); hi.replaceChildren(); } }, "Fit");
+  const reset = h("button", { class: "small", onclick: () => { vb = home(); setVb(); hi.replaceChildren(); } }, "Fit");
+  const whole = ex.region ? h("button", { class: "small", onclick: () => { vb = { x: 0, y: 0, w: W, h: H }; setVb(); } }, "Whole page") : null;
 
   let onLines = () => {};
-  const el = h("div", { class: "viewer" }, svg, h("div", { class: "toolbar" }, toggles, toolToggle("measure"), lines ? toolToggle("boundary") : null, reset), readout);
+  const el = h("div", { class: "viewer" }, svg, h("div", { class: "toolbar" }, toggles, toolToggle("measure"), lines ? toolToggle("boundary") : null, toolToggle("crop"), reset, whole), readout);
   return {
     el,
     measured: () => measured,
+    cropped: () => cropped,
+    // The region panel offers to read a region when one is drawn.
+    onCrop(fn) {
+      onCrop = fn;
+    },
     // The boundary panel redraws its list when a line is drawn, and the viewer when one goes.
     onLines(fn) {
       onLines = fn;

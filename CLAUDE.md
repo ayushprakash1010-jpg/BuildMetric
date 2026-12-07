@@ -8,7 +8,11 @@ Built:
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
-  edge-layer lines or boundary lines a person draws, and their open sides get no wall finish;
+  edge-layer lines or boundary lines a person draws, and their open sides get no wall finish.
+  One plan can be cropped out of a sheet of several (the schedule and title block are still read
+  from the whole sheet). A PDF without layers is sorted by pen, dash pattern and shape
+  (`unlayered.py`). Text drawn as lines (SHX) is found (`strokes.py`) and read only by a local
+  OCR program, Tesseract, if installed (`ocr.py`); drawings never leave the computer;
 - a local web app with:
   - review, verification and history;
   - a scale set by hand;
@@ -20,8 +24,8 @@ Built:
 - a benchmark comparison, whole items or one floor (`--floor GF`), and line by line
   (`--report out.md`).
 
-Not built: scanned drawings (OCR), sloping or curved walls, sections and elevations, external
-plaster.
+Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
+elevations, external plaster.
 
 ## Non-negotiable engineering rules
 
@@ -90,6 +94,9 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
   - scale calibration; title block; layer roles;
   - `dxf.py`: DXF converted to a layered PDF, with an exact scale when the units are stated;
   - `markup.py`: the marked-up drawing PDF (draws only);
+  - `unlayered.py`: lines of a PDF without layers sorted into "(no layer) ..." groups;
+  - `strokes.py` and `ocr.py`: text drawn as lines, and reading it with Tesseract run locally
+    (never the AI helper, never a network call; `tests/test_guardrails.py` checks the imports);
   - `draft.py`: extraction → draft model entries. Unknowns stay `None`, so validation fails until
     a human fills them in.
 - `src/buildmetric/geometry/`: walls from parallel face pairs, rooms as closed spaces,

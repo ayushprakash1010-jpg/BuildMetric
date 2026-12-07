@@ -4,22 +4,34 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
 from buildmetric.drawing.labels import find_room_labels, find_tags
 from buildmetric.drawing.layers import auto_profile, layers_with
-from buildmetric.drawing.models import DrawingExtraction, ScaleEstimate
-from buildmetric.drawing.pdf import read_page
+from buildmetric.drawing.models import Box, DrawingExtraction, ScaleEstimate, StrokeTextHit
+from buildmetric.drawing.ocr import ENV as OCR_ENV
+from buildmetric.drawing.ocr import OcrError, TextReader, find_reader, read_stroke_text
+from buildmetric.drawing.pdf import Segment, Span, read_page
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, calibrate
 from buildmetric.drawing.schedule import find_schedules
+from buildmetric.drawing.strokes import find_stroke_text
 from buildmetric.drawing.titleblock import read_title_block
+from buildmetric.drawing.unlayered import is_unlayered, sort_lines
 from buildmetric.geometry.floor import read_floor
 
 #: Margin (points) around a schedule table whose text is not part of the plan.
 _SCHEDULE_MARGIN_PT = 4.0
 #: Below this many text spans the PDF probably has its text drawn as lines (SHX fonts).
 _MIN_TEXT_SPANS = 10
+#: Lines cut shorter than this (points) by a region's edge are dropped.
+_MIN_CLIPPED_PT = 1.0
+#: Rows of strokes are taken as text drawn as lines only when there are at least this many
+#: per text item on the page.
+_STROKE_TEXT_SHARE = 0.25
+#: Roles whose short lines are shapes (a jamb, a door leaf, a grid bubble), never text.
+_SHAPE_ROLES = {"wall", "column", "edge", "door", "window", "grid"}
 
 
 def extract_drawing(
@@ -32,6 +44,8 @@ def extract_drawing(
     manual_ratio: float | None = None,
     manual_note: str = "",
     boundaries: list[tuple[float, float, float, float]] | None = None,
+    region: Box | None = None,
+    ocr: TextReader | Literal["auto"] | None = "auto",
 ) -> DrawingExtraction:
     """Reads one page.
 
@@ -40,14 +54,44 @@ def extract_drawing(
     ``manual_ratio`` is a scale a human set (``manual_note`` says how); it wins over both. The
     dimensions are always read as a cross-check. ``boundaries`` are lines a human drew (page
     points) to close spaces where nothing on the drawing does (an open side of a corridor).
+
+    ``region`` (page points) reads one plan cropped out of a sheet of several: tags, room
+    labels, the scale and the geometry come from inside it; the door/window schedule and the
+    title block from the whole page, wherever they sit on it.
+
+    ``ocr`` reads text drawn as lines (SHX fonts): "auto" uses a local OCR engine if one is
+    installed (``ocr.find_reader``), None reads none. The drawing never leaves this computer.
     """
     path = Path(path)
     content = read_page(path, page)
-    used_layers = sorted({s.layer for s in content.spans} | {g.layer for g in content.segments})
-    roles = auto_profile([layer for layer in used_layers if layer])
-    roles.update({k: v for k, v in (profile or {}).items() if k in roles})
-    schedules = find_schedules(content.spans)
-    rows = [row for schedule in schedules for row in schedule.rows]
+    real_layers = sorted(
+        {s.layer for s in content.spans}
+        | {g.layer for g in content.segments}
+        | {m.layer for m in content.marks}
+    )
+    guessed = auto_profile([layer for layer in real_layers if layer])
+    guessed.update({k: v for k, v in (profile or {}).items() if k in guessed})
+
+    # Text drawn as lines, read on this computer if an OCR engine is installed.
+    shapes = {layer for layer, role in guessed.items() if role in _SHAPE_ROLES}
+    stroke_rows = find_stroke_text(content.marks, skip_layers=shapes)
+    if len(stroke_rows) < _STROKE_TEXT_SHARE * len(content.spans):
+        # A page whose text is text: a few rows of strokes there are symbols (furniture,
+        # hatching), not text.
+        stroke_rows = []
+    stroke_spans: list[Span | None] = [None] * len(stroke_rows)
+    ocr_engine, ocr_failed = None, None
+    if stroke_rows:
+        reader = find_reader() if ocr == "auto" else ocr
+        if reader is not None:
+            try:
+                stroke_spans, ocr_engine = read_stroke_text(path, page, stroke_rows, reader)
+            except OcrError as exc:
+                ocr_failed = str(exc)
+    sheet = content.spans + [s for s in stroke_spans if s is not None]
+
+    schedules = find_schedules(sheet)
+    schedule_rows = [row for schedule in schedules for row in schedule.rows]
     exclude = [
         (
             x0 - _SCHEDULE_MARGIN_PT,
@@ -57,15 +101,41 @@ def extract_drawing(
         )
         for x0, y0, x1, y1 in (s.bbox for s in schedules)
     ]
-    schedule_tags = {row.tag for row in rows}
-    tags = find_tags(content.spans, schedule_tags, exclude)
-    rooms = find_room_labels(content.spans, exclude)
-    scale = calibrate(content.spans, content.segments)
+    if region is not None:
+        spans = [s for s in sheet if _inside(s.cx, s.cy, region)]
+        segments = _clip(content.segments, region)
+        marks = [m for m in content.marks if _inside(m.cx, m.cy, region)]
+        oblique = dict(Counter(m.layer for m in marks if m.sloping))
+    else:
+        spans, segments, marks, oblique = sheet, content.segments, content.marks, content.oblique
+    schedule_tags = {row.tag for row in schedule_rows}
+    tags = find_tags(spans, schedule_tags, exclude)
+    rooms = find_room_labels(spans, exclude)
+    scale = calibrate(spans, segments, sheet=sheet)
     if manual_ratio:
         how = f"set by hand ({manual_note or 'no note'})"
         scale = _given_scale(manual_ratio, how, scale, "manual")
     elif known_ratio:
         scale = _given_scale(known_ratio, "from the drawing units (exact)", scale, "units")
+
+    # A page without CAD layers: its lines are sorted by how they are drawn.
+    unlayered = is_unlayered(content.segments, content.marks)
+    sorted_lines = None
+    if unlayered and scale.mm_per_pt:
+        keep_out = exclude + [row.bbox for row in stroke_rows]
+        sorted_lines = sort_lines(
+            segments,
+            marks,
+            scale.mm_per_pt,
+            page_size=(content.width, content.height),
+            keep_out=keep_out,
+        )
+        segments, marks = sorted_lines.segments, sorted_lines.marks
+        oblique = dict(Counter(m.layer for m in marks if m.sloping))
+    roles = auto_profile([layer for layer in real_layers if layer])
+    if sorted_lines is not None:
+        roles.update(sorted_lines.roles)
+    roles.update({k: v for k, v in (profile or {}).items() if k in roles})
 
     extraction = DrawingExtraction(
         source=source or path.name,
@@ -82,25 +152,100 @@ def extract_drawing(
         tags=tags,
         rooms=rooms,
         scale=scale,
-        title_block=read_title_block(content.spans),
+        title_block=read_title_block(sheet, region),
         layer_profile=roles,
+        region=region,
+        stroke_text=[
+            StrokeTextHit(bbox=row.bbox, vertical=row.vertical, text=span.text if span else None)
+            for row, span in zip(stroke_rows, stroke_spans, strict=True)
+        ],
+        ocr_engine=ocr_engine,
+        unlayered=unlayered,
     )
     if scale.mm_per_pt and layers_with(roles, "wall"):
-        widths = {row.tag: row.width_mm for row in rows}
+        widths = {row.tag: row.width_mm for row in schedule_rows}
         extraction.geometry = read_floor(
-            segments=content.segments,
-            spans=content.spans,
+            segments=segments,
+            spans=spans,
             profile=roles,
             mm_per_pt=scale.mm_per_pt,
             room_labels=rooms,
             tags=tags,
             widths=widths,
-            oblique=content.oblique,
-            marks=content.marks,
+            oblique=oblique,
+            marks=marks,
             boundaries=boundaries,
         )
     extraction.issues = _issues(extraction)
+    notes = []
+    if sorted_lines is not None:
+        notes.append(sorted_lines.finding())
+    elif unlayered and extraction.vector_lines:
+        notes.append(
+            "This page has no CAD layers. Once the scale is known (set it by hand if the "
+            "dimensions do not give it), the reader sorts its lines by pen, dash pattern and "
+            "shape (unlayered mode) to find the walls."
+        )
+    if stroke_rows:
+        notes.append(_stroke_finding(extraction, ocr_failed))
+    if region is not None:
+        notes.append(
+            "Only the cropped region of the page was read (tags, room labels, scale, walls); "
+            "the door/window schedule and the title block were read from the whole page."
+        )
+    extraction.issues = notes + extraction.issues
     return extraction
+
+
+def _inside(x: float, y: float, region: Box) -> bool:
+    return region[0] <= x <= region[2] and region[1] <= y <= region[3]
+
+
+def _clip(segments: list[Segment], region: Box) -> list[Segment]:
+    """The parts of the lines inside the region."""
+    x0, y0, x1, y1 = region
+    out = []
+    for g in segments:
+        if g.horizontal:
+            if not y0 <= g.y0 <= y1 or g.x1 < x0 or g.x0 > x1:
+                continue
+            a, b = max(g.x0, x0), min(g.x1, x1)
+            if b - a >= _MIN_CLIPPED_PT:
+                out.append(replace(g, x0=a, x1=b))
+        else:
+            if not x0 <= g.x0 <= x1 or g.y1 < y0 or g.y0 > y1:
+                continue
+            a, b = max(g.y0, y0), min(g.y1, y1)
+            if b - a >= _MIN_CLIPPED_PT:
+                out.append(replace(g, y0=a, y1=b))
+    return out
+
+
+def _stroke_finding(ex: DrawingExtraction, failed: str | None) -> str:
+    n = len(ex.stroke_text)
+    read = sum(1 for hit in ex.stroke_text if hit.text)
+    found = (
+        f"{n} row(s) of short strokes look like text drawn as lines (SHX fonts), which a PDF "
+        "cannot give as text."
+    )
+    redo = (
+        "Re-export the PDF with TrueType fonts or with SHX text kept as text, or install the "
+        f"Tesseract OCR program on this computer (or set {OCR_ENV} to its path) and read again."
+    )
+    if failed:
+        return f"{found} Local OCR could not read them ({failed}). {redo}"
+    if ex.ocr_engine is None:
+        return (
+            f"{found} They were not read: no local OCR engine is installed, and drawings are "
+            f"never sent online to be read. Tags, room labels or the schedule may be missing. "
+            f"{redo}"
+        )
+    return (
+        f"{found} {ex.ocr_engine} read {read} of them on this computer (nothing was sent "
+        "online); they are marked on the drawing. OCR can misread characters: check the tags, "
+        "room names and sizes it read against the drawing."
+        + (f" {n - read} row(s) could not be read." if read < n else "")
+    )
 
 
 def _given_scale(
@@ -132,7 +277,7 @@ def _issues(ex: DrawingExtraction) -> list[str]:
             "PDFs exported from CAD (or DXF files); ask for the CAD export of this drawing."
         )
         return issues
-    if ex.text_spans < _MIN_TEXT_SPANS:
+    if ex.text_spans < _MIN_TEXT_SPANS and not ex.stroke_text:
         issues.append(
             f"Only {ex.text_spans} text item(s) found. The CAD text may have been exported as "
             "lines (SHX fonts); re-export the PDF with TrueType fonts or SHX text as text."
@@ -166,11 +311,12 @@ def _issues(ex: DrawingExtraction) -> list[str]:
     elif "suggests" in ex.scale.note:
         issues.append(f"Scale: {ex.scale.note}")
     if ex.geometry is None:
-        why = (
-            "no layer is mapped to walls"
-            if not layers_with(ex.layer_profile, "wall")
-            else "the scale is not calibrated"
-        )
+        if ex.scale.mm_per_pt is None:
+            why = "the scale is not calibrated"
+        elif ex.unlayered:
+            why = "no line group has the wall role (unlayered mode; see Layers)"
+        else:
+            why = "no layer is mapped to walls"
         issues.append(
             f"Walls and room shapes were not read: {why}. Rooms come from labels only; enter "
             "walls and each opening's rooms by hand, or fix the layer roles and read again."

@@ -18,26 +18,37 @@ applies to the model.
 from __future__ import annotations
 
 import math
+from typing import Any
 
 from shapely import Point, Polygon
 from shapely import box as shapely_box
 
+from buildmetric.drawing.structural_schedule import normal_mark
 from buildmetric.geometry.models import (
     PICK_PT,
+    AddBeam,
+    AddColumn,
+    AddFooting,
     AddOpening,
     AddRoom,
     AddWall,
+    BeamGeom,
     Box,
+    ColumnGeom,
     DrawingEdit,
     EditResult,
     FloorGeometry,
+    FootingGeom,
     NameSpace,
     OpeningGeom,
     RemoveOpening,
+    RemoveStructure,
     RemoveWall,
     SpaceGeom,
     SpaceKind,
+    StructureGeometry,
     TagOpening,
+    TagStructure,
     WallGeom,
 )
 
@@ -70,7 +81,144 @@ def describe(edit: DrawingEdit) -> str:
         return "wall removed"
     if isinstance(edit, AddWall):
         return f"{edit.thickness_mm} mm wall added"
+    if isinstance(edit, TagStructure):
+        return f"{len(edit.at)} {edit.element}(s) marked {edit.tag}"
+    if isinstance(edit, RemoveStructure):
+        return f"{len(edit.at)} {edit.element}(s) removed"
+    if isinstance(edit, AddFooting):
+        return f"footing added{f' ({edit.tag})' if edit.tag else ''}"
+    if isinstance(edit, AddColumn):
+        return f"column added{f' ({edit.tag})' if edit.tag else ''}"
+    if isinstance(edit, AddBeam):
+        return f"beam added{f' ({edit.tag})' if edit.tag else ''}"
     return f"room {edit.name} drawn"
+
+
+_STRUCT_ATTR = {"footing": "footings", "column": "columns", "beam": "beams", "slab": "slabs"}
+
+
+def apply_structure_edits(s: StructureGeometry, edits: list[DrawingEdit]) -> list[EditResult]:
+    """Applies structural edits in order and records what each found."""
+    results: list[EditResult] = []
+    for edit in edits:
+        if isinstance(edit, TagStructure | RemoveStructure):
+            results.append(_struct_target_edit(s, edit))
+        elif isinstance(edit, AddFooting):
+            results.append(_add_footing(s, edit))
+        elif isinstance(edit, AddColumn):
+            results.append(_add_column(s, edit))
+        elif isinstance(edit, AddBeam):
+            results.append(_add_beam(s, edit))
+        else:
+            results.append(
+                EditResult(
+                    id=edit.id, found=0, of=1, text=describe(edit), note="not a structural edit"
+                )
+            )
+            continue
+        results[-1].text = describe(edit)
+    lost = [r for r in results if r.found < r.of and r.note != "not a structural edit"]
+    if lost:
+        s.issues.append(
+            f"{len(lost)} structural edit(s) found nothing at some places "
+            f"({', '.join(r.id for r in lost)}): check them under Edits."
+        )
+    return results
+
+
+def _struct_target_edit(s: StructureGeometry, edit: TagStructure | RemoveStructure) -> EditResult:
+    items: list[Any] = getattr(s, _STRUCT_ATTR[edit.element])
+    pad = PICK_PT * 2 if edit.element == "beam" else PICK_PT
+    targets: list[str] = []
+    hits = []
+    for x, y in edit.at:
+        near = [m for m in items if _within(m.bbox, x, y, pad)]
+        if not near:
+            continue
+        chosen = min(near, key=lambda m: _centre_distance(m.bbox, x, y))
+        targets.append(chosen.id)
+        if isinstance(edit, TagStructure):
+            was = chosen.tag or "no mark"
+            chosen.tag = normal_mark(edit.tag)
+            chosen.notes.append(f"Marked {chosen.tag} by hand ({edit.id}); was {was}.")
+        elif chosen not in hits:
+            hits.append(chosen)
+    if hits:
+        items[:] = [m for m in items if m not in hits]
+    return EditResult(id=edit.id, found=len(targets), of=len(edit.at), targets=targets)
+
+
+def _add_footing(s: StructureGeometry, edit: AddFooting) -> EditResult:
+    k = s.mm_per_pt
+    x0, y0, x1, y1 = _ordered(edit.box)
+    w_mm, h_mm = round((x1 - x0) * k), round((y1 - y0) * k)
+    if min(w_mm, h_mm) < 100:
+        return EditResult(id=edit.id, found=0, of=1, note="drawn too small to be a footing")
+    tag = normal_mark(edit.tag) if edit.tag else None
+    fg = FootingGeom(
+        id=_next_id("FG", [f.id for f in s.footings]),
+        bbox=(x0, y0, x1, y1),
+        length_mm=w_mm,
+        breadth_mm=h_mm,
+        tag=tag,
+        layer="edited",
+        notes=[f"Drawn by hand ({edit.id})."],
+    )
+    s.footings.append(fg)
+    return EditResult(id=edit.id, found=1, of=1, targets=[fg.id])
+
+
+def _add_column(s: StructureGeometry, edit: AddColumn) -> EditResult:
+    k = s.mm_per_pt
+    x0, y0, x1, y1 = _ordered(edit.box)
+    w_mm, h_mm = round((x1 - x0) * k), round((y1 - y0) * k)
+    if min(w_mm, h_mm) < 50:
+        return EditResult(id=edit.id, found=0, of=1, note="drawn too small to be a column")
+    tag = normal_mark(edit.tag) if edit.tag else None
+    dia = round((w_mm + h_mm) / 2) if edit.circular else None
+    cg = ColumnGeom(
+        id=_next_id("CG", [c.id for c in s.columns]),
+        bbox=(x0, y0, x1, y1),
+        width_mm=None if edit.circular else w_mm,
+        depth_mm=None if edit.circular else h_mm,
+        diameter_mm=dia,
+        tag=tag,
+        layer="edited",
+        notes=[f"Drawn by hand ({edit.id})."],
+    )
+    s.columns.append(cg)
+    return EditResult(id=edit.id, found=1, of=1, targets=[cg.id])
+
+
+def _add_beam(s: StructureGeometry, edit: AddBeam) -> EditResult:
+    k = s.mm_per_pt
+    (ax, ay), (bx, by) = edit.a, edit.b
+    horizontal = abs(bx - ax) >= abs(by - ay)
+    span_pt = abs(bx - ax) if horizontal else abs(by - ay)
+    length_mm = round(span_pt * k)
+    if length_mm < 150:
+        return EditResult(id=edit.id, found=0, of=1, note="drawn too short to be a beam")
+    pad = (edit.width_mm / 2 / k) if edit.width_mm else 0.0
+    if horizontal:
+        y = (ay + by) / 2
+        box = (round(min(ax, bx), 2), round(y - pad, 2), round(max(ax, bx), 2), round(y + pad, 2))
+    else:
+        x = (ax + bx) / 2
+        box = (round(x - pad, 2), round(min(ay, by), 2), round(x + pad, 2), round(max(ay, by), 2))
+    tag = normal_mark(edit.tag) if edit.tag else None
+    bg = BeamGeom(
+        id=_next_id("BG", [b.id for b in s.beams]),
+        horizontal=horizontal,
+        bbox=box,
+        length_mm=length_mm,
+        width_mm=edit.width_mm,
+        tag=tag,
+        layer="edited",
+        centreline=edit.width_mm is None,
+        notes=[f"Drawn by hand ({edit.id})."],
+    )
+    s.beams.append(bg)
+    return EditResult(id=edit.id, found=1, of=1, targets=[bg.id])
 
 
 def apply_edits(g: FloorGeometry, edits: list[DrawingEdit]) -> list[EditResult]:
@@ -88,8 +236,15 @@ def apply_edits(g: FloorGeometry, edits: list[DrawingEdit]) -> list[EditResult]:
             results.append(_add_room(g, edit))
         elif isinstance(edit, AddWall):
             results.append(_check_added_wall(g, edit))
-        else:
+        elif isinstance(edit, RemoveWall):
             results.append(_check_removed_wall(g, edit))
+        else:
+            results.append(
+                EditResult(
+                    id=edit.id, found=0, of=1, text=describe(edit), note="not an architectural edit"
+                )
+            )
+            continue
         results[-1].text = describe(edit)
     lost = [r for r in results if r.found < r.of]
     if lost:

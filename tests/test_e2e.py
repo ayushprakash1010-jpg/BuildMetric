@@ -25,7 +25,7 @@ import openpyxl
 import pytest
 
 from buildmetric.app import create_app
-from tests.drawing_builder import MM_PER_PT, build_floor_plan
+from tests.drawing_builder import MM_PER_PT, build_floor_plan, build_foundation_plan
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
@@ -379,4 +379,144 @@ def test_journey(server, browser, tmp_path):
     importer.get_by_text("Sheets left out by choice: Measurement.").wait_for()
     importer.get_by_text("1 item(s) found").wait_for()
 
+    assert errors == []
+
+
+def test_structural_journey(server, browser, tmp_path):
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+
+    page.goto(server + "/")
+    page.locator("input[placeholder^='e.g.']").fill("E2E structural frame")
+    page.get_by_role("button", name="Create").click()
+    page.get_by_text("Upload a vector PDF").wait_for()
+
+    plan = build_foundation_plan(tmp_path / "fdn.pdf")
+    page.locator("input[type=file]").first.set_input_files(str(plan))
+    page.get_by_role("button", name="Upload and read").click()
+    page.get_by_text("This looks like a structural drawing").wait_for(timeout=60000)
+
+    kind = panel("Kind of drawing")
+    kind.locator("select").select_option("structural")
+    kind.get_by_role("button", name="Read as this kind").click()
+    page.get_by_role("heading", name="Footings found (6)").wait_for(timeout=60000)
+    page.get_by_role("heading", name="Columns found (6)").wait_for()
+    assert page.locator(".viewer svg .ov-footing").count() == 6
+    assert page.locator(".viewer svg .ov-column").count() == 6
+
+    # Click column CG1 directly on the SVG, change its mark via structural edit, then remove edit.
+    view = page.locator(".viewer svg").bounding_box()
+    fit = min(view["width"] / 1190, view["height"] / 842)
+
+    def click_mm(x_mm: float, y_mm: float):
+        page.mouse.click(
+            view["x"] + (view["width"] - 1190 * fit) / 2 + (60 + x_mm / MM_PER_PT) * fit,
+            view["y"] + (view["height"] - 842 * fit) / 2 + (120 + y_mm / MM_PER_PT) * fit,
+        )
+
+    click_mm(1500, 1500)
+    chosen = panel("Selected")
+    chosen.get_by_text(re.compile(r"Column CG\d+ · C1 · 300 × 450")).wait_for()
+    chosen.locator("input[placeholder*='F1']").fill("C1X")
+    chosen.get_by_role("button", name="Set the mark").click()
+    page.get_by_role("heading", name="Edits on the drawing (1)").wait_for(timeout=60000)
+    panel("Edits on the drawing (1)").get_by_role("button", name="Remove").click()
+    page.get_by_role("heading", name="Edits on the drawing (0)").wait_for(timeout=60000)
+
+    # Draw a tie beam between two columns using the structural draw beam tool.
+    page.locator(".toolbar label", has_text=re.compile(r"^\s*draw beam$")).locator("input").check()
+    click_mm(1500, 1500)
+    click_mm(7500, 1500)
+    beam_panel = panel("Add the beam drawn")
+    beam_panel.locator("input[placeholder='e.g. FB1']").fill("TB1")
+    beam_panel.locator("input[placeholder='optional']").fill("230")
+    beam_panel.get_by_role("button", name="Add this beam").click()
+    page.get_by_role("heading", name="Beams found (1)").wait_for(timeout=60000)
+
+    # Apply structural drawing to FDN.
+    panel("Use in the model").locator("input").first.fill("FDN")
+    panel("Use in the model").get_by_role("button", name="Apply to model").click()
+    panel("Use in the model").get_by_text("Footing F1 is sloped").wait_for(timeout=30000)
+
+    # Set storey height on FDN and add GF level in Project tab.
+    page.locator("#tabs a[data-tab=project]").click()
+    levels = panel("Levels")
+    fdn_row = levels.locator("table.edit tbody tr").first
+    fdn_row.locator("td").nth(5).locator("input").fill("1200")
+    fdn_row.locator("td").nth(5).locator("input").press("Tab")
+    levels.get_by_role("button", name="Add level").click()
+    gf_row = levels.locator("table.edit tbody tr").nth(1)
+    gf_row.locator("td").nth(0).locator("input").fill("GF")
+    gf_row.locator("td").nth(1).locator("input").fill("Ground")
+    gf_row.locator("td").nth(5).locator("input").fill("3000")
+    gf_row.locator("td").nth(5).locator("input").press("Tab")
+    saved()
+
+    # Structure tab: complete footing depths/PCC/sloped tops, tie beam depth, and repeat columns.
+    page.locator("#tabs a[data-tab=structure]").click()
+    ftypes = panel("Footing types (schedule)")
+    f1_row = ftypes.locator("table.edit tbody tr").nth(0)
+    f1_row.locator("td").nth(5).locator("input").fill("500")
+    f1_row.locator("td").nth(6).locator("input").fill("500")
+    f1_row.locator("td").nth(8).locator("input").fill("100")
+    f1_row.locator("td").nth(9).locator("input").fill("75")
+    f2_row = ftypes.locator("table.edit tbody tr").nth(1)
+    f2_row.locator("td").nth(8).locator("input").fill("100")
+    f2_row.locator("td").nth(9).locator("input").fill("75")
+
+    footings = panel("Footings")
+    for idx in range(2):
+        inp = footings.locator("table.edit tbody tr").nth(idx).locator("td").nth(5).locator("input")
+        inp.fill("1500")
+        inp.press("Tab")
+
+    beams = panel("Frame beams")
+    tb_row = beams.locator("table.edit tbody tr").first
+    tb_row.locator("td").nth(6).locator("input").fill("450")
+    tb_row.locator("td").nth(8).locator("input").check()
+
+    repeat = panel("Repeat columns to levels…")
+    repeat.locator("label", has_text=re.compile(r"^\s*GF$")).locator("input").check()
+    repeat.get_by_role("button", name="Repeat columns").click()
+    repeat.get_by_text("Copied 2 column row(s).").wait_for()
+    assert panel("Columns").locator("table.edit tbody tr").count() == 4
+    saved()
+
+    # Add typical structural BOQ items and number them 1..10.
+    page.locator("#tabs a[data-tab=boq]").click()
+    boq = panel("BOQ items")
+    boq.get_by_role("button", name="Add typical structural items").click()
+    rows = boq.locator("table.edit tbody tr")
+    assert rows.count() == 10
+    for idx in range(10):
+        inp = rows.nth(idx).locator("td").first.locator("input")
+        inp.fill(str(idx + 1))
+        inp.press("Tab")
+    saved()
+
+    # Run takeoff, check structural totals, and jump back to the drawing & Structure row via ◎.
+    page.locator("#tabs a[data-tab=takeoff]").click()
+    page.get_by_role("button", name="Run takeoff").click()
+    exc = page.locator("tr.clickable", has_text="Earthwork excavation for footings")
+    exc.wait_for(timeout=60000)
+    page.get_by_text("RCC in columns").wait_for()
+    page.get_by_text("RCC in beams").wait_for()
+    exc.click()
+    page.locator("button[title='Show on the drawing']").first.click()
+    page.locator(".viewer svg .ov-highlight").first.wait_for(timeout=30000)
+    assert page.locator(".viewer svg .ov-selected").count() >= 1
+    panel("Selected (4)").locator("a", has_text="FDN-F1").click()
+    page.locator("tr.focus").first.wait_for()
+    assert page.evaluate("state.tab") == "structure"
     assert errors == []

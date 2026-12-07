@@ -7,7 +7,7 @@ const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_
 const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "manual", "derived"];
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
-const TABS = ["project", "drawings", "rooms", "openings", "walls", "boq", "takeoff", "history"];
+const TABS = ["project", "drawings", "rooms", "openings", "walls", "structure", "boq", "takeoff", "history"];
 
 const state = {
   info: null,
@@ -252,6 +252,7 @@ function render() {
     rooms: viewRooms,
     openings: viewOpenings,
     walls: viewWalls,
+    structure: viewStructure,
     boq: viewBoq,
     takeoff: viewTakeoff,
     history: viewHistory,
@@ -321,8 +322,19 @@ function linesFrom(ids) {
 function tabOf(id) {
   const m = state.model;
   const has = (key) => (m[key] || []).some((e) => e.id === id);
+  const hasType = (key) => (m[key] || []).some((t) => t.tag === id);
   if (has("rooms") || has("beams")) return "rooms";
   if (has("walls") || has("external_faces")) return "walls";
+  if (
+    has("footings") ||
+    has("columns") ||
+    has("frame_beams") ||
+    has("slabs") ||
+    has("staircases") ||
+    has("extra_height_areas") ||
+    hasType("footing_types") ||
+    hasType("column_types")
+  ) return "structure";
   return "openings";
 }
 
@@ -409,6 +421,13 @@ function cell(row, c, draw) {
       options.map(([v, label]) => h("option", { value: v, selected: v === value }, label)),
     );
     if (!missing && !options.some(([v]) => v === value)) el.append(h("option", { value, selected: true }, `${value} (unknown)`));
+  } else if (c.type === "checkbox") {
+    el = h("input", {
+      type: "checkbox",
+      checked: Boolean(value),
+      style: "width:auto",
+      onchange: (e) => update(row, c, Boolean(e.target.checked), draw, e.target),
+    });
   } else {
     el = h("input", {
       value: c.show ? c.show(value) : Array.isArray(value) ? value.join(", ") : fmt(value),
@@ -568,6 +587,7 @@ function viewProject() {
         { label: "Plaster height (mm)", key: "plaster_height_mm", type: "int", num: true },
         { label: "Brick height (mm)", key: "brick_height_mm", type: "int", num: true },
         { label: "External height (mm)", key: "external_height_mm", type: "int", num: true, dropEmpty: true },
+        { label: "Storey height (mm)", key: "storey_height_mm", type: "int", num: true, dropEmpty: true, help: "Floor-to-floor height for columns (overridden per column if set)" },
       ], { newRow: () => ({ id: `L${m.levels.length + 1}`, name: "", plaster_height_mm: null, brick_height_mm: null }), addLabel: "Add level" }),
     ),
     panel(
@@ -687,14 +707,14 @@ async function viewDrawings() {
           drawings.map((d) => h(
             "tr",
             { class: d.id === state.drawingId ? "sub" : null },
-            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
+            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
             h("td", { class: "nowrap" }, d.page === undefined ? "" : `${d.page + 1} of ${d.pages}`),
             h("td", {}, fmt(d.title)),
             h("td", { class: "num" }, fmt(d.schedule_rows)),
             h("td", { class: "num" }, fmt(d.tags)),
             h("td", { class: "num" }, fmt(d.rooms)),
-            h("td", { class: "num" }, d.spaces ?? h("span", { class: "muted" }, "—")),
-            h("td", { class: "num" }, d.walls ?? h("span", { class: "muted" }, "—")),
+            h("td", { class: "num" }, d.kind === "structural" ? `${d.footings ?? 0}F/${d.columns ?? 0}C` : d.spaces ?? h("span", { class: "muted" }, "—")),
+            h("td", { class: "num" }, d.kind === "structural" ? `${d.beams ?? 0}B/${d.slabs ?? 0}S` : d.walls ?? h("span", { class: "muted" }, "—")),
             h("td", { class: "num" }, fmt(d.issues)),
             h("td", {}, fmt(d.level)),
             h("td", {}, h("button", { class: "small danger", onclick: async () => {
@@ -728,6 +748,10 @@ function describeHit(x) {
   if (x.kind === "space") return `Space ${sh.id} · ${sh.name ?? "no name"} · ${sh.length_mm} × ${sh.breadth_mm} · ${sh.area_m2.toFixed(3)} m²${sh.kind && sh.kind !== "room" ? ` · ${SPACE_KINDS[sh.kind]}` : ""}`;
   if (x.kind === "opening") return `Opening ${sh.id} · ${sh.tag ?? "no tag"} · ${sh.width_mm} wide in a ${sh.thickness_mm} wall`;
   if (x.kind === "wall") return `Wall ${sh.id} · ${sh.description} · ${sh.length_mm} × ${sh.thickness_mm}`;
+  if (x.kind === "footing") return `Footing ${sh.id} · ${sh.tag ?? "no mark"} · ${sh.length_mm} × ${sh.breadth_mm}`;
+  if (x.kind === "column") return `Column ${sh.id} · ${sh.tag ?? "no mark"} · ${sh.diameter_mm ? `${sh.diameter_mm} dia` : `${sh.width_mm} × ${sh.depth_mm}`}${sh.on_wall_layer ? " · found on wall layer" : ""}`;
+  if (x.kind === "beam") return `Beam ${sh.id} · ${sh.tag ?? "no mark"} · L ${sh.length_mm}${sh.width_mm ? ` × ${sh.width_mm}${sh.depth_mm ? ` × ${sh.depth_mm}` : ""}` : sh.centreline ? " (single line)" : ""}`;
+  if (x.kind === "slab") return `Slab ${sh.id} · ${sh.tag ?? "no mark"} · ${sh.length_mm} × ${sh.breadth_mm}${sh.thickness_mm ? ` · ${sh.thickness_mm} thk` : ""}${sh.openings?.length ? ` · ${sh.openings.length} opening(s)` : ""}${sh.rectangular === false ? " · non-rectangular" : ""}`;
   return `External faces ${sh.id} · ${sh.kind === "outside" ? "round the building" : `round ${sh.around}`} · ${sh.length_mm} mm along walls · ${sh.openings.length} opening(s)`;
 }
 
@@ -735,7 +759,15 @@ function drawingReview(entry, ex) {
   // Boundary lines (page points): the stored ones, plus any drawn since; read again to use them.
   const lines = (entry.boundaries || []).map((l) => [...l]);
   const g = ex.geometry;
+  const st = ex.structure;
+  const isStruct = ex.kind === "structural";
   const schedRows = ex.schedules.flatMap((sc) => sc.rows);
+  const structScheds = ex.structural_schedules || [];
+  const structMarks = [
+    ...structScheds.flatMap((sc) => [...sc.footings, ...sc.columns, ...sc.beams, ...sc.slabs].map((r) => r.tag)),
+    ...(state.model.footing_types || []).map((t) => t.tag),
+    ...(state.model.column_types || []).map((t) => t.tag),
+  ];
   const tagGroups = new Map([...groupBy(ex.tags, (t) => t.tag)].sort(([a], [b]) => natural(a, b)));
   const roomGroups = groupBy(ex.rooms, (r) => `${r.name ?? ""}|${r.length_mm}|${r.breadth_mm}`);
   const known = new Set(schedRows.map((r) => r.tag));
@@ -834,17 +866,31 @@ function drawingReview(entry, ex) {
     if (walls.length) {
       out.push(h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "small danger", onclick: () => addEdits(walls.map((x) => ({ action: "remove_wall", box: x.bbox }))) }, walls.length > 1 ? "Not walls (rooms either side join)" : "Not a wall (the rooms either side join)")));
     }
+    for (const elKind of ["footing", "column", "beam", "slab"]) {
+      const subset = of(elKind);
+      if (!subset.length) continue;
+      const at = subset.map((x) => x.at);
+      const tag = h("input", { list: "dl-struct-marks", placeholder: "e.g. F1 / C1 / FB1", style: "width:120px" });
+      const tagged = () => (tag.value.trim() ? addEdits([{ action: "tag_structure", element: elKind, at, tag: tag.value.trim() }]) : alert("Enter a mark."));
+      out.push(
+        datalist("dl-struct-marks", structMarks),
+        h("div", { class: "row", style: "margin-top:8px" }, field(subset.length > 1 ? `Mark for the ${subset.length} ${elKind}s` : `Mark (${elKind})`, tag), h("button", { class: "primary", onclick: tagged }, "Set the mark")),
+        h("div", { class: "row", style: "margin-top:6px" }, h("button", { class: "small danger", onclick: () => addEdits([{ action: "remove_structure", element: elKind, at }]) }, `Remove ${subset.length > 1 ? `${elKind}s` : elKind} from reading`)),
+      );
+    }
     return out;
   };
 
   const drawSelection = () => {
     if (!picked.length) {
-      selection.replaceChildren(panel(
-        "Select on the drawing",
-        h("p", { class: "hint" }, g
+      const hintText = st
+        ? "Click a footing, column, beam or slab on the drawing (shift-click to add more) to see its model entries and measurement lines, or set its mark or remove a false positive. Draw missing elements with the structural draw tools."
+        : g
           ? "Click a room, wall or opening on the drawing (shift-click to add more) to see its model entries and the measurement lines that use it, and to fix it: name a room, mark a duct open to the sky, give one opening another tag (a D4 that is a D4P), or remove what is not there. Draw what the reader missed with the draw tools under the drawing."
-          : "No walls were read, so there is nothing to select. Set the scale and the layer roles first."),
-      ));
+          : isStruct
+            ? "No structural members were read yet. Set the scale and layer roles first."
+            : "No walls were read, so there is nothing to select. Set the scale and the layer roles first.";
+      selection.replaceChildren(panel("Select on the drawing", h("p", { class: "hint" }, hintText)));
       return;
     }
     const ids = [...new Set(picked.flatMap((x) => entriesAt(entry.id, [x.bbox])))];
@@ -853,7 +899,7 @@ function drawingReview(entry, ex) {
       h("ul", { class: "issues" }, picked.map((x) => h("li", {}, describeHit(x), x.shape.notes?.length ? h("div", { class: "notes" }, x.shape.notes.join(" ")) : null))),
       h("p", {}, h("strong", {}, "In the model: "), ids.length ? ids.map((id) => [h("a", { onclick: () => showRow(id), title: "Open its row" }, id), " "]) : h("span", { class: "muted" }, entry.level ? "no entry: apply the drawing again to add it." : "not applied to the model yet.")),
       linesBlock(ids),
-      g ? actions() : null,
+      g || st ? actions() : null,
       h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "small", onclick: () => { picked = []; view.select([]); drawSelection(); } }, "Clear the selection")),
     ));
   };
@@ -877,6 +923,25 @@ function drawingReview(entry, ex) {
       const like = h("select", {}, h("option", { value: "" }, "—"), tags.map((x) => h("option", { value: x }, x)));
       const add = () => addEdits([{ action: "add_opening", a: shape.slice(0, 2), b: shape.slice(2), tag: tag.value.trim() || null, like: like.value || null }]);
       pending.replaceChildren(panel("Add the opening drawn", h("p", { class: "hint" }, `From jamb to jamb along its wall, ${size(Math.abs(shape[2] - shape[0]) + Math.abs(shape[3] - shape[1]))}. The rooms on either side are found from the drawing.`), datalist("dl-new-tags", tags), h("div", { class: "row" }, field("Tag", tag), field("A new tag takes the size of", like), h("button", { class: "primary", onclick: add }, "Add this opening"), cancel)));
+    } else if (tool === "footing") {
+      const tag = h("input", { list: "dl-new-ft", placeholder: "e.g. F1", style: "width:90px" });
+      const add = () => addEdits([{ action: "add_footing", box: shape, tag: tag.value.trim() || null }]);
+      pending.replaceChildren(panel("Add the footing drawn", h("p", { class: "hint" }, `Outline ${size(shape[2] - shape[0], shape[3] - shape[1])}.`), datalist("dl-new-ft", structMarks), h("div", { class: "row" }, field("Mark", tag), h("button", { class: "primary", onclick: add }, "Add this footing"), cancel)));
+    } else if (tool === "column") {
+      const tag = h("input", { list: "dl-new-col", placeholder: "e.g. C1", style: "width:90px" });
+      const circ = h("input", { type: "checkbox" });
+      const add = () => addEdits([{ action: "add_column", box: shape, tag: tag.value.trim() || null, circular: circ.checked }]);
+      pending.replaceChildren(panel("Add the column drawn", h("p", { class: "hint" }, `Outline ${size(shape[2] - shape[0], shape[3] - shape[1])}.`), datalist("dl-new-col", structMarks), h("div", { class: "row" }, field("Mark", tag), h("label", {}, circ, " Circular"), h("button", { class: "primary", onclick: add }, "Add this column"), cancel)));
+    } else if (tool === "beam") {
+      const tag = h("input", { list: "dl-new-bm", placeholder: "e.g. FB1", style: "width:90px" });
+      const w = h("input", { placeholder: "optional", inputmode: "numeric", style: "width:80px" });
+      const add = () => {
+        const rawW = w.value.trim();
+        const widthMm = rawW ? Number(rawW) : null;
+        if (rawW && !(Number.isInteger(widthMm) && widthMm >= 50 && widthMm <= 1200)) return alert("Width is 50 to 1200 mm.");
+        addEdits([{ action: "add_beam", a: shape.slice(0, 2), b: shape.slice(2), width_mm: widthMm, tag: tag.value.trim() || null }]);
+      };
+      pending.replaceChildren(panel("Add the beam drawn", h("p", { class: "hint" }, `Span ${size(Math.abs(shape[2] - shape[0]) + Math.abs(shape[3] - shape[1]))}. Leave width blank for a single-line beam.`), datalist("dl-new-bm", structMarks), h("div", { class: "row" }, field("Mark", tag), field("Width (mm)", w), h("button", { class: "primary", onclick: add }, "Add this beam"), cancel)));
     } else {
       const name = h("input", { placeholder: "e.g. STORE", style: "width:150px" });
       const add = () => (name.value.trim() ? addEdits([{ action: "add_room", box: shape, name: name.value.trim() }]) : alert("Enter the room's name."));
@@ -885,11 +950,23 @@ function drawingReview(entry, ex) {
   };
 
   const level = h("input", { list: "dl-levels", value: entry.level || tb.level || (state.model.levels?.[0]?.id ?? "GF"), style: "width:90px" });
+  const isFramingWithCols = isStruct && st && ((st.beams?.length || st.slabs?.length) && st.columns?.length && !(st.footings || []).length);
+  const colsLevelSelect = h(
+    "select",
+    {},
+    [
+      h("option", { value: "__auto__" }, "Auto (skip on upper framing plans)"),
+      h("option", { value: "" }, "Skip columns from this drawing"),
+      ...(state.model.levels || []).map((l) => h("option", { value: l.id }, `Also draft columns onto ${l.id}`)),
+    ],
+  );
   const notes = h("ul", { class: "issues" });
   const apply = async (replace = false) => {
     await flush();
     try {
-      const r = await api("POST", projectUrl(`/drawings/${entry.id}/apply`), { level: level.value.trim(), replace });
+      const body = { level: level.value.trim(), replace };
+      if (isFramingWithCols && colsLevelSelect.value !== "__auto__") body.columns_level = colsLevelSelect.value;
+      const r = await api("POST", projectUrl(`/drawings/${entry.id}/apply`), body);
       state.model = r.model;
       state.problems = r.problems;
       state.evidence = null;
@@ -915,11 +992,11 @@ function drawingReview(entry, ex) {
     panel(
       "Use in the model",
       tb.title || tb.drawing_no ? h("p", { class: "notes" }, [tb.drawing_no && `Drawing ${tb.drawing_no}`, tb.title, tb.revision && `Rev ${tb.revision}`].filter(Boolean).join(" · ")) : null,
-      ex.kind === "structural" ? h("p", { class: "hint" }, "Adds the footing and column schedules as footing and column types (what you set on a type that the schedule does not give, such as the PCC bed, is kept), and the footings and columns drawn, grouped by mark, on this level. Depths of excavation and column heights are not on a plan: enter them. Where a drawn size differs from its schedule, the schedule is used and the lines need review.") : h("p", { class: "hint" }, g
+      ex.kind === "structural" ? h("p", { class: "hint" }, "Adds the footing, column, beam and slab schedules and the members drawn on this level (upper framing plans skip columns unless you pick a lower storey below; repeat columns across storeys from the Structure tab). What you set by hand is kept when reading again; schedule conflicts are marked NEEDS REVIEW.") : h("p", { class: "hint" }, g
         ? "Adds the schedule as opening types, each closed space as a room (identical rooms grouped), each wall for brickwork, each opening with its host wall and the rooms on either side, and the outlines of the external faces. Then set the finishes of the rooms and check the walls. Applying again after edits keeps what you set by hand on the entries read again."
         : "Adds the schedule as opening types, the room labels as rooms (identical rooms grouped) and one opening group per tag. No walls were read, so assign the rooms of each opening by hand."),
       datalist("dl-levels", (state.model.levels || []).map((l) => l.id)),
-      h("div", { class: "row" }, field(tb.level ? `Level (the title says ${tb.level})` : "Level", level), h("button", { class: "primary", onclick: () => apply(false) }, "Apply to model")),
+      h("div", { class: "row" }, field(tb.level ? `Level (the title says ${tb.level})` : "Level", level), isFramingWithCols ? field("Framing-plan columns", colsLevelSelect) : null, h("button", { class: "primary", onclick: () => apply(false) }, "Apply to model")),
       notes,
     ),
     panel(
@@ -932,7 +1009,8 @@ function drawingReview(entry, ex) {
     regionPanel(entry, ex, view),
     g ? geometryPanels(g, view, spaceName, pick) : null,
     g ? boundaryPanel(entry, ex, view, lines) : null,
-    panel(
+    isStruct && st ? structuralGeometryPanels(st, pick) : null,
+    isStruct ? structuralSchedulePanels(structScheds, view) : panel(
       `Schedule (${schedRows.length})`,
       schedRows.length
         ? table(["Tag", "Kind", "W × H", "Sill", "Lintel", ""], schedRows.map((r) => h(
@@ -947,7 +1025,7 @@ function drawingReview(entry, ex) {
           )))
         : h("p", { class: "muted" }, "No schedule found."),
     ),
-    panel(
+    !isStruct ? panel(
       `Tags on the plan (${ex.tags.length})`,
       table(["Tag", "Count", "In schedule"], [...tagGroups].map(([tag, hits]) => h(
         "tr",
@@ -956,8 +1034,8 @@ function drawingReview(entry, ex) {
         h("td", { class: "num" }, hits.length),
         h("td", {}, known.has(tag) ? "yes" : h("span", { class: "err" }, "no")),
       ))),
-    ),
-    panel(
+    ) : null,
+    !isStruct ? panel(
       `Room labels (${ex.rooms.length})`,
       table(["Name", "L × B (mm)", "Count"], [...roomGroups].map(([, labels]) => h(
         "tr",
@@ -966,19 +1044,23 @@ function drawingReview(entry, ex) {
         h("td", { class: "nowrap" }, `${labels[0].length_mm} × ${labels[0].breadth_mm}`),
         h("td", { class: "num" }, labels.length),
       ))),
-    ),
+    ) : null,
     layerPanel(entry, ex),
   );
 
   // Opened from a model row or a takeoff line: its shapes are selected and shown.
-  if (state.pick && g) {
+  if (state.pick && (g || st)) {
     const boxes = state.pick.flatMap((id) => state.evidence?.[id]?.boxes || []);
     const same = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 0.05);
     const shapes = [
-      ...g.openings.map((o) => shapeHit("opening", o)),
-      ...g.walls.map((w) => shapeHit("wall", w)),
-      ...g.spaces.map((sp) => shapeHit("space", sp)),
-      ...(g.external || []).map((x) => shapeHit("face", x)),
+      ...(g ? g.openings.map((o) => shapeHit("opening", o)) : []),
+      ...(g ? g.walls.map((w) => shapeHit("wall", w)) : []),
+      ...(g ? g.spaces.map((sp) => shapeHit("space", sp)) : []),
+      ...(g?.external || []).map((x) => shapeHit("face", x)),
+      ...(st?.footings || []).map((f) => shapeHit("footing", f)),
+      ...(st?.columns || []).map((c) => shapeHit("column", c)),
+      ...(st?.beams || []).map((b) => shapeHit("beam", b)),
+      ...(st?.slabs || []).map((sl) => shapeHit("slab", sl)),
     ];
     picked = shapes.filter((x) => boxes.some((b) => same(b, x.bbox)));
     view.select(picked);
@@ -995,7 +1077,7 @@ function drawingReview(entry, ex) {
 
 // Architectural or structural: what the reader looks for. It suggests one; a person confirms.
 function kindPanel(entry, ex) {
-  const kind = h("select", {}, [["architectural", "Architectural plan (rooms, walls, openings)"], ["structural", "Structural drawing (footings, columns)"]].map(([v, label]) => h("option", { value: v, selected: v === ex.kind }, label)));
+  const kind = h("select", {}, [["architectural", "Architectural plan (rooms, walls, openings)"], ["structural", "Structural drawing (footings, columns, beams, slabs)"]].map(([v, label]) => h("option", { value: v, selected: v === ex.kind }, label)));
   const reread = async () => {
     try {
       await api("POST", projectUrl(`/drawings/${entry.id}/read`), { kind: kind.value });
@@ -1045,6 +1127,70 @@ function editsPanel(entry, ex, view) {
         }))
       : h("p", { class: "muted" }, "No edits."),
   );
+}
+
+function structuralGeometryPanels(st, pick) {
+  const rowList = (title, items, fmtSize, elKind) =>
+    panel(
+      `${title} (${items.length})`,
+      items.length
+        ? table(["Mark", "Size (mm)", "Notes"], items.map((m) => h(
+            "tr",
+            { class: "clickable", onclick: () => pick(shapeHit(elKind, m)) },
+            h("td", {}, m.tag ?? h("span", { class: "err" }, "none")),
+            h("td", { class: "nowrap" }, fmtSize(m)),
+            h("td", { class: "notes" }, (m.notes || []).join(" ")),
+          )))
+        : h("p", { class: "muted" }, "None read."),
+    );
+  return [
+    rowList("Footings found", st.footings || [], (f) => `${f.length_mm} × ${f.breadth_mm}`, "footing"),
+    rowList("Columns found", st.columns || [], (c) => (c.diameter_mm ? `${c.diameter_mm} dia` : `${c.width_mm} × ${c.depth_mm}`), "column"),
+    rowList("Beams found", st.beams || [], (b) => `L ${b.length_mm}${b.width_mm ? ` · ${b.width_mm}` : ""}${b.depth_mm ? ` × ${b.depth_mm}` : ""}`, "beam"),
+    rowList("Slabs found", st.slabs || [], (sl) => `${sl.length_mm} × ${sl.breadth_mm}${sl.thickness_mm ? ` · ${sl.thickness_mm}` : ""}`, "slab"),
+  ];
+}
+
+function structuralSchedulePanels(schedules, view) {
+  if (!schedules.length) return panel("Structural schedules (0)", h("p", { class: "muted" }, "No structural schedule found."));
+  return schedules.map((sc) => {
+    const body = sc.kind === "footing"
+      ? table(["Mark", "L × B", "d (D)", "Notes"], sc.footings.map((r) => h(
+          "tr",
+          { class: "clickable", onclick: () => view.highlight([r.bbox]) },
+          h("td", {}, r.tag),
+          h("td", { class: "nowrap" }, `${r.length_mm ?? "?"} × ${r.breadth_mm ?? "?"}`),
+          h("td", {}, r.total_depth_mm ? `${r.depth_mm ?? "?"} (${r.total_depth_mm})` : fmt(r.depth_mm)),
+          h("td", { class: "notes" }, r.notes.join(" ")),
+        )))
+      : sc.kind === "column"
+        ? table(["Mark", "Size", "Levels", "Notes"], sc.columns.map((r) => h(
+            "tr",
+            { class: "clickable", onclick: () => view.highlight([r.bbox]) },
+            h("td", {}, r.tag),
+            h("td", { class: "nowrap" }, r.diameter_mm ? `${r.diameter_mm} dia` : `${r.width_mm ?? "?"} × ${r.depth_mm ?? "?"}`),
+            h("td", {}, fmt(r.levels)),
+            h("td", { class: "notes" }, r.notes.join(" ")),
+          )))
+        : sc.kind === "beam"
+          ? table(["Mark", "b × D", "Slab", "Ground"], sc.beams.map((r) => h(
+              "tr",
+              { class: "clickable", onclick: () => view.highlight([r.bbox]) },
+              h("td", {}, r.tag),
+              h("td", { class: "nowrap" }, `${r.width_mm ?? "?"} × ${r.depth_mm ?? "?"}`),
+              h("td", { class: "num" }, fmt(r.slab_thickness_mm)),
+              h("td", {}, r.on_ground ? "yes" : ""),
+            )))
+          : table(["Mark", "Thickness", "Notes"], sc.slabs.map((r) => h(
+              "tr",
+              { class: "clickable", onclick: () => view.highlight([r.bbox]) },
+              h("td", {}, r.tag),
+              h("td", { class: "num" }, fmt(r.thickness_mm)),
+              h("td", { class: "notes" }, r.notes.join(" ")),
+            )));
+    const count = sc.footings.length + sc.columns.length + sc.beams.length + sc.slabs.length;
+    return panel(`${sc.heading} (${count})`, body);
+  });
 }
 
 function geometryPanels(g, view, spaceName, pick) {
@@ -1302,6 +1448,7 @@ function viewer(ex, opts = {}) {
   const W = ex.width_pt;
   const H = ex.height_pt;
   const g = ex.geometry;
+  const st = ex.structure;
   const rect = (b, cls, pad = 1.5, tip = null) => s("rect", { x: b[0] - pad, y: b[1] - pad, width: b[2] - b[0] + 2 * pad, height: b[3] - b[1] + 2 * pad, class: cls }, tip ? s("title", {}, tip) : null);
   const points = (ps) => ps.map((p) => p.join(",")).join(" ");
   const layers = {};
@@ -1314,15 +1461,31 @@ function viewer(ex, opts = {}) {
     if (g.unexplained_gaps.length) layers.gaps = s("g", {}, g.unexplained_gaps.map((b) => rect(b, "ov-gap", 2, "gap in one wall face")));
     if (g.open_areas?.length) layers.open = s("g", {}, g.open_areas.map((b) => rect(b, "ov-open", 0, "open area: closed only by edge or boundary lines, not a room")));
   }
+  if (st) {
+    if (st.slabs?.length) {
+      layers.slabs = s("g", {}, [
+        ...st.slabs.map((sl) => rect(sl.bbox, sl.tag ? "ov-slab" : "ov-slab untagged", 0, `Slab ${sl.id} · ${sl.tag ?? "no mark"} · ${sl.length_mm} × ${sl.breadth_mm}`)),
+        ...st.slabs.flatMap((sl) => (sl.openings || []).map((o) => rect(o.bbox, "ov-slab-opening", 0, `${o.description} · ${o.length_mm} × ${o.breadth_mm}`))),
+      ]);
+    }
+    if (st.footings?.length) layers.footings = s("g", {}, st.footings.map((f) => rect(f.bbox, f.tag ? "ov-footing" : "ov-footing untagged", 0, `Footing ${f.id} · ${f.tag ?? "no mark"} · ${f.length_mm} × ${f.breadth_mm}`)));
+    if (st.beams?.length) {
+      layers.beams = s("g", {}, st.beams.map((b) => (b.centreline
+        ? s("line", { x1: b.bbox[0], y1: b.bbox[1], x2: b.bbox[2], y2: b.bbox[3], class: b.tag ? "ov-beam-line" : "ov-beam-line untagged" }, s("title", {}, `Beam ${b.id} · ${b.tag ?? "no mark"} · L ${b.length_mm}`))
+        : rect(b.bbox, b.tag ? "ov-beam" : "ov-beam untagged", 0, `Beam ${b.id} · ${b.tag ?? "no mark"} · ${b.length_mm} × ${b.width_mm}`))));
+    }
+    if (st.columns?.length) layers.columns = s("g", {}, st.columns.map((c) => rect(c.bbox, `ov-column${c.tag ? "" : " untagged"}${c.on_wall_layer ? " wall-col" : ""}`, 0, `Column ${c.id} · ${c.tag ?? "no mark"} · ${c.diameter_mm ? `${c.diameter_mm} dia` : `${c.width_mm} × ${c.depth_mm}`}`)));
+  }
   const drawnLines = s("g");
   if (lines) layers.boundaries = drawnLines;
   const showLines = () => drawnLines.replaceChildren(...lines.map((l, i) => s("line", { x1: l[0], y1: l[1], x2: l[2], y2: l[3], class: "ov-boundary" }, s("title", {}, `boundary line ${i + 1}`))));
   if (lines) showLines();
   if (ex.region) layers.region = s("g", {}, rect(ex.region, "ov-region", 0, "the plan region read"));
   if (ex.stroke_text?.length) layers["text as lines"] = s("g", {}, ex.stroke_text.map((t) => rect(t.bbox, t.text ? "ov-stroke" : "ov-stroke unread", 1, t.text ? `text drawn as lines, read by local OCR: ${t.text}` : "text drawn as lines, not read")));
-  layers.schedule = s("g", {}, ex.schedules.map((sc) => rect(sc.bbox, "ov-schedule", 4)));
-  layers.tags = s("g", {}, ex.tags.map((t) => rect(t.bbox, t.in_schedule ? "ov-tag" : "ov-tag unknown")));
-  layers.labels = s("g", {}, ex.rooms.map((r) => rect(r.bbox, r.name ? "ov-room" : "ov-room unnamed")));
+  const allScheds = [...ex.schedules, ...(ex.structural_schedules || [])];
+  if (allScheds.length) layers.schedule = s("g", {}, allScheds.map((sc) => rect(sc.bbox, "ov-schedule", 4)));
+  if (ex.tags.length) layers.tags = s("g", {}, ex.tags.map((t) => rect(t.bbox, t.in_schedule ? "ov-tag" : "ov-tag unknown")));
+  if (ex.rooms.length) layers.labels = s("g", {}, ex.rooms.map((r) => rect(r.bbox, r.name ? "ov-room" : "ov-room unnamed")));
   const chosen = s("g");
   const drawn = s("g");
   const hi = s("g");
@@ -1383,10 +1546,21 @@ function viewer(ex, opts = {}) {
     return p.x >= Math.min(x0, x1) - pad && p.x <= Math.max(x0, x1) + pad && p.y >= Math.min(y0, y1) - pad && p.y <= Math.max(y0, y1) + pad;
   });
   const hitAt = (p) => {
-    if (!g) return null;
     const pad = Math.max(1, vb.w / 400);
     const at = [p.x, p.y].map((v) => Math.round(v * 100) / 100);
     const dist = (b) => Math.hypot((b[0] + b[2]) / 2 - p.x, (b[1] + b[3]) / 2 - p.y);
+    if (st) {
+      const col = (st.columns || []).filter((c) => inBox(c.bbox, p, pad)).sort((a, b) => dist(a.bbox) - dist(b.bbox))[0];
+      if (col) return shapeHit("column", col);
+      const beam = (st.beams || []).filter((b) => inBox(b.bbox, p, Math.max(pad, 2.5))).sort((a, b) => dist(a.bbox) - dist(b.bbox))[0];
+      if (beam) return shapeHit("beam", beam);
+      const foot = (st.footings || []).filter((f) => inBox(f.bbox, p, pad)).sort((a, b) => dist(a.bbox) - dist(b.bbox))[0];
+      if (foot) return shapeHit("footing", foot);
+      const slab = (st.slabs || []).filter((sl) => inBox(sl.bbox, p, 0)).sort((a, b) => dist(a.bbox) - dist(b.bbox))[0];
+      if (slab) return shapeHit("slab", slab);
+      return null;
+    }
+    if (!g) return null;
     const op = g.openings.filter((o) => inBox(o.bbox, p, pad)).sort((a, b) => dist(a.bbox) - dist(b.bbox))[0];
     if (op) return shapeHit("opening", op);
     const wall = g.walls.filter((w) => inBox(w.bbox, p, 0)).sort((a, b) => dist(a.bbox) - dist(b.bbox))[0];
@@ -1403,20 +1577,20 @@ function viewer(ex, opts = {}) {
   let measured = null;
   let cropped = null; // a region drawn with the crop tool, not yet read
   let onCrop = () => {};
-  const readout = h("div", { class: "readout" }, onPick && g ? "Scroll to zoom, drag to pan, click a shape to select it (shift-click for more)." : "Scroll to zoom, drag to pan; hover a shape for its size.");
+  const readout = h("div", { class: "readout" }, onPick && (g || st) ? "Scroll to zoom, drag to pan, click a shape to select it (shift-click for more)." : "Scroll to zoom, drag to pan; hover a shape for its size.");
   const mm = (d) => (ex.scale.mm_per_pt ? `≈ ${Math.round(d * ex.scale.mm_per_pt)} mm` : "scale not set");
   const round = (v) => Math.round(v * 100) / 100;
-  // Draw tools: a wall's centre line or an opening from jamb to jamb (horizontal or vertical,
-  // whichever the clicks are nearer to), or a room's two opposite corners.
-  const drawTools = { "draw wall": "wall", "draw opening": "opening", "draw room": "room" };
+  const drawTools = st
+    ? { "draw footing": "footing", "draw column": "column", "draw beam": "beam" }
+    : { "draw wall": "wall", "draw opening": "opening", "draw room": "room" };
   svg.addEventListener("pointerdown", (e) => {
-    if (tool === "crop" || tool === "draw room") {
+    if (tool === "crop" || tool === "draw room" || tool === "draw footing" || tool === "draw column") {
       const p = toSvg(e);
       const cls = tool === "crop" ? "ov-crop" : "ov-drawn";
       if (!start) {
         start = p;
         measure.replaceChildren(s("circle", { cx: p.x, cy: p.y, r: 2, class: cls }));
-        readout.textContent = tool === "crop" ? "Now click the opposite corner of the plan." : "Now click the opposite corner of the room.";
+        readout.textContent = tool === "crop" ? "Now click the opposite corner of the plan." : "Now click the opposite corner.";
       } else {
         const box = [Math.min(start.x, p.x), Math.min(start.y, p.y), Math.max(start.x, p.x), Math.max(start.y, p.y)].map(round);
         measure.replaceChildren();
@@ -1428,19 +1602,19 @@ function viewer(ex, opts = {}) {
           onCrop();
         } else {
           drawn.replaceChildren(rect(box, "ov-drawn", 0));
-          readout.textContent = `Room drawn (${mm(box[2] - box[0])} × ${mm(box[3] - box[1])}). Name it in the panel to add it.`;
-          onDrawn("room", box);
+          readout.textContent = `${drawTools[tool]} drawn (${mm(box[2] - box[0])} × ${mm(box[3] - box[1])}). Add it in the panel.`;
+          onDrawn(drawTools[tool], box);
         }
       }
       return;
     }
-    if (tool === "boundary" || tool === "draw wall" || tool === "draw opening") {
+    if (tool === "boundary" || tool === "draw wall" || tool === "draw opening" || tool === "draw beam") {
       const p = toSvg(e);
       const cls = tool === "boundary" ? "ov-boundary" : "ov-drawn";
       if (!start) {
         start = p;
         measure.replaceChildren(s("circle", { cx: p.x, cy: p.y, r: 2, class: cls }));
-        readout.textContent = tool === "boundary" ? "Now click the other end of the open side." : tool === "draw wall" ? "Now click the other end of the wall's centre line." : "Now click the other jamb, along the wall.";
+        readout.textContent = tool === "boundary" ? "Now click the other end of the open side." : "Now click the other end.";
       } else {
         const across = Math.abs(p.x - start.x) >= Math.abs(p.y - start.y);
         const line = (across ? [start.x, start.y, p.x, start.y] : [start.x, start.y, start.x, p.y]).map(round);
@@ -1454,7 +1628,7 @@ function viewer(ex, opts = {}) {
           readout.textContent = `Boundary line ${lines.length} drawn (${mm(length)}). Read again under Boundary lines to use it.`;
         } else {
           drawn.replaceChildren(s("line", { x1: line[0], y1: line[1], x2: line[2], y2: line[3], class: "ov-drawn" }));
-          readout.textContent = `${tool === "draw wall" ? "Wall" : "Opening"} drawn (${mm(length)}). Add it in the panel.`;
+          readout.textContent = `${drawTools[tool]} drawn (${mm(length)}). Add it in the panel.`;
           onDrawn(drawTools[tool], line);
         }
       }
@@ -1503,6 +1677,9 @@ function viewer(ex, opts = {}) {
     "draw wall": "Click the two ends of the wall's centre line (an end a little short of a wall is taken to it).",
     "draw opening": "Click the two jambs of the opening, along its wall.",
     "draw room": "Click two opposite corners of the room.",
+    "draw footing": "Click two opposite corners of the footing.",
+    "draw column": "Click two opposite corners of the column.",
+    "draw beam": "Click the two ends of the beam.",
   };
   const tools = {};
   const toolToggle = (name) => {
@@ -1524,7 +1701,7 @@ function viewer(ex, opts = {}) {
     "div",
     { class: "viewer" },
     svg,
-    h("div", { class: "toolbar" }, toggles, toolToggle("measure"), lines ? toolToggle("boundary") : null, toolToggle("crop"), g && onPick ? Object.keys(drawTools).map(toolToggle) : null, reset, whole),
+    h("div", { class: "toolbar" }, toggles, toolToggle("measure"), lines && g ? toolToggle("boundary") : null, toolToggle("crop"), (g || st) && onPick ? Object.keys(drawTools).map(toolToggle) : null, reset, whole),
     readout,
   );
   return {
@@ -1545,7 +1722,15 @@ function viewer(ex, opts = {}) {
     },
     // The shapes picked: outlined on the drawing.
     select(hits) {
-      chosen.replaceChildren(...hits.map((x) => (x.kind === "space" ? s("polygon", { points: points(x.shape.polygon), class: "ov-selected" }) : x.kind === "face" ? s("polyline", { points: points(x.shape.ring), class: "ov-selected line" }) : rect(x.bbox, "ov-selected", 1))));
+      chosen.replaceChildren(...hits.map((x) => (
+        x.kind === "space"
+          ? s("polygon", { points: points(x.shape.polygon), class: "ov-selected" })
+          : x.kind === "face"
+            ? s("polyline", { points: points(x.shape.ring), class: "ov-selected line" })
+            : x.kind === "beam" && x.shape.centreline
+              ? s("line", { x1: x.bbox[0], y1: x.bbox[1], x2: x.bbox[2], y2: x.bbox[3], class: "ov-selected line" })
+              : rect(x.bbox, "ov-selected", 1)
+      )));
     },
     highlight(boxes) {
       if (!boxes.length) return;
@@ -1928,6 +2113,337 @@ function facesPanel() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Structure
+
+async function viewStructure() {
+  const m = state.model;
+  for (const key of ["footing_types", "footings", "column_types", "columns", "frame_beams", "slabs", "staircases", "extra_height_areas", "lintels"]) {
+    m[key] = m[key] || [];
+  }
+  await evidence();
+  const footingTagOpts = () => m.footing_types.map((t) => t.tag).filter(Boolean);
+  const columnTagOpts = () => m.column_types.map((t) => t.tag).filter(Boolean);
+  const slabOpeningsCol = {
+    label: "Openings",
+    help: "Openings or cut-outs through the slab, e.g. 1000x800; Duct 600x600 x2",
+    width: 140,
+    get: (sRow) => sRow.openings ?? null,
+    show: (v) => (v || []).map((o) => `${o.description && o.description !== "Opening" ? `${o.description} ` : ""}${o.length_mm}x${o.breadth_mm}${o.count > 1 ? ` x${o.count}` : ""}`).join("; "),
+    parse: (v) => {
+      if (!v) return [];
+      return v.split(/[;]+/).map((part) => {
+        const mm = /^(?:(.*?)\s+)?(\d+)\s*[x×]\s*(\d+)(?:\s*[x×]\s*(\d+))?\s*$/i.exec(part.trim());
+        if (!mm) return { description: part.trim() || "Opening", length_mm: null, breadth_mm: null };
+        const op = { description: (mm[1] || "Opening").trim(), length_mm: Number(mm[2]), breadth_mm: Number(mm[3]) };
+        if (mm[4]) op.count = Number(mm[4]);
+        return op;
+      });
+    },
+    set: (sRow, v) => {
+      sRow.openings = v || [];
+    },
+  };
+  return [
+    panel(
+      "Footing types (schedule)",
+      h("p", { class: "hint" }, "Sizes in mm. Clear Review note once you confirm a conflict between drawing and schedule. ◎ highlights the schedule row on the drawing."),
+      editTable(m.footing_types, [
+        evidenceButton((t) => t.tag),
+        { label: "Tag", key: "tag", required: true, width: 70 },
+        { label: "L (mm)", key: "length_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "B (mm)", key: "breadth_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "Depth d (mm)", key: "depth_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "Top L", key: "top_length_mm", type: "int", num: true, dropEmpty: true, width: 65, help: "Sloped footing top length" },
+        { label: "Top B", key: "top_breadth_mm", type: "int", num: true, dropEmpty: true, width: 65, help: "Sloped footing top breadth" },
+        { label: "Slope ht", key: "slope_height_mm", type: "int", num: true, dropEmpty: true, width: 65, help: "D - d vertical height of sloped top" },
+        { label: "PCC thk", key: "pcc_thickness_mm", type: "int", num: true, dropEmpty: true, width: 65 },
+        { label: "PCC proj", key: "pcc_projection_mm", type: "int", num: true, dropEmpty: true, width: 65 },
+        { label: "Pedestal L", key: "pedestal_length_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "Pedestal B", key: "pedestal_breadth_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "Pedestal ht", key: "pedestal_height_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "Review note", key: "review_note", dropEmpty: true, width: 160 },
+        provCol,
+      ], {
+        newRow: () => ({ tag: null, length_mm: null, breadth_mm: null, depth_mm: null }),
+        addLabel: "Add footing type",
+        focus: (t) => t.tag,
+        empty: "No footing types.",
+      }),
+    ),
+    panel(
+      "Footings",
+      h("p", { class: "hint" }, "Group of footings of one type. Enter Excavation depth (mm) from ground to bottom of PCC bed; empty excavation depths surface as MISSING_INFO."),
+      editTable(m.footings, [
+        evidenceButton((f) => f.id),
+        { label: "Id", key: "id", required: true, width: 110 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Type", key: "type", type: "select", options: footingTagOpts, required: true, width: 80 },
+        { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
+        { label: "Excavation depth (mm)", key: "excavation_depth_mm", type: "int", num: true, dropEmpty: true, width: 95 },
+        { label: "Label", key: "label", dropEmpty: true, width: 140 },
+        provCol,
+      ], {
+        newRow: () => ({ id: `FDN-F${m.footings.length + 1}`, level: m.levels?.[0]?.id ?? null, type: null, count: 1 }),
+        addLabel: "Add footing",
+        focus: (f) => f.id,
+        empty: "No footings.",
+      }),
+    ),
+    panel(
+      "Column types (schedule)",
+      h("p", { class: "hint" }, "Fill Width × Depth for rectangular columns, OR Diameter for circular columns."),
+      editTable(m.column_types, [
+        evidenceButton((t) => t.tag),
+        { label: "Tag", key: "tag", required: true, width: 85 },
+        { label: "Width (mm)", key: "width_mm", type: "int", num: true, dropEmpty: true, width: 80 },
+        { label: "Depth (mm)", key: "depth_mm", type: "int", num: true, dropEmpty: true, width: 80 },
+        { label: "Diameter (mm)", key: "diameter_mm", type: "int", num: true, dropEmpty: true, width: 85 },
+        { label: "Review note", key: "review_note", dropEmpty: true, width: 180 },
+        provCol,
+      ], {
+        newRow: () => ({ tag: null, width_mm: null, depth_mm: null }),
+        addLabel: "Add column type",
+        focus: (t) => t.tag,
+        empty: "No column types.",
+      }),
+    ),
+    panel(
+      "Columns",
+      h("p", { class: "hint" }, "Height defaults to the level's Storey height (Project tab). Slab thickness is subtracted when concrete.column_height is to_slab_soffit."),
+      editTable(m.columns, [
+        evidenceButton((c) => c.id),
+        { label: "Id", key: "id", required: true, width: 110 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Type", key: "type", type: "select", options: columnTagOpts, required: true, width: 90 },
+        { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
+        { label: "Height (mm)", key: "height_mm", type: "int", num: true, dropEmpty: true, placeholder: "level's", width: 80 },
+        { label: "Slab thk (mm)", key: "slab_thickness_mm", type: "int", num: true, dropEmpty: true, width: 80 },
+        { label: "Label", key: "label", dropEmpty: true, width: 140 },
+        provCol,
+      ], {
+        newRow: () => ({ id: `C${m.columns.length + 1}`, level: m.levels?.[0]?.id ?? null, type: null, count: 1 }),
+        addLabel: "Add column",
+        focus: (c) => c.id,
+        empty: "No columns.",
+      }),
+    ),
+    repeatColumnsPanel(),
+    panel(
+      "Frame beams",
+      h("p", { class: "hint" }, "Clear span between columns, width b and overall depth D. Set On ground for plinth/tie beams, or Slab thk when rule measures beams/sides below slab."),
+      editTable(m.frame_beams, [
+        evidenceButton((b) => b.id),
+        { label: "Id", key: "id", required: true, width: 110 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Description", key: "description", required: true, width: 170 },
+        { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 75 },
+        { label: "b (mm)", key: "width_mm", type: "int", num: true, dropEmpty: true, width: 65 },
+        { label: "D (mm)", key: "depth_mm", type: "int", num: true, dropEmpty: true, width: 65 },
+        { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
+        { label: "On ground", key: "on_ground", type: "checkbox" },
+        { label: "Landing", key: "landing", type: "checkbox" },
+        { label: "Slab thk (mm)", key: "slab_thickness_mm", type: "int", num: true, dropEmpty: true, width: 80 },
+        { label: "Review note", key: "review_note", dropEmpty: true, width: 150 },
+        provCol,
+      ], {
+        newRow: () => ({ id: `FB${m.frame_beams.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, count: 1, on_ground: false, landing: false }),
+        addLabel: "Add beam",
+        focus: (b) => b.id,
+        empty: "No frame beams.",
+      }),
+    ),
+    panel(
+      "Slabs",
+      h("p", { class: "hint" }, "Slab panels and projections (L × B × thickness). Openings above the rule set's threshold are deducted automatically; Free edge is measured in Rmt when thin enough."),
+      editTable(m.slabs, [
+        evidenceButton((sRow) => sRow.id),
+        { label: "Id", key: "id", required: true, width: 110 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Description", key: "description", required: true, width: 170 },
+        { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 75 },
+        { label: "B (mm)", key: "breadth_mm", type: "int", required: true, num: true, width: 75 },
+        { label: "Thk (mm)", key: "thickness_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
+        slabOpeningsCol,
+        { label: "Free edge (mm)", key: "edge_mm", type: "int", num: true, dropEmpty: true, width: 80 },
+        { label: "Review note", key: "review_note", dropEmpty: true, width: 150 },
+        provCol,
+      ], {
+        newRow: () => ({ id: `S${m.slabs.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, breadth_mm: null, count: 1, openings: [] }),
+        addLabel: "Add slab",
+        focus: (sRow) => sRow.id,
+        empty: "No slabs.",
+      }),
+    ),
+    panel(
+      "Staircases",
+      h("p", { class: "hint" }, "Flights, steps and landings in each staircase, measured on the level it starts from."),
+      editTable(m.staircases, [
+        { label: "Id", key: "id", required: true, width: 90 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Description", key: "description", required: true, width: 180 },
+        { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
+        { label: "Waist (mm)", key: "waist_mm", type: "int", num: true, dropEmpty: true, width: 80 },
+        { label: "Parts", type: "readonly", get: (stRow) => `${(stRow.flights || []).length} flight(s), ${(stRow.landings || []).length} landing(s)` },
+        provCol,
+      ], {
+        newRow: () => ({ id: `ST${m.staircases.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, count: 1, waist_mm: null, flights: [], landings: [] }),
+        addLabel: "Add staircase",
+        focus: (stRow) => stRow.id,
+        empty: "No staircases.",
+      }),
+    ),
+    stairPartsPanel(),
+    panel(
+      "Extra-height formwork areas",
+      h("p", { class: "hint" }, "Areas propped higher than formwork.extra_height_above_mm (stages computed per formwork.extra_height_stage_mm)."),
+      editTable(m.extra_height_areas, [
+        { label: "Id", key: "id", required: true, width: 90 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Description", key: "description", required: true, width: 180 },
+        { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 75 },
+        { label: "B (mm)", key: "breadth_mm", type: "int", required: true, num: true, width: 75 },
+        { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
+        { label: "Prop ht (mm)", key: "prop_height_mm", type: "int", num: true, dropEmpty: true, width: 85 },
+        provCol,
+      ], {
+        newRow: () => ({ id: `EH${m.extra_height_areas.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, breadth_mm: null, count: 1 }),
+        addLabel: "Add extra-height area",
+        focus: (a) => a.id,
+        empty: "No extra-height areas.",
+      }),
+    ),
+    panel(
+      "Lintels",
+      h("p", { class: "hint" }, "Lintels over openings chosen by opening tags or kinds, with explicit depth and side bearing."),
+      editTable(m.lintels, [
+        { label: "Tags", key: "tags", parse: wordList, dropEmpty: true, width: 120 },
+        { label: "Kinds", key: "kinds", parse: (v) => wordList(v.toLowerCase()), dropEmpty: true, width: 120 },
+        { label: "Depth (mm)", key: "depth_mm", type: "int", num: true, dropEmpty: true, width: 80 },
+        { label: "Bearing (mm)", key: "bearing_mm", type: "int", num: true, dropEmpty: true, width: 80 },
+      ], {
+        newRow: () => ({ tags: null, kinds: ["door", "window"], depth_mm: null, bearing_mm: null }),
+        addLabel: "Add lintel rule",
+        empty: "No lintel rules.",
+      }),
+    ),
+  ];
+}
+
+function repeatColumnsPanel() {
+  const m = state.model;
+  const colLevels = [...new Set((m.columns || []).map((c) => c.level).filter(Boolean))];
+  const allLevels = (m.levels || []).map((l) => l.id);
+  const from = h("select", {}, colLevels.length
+    ? colLevels.map((lv) => h("option", { value: lv }, `${lv} (${m.columns.filter((c) => c.level === lv).length})`))
+    : [h("option", { value: "" }, "No columns yet")]);
+  const selectedTargets = new Set();
+  const replace = h("input", { type: "checkbox" });
+  const msg = h("span", { class: "muted" }, state.structNotice || "");
+  state.structNotice = null;
+  const boxes = h("div", { class: "row" });
+  const refreshTargets = () => {
+    selectedTargets.clear();
+    const src = from.value;
+    boxes.replaceChildren(
+      ...allLevels
+        .filter((lv) => lv !== src)
+        .map((lv) => h("label", {}, h("input", {
+          type: "checkbox",
+          onchange: (e) => (e.target.checked ? selectedTargets.add(lv) : selectedTargets.delete(lv)),
+        }), ` ${lv}`)),
+    );
+  };
+  from.addEventListener("change", refreshTargets);
+  refreshTargets();
+  const run = () => {
+    const src = from.value;
+    if (!src || !selectedTargets.size) {
+      msg.textContent = "Pick source and target level(s) first.";
+      return;
+    }
+    const sourceCols = m.columns.filter((c) => c.level === src);
+    const taken = new Set(m.columns.map((c) => c.id));
+    let copied = 0;
+    for (const target of selectedTargets) {
+      if (replace.checked) {
+        m.columns = m.columns.filter((c) => c.level !== target);
+        for (const id of [...taken]) if (id.startsWith(`${target}-`)) taken.delete(id);
+      }
+      for (const c of sourceCols) {
+        const baseType = String(c.type || "").split("-")[0];
+        const scopedType = m.column_types.some((t) => t.tag === `${baseType}-${target}`) ? `${baseType}-${target}` : c.type;
+        let cand = `${target}-${scopedType}`;
+        let idx = 2;
+        while (taken.has(cand)) { cand = `${target}-${scopedType}-${idx}`; idx += 1; }
+        taken.add(cand);
+        const clone = { ...structuredClone(c), id: cand, level: target, type: scopedType };
+        m.columns.push(clone);
+        copied += 1;
+      }
+    }
+    state.structNotice = `Copied ${copied} column row(s).`;
+    changed();
+    render();
+  };
+  return panel(
+    "Repeat columns to levels…",
+    h("p", { class: "hint" }, "A column layout applies to one storey at a time. Copy a storey's columns explicitly onto upper storeys here; column types scoped by storey (e.g. C1-FF) are matched when present."),
+    h("div", { class: "row" }, field("From level", from), field("To level(s)", boxes), h("label", {}, replace, " Replace target level(s)"), h("button", { onclick: run, disabled: !colLevels.length || allLevels.length < 2 }, "Repeat columns"), msg),
+  );
+}
+
+function stairPartsPanel() {
+  const m = state.model;
+  const stairs = m.staircases || [];
+  if (!stairs.length) return null;
+  const picker = h("select", {}, stairs.map((stRow, i) => h("option", { value: i }, `${stRow.id} · ${stRow.level} · ${stRow.description || "?"}`)));
+  const holder = h("div");
+  const show = () => {
+    const stRow = stairs[Number(picker.value) || 0];
+    if (!stRow) return holder.replaceChildren();
+    stRow.flights = stRow.flights || [];
+    stRow.landings = stRow.landings || [];
+    holder.replaceChildren(
+      h("h3", {}, "Flights"),
+      editTable(stRow.flights, [
+        { label: "Description", key: "description", width: 120 },
+        { label: "Count", key: "count", type: "int", num: true, required: true, width: 50 },
+        { label: "Width (mm)", key: "width_mm", type: "int", num: true, required: true, width: 70 },
+        { label: "Inclined L", key: "inclined_length_mm", type: "int", num: true, dropEmpty: true, width: 75 },
+        { label: "Going", key: "going_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "Rise", key: "rise_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "Steps", key: "steps", type: "int", num: true, width: 50 },
+        { label: "Tread", key: "tread_mm", type: "int", num: true, dropEmpty: true, width: 65 },
+        { label: "Riser", key: "riser_mm", type: "int", num: true, dropEmpty: true, width: 65 },
+        { label: "Side edges", key: "side_edges", type: "int", num: true, width: 65 },
+      ], {
+        newRow: () => ({ description: "Flight", count: 1, width_mm: 1200, steps: 0, side_edges: 0 }),
+        addLabel: "Add flight",
+        empty: "No flights.",
+      }),
+      h("h3", {}, "Landings"),
+      editTable(stRow.landings, [
+        { label: "Description", key: "description", width: 120 },
+        { label: "Count", key: "count", type: "int", num: true, required: true, width: 50 },
+        { label: "L (mm)", key: "length_mm", type: "int", num: true, required: true, width: 70 },
+        { label: "B (mm)", key: "breadth_mm", type: "int", num: true, required: true, width: 70 },
+        { label: "Thk (mm)", key: "thickness_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "Edge (mm)", key: "edge_mm", type: "int", num: true, dropEmpty: true, width: 70 },
+        { label: "On ground", key: "on_ground", type: "checkbox" },
+      ], {
+        newRow: () => ({ description: "Landing", count: 1, length_mm: 2400, breadth_mm: 1200, on_ground: false }),
+        addLabel: "Add landing",
+        empty: "No landings.",
+      }),
+    );
+  };
+  picker.addEventListener("change", show);
+  show();
+  return panel("Staircase flights and landings", h("div", { class: "row" }, field("Staircase", picker)), holder);
+}
+
+// ---------------------------------------------------------------------------------------------
 // BOQ items
 
 const TYPICAL_ITEMS = [
@@ -1943,6 +2459,19 @@ const TYPICAL_ITEMS = [
   { description: "Windows and ventilators", unit: "Sqm", calculator: "openings", kinds: ["window", "ventilator"] },
 ];
 
+const TYPICAL_STRUCTURAL_ITEMS = [
+  { description: "Earthwork excavation for footings", unit: "Cum", calculator: "excavation" },
+  { description: "PCC bed under footings", unit: "Cum", calculator: "footing_pcc" },
+  { description: "RCC in footings", unit: "Cum", calculator: "footing_concrete" },
+  { description: "Formwork for footings", unit: "Sqm", calculator: "footing_formwork" },
+  { description: "RCC in columns", unit: "Cum", calculator: "column_concrete" },
+  { description: "Formwork for columns", unit: "Sqm", calculator: "column_formwork" },
+  { description: "RCC in beams", unit: "Cum", calculator: "beam_concrete" },
+  { description: "Formwork for beams", unit: "Sqm", calculator: "beam_formwork" },
+  { description: "RCC in slabs", unit: "Cum", calculator: "slab_concrete" },
+  { description: "Formwork for slabs", unit: "Sqm", calculator: "slab_formwork" },
+];
+
 // A list of words typed as "D1, D2" or "door window".
 const wordList = (v) => {
   const words = v.split(/[\s,;]+/).filter(Boolean);
@@ -1955,12 +2484,13 @@ function viewBoq() {
   const m = state.model;
   m.boq_items = m.boq_items || [];
   const allFinishes = [...new Set((m.rooms || []).flatMap((r) => Object.values(r.finishes || {})))];
-  const addTypical = h("button", { onclick: () => {
-    if (!confirm(`Add ${TYPICAL_ITEMS.length} typical items? Enter each item's BOQ number and check its description and unit.`)) return;
-    for (const t of TYPICAL_ITEMS) m.boq_items.push({ code: null, ...structuredClone(t) });
+  const addTypicalFrom = (source, label) => h("button", { onclick: () => {
+    if (!confirm(`Add ${source.length} typical ${label} items? Enter each item's BOQ number and check its description and unit.`)) return;
+    for (const t of source) m.boq_items.push({ code: null, ...structuredClone(t) });
     changed();
     render();
-  } }, "Add typical items");
+  } }, `Add typical ${label}items`);
+  const addTypical = h("span", { class: "row" }, addTypicalFrom(TYPICAL_ITEMS, ""), addTypicalFrom(TYPICAL_STRUCTURAL_ITEMS, "structural "));
   return [
     panel(
       "BOQ items",

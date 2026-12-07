@@ -6,7 +6,9 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from buildmetric.model.building import (
+    Beam,
     BoqItem,
+    ExternalFace,
     Level,
     Opening,
     OpeningType,
@@ -28,6 +30,8 @@ class Context:
     walls: dict[str, Wall]
     openings_by_room: dict[str, list[Opening]]
     openings_by_wall: dict[str, list[Opening]]
+    openings: dict[str, Opening]
+    beams_by_room: dict[str, list[Beam]]
 
     @classmethod
     def build(cls, model: ProjectModel, rules: RuleSet) -> Context:
@@ -38,6 +42,9 @@ class Context:
                 by_room[space_id].append(op)
             if op.wall:
                 by_wall[op.wall].append(op)
+        beams: dict[str, list[Beam]] = defaultdict(list)
+        for beam in model.beams:
+            beams[beam.room].append(beam)
         return cls(
             model=model,
             rules=rules,
@@ -48,6 +55,8 @@ class Context:
             walls={w.id: w for w in model.walls},
             openings_by_room=dict(by_room),
             openings_by_wall=dict(by_wall),
+            openings={o.id: o for o in model.openings},
+            beams_by_room=dict(beams),
         )
 
     @property
@@ -60,6 +69,12 @@ class Context:
             r
             for r in self.model.rooms
             if r.level == level_id and r.finishes.get(item.calculator) == item.finish
+        ]
+
+    def faces_for(self, item: BoqItem, level_id: str) -> list[ExternalFace]:
+        """External faces on a level whose finish matches the item."""
+        return [
+            f for f in self.model.external_faces if f.level == level_id and f.finish == item.finish
         ]
 
     @staticmethod

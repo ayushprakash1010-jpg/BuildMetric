@@ -30,6 +30,7 @@ CalculatorName = Literal[
     "wall_plaster",
     "wall_paint",
     "ceiling_plaster",
+    "external_plaster",
     "brickwork",
     "openings",
     "manual",
@@ -52,6 +53,7 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "wall_plaster": frozenset({Unit.SQM}),
     "wall_paint": frozenset({Unit.SQM}),
     "ceiling_plaster": frozenset({Unit.SQM}),
+    "external_plaster": frozenset({Unit.SQM}),
     "brickwork": frozenset({Unit.CUM, Unit.SQM}),
     #: Sqm: width x height (of the shutter, with frame_mm); Nos: openings or leaves; Rmt: frame.
     "openings": frozenset({Unit.SQM, Unit.NOS, Unit.RMT}),
@@ -59,6 +61,8 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
 }
 #: Calculator -> units it can produce.
 ALLOWED_UNITS = _ALLOWED_UNITS
+#: Calculators that measure what opts in by a finish key (rooms, external faces).
+FINISH_CALCULATORS: tuple[str, ...] = (*ROOM_CALCULATORS, "external_plaster")
 
 
 def _code_to_str(value: object) -> object:
@@ -91,6 +95,9 @@ class Level(_Strict):
     plaster_height_mm: PositiveInt | None = None
     #: Default brickwork height (e.g. floor to beam bottom).
     brick_height_mm: PositiveInt | None = None
+    #: Default height of the external faces measured with this level (e.g. floor to floor; for
+    #: the top level, to the top of the parapet).
+    external_height_mm: PositiveInt | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -207,6 +214,45 @@ class Wall(_Strict):
     provenance: Provenance = Provenance.USER_INPUT
 
 
+class Beam(_Strict):
+    """A beam below the slab inside a room: its sides are plastered with the room's ceiling and
+    measured with it (when the rule set says so)."""
+
+    id: str
+    #: The room (entry) the beam is in; with a room count above 1, in each of its rooms.
+    room: str
+    description: str = "Beam"
+    #: Length between the walls it spans (its exposed length in the room).
+    length_mm: PositiveInt
+    #: Depth below the slab soffit (the drop): the height of each side.
+    depth_mm: PositiveInt
+    #: Exposed sides: 2 for a beam across the room, 1 for one flush with a wall face.
+    sides: Literal[1, 2] = 2
+    #: Beams like this in each room of the entry.
+    count: PositiveInt = 1
+    provenance: Provenance = Provenance.USER_INPUT
+
+
+class ExternalFace(_Strict):
+    """The outside faces of walls along one outline: round the building, or round a courtyard,
+    duct or light well inside it. Measured by external finish items through ``finish``."""
+
+    id: str
+    level: str
+    description: str
+    #: Length of the faces along the walls (openings included; open stretches left out).
+    length_mm: PositiveInt
+    #: Overrides the level's external height.
+    height_mm: PositiveInt | None = None
+    #: Number of identical outlines this entry represents (e.g. 3 ducts alike).
+    count: PositiveInt = 1
+    #: Finish key measured by an external_plaster item; None: not measured (reported).
+    finish: str | None = None
+    #: Opening entries in these faces (each with its whole count), deducted by the rule set.
+    openings: list[str] = Field(default_factory=list)
+    provenance: Provenance = Provenance.USER_INPUT
+
+
 class ItemPart(_Strict):
     """A further measurement under the same BOQ item, by another calculator or selector: one
     tile item laid on floors and as skirting, one brickwork item in walls of two thicknesses.
@@ -256,7 +302,7 @@ class BoqItem(_Strict):
                 f"BOQ item {self.code}: unit {self.unit.value} is not valid for calculator "
                 f"'{self.calculator}' (allowed: {allowed})"
             )
-        if self.calculator in ROOM_CALCULATORS and not self.finish:
+        if self.calculator in FINISH_CALCULATORS and not self.finish:
             raise ValueError(f"BOQ item {self.code}: calculator '{self.calculator}' needs 'finish'")
         if self.calculator != "brickwork" and (self.material or self.thickness_mm):
             raise ValueError(
@@ -308,6 +354,8 @@ class ProjectModel(_Strict):
     rooms: list[Room] = Field(default_factory=list)
     openings: list[Opening] = Field(default_factory=list)
     walls: list[Wall] = Field(default_factory=list)
+    beams: list[Beam] = Field(default_factory=list)
+    external_faces: list[ExternalFace] = Field(default_factory=list)
     boq_items: list[BoqItem] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -317,6 +365,8 @@ class ProjectModel(_Strict):
         _require_unique(problems, "room id", [r.id for r in self.rooms])
         _require_unique(problems, "opening id", [o.id for o in self.openings])
         _require_unique(problems, "wall id", [w.id for w in self.walls])
+        _require_unique(problems, "beam id", [b.id for b in self.beams])
+        _require_unique(problems, "external face id", [f.id for f in self.external_faces])
         _require_unique(problems, "opening type tag", [t.tag for t in self.opening_types])
         _require_unique(problems, "BOQ code", [i.code for i in self.boq_items])
 
@@ -375,6 +425,23 @@ class ProjectModel(_Strict):
                     problems.append(
                         f"opening {op.id}: wall '{op.wall}' is on level {wall.level}, "
                         f"the opening is on {op.level}"
+                    )
+        for beam in self.beams:
+            if beam.room not in rooms:
+                problems.append(f"beam {beam.id}: unknown room '{beam.room}'")
+        openings = {o.id: o for o in self.openings}
+        for face in self.external_faces:
+            if face.level not in level_ids:
+                problems.append(f"external face {face.id}: unknown level '{face.level}'")
+            _require_unique(problems, f"opening in external face {face.id}", face.openings)
+            for op_id in face.openings:
+                op = openings.get(op_id)
+                if op is None:
+                    problems.append(f"external face {face.id}: unknown opening '{op_id}'")
+                elif op.level != face.level:
+                    problems.append(
+                        f"external face {face.id}: opening '{op_id}' is on level {op.level}, "
+                        f"the face is on {face.level}"
                     )
         for item in self.boq_items:
             for line in item.extra_lines:

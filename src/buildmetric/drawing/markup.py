@@ -1,10 +1,10 @@
 """A marked-up copy of the drawings, for checking a takeoff against what it was read from.
 
-Every model entity read from a drawing (a room, a wall, an opening) is outlined where it was
-read and labelled with its id and the Refs of the measurement lines that use it (the Ref column
-of the measurement sheet). An entity no line uses is labelled "no line". The marks are drawn on
-their own layer, "BuildMetric markup", so a PDF viewer can hide them. This module only draws: it
-computes no quantity.
+Every model entity read from a drawing (a room, a wall, an opening, an external face outline) is
+outlined where it was read and labelled with its id and the Refs of the measurement lines that
+use it (the Ref column of the measurement sheet). An entity no line uses is labelled "no line".
+The marks are drawn on their own layer, "BuildMetric markup", so a PDF viewer can hide them.
+This module only draws: it computes no quantity.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ COLOURS = {
     "room": (0.10, 0.35, 0.90),
     "wall": (0.95, 0.45, 0.00),
     "opening": (0.00, 0.60, 0.20),
+    "face": (0.55, 0.15, 0.65),
 }
 UNUSED = (0.55, 0.55, 0.55)
 #: Refs written in a label before "+N more".

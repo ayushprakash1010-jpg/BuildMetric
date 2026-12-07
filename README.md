@@ -23,6 +23,8 @@ corrects; nothing uncertain is silently marked as verified.
     wall finish is measured along its open side;
   - each **opening**, with its host wall and the rooms on either side (also from the door and
     window layers, where the two jambs do not line up);
+  - the **external faces**: the outline of the outside faces of the walls, round the building
+    and round each courtyard, cut-out or duct open to the sky, with the openings in them;
   - the scale, title block and grid.
 
   One plan can be cropped out of a sheet of several; the schedule and title block are still
@@ -33,7 +35,12 @@ corrects; nothing uncertain is silently marked as verified.
   It proposes model entries and never produces a quantity. Scanned drawings are not supported.
   If the scale it reads is wrong, you set it: type it, measure a dimension line, or (for a DXF)
   use the dimension text instead of the stated units.
-- **Local web app.** Upload drawings and check what was read on an overlay. Fill in what the
+- **Local web app.** Upload drawings and check what was read on an overlay. Click a room, wall
+  or opening on the drawing to see its model entries and measurement lines, and click a line
+  in the takeoff to see what it was measured from. Fix the reading on the drawing: name or
+  rename spaces, mark shafts as not rooms and ducts as open to the sky, retag one opening of
+  several (a D4 that is a D4P), remove what is not there, and draw missing walls, openings and
+  rooms; the edits are kept with the drawing. Fill in what the
   drawing does not say: finishes, heights, extra measurement lines. Import the BOQ from every
   sheet of the tender workbook (or the sheets you choose). Set wall heights in bulk. Confirm the
   rule set (by name and date); an edited rule set has its own name. Then run the takeoff,
@@ -60,7 +67,9 @@ Supported items:
 - internal wall plaster
 - wall paint
 - wall tiles to a dado height (with the jambs of openings in the tiled zone)
-- ceiling plaster
+- ceiling plaster, with the sides of beams below the slab
+- external plaster on the outside faces, less openings by the rule set's area bands (with
+  reveals for large openings)
 - brickwork (m³ or m²)
 - doors and windows, by type: shutters (m², optionally inside a frame), frames (Rmt), and
   counts of openings or of their leaves (Nos)
@@ -106,9 +115,12 @@ when no browser can be started.
    multi-page PDF, give the pages to read (e.g. `1,3-5` or `all`).
 2. Check what was read: rooms, walls, openings, schedule, tags and scale. Click a row to see
    it on the drawing.
-3. **Apply to model** on a level. This adds the opening types, one row per group of identical
-   rooms, each wall, and each opening with its host wall and rooms.
-4. Fill in what the drawing does not give: level heights, room finishes and BOQ items. You
+3. Fix what was read on the drawing where needed (name rooms, retag openings, draw what was
+   missed), then **Apply to model** on a level. This adds the opening types, one row per group
+   of identical rooms, each wall, each opening with its host wall and rooms, and the outlines
+   of the external faces.
+4. Fill in what the drawing does not give: level heights, room finishes, beams, the finishes
+   of the external faces, and BOQ items. You
    can import BOQ items from the tender's Excel/CSV, and optionally ask the AI helper for
    suggestions.
 5. **Run takeoff**, review the lines marked NEEDS REVIEW or MISSING INFO, verify the lines you

@@ -186,6 +186,45 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
 
+    for face in model.external_faces:
+        if not face.finish:
+            reason = "has no finish"
+        elif ("external_plaster", face.finish) not in measured:
+            reason = f"has finish '{face.finish}', which no external_plaster BOQ item measures"
+        else:
+            continue
+        issues.append(
+            Issue(
+                severity=Severity.WARNING,
+                code="FACE_NOT_MEASURED",
+                message=f"External face {face.id} ({face.description}, {face.length_mm} mm) "
+                f"{reason}, so it is not measured.",
+                entities=[face.id],
+            )
+        )
+    for beam in model.beams:
+        room = ctx.rooms[beam.room]
+        if not room.finishes.get("ceiling_plaster"):
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="BEAM_NOT_MEASURED",
+                    message=f"Beam {beam.id} is in room {room.id}, which has no ceiling_plaster "
+                    "finish, so its sides are not measured.",
+                    entities=[beam.id, room.id],
+                )
+            )
+        elif rules.ceiling is not None and not rules.ceiling.measure_beam_sides:
+            issues.append(
+                Issue(
+                    severity=Severity.INFO,
+                    code="BEAM_SIDES_NOT_MEASURED",
+                    message=f"Beam {beam.id}: the rule set does not measure beam sides with the "
+                    "ceiling (ceiling.measure_beam_sides is false).",
+                    entities=[beam.id],
+                )
+            )
+
     if brick_items:
         for wall in model.walls:
             codes = [p.code for p in brick_items if ctx.wall_selected(p, wall)]

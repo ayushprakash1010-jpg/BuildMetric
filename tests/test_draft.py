@@ -63,7 +63,7 @@ def test_reapplying_needs_confirmation_and_keeps_user_entries(plan):
     model["rooms"].append(
         {"id": "MY-ROOM", "level": "GF", "name": "Lobby", "length_mm": 5000, "breadth_mm": 4000}
     )
-    with pytest.raises(DraftConflict, match="already has 12 room/opening/wall entries"):
+    with pytest.raises(DraftConflict, match=r"already has 12 entries \(rooms, openings"):
         apply_extraction(model, plan, "GF")
 
     redo = apply_extraction(model, plan, "GF", replace=True)
@@ -213,7 +213,8 @@ def test_l_shaped_room_gets_cutouts_and_wall_lengths(tmp_path):
 
 
 def test_reapply_replaces_geometry_entries(floor, floor_draft):
-    with pytest.raises(DraftConflict, match="28 room/opening/wall entries"):  # 6 + 12 + 10
+    # 6 rooms + 12 openings + 10 walls + 1 external face outline = 29
+    with pytest.raises(DraftConflict, match="already has 29 entries"):
         apply_extraction(floor_draft.model, floor, "GF")
     again = apply_extraction(floor_draft.model, floor, "GF", replace=True)
     assert len(again.model["walls"]) == 10
@@ -326,3 +327,95 @@ def test_rooms_with_piers_beside_their_windows_are_one_group(tmp_path):
     # Both windows are in the 230 wall.
     found = sorted((o.width_mm, o.thickness_mm) for o in ex.geometry.openings)
     assert found == [(900, 230), (900, 230)]
+
+
+# -- edits made on the drawing, and external faces ---------------------------------------------
+
+
+def test_external_faces_entry(floor_draft):
+    (face,) = floor_draft.model["external_faces"]
+    # 2 x (11 790 + 8 920) = 41 420 mm round the outside (see test_drawing_edits).
+    assert (face["id"], face["description"], face["length_mm"], face["provenance"]) == (
+        "GF-X1",
+        "Outside faces",
+        41420,
+        "CAD_GEOMETRY",
+    )
+    types = {o["id"]: o["type"] for o in floor_draft.model["openings"]}
+    # The entrance D1, the W2, the V1 and the W1 groups: one entry each, no internal door.
+    assert sorted(types[o] for o in face["openings"]) == ["D1", "V1", "W1", "W1", "W1", "W1", "W2"]
+    assert any("Added 1 external face outline(s) (41420 mm" in n for n in floor_draft.notes)
+    assert floor_draft.evidence["GF-X1"]
+
+
+def test_a_tag_given_like_a_schedule_type(tmp_path):
+    from buildmetric.geometry.models import TagOpening
+    from tests.drawing_builder import floor_pt
+
+    path = build_floor_plan(tmp_path / "floor.pdf")
+    edit = TagOpening(id="E1", at=[floor_pt(1450, 3545)], tag="D2P", like="D2")
+    draft = apply_extraction(starter_model("Synthetic"), extract_drawing(path, edits=[edit]), "GF")
+    types = {t["tag"]: t for t in draft.model["opening_types"]}
+    d2, d2p = types["D2"], types["D2P"]
+    assert (d2p["kind"], d2p["width_mm"], d2p["height_mm"], d2p["sill_mm"]) == (
+        d2["kind"],
+        d2["width_mm"],
+        d2["height_mm"],
+        d2["sill_mm"],
+    )
+    assert d2p["provenance"] == "USER_INPUT"
+    counts = {}
+    for o in draft.model["openings"]:
+        counts[o["type"]] = counts.get(o["type"], 0) + o["count"]
+    assert (counts["D2"], counts["D2P"]) == (2, 1)  # 3 D2 on the plan, one made a D2P
+    assert any("Added opening type D2P with the size of D2" in n for n in draft.notes)
+
+
+def test_spaces_that_are_not_rooms_are_left_out(tmp_path):
+    from buildmetric.geometry.models import SpaceKind
+    from tests.drawing_builder import floor_pt
+
+    path = build_floor_plan(tmp_path / "floor.pdf")
+    edit = SpaceKind(id="E1", at=[floor_pt(8710, 7190)], kind="not_room")  # the STORE
+    draft = apply_extraction(starter_model("Synthetic"), extract_drawing(path, edits=[edit]), "GF")
+    assert not any(r["name"] == "STORE" for r in draft.model["rooms"])
+    # Its door now opens from the corridor only: with the entrance, two D1 with one room each.
+    d1 = [o for o in draft.model["openings"] if o["type"] == "D1"]
+    assert sorted((o["count"], tuple(o["spaces"])) for o in d1) == [
+        (1, ("GF-CORRIDOR-11330x1800",)),
+        (1, ("GF-CORRIDOR-11330x1800",)),
+        (1, ("GF-CORRIDOR-11330x1800", "GF-OFFICE-3900x3200")),
+    ]
+    assert any("1 space(s) were marked on the drawing as not rooms" in n for n in draft.notes)
+
+
+def test_values_set_by_hand_survive_a_room_named_on_the_drawing(tmp_path):
+    from buildmetric.geometry.models import NameSpace
+    from tests.drawing_builder import floor_pt
+
+    path = build_floor_plan(tmp_path / "floor.pdf")
+    first = apply_extraction(starter_model("Synthetic"), extract_drawing(path), "GF")
+    model = first.model
+    toilet = next(r for r in model["rooms"] if r["name"] == "TOILET")
+    toilet["finishes"] = {"flooring": "anti-skid"}
+    toilet["dado_height_mm"] = 2100
+    model["external_faces"][0]["finish"] = "ext-plaster"
+    model["beams"] = [{"id": "B1", "room": toilet["id"], "length_mm": 1800, "depth_mm": 300}]
+
+    # The toilet is named on the drawing: read again, its entry has a new id.
+    edit = NameSpace(id="E1", at=[floor_pt(1130, 7190)], name="WASH")
+    again = apply_extraction(
+        model,
+        extract_drawing(path, edits=[edit]),
+        "GF",
+        replace=True,
+        previous_evidence=first.evidence,
+    )
+    wash = next(r for r in again.model["rooms"] if r["name"] == "WASH")
+    assert wash["id"] == "GF-WASH-3000x1800"
+    assert (wash["finishes"], wash["dado_height_mm"]) == ({"flooring": "anti-skid"}, 2100)
+    assert again.model["beams"][0]["room"] == "GF-WASH-3000x1800"
+    assert again.model["external_faces"][0]["finish"] == "ext-plaster"
+    assert any("read again under a new id" in n for n in again.notes)
+    _, problems = validate_model_data(again.model)
+    assert not [p for p in problems if "WASH" in p or "beams" in p]

@@ -4,7 +4,7 @@
 // nodes, never as HTML.
 
 const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster"];
-const CALCULATORS = [...ROOM_CALCULATORS, "brickwork", "openings", "manual"];
+const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "manual"];
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "rooms", "openings", "walls", "boq", "takeoff", "history"];
@@ -24,6 +24,10 @@ const state = {
   openItems: new Set(),
   evidence: null, // entity id -> {drawing, page, boxes}; null until loaded
   focus: null, // boxes to highlight when the drawing view opens
+  pick: null, // model entry ids whose shapes are selected when the drawing view opens
+  rowFocus: null, // model entry id whose table row is highlighted when its tab opens
+  lineFocus: null, // takeoff line ids highlighted when the takeoff opens
+  viewBoxes: {}, // drawing id -> the viewer's zoom and pan, kept while editing
   selected: new Set(), // takeoff line fingerprints ticked for verification
 };
 
@@ -245,7 +249,12 @@ function render() {
   const main = document.getElementById("main");
   main.replaceChildren();
   Promise.resolve(views[state.tab]())
-    .then((content) => main.replaceChildren(...[content].flat()))
+    .then((content) => {
+      main.replaceChildren(...[content].flat());
+      // A row asked for from the drawing (or a takeoff line) is shown and marked.
+      main.querySelector("tr.focus")?.scrollIntoView({ block: "center" });
+      state.rowFocus = null;
+    })
     .catch(showError);
 }
 
@@ -278,8 +287,44 @@ async function showOnDrawing(ids) {
   if (!found.length) return alert("This entry was not read from a drawing.");
   const drawing = found[0].drawing;
   state.focus = found.filter((f) => f.drawing === drawing).flatMap((f) => f.boxes);
+  state.pick = [ids].flat().filter((id) => ev[id]?.drawing === drawing);
   if (state.tab === "drawings" && state.drawingId === drawing) render();
   else go("drawings", drawing);
+}
+
+// Model entries read at these boxes of a drawing (the box of a room, wall, opening or outline).
+function entriesAt(drawingId, boxes) {
+  const same = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.05);
+  return Object.entries(state.evidence || {})
+    .filter(([, at]) => at.drawing === drawingId && at.boxes.some((b) => boxes.some((x) => same(b, x))))
+    .map(([id]) => id);
+}
+
+// The takeoff lines measured from these model entries (null until a takeoff has run).
+function linesFrom(ids) {
+  if (!state.result) return null;
+  const wanted = new Set(ids);
+  return state.result.items.flatMap((item) => item.lines.filter((ln) => ln.sources.some((src) => wanted.has(src))).map((ln) => ({ item, ln })));
+}
+
+// The tab that lists a model entry, and going there with its row marked.
+function tabOf(id) {
+  const m = state.model;
+  const has = (key) => (m[key] || []).some((e) => e.id === id);
+  if (has("rooms") || has("beams")) return "rooms";
+  if (has("walls") || has("external_faces")) return "walls";
+  return "openings";
+}
+
+function showRow(id) {
+  state.rowFocus = id;
+  go(tabOf(id));
+}
+
+function showLines(found) {
+  for (const { item } of found) state.openItems.add(item.code);
+  state.lineFocus = new Set(found.map(({ ln }) => ln.id));
+  go("takeoff");
 }
 
 function evidenceButton(idOf) {
@@ -306,7 +351,7 @@ function editTable(list, cols, opts = {}) {
       ...list.map((row, i) =>
         h(
           "tr",
-          {},
+          { class: opts.focus && state.rowFocus && opts.focus(row) === state.rowFocus ? "focus" : null },
           cols.map((c) => h("td", { class: c.num ? "num" : null, style: c.width ? `min-width:${c.width}px` : null }, cell(row, c, draw))),
           h(
             "td",
@@ -506,12 +551,13 @@ function viewProject() {
     rulesetPanel(),
     panel(
       "Levels",
-      h("p", { class: "hint" }, "Plaster height is the default wall-finish height (floor to slab soffit); brick height is floor to beam bottom. Rooms and walls can override them."),
+      h("p", { class: "hint" }, "Plaster height is the default wall-finish height (floor to slab soffit); brick height is floor to beam bottom; external height is the height of the outside faces measured with the level (floor to floor; for the top level, to the top of the parapet). Rooms, walls and external faces can override them."),
       editTable(m.levels, [
         { label: "Id", key: "id", required: true, width: 70 },
         { label: "Name", key: "name", required: true, width: 160 },
         { label: "Plaster height (mm)", key: "plaster_height_mm", type: "int", num: true },
         { label: "Brick height (mm)", key: "brick_height_mm", type: "int", num: true },
+        { label: "External height (mm)", key: "external_height_mm", type: "int", num: true, dropEmpty: true },
       ], { newRow: () => ({ id: `L${m.levels.length + 1}`, name: "", plaster_height_mm: null, brick_height_mm: null }), addLabel: "Add level" }),
     ),
     panel(
@@ -658,16 +704,175 @@ async function viewDrawings() {
   return [list, drawingReview(r.entry, r.extraction)];
 }
 
+// A shape on the drawing picked for review or editing: what it is, its box, and the page point
+// an edit of it applies to.
+const centreOf = (b) => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+const SPACE_KINDS = { room: "room", not_room: "not a room", open: "open to the sky" };
+function shapeHit(kind, shape, at = null) {
+  const point = at || (kind === "space" && shape.point) || centreOf(shape.bbox);
+  return { kind, id: shape.id, bbox: shape.bbox, at: point.map((v) => Math.round(v * 100) / 100), shape };
+}
+
+function describeHit(x) {
+  const sh = x.shape;
+  if (x.kind === "space") return `Space ${sh.id} · ${sh.name ?? "no name"} · ${sh.length_mm} × ${sh.breadth_mm} · ${sh.area_m2.toFixed(3)} m²${sh.kind && sh.kind !== "room" ? ` · ${SPACE_KINDS[sh.kind]}` : ""}`;
+  if (x.kind === "opening") return `Opening ${sh.id} · ${sh.tag ?? "no tag"} · ${sh.width_mm} wide in a ${sh.thickness_mm} wall`;
+  if (x.kind === "wall") return `Wall ${sh.id} · ${sh.description} · ${sh.length_mm} × ${sh.thickness_mm}`;
+  return `External faces ${sh.id} · ${sh.kind === "outside" ? "round the building" : `round ${sh.around}`} · ${sh.length_mm} mm along walls · ${sh.openings.length} opening(s)`;
+}
+
 function drawingReview(entry, ex) {
   // Boundary lines (page points): the stored ones, plus any drawn since; read again to use them.
   const lines = (entry.boundaries || []).map((l) => [...l]);
-  const view = viewer(ex, lines);
   const g = ex.geometry;
   const schedRows = ex.schedules.flatMap((sc) => sc.rows);
   const tagGroups = new Map([...groupBy(ex.tags, (t) => t.tag)].sort(([a], [b]) => natural(a, b)));
   const roomGroups = groupBy(ex.rooms, (r) => `${r.name ?? ""}|${r.length_mm}|${r.breadth_mm}`);
   const known = new Set(schedRows.map((r) => r.tag));
   const tb = ex.title_block || {};
+
+  let picked = [];
+  const selection = h("div");
+  const pending = h("div");
+  const view = viewer(ex, {
+    lines,
+    onPick: (hit, add) => {
+      if (!add) picked = hit ? [hit] : [];
+      else if (hit) picked = picked.some((x) => x.id === hit.id) ? picked.filter((x) => x.id !== hit.id) : [...picked, hit];
+      view.select(picked);
+      drawSelection();
+    },
+    onDrawn: (tool, shape) => drawPending(tool, shape),
+  });
+  const pick = (hit) => {
+    picked = [hit];
+    view.select(picked);
+    view.highlight([hit.bbox]);
+    drawSelection();
+  };
+
+  // Edits are stored with the drawing and the page read again with them.
+  const addEdits = async (edits) => {
+    try {
+      for (const edit of edits) await api("POST", projectUrl(`/drawings/${entry.id}/edits`), edit);
+      await loadProject(state.pid);
+      render();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  const runTakeoff = async () => {
+    try {
+      await flush();
+      state.result = await api("POST", projectUrl("/takeoff"));
+      drawSelection();
+    } catch (e) {
+      alert(e.detail?.problems?.length ? `${e.message}:\n${e.detail.problems.slice(0, 8).join("\n")}` : e.message);
+    }
+  };
+
+  const linesBlock = (ids) => {
+    if (!ids.length) return null;
+    const found = linesFrom(ids);
+    if (found === null) return h("div", { class: "row" }, h("span", { class: "muted" }, "Run the takeoff to see the measurement lines that use it."), h("button", { class: "small", onclick: runTakeoff }, "Run takeoff"));
+    if (!found.length) return h("p", { class: "muted" }, "No measurement line uses it.");
+    return h(
+      "div",
+      {},
+      h("p", { class: "notes" }, `Measured in ${found.length} line(s); click one to open it in the takeoff.`),
+      h("div", { class: "table-wrap", style: "max-height:220px" }, table(["Item", "Ref", "Description", "Qty"], found.slice(0, 60).map((f) => h(
+        "tr",
+        { class: "clickable", onclick: () => showLines([f]) },
+        h("td", {}, f.item.code),
+        h("td", { class: "nowrap" }, f.ln.id),
+        h("td", {}, f.ln.description || f.ln.location),
+        h("td", { class: "num" }, fmt(f.ln.quantity)),
+      )), { num: ["Qty"] })),
+      h("div", { class: "row", style: "margin-top:6px" }, h("button", { class: "small", onclick: () => showLines(found) }, "Show them all in the takeoff")),
+    );
+  };
+
+  const actions = () => {
+    const of = (kind) => picked.filter((x) => x.kind === kind);
+    const spaces = of("space");
+    const ops = of("opening");
+    const walls = of("wall");
+    const out = [];
+    if (spaces.length) {
+      const at = spaces.map((x) => x.at);
+      const name = h("input", { value: spaces.length === 1 ? spaces[0].shape.name ?? "" : "", placeholder: "e.g. ELECTRICAL", style: "width:170px" });
+      const named = () => (name.value.trim() ? addEdits([{ action: "name_space", at, name: name.value.trim() }]) : alert("Enter a name."));
+      out.push(
+        h("div", { class: "row" }, field(spaces.length > 1 ? `Name of the ${spaces.length} spaces` : "Room name", name), h("button", { class: "primary", onclick: named }, "Name")),
+        h("div", { class: "row", style: "margin-top:6px" }, [["not_room", "Not a room (shaft, void)"], ["open", "Open to the sky (duct, light well)"], ["room", "A room"]]
+          .filter(([kind]) => kind !== "room" || spaces.some((x) => x.shape.kind && x.shape.kind !== "room"))
+          .map(([kind, label]) => h("button", { class: "small", onclick: () => addEdits([{ action: "space_kind", at, kind }]) }, label))),
+      );
+    }
+    if (ops.length) {
+      const at = ops.map((x) => x.at);
+      const tags = [...new Set([...schedRows.map((r) => r.tag), ...(state.model.opening_types || []).map((x) => x.tag)])].filter(Boolean).sort(natural);
+      const tag = h("input", { list: "dl-op-tags", placeholder: "e.g. D4P", style: "width:100px" });
+      const like = h("select", {}, h("option", { value: "" }, "—"), tags.map((x) => h("option", { value: x, selected: ops[0].shape.tag === x }, x)));
+      const tagged = () => (tag.value.trim() ? addEdits([{ action: "tag_opening", at, tag: tag.value.trim(), like: like.value || null }]) : alert("Enter a tag."));
+      out.push(
+        datalist("dl-op-tags", tags),
+        h("div", { class: "row", style: "margin-top:8px" }, field(ops.length > 1 ? `Tag of the ${ops.length} openings` : "Tag", tag), field("A new tag takes the size of", like), h("button", { class: "primary", onclick: tagged }, "Set the tag")),
+        h("div", { class: "row", style: "margin-top:6px" }, h("button", { class: "small danger", onclick: () => addEdits([{ action: "remove_opening", at }]) }, ops.length > 1 ? "Not openings (the spaces either side join)" : "Not an opening (the spaces either side join)")),
+      );
+    }
+    if (walls.length) {
+      out.push(h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "small danger", onclick: () => addEdits(walls.map((x) => ({ action: "remove_wall", box: x.bbox }))) }, walls.length > 1 ? "Not walls (rooms either side join)" : "Not a wall (the rooms either side join)")));
+    }
+    return out;
+  };
+
+  const drawSelection = () => {
+    if (!picked.length) {
+      selection.replaceChildren(panel(
+        "Select on the drawing",
+        h("p", { class: "hint" }, g
+          ? "Click a room, wall or opening on the drawing (shift-click to add more) to see its model entries and the measurement lines that use it, and to fix it: name a room, mark a duct open to the sky, give one opening another tag (a D4 that is a D4P), or remove what is not there. Draw what the reader missed with the draw tools under the drawing."
+          : "No walls were read, so there is nothing to select. Set the scale and the layer roles first."),
+      ));
+      return;
+    }
+    const ids = [...new Set(picked.flatMap((x) => entriesAt(entry.id, [x.bbox])))];
+    selection.replaceChildren(panel(
+      picked.length > 1 ? `Selected (${picked.length})` : "Selected",
+      h("ul", { class: "issues" }, picked.map((x) => h("li", {}, describeHit(x), x.shape.notes?.length ? h("div", { class: "notes" }, x.shape.notes.join(" ")) : null))),
+      h("p", {}, h("strong", {}, "In the model: "), ids.length ? ids.map((id) => [h("a", { onclick: () => showRow(id), title: "Open its row" }, id), " "]) : h("span", { class: "muted" }, entry.level ? "no entry: apply the drawing again to add it." : "not applied to the model yet.")),
+      linesBlock(ids),
+      g ? actions() : null,
+      h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "small", onclick: () => { picked = []; view.select([]); drawSelection(); } }, "Clear the selection")),
+    ));
+  };
+
+  const drawPending = (tool, shape) => {
+    if (!tool || !shape) return pending.replaceChildren();
+    const k = ex.scale.mm_per_pt;
+    const size = (a, b) => (k ? `≈ ${Math.round(a * k)}${b === undefined ? "" : ` × ${Math.round(b * k)}`} mm` : "");
+    const cancel = h("button", { class: "small", onclick: () => { view.clearDrawn(); drawPending(null); } }, "Cancel");
+    if (tool === "wall") {
+      const thickness = h("input", { value: "115", list: "dl-thickness", inputmode: "numeric", style: "width:80px" });
+      const add = () => {
+        const mm = Number(thickness.value);
+        if (!(Number.isInteger(mm) && mm >= 50 && mm <= 600)) return alert("The thickness is a whole number of mm, 50 to 600.");
+        addEdits([{ action: "add_wall", a: shape.slice(0, 2), b: shape.slice(2), thickness_mm: mm }]);
+      };
+      pending.replaceChildren(panel("Add the wall drawn", h("p", { class: "hint" }, `Centre line ${size(Math.abs(shape[2] - shape[0]) + Math.abs(shape[3] - shape[1]))}; an end clicked a little short of a wall is taken to it. The rooms either side are read again.`), datalist("dl-thickness", ["75", "100", "115", "150", "230"]), h("div", { class: "row" }, field("Thickness (mm)", thickness), h("button", { class: "primary", onclick: add }, "Add this wall"), cancel)));
+    } else if (tool === "opening") {
+      const tags = [...new Set([...schedRows.map((r) => r.tag), ...(state.model.opening_types || []).map((x) => x.tag)])].filter(Boolean).sort(natural);
+      const tag = h("input", { list: "dl-new-tags", placeholder: "e.g. D1", style: "width:90px" });
+      const like = h("select", {}, h("option", { value: "" }, "—"), tags.map((x) => h("option", { value: x }, x)));
+      const add = () => addEdits([{ action: "add_opening", a: shape.slice(0, 2), b: shape.slice(2), tag: tag.value.trim() || null, like: like.value || null }]);
+      pending.replaceChildren(panel("Add the opening drawn", h("p", { class: "hint" }, `From jamb to jamb along its wall, ${size(Math.abs(shape[2] - shape[0]) + Math.abs(shape[3] - shape[1]))}. The rooms on either side are found from the drawing.`), datalist("dl-new-tags", tags), h("div", { class: "row" }, field("Tag", tag), field("A new tag takes the size of", like), h("button", { class: "primary", onclick: add }, "Add this opening"), cancel)));
+    } else {
+      const name = h("input", { placeholder: "e.g. STORE", style: "width:150px" });
+      const add = () => (name.value.trim() ? addEdits([{ action: "add_room", box: shape, name: name.value.trim() }]) : alert("Enter the room's name."));
+      pending.replaceChildren(panel("Add the room drawn", h("p", { class: "hint" }, `A rectangle ${size(shape[2] - shape[0], shape[3] - shape[1])}. Use it where no closed space was found; where a wall is missing, draw the wall instead.`), h("div", { class: "row" }, field("Room name", name), h("button", { class: "primary", onclick: add }, "Add this room"), cancel)));
+    }
+  };
 
   const level = h("input", { list: "dl-levels", value: entry.level || tb.level || (state.model.levels?.[0]?.id ?? "GF"), style: "width:90px" });
   const notes = h("ul", { class: "issues" });
@@ -678,10 +883,12 @@ function drawingReview(entry, ex) {
       state.model = r.model;
       state.problems = r.problems;
       state.evidence = null;
+      state.result = null;
       renderProblems();
       notes.replaceChildren(...r.notes.map((n) => h("li", {}, n)));
       state.meta = (await api("GET", projectUrl())).meta;
       await evidence();
+      drawSelection();
     } catch (e) {
       if (e.status === 409 && confirm(`${e.message}\n\nReplace them? The current model is kept in the history.`)) return apply(true);
       if (e.status !== 409) alert(e.message);
@@ -692,11 +899,13 @@ function drawingReview(entry, ex) {
   const side = h(
     "div",
     { class: "side" },
+    pending,
+    selection,
     panel(
       "Use in the model",
       tb.title || tb.drawing_no ? h("p", { class: "notes" }, [tb.drawing_no && `Drawing ${tb.drawing_no}`, tb.title, tb.revision && `Rev ${tb.revision}`].filter(Boolean).join(" · ")) : null,
       h("p", { class: "hint" }, g
-        ? "Adds the schedule as opening types, each closed space as a room (identical rooms grouped), each wall for brickwork, and each opening with its host wall and the rooms on either side. Then set the finishes of the rooms and check the walls."
+        ? "Adds the schedule as opening types, each closed space as a room (identical rooms grouped), each wall for brickwork, each opening with its host wall and the rooms on either side, and the outlines of the external faces. Then set the finishes of the rooms and check the walls. Applying again after edits keeps what you set by hand on the entries read again."
         : "Adds the schedule as opening types, the room labels as rooms (identical rooms grouped) and one opening group per tag. No walls were read, so assign the rooms of each opening by hand."),
       datalist("dl-levels", (state.model.levels || []).map((l) => l.id)),
       h("div", { class: "row" }, field(tb.level ? `Level (the title says ${tb.level})` : "Level", level), h("button", { class: "primary", onclick: () => apply(false) }, "Apply to model")),
@@ -707,9 +916,10 @@ function drawingReview(entry, ex) {
       entry.dxf ? h("p", { class: "notes" }, `Converted from DXF (units: ${entry.dxf.units}), drawn at 1:${entry.dxf.ratio}. `, entry.dxf.notes.join(" ")) : null,
       ex.issues.length ? h("ul", { class: "issues" }, ex.issues.map((i) => h("li", {}, i))) : h("p", { class: "muted" }, "Nothing to report."),
     ),
+    editsPanel(entry, ex, view),
     scalePanel(entry, ex, view),
     regionPanel(entry, ex, view),
-    g ? geometryPanels(g, view, spaceName) : null,
+    g ? geometryPanels(g, view, spaceName, pick) : null,
     g ? boundaryPanel(entry, ex, view, lines) : null,
     panel(
       `Schedule (${schedRows.length})`,
@@ -748,6 +958,22 @@ function drawingReview(entry, ex) {
     ),
     layerPanel(entry, ex),
   );
+
+  // Opened from a model row or a takeoff line: its shapes are selected and shown.
+  if (state.pick && g) {
+    const boxes = state.pick.flatMap((id) => state.evidence?.[id]?.boxes || []);
+    const same = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 0.05);
+    const shapes = [
+      ...g.openings.map((o) => shapeHit("opening", o)),
+      ...g.walls.map((w) => shapeHit("wall", w)),
+      ...g.spaces.map((sp) => shapeHit("space", sp)),
+      ...(g.external || []).map((x) => shapeHit("face", x)),
+    ];
+    picked = shapes.filter((x) => boxes.some((b) => same(b, x.bbox)));
+    view.select(picked);
+  }
+  state.pick = null;
+  drawSelection();
   if (state.focus) {
     const boxes = state.focus;
     state.focus = null;
@@ -756,25 +982,74 @@ function drawingReview(entry, ex) {
   return h("div", { class: "viewer-layout" }, view.el, side);
 }
 
-function geometryPanels(g, view, spaceName) {
+function editsPanel(entry, ex, view) {
+  const edits = entry.edits || [];
+  const results = new Map((ex.edit_results || []).map((r) => [r.id, r]));
+  const g = ex.geometry;
+  const boxOf = (id) => g && [...g.spaces, ...g.walls, ...g.openings].find((x) => x.id === id)?.bbox;
+  const remove = async (id) => {
+    try {
+      await api("DELETE", projectUrl(`/drawings/${entry.id}/edits/${encodeURIComponent(id)}`));
+      await loadProject(state.pid);
+      render();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  return panel(
+    `Edits on the drawing (${edits.length})`,
+    h("p", { class: "hint" }, "Changes made on the drawing: rooms named, spaces marked as not rooms or open to the sky, openings tagged, removed or added, walls removed or drawn, rooms drawn. They are kept with the drawing and applied every time it is read (also with other layer roles or another scale), until removed. Apply the drawing to the model again to use them."),
+    edits.length
+      ? table(["Edit", "What", "Found", ""], edits.map((e) => {
+          const r = results.get(e.id);
+          const boxes = (r?.targets || []).map(boxOf).filter(Boolean);
+          return h(
+            "tr",
+            { class: boxes.length ? "clickable" : null, onclick: () => boxes.length && view.highlight(boxes) },
+            h("td", {}, e.id),
+            h("td", {}, r?.text || e.action.replace("_", " ")),
+            h("td", { class: !r || r.found < r.of ? "err" : null }, r ? `${r.found} of ${r.of}${r.note ? ` (${r.note})` : ""}` : "not applied"),
+            h("td", {}, h("button", { class: "small", onclick: (ev) => { ev.stopPropagation(); remove(e.id); } }, "Remove")),
+          );
+        }))
+      : h("p", { class: "muted" }, "No edits."),
+  );
+}
+
+function geometryPanels(g, view, spaceName, pick) {
   const spaces = [...g.spaces].sort((a, b) => natural(a.name ?? "~", b.name ?? "~"));
+  const external = g.external || [];
   return [
     panel(
       `Rooms found (${g.spaces.length})`,
       table(["Name", "L × B (mm)", "Area m²", ""], spaces.map((sp) => h(
         "tr",
-        { class: "clickable", onclick: () => view.highlight([sp.bbox]) },
-        h("td", {}, sp.name ?? h("span", { class: "err" }, "no label")),
+        { class: "clickable", onclick: () => pick(shapeHit("space", sp)) },
+        h("td", {}, sp.name ?? h("span", { class: "err" }, "no label"), sp.kind && sp.kind !== "room" ? h("span", { class: "prov" }, ` ${SPACE_KINDS[sp.kind]}`) : null),
         h("td", { class: "nowrap" }, `${sp.length_mm} × ${sp.breadth_mm}`),
         h("td", { class: "num" }, sp.area_m2.toFixed(3)),
         h("td", { class: "notes" }, sp.notes.join(" ")),
       )), { num: ["Area m²"] }),
     ),
     panel(
+      `External faces found (${external.length})`,
+      h("p", { class: "hint" }, "The outside faces of the walls, from the outline of the plan: round the building, and round each courtyard, cut-out and space marked open to the sky (a duct, a light well). Measured along the walls; stretches along edge or boundary lines (no wall) are left out. Shown as the purple outline (layer “exterior”)."),
+      external.length
+        ? table(["Outline", "Along walls (mm)", "Openings", ""], external.map((x) => h(
+            "tr",
+            { class: "clickable", onclick: () => pick(shapeHit("face", x)) },
+            h("td", {}, x.kind === "outside" ? "Round the building" : `Round ${x.around}`),
+            h("td", { class: "num" }, x.length_mm),
+            h("td", { class: "num" }, x.openings.length),
+            h("td", { class: "notes" }, x.notes.join(" ")),
+          )), { num: ["Along walls (mm)", "Openings"] })
+        : h("p", { class: "muted" }, "No outline found."),
+    ),
+    panel(
       `Walls found (${g.walls.length})`,
       h("div", { class: "table-wrap", style: "max-height:260px" }, table(["Wall", "Length", "Thk", "Openings"], g.walls.map((w) => h(
         "tr",
-        { class: "clickable", onclick: () => view.highlight([w.bbox]) },
+        { class: "clickable", onclick: () => pick(shapeHit("wall", w)) },
         h("td", {}, w.description),
         h("td", { class: "num" }, w.length_mm),
         h("td", { class: "num" }, w.thickness_mm),
@@ -785,7 +1060,7 @@ function geometryPanels(g, view, spaceName) {
       `Openings found (${g.openings.length})`,
       h("div", { class: "table-wrap", style: "max-height:260px" }, table(["Tag", "Width", "Between", ""], [...g.openings].sort((a, b) => natural(a.tag ?? "~", b.tag ?? "~")).map((o) => h(
         "tr",
-        { class: "clickable", onclick: () => view.highlight([o.bbox]) },
+        { class: "clickable", onclick: () => pick(shapeHit("opening", o)) },
         h("td", {}, o.tag ?? h("span", { class: "err" }, "no tag")),
         h("td", { class: "num" }, o.width_mm),
         h("td", {}, o.spaces.map(spaceName).join(" ↔ ") || h("span", { class: "err" }, "?")),
@@ -989,16 +1264,22 @@ function groupBy(list, key) {
   return map;
 }
 
-function viewer(ex, lines = null) {
+function viewer(ex, opts = {}) {
+  const lines = opts.lines ?? null;
+  const onPick = opts.onPick || null;
+  const onDrawn = opts.onDrawn || (() => {});
   const W = ex.width_pt;
   const H = ex.height_pt;
   const g = ex.geometry;
   const rect = (b, cls, pad = 1.5, tip = null) => s("rect", { x: b[0] - pad, y: b[1] - pad, width: b[2] - b[0] + 2 * pad, height: b[3] - b[1] + 2 * pad, class: cls }, tip ? s("title", {}, tip) : null);
+  const points = (ps) => ps.map((p) => p.join(",")).join(" ");
   const layers = {};
   if (g) {
-    layers.spaces = s("g", {}, g.spaces.map((sp) => s("polygon", { points: sp.polygon.map((p) => p.join(",")).join(" "), class: sp.name ? "ov-space" : "ov-space unnamed" }, s("title", {}, `${sp.name ?? "no label"} · ${sp.length_mm} × ${sp.breadth_mm} · ${sp.area_m2.toFixed(3)} m²`))));
+    const kindClass = { not_room: " notroom", open: " opensky" };
+    layers.spaces = s("g", {}, g.spaces.map((sp) => s("polygon", { points: points(sp.polygon), class: `ov-space${sp.name ? "" : " unnamed"}${kindClass[sp.kind] || ""}` }, s("title", {}, `${sp.name ?? "no label"} · ${sp.length_mm} × ${sp.breadth_mm} · ${sp.area_m2.toFixed(3)} m²${sp.kind && sp.kind !== "room" ? ` · ${SPACE_KINDS[sp.kind]}` : ""}`))));
     layers.walls = s("g", {}, g.walls.map((w) => rect(w.bbox, "ov-wall", 0, `${w.description} · ${w.length_mm} × ${w.thickness_mm}`)));
     layers.openings = s("g", {}, g.openings.map((o) => rect(o.bbox, o.tag ? "ov-opening" : "ov-opening untagged", 0.5, `${o.tag ?? "no tag"} · ${o.width_mm}`)));
+    if (g.external?.length) layers.exterior = s("g", {}, g.external.map((x) => s("polyline", { points: points(x.ring), class: "ov-exterior" }, s("title", {}, `${x.kind === "outside" ? "outside faces" : `faces round ${x.around}`} · ${x.length_mm} mm along walls · ${x.openings.length} opening(s)`))));
     if (g.unexplained_gaps.length) layers.gaps = s("g", {}, g.unexplained_gaps.map((b) => rect(b, "ov-gap", 2, "gap in one wall face")));
     if (g.open_areas?.length) layers.open = s("g", {}, g.open_areas.map((b) => rect(b, "ov-open", 0, "open area: closed only by edge or boundary lines, not a room")));
   }
@@ -1011,6 +1292,8 @@ function viewer(ex, lines = null) {
   layers.schedule = s("g", {}, ex.schedules.map((sc) => rect(sc.bbox, "ov-schedule", 4)));
   layers.tags = s("g", {}, ex.tags.map((t) => rect(t.bbox, t.in_schedule ? "ov-tag" : "ov-tag unknown")));
   layers.labels = s("g", {}, ex.rooms.map((r) => rect(r.bbox, r.name ? "ov-room" : "ov-room unnamed")));
+  const chosen = s("g");
+  const drawn = s("g");
   const hi = s("g");
   const measure = s("g");
   const svg = s(
@@ -1018,18 +1301,23 @@ function viewer(ex, lines = null) {
     { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "xMidYMid meet" },
     s("image", { href: `${projectUrl(`/drawings/${encodeURIComponent(state.drawingId)}/page.png`)}`, x: 0, y: 0, width: W, height: H }),
     Object.values(layers),
+    chosen,
+    drawn,
     hi,
     measure,
   );
-  // A cropped drawing opens on its region.
+  // A cropped drawing opens on its region; while editing, the view stays where it was.
   const home = () => {
     if (!ex.region) return { x: 0, y: 0, w: W, h: H };
     const [x0, y0, x1, y1] = ex.region;
     const pad = Math.max(10, (x1 - x0) * 0.05, (y1 - y0) * 0.05);
     return { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
   };
-  let vb = home();
-  const setVb = () => svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+  let vb = state.viewBoxes[state.drawingId] || home();
+  const setVb = () => {
+    svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+    state.viewBoxes[state.drawingId] = vb;
+  };
   setVb();
   const toSvg = (e) => {
     const p = svg.createSVGPoint();
@@ -1048,47 +1336,96 @@ function viewer(ex, lines = null) {
     setVb();
   }, { passive: false });
 
+  // What is under a click: an opening, else a wall, else the smallest space, else an outline.
+  const inBox = (b, p, pad) => p.x >= b[0] - pad && p.x <= b[2] + pad && p.y >= b[1] - pad && p.y <= b[3] + pad;
+  const inPolygon = (poly, p) => {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i];
+      const [xj, yj] = poly[j];
+      if (yi > p.y !== yj > p.y && p.x < ((xj - xi) * (p.y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+    return inside;
+  };
+  const nearRing = (ring, p, pad) => ring.some(([x0, y0], i) => {
+    const [x1, y1] = ring[(i + 1) % ring.length];
+    return p.x >= Math.min(x0, x1) - pad && p.x <= Math.max(x0, x1) + pad && p.y >= Math.min(y0, y1) - pad && p.y <= Math.max(y0, y1) + pad;
+  });
+  const hitAt = (p) => {
+    if (!g) return null;
+    const pad = Math.max(1, vb.w / 400);
+    const at = [p.x, p.y].map((v) => Math.round(v * 100) / 100);
+    const dist = (b) => Math.hypot((b[0] + b[2]) / 2 - p.x, (b[1] + b[3]) / 2 - p.y);
+    const op = g.openings.filter((o) => inBox(o.bbox, p, pad)).sort((a, b) => dist(a.bbox) - dist(b.bbox))[0];
+    if (op) return shapeHit("opening", op);
+    const wall = g.walls.filter((w) => inBox(w.bbox, p, 0)).sort((a, b) => dist(a.bbox) - dist(b.bbox))[0];
+    if (wall) return shapeHit("wall", wall);
+    const space = g.spaces.filter((sp) => inPolygon(sp.polygon, p)).sort((a, b) => a.area_m2 - b.area_m2)[0];
+    if (space) return shapeHit("space", space, at);
+    const outline = (g.external || []).find((x) => nearRing(x.ring, p, pad));
+    return outline ? shapeHit("face", outline) : null;
+  };
+
   let drag = null;
-  let tool = null; // "measure", "boundary" or "crop": two clicks each
+  let tool = null; // measure, boundary, crop and the draw tools: two clicks each
   let start = null;
   let measured = null;
   let cropped = null; // a region drawn with the crop tool, not yet read
   let onCrop = () => {};
-  const readout = h("div", { class: "readout" }, "Scroll to zoom, drag to pan; hover a shape for its size.");
+  const readout = h("div", { class: "readout" }, onPick && g ? "Scroll to zoom, drag to pan, click a shape to select it (shift-click for more)." : "Scroll to zoom, drag to pan; hover a shape for its size.");
   const mm = (d) => (ex.scale.mm_per_pt ? `≈ ${Math.round(d * ex.scale.mm_per_pt)} mm` : "scale not set");
+  const round = (v) => Math.round(v * 100) / 100;
+  // Draw tools: a wall's centre line or an opening from jamb to jamb (horizontal or vertical,
+  // whichever the clicks are nearer to), or a room's two opposite corners.
+  const drawTools = { "draw wall": "wall", "draw opening": "opening", "draw room": "room" };
   svg.addEventListener("pointerdown", (e) => {
-    if (tool === "crop") {
+    if (tool === "crop" || tool === "draw room") {
       const p = toSvg(e);
+      const cls = tool === "crop" ? "ov-crop" : "ov-drawn";
       if (!start) {
         start = p;
-        measure.replaceChildren(s("circle", { cx: p.x, cy: p.y, r: 2, class: "ov-crop" }));
-        readout.textContent = "Now click the opposite corner of the plan.";
+        measure.replaceChildren(s("circle", { cx: p.x, cy: p.y, r: 2, class: cls }));
+        readout.textContent = tool === "crop" ? "Now click the opposite corner of the plan." : "Now click the opposite corner of the room.";
       } else {
-        const box = [Math.min(start.x, p.x), Math.min(start.y, p.y), Math.max(start.x, p.x), Math.max(start.y, p.y)].map((v) => Math.round(v * 100) / 100);
-        cropped = box;
-        measure.replaceChildren(rect(box, "ov-crop", 0));
-        readout.textContent = "Region drawn. Read it under Plan region.";
+        const box = [Math.min(start.x, p.x), Math.min(start.y, p.y), Math.max(start.x, p.x), Math.max(start.y, p.y)].map(round);
+        measure.replaceChildren();
         start = null;
-        onCrop();
+        if (tool === "crop") {
+          cropped = box;
+          measure.replaceChildren(rect(box, "ov-crop", 0));
+          readout.textContent = "Region drawn. Read it under Plan region.";
+          onCrop();
+        } else {
+          drawn.replaceChildren(rect(box, "ov-drawn", 0));
+          readout.textContent = `Room drawn (${mm(box[2] - box[0])} × ${mm(box[3] - box[1])}). Name it in the panel to add it.`;
+          onDrawn("room", box);
+        }
       }
       return;
     }
-    if (tool === "boundary") {
+    if (tool === "boundary" || tool === "draw wall" || tool === "draw opening") {
       const p = toSvg(e);
+      const cls = tool === "boundary" ? "ov-boundary" : "ov-drawn";
       if (!start) {
         start = p;
-        measure.replaceChildren(s("circle", { cx: p.x, cy: p.y, r: 2, class: "ov-boundary" }));
-        readout.textContent = "Now click the other end of the open side.";
+        measure.replaceChildren(s("circle", { cx: p.x, cy: p.y, r: 2, class: cls }));
+        readout.textContent = tool === "boundary" ? "Now click the other end of the open side." : tool === "draw wall" ? "Now click the other end of the wall's centre line." : "Now click the other jamb, along the wall.";
       } else {
-        // Horizontal or vertical, whichever the two clicks are nearer to.
         const across = Math.abs(p.x - start.x) >= Math.abs(p.y - start.y);
-        const line = across ? [start.x, start.y, p.x, start.y] : [start.x, start.y, start.x, p.y];
-        lines.push(line.map((v) => Math.round(v * 100) / 100));
+        const line = (across ? [start.x, start.y, p.x, start.y] : [start.x, start.y, start.x, p.y]).map(round);
         measure.replaceChildren();
-        showLines();
-        onLines();
-        readout.textContent = `Boundary line ${lines.length} drawn (${mm(Math.abs(line[2] - line[0]) + Math.abs(line[3] - line[1]))}). Read again under Boundary lines to use it.`;
         start = null;
+        const length = Math.abs(line[2] - line[0]) + Math.abs(line[3] - line[1]);
+        if (tool === "boundary") {
+          lines.push(line);
+          showLines();
+          onLines();
+          readout.textContent = `Boundary line ${lines.length} drawn (${mm(length)}). Read again under Boundary lines to use it.`;
+        } else {
+          drawn.replaceChildren(s("line", { x1: line[0], y1: line[1], x2: line[2], y2: line[3], class: "ov-drawn" }));
+          readout.textContent = `${tool === "draw wall" ? "Wall" : "Opening"} drawn (${mm(length)}). Add it in the panel.`;
+          onDrawn(drawTools[tool], line);
+        }
       }
       return;
     }
@@ -1108,22 +1445,34 @@ function viewer(ex, lines = null) {
       }
       return;
     }
-    drag = { x: e.clientX, y: e.clientY, vb: { ...vb } };
+    drag = { x: e.clientX, y: e.clientY, vb: { ...vb }, moved: false };
     svg.setPointerCapture(e.pointerId);
   });
   svg.addEventListener("pointermove", (e) => {
     if (!drag) return;
+    if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 4) drag.moved = true;
     // With "meet", one screen pixel spans the larger of the two axis ratios.
     const ratio = Math.max(drag.vb.w / svg.clientWidth, drag.vb.h / svg.clientHeight);
     vb = { ...drag.vb, x: drag.vb.x - (e.clientX - drag.x) * ratio, y: drag.vb.y - (e.clientY - drag.y) * ratio };
     setVb();
   });
-  svg.addEventListener("pointerup", () => (drag = null));
+  svg.addEventListener("pointerup", (e) => {
+    // A click that did not pan picks what is under it.
+    if (drag && !drag.moved && onPick) onPick(hitAt(toSvg(e)), e.shiftKey || e.ctrlKey || e.metaKey);
+    drag = null;
+  });
 
   const toggles = Object.entries(layers).map(([name, layer]) =>
     h("label", {}, h("input", { type: "checkbox", checked: true, onchange: (e) => (layer.style.display = e.target.checked ? "" : "none") }), ` ${name}`),
   );
-  const hints = { measure: "Click two points to measure.", boundary: "Click the two ends of an open side (a line clicked a little short of a wall is taken to it).", crop: "Click two opposite corners around one plan." };
+  const hints = {
+    measure: "Click two points to measure.",
+    boundary: "Click the two ends of an open side (a line clicked a little short of a wall is taken to it).",
+    crop: "Click two opposite corners around one plan.",
+    "draw wall": "Click the two ends of the wall's centre line (an end a little short of a wall is taken to it).",
+    "draw opening": "Click the two jambs of the opening, along its wall.",
+    "draw room": "Click two opposite corners of the room.",
+  };
   const tools = {};
   const toolToggle = (name) => {
     tools[name] = h("input", { type: "checkbox", onchange: (e) => {
@@ -1140,7 +1489,13 @@ function viewer(ex, lines = null) {
   const whole = ex.region ? h("button", { class: "small", onclick: () => { vb = { x: 0, y: 0, w: W, h: H }; setVb(); } }, "Whole page") : null;
 
   let onLines = () => {};
-  const el = h("div", { class: "viewer" }, svg, h("div", { class: "toolbar" }, toggles, toolToggle("measure"), lines ? toolToggle("boundary") : null, toolToggle("crop"), reset, whole), readout);
+  const el = h(
+    "div",
+    { class: "viewer" },
+    svg,
+    h("div", { class: "toolbar" }, toggles, toolToggle("measure"), lines ? toolToggle("boundary") : null, toolToggle("crop"), g && onPick ? Object.keys(drawTools).map(toolToggle) : null, reset, whole),
+    readout,
+  );
   return {
     el,
     measured: () => measured,
@@ -1154,6 +1509,13 @@ function viewer(ex, lines = null) {
       onLines = fn;
     },
     showLines,
+    clearDrawn() {
+      drawn.replaceChildren();
+    },
+    // The shapes picked: outlined on the drawing.
+    select(hits) {
+      chosen.replaceChildren(...hits.map((x) => (x.kind === "space" ? s("polygon", { points: points(x.shape.polygon), class: "ov-selected" }) : x.kind === "face" ? s("polyline", { points: points(x.shape.ring), class: "ov-selected line" }) : rect(x.bbox, "ov-selected", 1))));
+    },
     highlight(boxes) {
       if (!boxes.length) return;
       hi.replaceChildren(...boxes.map((b) => rect(b, "ov-highlight", 4)));
@@ -1231,12 +1593,39 @@ async function viewRooms() {
       ], {
         newRow: () => ({ id: `R${m.rooms.length + 1}`, level: m.levels?.[0]?.id ?? null, name: null, length_mm: null, breadth_mm: null, count: 1, finishes: {} }),
         addLabel: "Add room",
+        focus: (r) => r.id,
       }),
     ),
+    beamsPanel(),
     roomLinesPanel(),
     bulkFinishes(),
     aiFinishes(),
   ];
+}
+
+function beamsPanel() {
+  const m = state.model;
+  m.beams = m.beams || [];
+  const rooms = () => (m.rooms || []).map((r) => [r.id, `${r.id} (${r.name ?? "?"})`]);
+  return panel(
+    "Beams below the slab",
+    h("p", { class: "hint" }, "Beams that drop below the slab inside a room, from the structural drawings. Where the rule set says so, their sides are measured with the room's ceiling plaster: Nos = sides × beams × rooms of the row, length × depth below the slab (their soffits are inside the room's L × B already). A beam along a wall face has 1 side exposed."),
+    editTable(m.beams, [
+      { label: "Id", key: "id", required: true, width: 70 },
+      { label: "Room", key: "room", type: "select", options: rooms, required: true, width: 200 },
+      { label: "Description", key: "description", placeholder: "Beam", dropEmpty: true, width: 140 },
+      { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 80, help: "Clear length between the walls it spans" },
+      { label: "Depth below slab (mm)", key: "depth_mm", type: "int", required: true, num: true, width: 90 },
+      { label: "Sides", key: "sides", type: "int", num: true, dropEmpty: true, placeholder: "2", width: 50, help: "Exposed sides: 2, or 1 for a beam flush with a wall face" },
+      { label: "Count", key: "count", type: "int", num: true, dropEmpty: true, placeholder: "1", width: 50, help: "Beams like this in each room of the row" },
+      provCol,
+    ], {
+      newRow: () => ({ id: `B${m.beams.length + 1}`, room: null, length_mm: null, depth_mm: null }),
+      addLabel: "Add beam",
+      focus: (b) => b.id,
+      empty: "No beams.",
+    }),
+  );
 }
 
 function bulkFinishes() {
@@ -1356,7 +1745,7 @@ async function viewOpenings() {
         { label: "Sill", key: "sill_mm", type: "int", required: true, num: true, width: 70 },
         { label: "Leaves", key: "leaves", type: "int", num: true, dropEmpty: true, width: 50, placeholder: "1", help: "Shutter leaves (2 for a double door); counted by door/window items set to count leaves" },
         provCol,
-      ], { newRow: () => ({ tag: null, kind: null, width_mm: null, height_mm: null, sill_mm: null }), addLabel: "Add type" }),
+      ], { newRow: () => ({ tag: null, kind: null, width_mm: null, height_mm: null, sill_mm: null }), addLabel: "Add type", focus: (x) => x.tag }),
     ),
     panel(
       "Openings",
@@ -1378,6 +1767,7 @@ async function viewOpenings() {
       ], {
         newRow: () => ({ id: `O${m.openings.length + 1}`, type: null, level: m.levels?.[0]?.id ?? null, count: 1, spaces: [] }),
         addLabel: "Add opening",
+        focus: (o) => o.id,
         extra: h("span", { class: "muted" }, "Tip: to split a group, add a row with the same type and reduce the first row's count."),
       }),
     ),
@@ -1457,8 +1847,53 @@ async function viewWalls() {
     ], {
       newRow: () => ({ id: `W${m.walls.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, thickness_mm: 230, material: "brick", count: 1 }),
       addLabel: "Add wall",
+      focus: (w) => w.id,
     }),
-  )];
+  ), facesPanel()];
+}
+
+function facesPanel() {
+  const m = state.model;
+  m.external_faces = m.external_faces || [];
+  const faces = m.external_faces;
+  const finish = h("input", { list: "fin-external_plaster", placeholder: "finish key", style: "width:140px" });
+  const setAll = () => {
+    for (const f of faces) {
+      if (finish.value.trim()) f.finish = finish.value.trim();
+      else delete f.finish;
+    }
+    changed();
+    render();
+  };
+  return panel(
+    "External faces",
+    h("p", { class: "hint" }, "The outside faces of the walls along each outline: round the building, and round each courtyard, duct or light well (mark a duct open to the sky on the drawing). Read from the drawing as the purple outline; check them there with ◎. An external plaster item measures the faces whose finish is its finish key: length × height (the face's, else the level's external height), less the openings listed, by the rule set's opening bands."),
+    datalist("fin-external_plaster", finishKeys("external_plaster")),
+    editTable(faces, [
+      evidenceButton((f) => f.id),
+      { label: "Id", key: "id", required: true, width: 80 },
+      { label: "Level", key: "level", type: "select", options: levelOptions, required: true },
+      { label: "Description", key: "description", required: true, width: 180 },
+      { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 90 },
+      { label: "Height (mm)", key: "height_mm", type: "int", num: true, dropEmpty: true, width: 80, help: "Overrides the level's external height" },
+      { label: "Count", key: "count", type: "int", num: true, dropEmpty: true, placeholder: "1", width: 50, help: "Identical outlines (e.g. 3 ducts alike)" },
+      { label: "Finish", key: "finish", list: "fin-external_plaster", dropEmpty: true, width: 100, help: "Finish key of an external plaster BOQ item" },
+      {
+        label: "Openings in it",
+        key: "openings",
+        width: 220,
+        help: "Opening entries (ids) in these faces, each with its whole count",
+        parse: (v) => wordList(v) || [],
+      },
+      provCol,
+    ], {
+      newRow: () => ({ id: `X${faces.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, openings: [] }),
+      addLabel: "Add external face",
+      focus: (f) => f.id,
+      empty: "No external faces. Apply a drawing with walls, or add them by hand.",
+      extra: h("span", { class: "row" }, field("Finish of every face (empty clears it)", finish), h("button", { onclick: setAll, disabled: !faces.length }, "Apply")),
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1471,6 +1906,7 @@ const TYPICAL_ITEMS = [
   { description: "12 mm cement plaster to walls", unit: "Sqm", calculator: "wall_plaster", finish: "plaster12" },
   { description: "Acrylic emulsion paint to walls", unit: "Sqm", calculator: "wall_paint", finish: "emulsion" },
   { description: "6 mm cement plaster to ceiling", unit: "Sqm", calculator: "ceiling_plaster", finish: "plaster6" },
+  { description: "Cement plaster to external walls", unit: "Sqm", calculator: "external_plaster", finish: "external" },
   { description: "Brickwork in superstructure", unit: "Cum", calculator: "brickwork", material: "brick", thickness_mm: [230] },
   { description: "Door shutters", unit: "Sqm", calculator: "openings", kinds: ["door"] },
   { description: "Windows and ventilators", unit: "Sqm", calculator: "openings", kinds: ["window", "ventilator"] },
@@ -1497,7 +1933,7 @@ function viewBoq() {
   return [
     panel(
       "BOQ items",
-      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75). Door/window items (openings) select opening types by tag (D1, D2) or kind (door, window) and give one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length."),
+      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key; external_plaster measures the external faces (Walls tab) with its finish key. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75). Door/window items (openings) select opening types by tag (D1, D2) or kind (door, window) and give one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length."),
       datalist("dl-finishes", allFinishes),
       editTable(m.boq_items, [
         { label: "BOQ no.", key: "code", required: true, width: 70 },
@@ -1889,12 +2325,14 @@ function resultView(r) {
     if (open) {
       const lineRows = item.lines.map((ln) => h(
         "tr",
-        {},
+        { class: state.lineFocus?.has(ln.id) ? "focus" : null },
         h("td", {}, verifiable(ln) || ln.status === "VERIFIED"
           ? h("input", { type: "checkbox", checked: state.selected.has(ln.fingerprint), onchange: (e) => (e.target.checked ? state.selected.add(ln.fingerprint) : state.selected.delete(ln.fingerprint)) })
           : null),
         h("td", {}, ln.level),
-        h("td", {}, ln.description || h("span", { class: "muted" }, ln.location)),
+        h("td", {}, ln.sources.some((src) => state.evidence?.[src])
+          ? h("a", { title: "Show what it was measured from on the drawing", onclick: () => showOnDrawing(ln.sources.filter((src) => state.evidence?.[src])) }, ln.description || ln.location)
+          : ln.description || h("span", { class: "muted" }, ln.location)),
         ...[ln.nos, ln.length_m, ln.breadth_m, ln.height_m, ln.quantity].map((v) => h("td", { class: "num" }, fmt(v))),
         h("td", {}, badge(ln.status)),
         h("td", {}, ln.sources.some((src) => state.evidence?.[src]) ? h("button", { class: "small", title: "Show on the drawing", onclick: () => showOnDrawing(ln.sources) }, "◎") : null),
@@ -1910,6 +2348,13 @@ function resultView(r) {
     }
   }
   const issues = ["ERROR", "WARNING", "INFO"].flatMap((sev) => r.issues.filter((i) => i.severity === sev));
+  if (state.lineFocus) {
+    // Lines asked for from the drawing: shown, then forgotten.
+    setTimeout(() => {
+      document.querySelector("#main tr.focus")?.scrollIntoView({ block: "center" });
+      state.lineFocus = null;
+    }, 0);
+  }
   return [
     panel(
       "Abstract",

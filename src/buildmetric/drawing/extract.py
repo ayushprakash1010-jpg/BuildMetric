@@ -19,7 +19,10 @@ from buildmetric.drawing.schedule import find_schedules
 from buildmetric.drawing.strokes import find_stroke_text
 from buildmetric.drawing.titleblock import read_title_block
 from buildmetric.drawing.unlayered import is_unlayered, sort_lines
+from buildmetric.geometry.edits import apply_edits
+from buildmetric.geometry.exterior import external_faces
 from buildmetric.geometry.floor import read_floor
+from buildmetric.geometry.models import AddWall, DrawingEdit, RemoveOpening, RemoveWall
 
 #: Margin (points) around a schedule table whose text is not part of the plan.
 _SCHEDULE_MARGIN_PT = 4.0
@@ -46,6 +49,7 @@ def extract_drawing(
     boundaries: list[tuple[float, float, float, float]] | None = None,
     region: Box | None = None,
     ocr: TextReader | Literal["auto"] | None = "auto",
+    edits: list[DrawingEdit] | None = None,
 ) -> DrawingExtraction:
     """Reads one page.
 
@@ -61,7 +65,11 @@ def extract_drawing(
 
     ``ocr`` reads text drawn as lines (SHX fonts): "auto" uses a local OCR engine if one is
     installed (``ocr.find_reader``), None reads none. The drawing never leaves this computer.
+
+    ``edits`` are changes a person made on the drawing (``geometry/edits.py``): walls drawn or
+    removed change the wall faces before they are read; the rest are applied to the reading.
     """
+    edits = edits or []
     path = Path(path)
     content = read_page(path, page)
     real_layers = sorted(
@@ -175,7 +183,15 @@ def extract_drawing(
             oblique=oblique,
             marks=marks,
             boundaries=boundaries,
+            added_walls=[(*e.a, *e.b, e.thickness_mm) for e in edits if isinstance(e, AddWall)],
+            removed_walls=[e.box for e in edits if isinstance(e, RemoveWall)],
+            removed_openings=[p for e in edits if isinstance(e, RemoveOpening) for p in e.at],
         )
+        extraction.edits = list(edits)
+        extraction.edit_results = apply_edits(extraction.geometry, extraction.edits)
+        extraction.geometry.external = external_faces(extraction.geometry)
+    elif edits:
+        extraction.edits = list(edits)
     extraction.issues = _issues(extraction)
     notes = []
     if sorted_lines is not None:
@@ -192,6 +208,11 @@ def extract_drawing(
         notes.append(
             "Only the cropped region of the page was read (tags, room labels, scale, walls); "
             "the door/window schedule and the title block were read from the whole page."
+        )
+    if edits and extraction.geometry is None:
+        notes.append(
+            f"{len(edits)} edit(s) made on the drawing were not applied: no walls were read "
+            "from this reading. They are kept with the drawing."
         )
     extraction.issues = notes + extraction.issues
     return extraction

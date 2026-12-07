@@ -6,11 +6,11 @@
 # NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
 # against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.2.0
+version: 0.3.0
 status: DRAFT_UNCONFIRMED
 description: >
-  Draft defaults for room-wise finishes, wall tiles, masonry and door/window items.
-  Quantities in m / m2 / m3, 3 decimals.
+  Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling, external
+  plaster, masonry and door/window items. Quantities in m / m2 / m3, 3 decimals.
 
 rounding:
   quantity_decimals: 3
@@ -57,6 +57,18 @@ dado:
   exclude_skirting_zone: false
   sill_surface_kinds: [window, ventilator, glazing]
 
+ceiling:
+  measure_beam_sides: true
+
+external_plaster:
+  bands:
+    - {max_area_m2: 0.5, mode: none}
+    - {max_area_m2: 3.0, mode: one_face}
+    - {max_area_m2: null, mode: all_faces, add_jambs: true}
+  one_face_factor: 0.5
+  reveal_depth_share: 0.5
+  sill_surface_kinds: [window, ventilator, glazing]
+
 brickwork:
   min_deductible_opening_m2: 0.1
 
@@ -88,5 +100,10 @@ citations:
   dado.exclude_dado_zone: "The dado is its own zone (must be false)"
   dado.exclude_skirting_zone: "Assumption: wall tiles start at the floor, with no separate skirting below them - confirm"
   dado.sill_surface_kinds: "Windows, ventilators and glazing have a sill surface, tiled with the jambs where the sill is inside the dado - confirm"
+  ceiling.measure_beam_sides: "Plaster is measured as laid (IS 1200 (Part 12):1976): the sides of beams below the slab are plastered with the ceiling. Observed in a state PWD measurement sheet: beam sides measured with the ceiling plaster as Nos (2 per beam) x length x depth below the slab; the beam soffit lies within the room's L x B - confirm the clause in the edition the contract names"
+  external_plaster.bands: "IS 1200 (Part 12):1976 cl. 3.8.1(a), 3.8.1(b) and 3.8.2, as for internal plaster: openings up to 0.5 m2 not deducted; 0.5 to 3 m2 deducted for one face, no reveals added; over 3 m2 deducted, reveals (jambs, soffit, sill) measured. A state PWD measurement sheet deducts half of every external opening, over 3 m2 too, with no reveals: for such a contract use one band over 0.5 m2 (one_face) - confirm"
+  external_plaster.one_face_factor: "IS 1200 (Part 12):1976 cl. 3.8.1(b)(2): faces plastered differently (outside plaster, inside plaster) with equal reveals, 50 percent of the opening deducted from each face; observed in a state PWD measurement sheet (-0.5 per external opening) - confirm"
+  external_plaster.reveal_depth_share: "Assumption: frames set in the middle of the wall, so the outside reveal is half the wall thickness; IS 1200 (Part 12):1976 cl. 3.8.2 measures reveals as laid - confirm against the drawings"
+  external_plaster.sill_surface_kinds: "IS 1200 (Part 12):1976 cl. 3.8.2 measures sills of openings over 3 m2; doors have no sill surface - confirm"
   brickwork.min_deductible_opening_m2: "IS 1200 (Part 3):1976 cl. 4.1.4(b): no deduction for openings up to 0.1 m2 in area"
   openings.frame_sill_kinds: "Observed in a state PWD measurement sheet: door frames and frame fasteners measured as 2 x height + width per door (no sill member); windows and ventilators framed on four sides - confirm"

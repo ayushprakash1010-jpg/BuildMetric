@@ -448,7 +448,13 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
     model = result.model
     provenance = {
         entity.id: entity.provenance.value
-        for entity in [*model.rooms, *model.walls, *model.openings]
+        for entity in [
+            *model.rooms,
+            *model.walls,
+            *model.openings,
+            *model.external_faces,
+            *model.beams,
+        ]
     }
     columns = (
         ("Ref", 11),

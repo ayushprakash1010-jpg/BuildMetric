@@ -99,6 +99,8 @@ def make_model(
     rooms: Iterable[dict[str, Any]] = (),
     openings: Iterable[dict[str, Any]] = (),
     walls: Iterable[dict[str, Any]] = (),
+    beams: Iterable[dict[str, Any]] = (),
+    external_faces: Iterable[dict[str, Any]] = (),
 ) -> ProjectModel:
     return ProjectModel.model_validate(
         {
@@ -108,6 +110,8 @@ def make_model(
             "rooms": list(rooms),
             "openings": list(openings),
             "walls": list(walls),
+            "beams": list(beams),
+            "external_faces": list(external_faces),
             "boq_items": list(items),
         }
     )

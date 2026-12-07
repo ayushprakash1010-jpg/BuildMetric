@@ -122,3 +122,11 @@ ul.issues li { margin: 2px 0; }
 .ov-stroke.unread { fill: rgba(239,108,0,.12); stroke: #ef6c00; }
 .viewer .toolbar { flex-wrap: wrap; max-width: calc(100% - 16px); }
 a.button.small { padding: 2px 8px; font-size: 12px; }
+.ov-space.notroom { fill: rgba(107,114,128,.18); stroke: #6b7280; }
+.ov-space.opensky { fill: rgba(106,27,154,.12); stroke: #6a1b9a; stroke-dasharray: 2 2; }
+.ov-exterior { fill: none; stroke: #8e24aa; stroke-width: 2.5; stroke-opacity: .8; vector-effect: non-scaling-stroke; }
+.ov-selected { fill: rgba(255,193,7,.25); stroke: #ff6f00; stroke-width: 3; vector-effect: non-scaling-stroke; }
+.ov-selected.line { fill: none; }
+.ov-drawn { fill: rgba(255,111,0,.12); stroke: #ff6f00; stroke-width: 3; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
+tr.focus td { background: #fff3c4 !important; }
+tr.focus td input, tr.focus td select { background: #fff3c4; }

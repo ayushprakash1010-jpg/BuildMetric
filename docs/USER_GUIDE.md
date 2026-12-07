@@ -58,6 +58,7 @@ be switched on or off:
 | openings | gaps in the walls where a door or window sits |
 | schedule, tags, labels | the door/window schedule, the D1/W1 tags and the room names with sizes |
 | region | the part of the sheet read, when you cropped one plan out of it |
+| exterior | the outside faces of the walls (purple): round the building, and round each courtyard, cut-out or space marked open to the sky |
 | text as lines | text drawn as strokes (SHX): green if local OCR read it, orange if not |
 
 Faint marks show gaps in a single wall face. These are often a drawing fault, an open front
@@ -124,6 +125,57 @@ outside any closed space, or dimensions that disagree with the stated scale.
   The page is then read again. The dimension text is still checked against a scale you set,
   and the Findings say when the two disagree.
 
+### Select and fix on the drawing
+
+Click a room, wall or opening on the plan to select it (shift-click to add more; a drag pans).
+A click on a row of **Rooms found**, **Walls found**, **Openings found** or **External faces
+found** selects the same shape. The **Selected** panel shows:
+
+- what was read: size, tag, area, and the reader's notes;
+- **In the model**: the entries made from it once the drawing is applied. Click one to open its
+  row on the Rooms, Openings or Walls tab;
+- the **measurement lines** that use it, once the takeoff has run. Click a line to open it in
+  the takeoff.
+
+The same works the other way: in the takeoff, click a line's description (or ◎) to open the
+drawing with what the line was measured from selected; on the Rooms, Openings and Walls tabs,
+◎ does the same for a row.
+
+When the reader missed or split something, fix it from the **Selected** panel:
+
+- **Room name**: name an unnamed space (an electrical room, a store under the stairs), or
+  rename one. Select several spaces to name them all at once.
+- **Not a room (shaft, void)**: the space is left out of the rooms. **Open to the sky (duct,
+  light well)**: also left out of the rooms, and its walls' faces become external faces, with
+  an outline of their own. **A room** undoes either.
+- **Tag**: give the selected openings another tag. For one D4 of several that is a D4P (a PVC
+  door where the others are flush), select it, type `D4P` and choose D4 under **A new tag takes
+  the size of**: the D4P type is added with the D4 size when you apply the drawing (change its
+  size if it differs).
+- **Not an opening** and **Not a wall**: remove a gap read as an opening (a passage split where
+  partition ends line up, the open side of a recess), or a line pair read as a wall. Either
+  way the spaces on both sides become one, and a tag near a removed opening is set aside
+  rather than given to another opening.
+
+To add what was not read, tick one of the draw tools under the plan:
+
+- **draw wall**: click the two ends of the wall's centre line, then enter its thickness. An end
+  clicked a little short of a wall is taken to it. The rooms either side are read again.
+- **draw opening**: click its two jambs along the wall, then give its tag.
+- **draw room**: click two opposite corners. Use it where no closed space was found; where a
+  wall is missing, draw the wall instead, so no area is counted twice.
+
+Every change is listed under **Edits on the drawing**, with how many shapes it found. Edits are
+kept with the drawing and applied every time it is read: with other layer roles, another scale
+or another plan region. An edit that finds nothing (the drawing changed) is shown in red and
+never moved to another shape. Remove an edit to undo it. Edits are dropped when the drawing's
+page changes, because they are kept at their place on the page.
+
+Apply the drawing to the model again to use the edits. What you set by hand on the entries
+read again is kept: finishes, heights, materials, sill finishes, and names and tags you entered
+where the drawing gave none. This holds also for a room whose id changed because it was named
+on the drawing; the beams and openings that refer to it are updated.
+
 ## 3. Apply to the model
 
 Pick the level (the title usually suggests one, e.g. GF) and press **Apply to model**. This
@@ -137,16 +189,23 @@ adds:
   least 20 mm deep) become cut-outs;
 - each wall, described by grid lines (e.g. `Grid no. - A/1 to 4`);
 - each opening, with its host wall and the rooms on either side. Identical openings are
-  grouped.
+  grouped;
+- the **external faces**: one entry per outline of the outside faces of the walls, round the
+  building and round each courtyard, cut-out or space marked open to the sky. Each has its
+  length along the walls and the openings in it. Stretches along edge or boundary lines (no
+  wall) are left out of the length, and the Findings say how long they are.
 
 If you apply a drawing to the same level again, the entries that came from a drawing are
-replaced. Entries you typed yourself are kept. The app asks before it replaces anything.
+replaced. Entries you typed yourself are kept, and so are the values you set by hand on the
+entries read again (see Select and fix on the drawing). The app asks before it replaces
+anything.
 
 ## 4. Fill in what the drawing does not say
 
 The banner at the top lists what is still missing.
 
-- **Project**: for each level, set the plaster height and brick height.
+- **Project**: for each level, set the plaster height and brick height, and the **external
+  height** (the height of the outside faces, for external plaster) if an item measures them.
 - **Rooms**: the finishes of each room. A finish is a short key, such as `vitrified` or `cp12`,
   that links the room to a BOQ item with the same calculator and key. Use **Set a finish for
   every room** to fill a whole group at once. An L-shaped room is entered as its bounding
@@ -154,12 +213,24 @@ The banner at the top lists what is still missing.
 
   A room with wall tiles (a `dado` finish) needs its **Dado ht**, and a room with skirting its
   **Skirting ht**. Plaster and paint are then measured above them, as the rule set says.
+
+  **Beams below the slab** lists beams that drop below the slab inside a room, from the
+  structural drawings: the room, the length, the depth below the slab, and the sides exposed
+  (2, or 1 for a beam along a wall face). Where the rule set says so, their sides are measured
+  with the room's ceiling plaster: Nos = sides × beams × rooms of the row, × length × depth.
+  Their soffits are inside the room's L × B already. A beam in a room with no ceiling plaster
+  finish is reported.
 - **Openings and Walls**: check the host wall, the rooms on either side and the wall thickness.
   In the opening types, set **Leaves** to 2 for a double door: items that count leaves use it.
   Walls are measured as brickwork unless you say otherwise. **Set the height or material of
   many walls** chooses walls by level, thickness and grid line and sets their brick height (for
   example 2100 for toilet partitions, or floor to beam bottom under a deeper beam) or their
   material; an empty height goes back to the level's brick height.
+- **External faces** (Walls tab): check each outline's length and openings against the
+  drawing (◎), and give it the finish key of an external plaster item. **Finish of every face**
+  sets them all at once. A face's own **Height** overrides the level's external height, and
+  **Count** stands for identical outlines (three ducts alike). An outline no item measures is
+  reported.
 - **BOQ items**: import them from the tender's Excel or CSV file. A preview is shown first, and
   you tick the rows to add.
   - Every sheet is read. An item that appears again on another sheet (in the abstract or a
@@ -186,6 +257,13 @@ The banner at the top lists what is still missing.
 
     Which kinds of frame have a sill member is a rule of the rule set. An opening whose type
     is not in the schedule gives a MISSING INFO line, because its size is unknown.
+  - **External plaster** (calculator `external_plaster`) measures the external faces whose
+    finish is the item's key: Nos × length × height, less the openings listed with each face.
+    How each opening is deducted depends on its area, by the rule set's bands. In the supplied
+    rule set: none up to 0.5 m²; half of it up to 3 m² (the inside face has its own plaster);
+    over 3 m², all of it, with the reveals (jambs, soffit and sill) added at half the wall
+    thickness. A contract that deducts half of every opening over 0.5 m², with no reveals,
+    needs an edited rule set (see Measurement rules).
   - **Also measures** lists the further calculators of an item that measures more than one
     thing, such as a floor and its skirting under one item number. Set them in the model
     file, under the item's `also:`.
@@ -264,6 +342,9 @@ Rules such as these live in a rule set:
 - skirting at openings;
 - which openings in wall tiles are deducted, and whether their jambs are tiled;
 - which kinds of door or window frame have a sill member;
+- whether beam sides are measured with the ceiling plaster;
+- which openings are deducted from external plaster, by how much, and how deep their reveals
+  are;
 - rounding.
 
 The supplied rule set, `india_pwd_default`, is **DRAFT_UNCONFIRMED**. It follows common
@@ -347,9 +428,12 @@ committed.
   vector PDF is read with OCR, and only by Tesseract on this computer.
 - Sloping or curved walls, and rooms that are not built from rectangles.
 - Sections and elevations: heights come from what you enter.
-- Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster,
-  brickwork, and door and window shutters, frames and fittings. Others are entered as manual
-  items.
+- Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster (with
+  beam sides), external plaster, brickwork, and door and window shutters, frames and fittings.
+  Others are entered as manual items.
 - Spaces that walls do not close are found only where an edge layer or a boundary line you
   draw closes them (see Boundary lines in section 2).
-- Beam sides for ceiling plaster: enter them as extra lines.
+- Beams are not read from drawings: enter them from the structural drawings under **Beams
+  below the slab**.
+- External faces are read from the plan only: the height of each face (a parapet, a plinth, a
+  stepped roof) comes from what you enter.

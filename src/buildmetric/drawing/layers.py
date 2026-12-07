@@ -22,15 +22,20 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("tag", re.compile(r"TAG", re.I)),
     ("grid", re.compile(r"GRID|AXES|(?:^|[^A-Z])AKS(?=$|[^A-Z])", re.I)),
     ("column", re.compile(r"\bCOL\b|COLUMN|COLOUMN|COL[-_ ]", re.I)),
-    # Railings are not guessed as edges: a stair railing would split a stair hall.
+    # Railings are not guessed as edges: a stair railing would split a stair hall. A floor or
+    # slab opening (a shaft, A-FLOR-OPEN) is an edge, matched here before OPEN means a door.
     (
         "edge",
-        re.compile(r"CUT[- ]?OUT|\bO\.?T\.?S\b|COURT ?YARD|\bVOID\b|OPEN TO SKY|\bEDGE\b", re.I),
+        re.compile(
+            r"CUT[- ]?OUT|\bO\.?T\.?S\b|COURT ?YARD|\bVOID\b|OPEN TO SKY|\bEDGE\b"
+            r"|FLOO?R[-_ ]?OPEN|SLAB[-_ ]?OPEN",
+            re.I,
+        ),
     ),
     (
         "window",
         re.compile(
-            r"(?:^|[^A-Z])WIN(?:D(?:OWS?)?)?(?=$|[^A-Z])|GLAZ|GLASS|VENT|PENCERE|FENSTER|VENTANA|OKN",
+            r"WINDOW|(?:^|[^A-Z])WIND?(?=$|[^A-Z])|GLAZ|GLASS|VENT|PENCERE|FENSTER|VENTANA|OKN",
             re.I,
         ),
     ),
@@ -41,11 +46,12 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             re.I,
         ),
     ),
-    # A hatch pattern fills walls ("brick hatch", A-WALL-PATT); its lines are not wall faces.
+    # A hatch pattern fills walls ("brick hatch", BRICKPATTERN, A-WALL-PATT); its lines are not
+    # wall faces. WINDOW and PATTERN match anywhere; only the short WIN/WIND/PATT need a boundary.
     (
         "other",
         re.compile(
-            r"HATCH|(?:^|[^A-Z])PATT(?:ERN)?(?=$|[^A-Z])|TARAMA|SCHRAFFUR",
+            r"HATCH|PATTERN|(?:^|[^A-Z])PATT(?=$|[^A-Z])|TARAMA|SCHRAFFUR",
             re.I,
         ),
     ),

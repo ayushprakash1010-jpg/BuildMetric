@@ -91,7 +91,8 @@ outside any closed space, or dimensions that disagree with the stated scale.
 - **Layers**: if a layer was read wrongly, for example furniture taken as walls, give it the
   right role and press **Read again with these roles**. A layer marked **edge** holds lines
   that close a space without being a wall: the outline of a cut-out, courtyard or void open to
-  the sky. Layers named like `CUTOUT`, `OTS`, `COURTYARD` or `VOID` are marked edge for you;
+  the sky. Layers named like `CUTOUT`, `OTS`, `COURTYARD`, `VOID` or a floor or slab
+  opening (`A-FLOR-OPEN`, `SLAB-OPEN`) are marked edge for you;
   railings are not, because a stair railing would split the stair hall.
 - **Boundary lines**: a space that no wall closes on one side, such as a corridor open to a
   courtyard or an entrance with no door, is not found as a room. Tick **boundary** under the

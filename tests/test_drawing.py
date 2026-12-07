@@ -219,6 +219,9 @@ def test_compound_hatch_open_and_multilingual_layers():
         "A-OPEN": "door",
         "xref-plan$0$A-OPENING": "door",
         "FP-X-OPEN-EDGE": "edge",
+        "A-FLOR-OPEN": "edge",  # a floor opening (shaft), not a door
+        "SLAB_OPENING": "edge",
+        "FLOOR OPEN": "edge",
         "A-AREA-IDEN": "text",
         "A-DUVAR": "wall",
         "A-DUVAR-TARAMA": "other",
@@ -227,9 +230,25 @@ def test_compound_hatch_open_and_multilingual_layers():
         "A-OLCU": "dimension",
         "A-AKS": "grid",
         "A-METIN": "text",
+        # Long words still match anywhere, as before the boundary-checked short forms.
+        "WINDOWFRAME": "window",
+        "DOORWINDOW": "window",
+        "A_WIN": "window",
+        "BRICKPATTERN": "other",  # a hatch, not wall faces
+        "WallPattern": "other",
     }
     for layer, role in expected.items():
-        assert guess_role(layer) == role
+        assert guess_role(layer) == role, layer
+
+
+def test_stated_scale_with_zero_denominator_is_ignored():
+    from buildmetric.drawing.pdf import Span
+    from buildmetric.drawing.scale import calibrate
+
+    spans = [Span('SCALE 1/0" = 1\'-0"', 0, 0, 60, 8, "", 8.0, True)]
+    assert calibrate(spans, []).stated == []  # skipped, not a ZeroDivisionError
+    spans = [Span('SCALE 1/4" = 1\'-0"', 0, 0, 60, 8, "", 8.0, True)]
+    assert calibrate(spans, []).stated == ["1:48"]  # 12 in / 0.25 in = 48
 
 
 def test_imperial_scale_with_chained_and_inline_gapped_dimensions():

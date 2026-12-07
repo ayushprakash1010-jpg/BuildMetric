@@ -8,6 +8,8 @@ plans:
     source_url: https://raw.githubusercontent.com/2ez4gcx/autocad-mcp/main/examples/Nha-pho-5x18-KT.pdf
     repository: 2ez4gcx/autocad-mcp
     license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Khuong Doan. Checked 2026-12-07; the files are not redistributed.
     sha256: 3f0c9808484db1506e54b94ffebe4d4992db6a0f19d22b754567bedabdc2ba5a
     bytes: 1186140
     format: pdf
@@ -37,6 +39,8 @@ plans:
     source_url: https://raw.githubusercontent.com/Mhrnqaruni/architectural-design-pipeline/main/pages/models/model-1-drawings.pdf
     repository: Mhrnqaruni/architectural-design-pipeline
     license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Mehran Gharooni. Checked 2026-12-07; the files are not redistributed.
     sha256: 57adac84dad90d88eec24921423a1df33ed31bac968e10df9aa3b89b61ad8a4d
     bytes: 2653008
     format: pdf
@@ -67,6 +71,8 @@ plans:
     source_url: https://raw.githubusercontent.com/pjm4github/FloorPlanner/main/docs/evidence/wiscaway2026-08-30R2g.pdf
     repository: pjm4github/FloorPlanner
     license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Patrick Moran and Claude (Anthropic). Checked 2026-12-07; the files are not redistributed.
     sha256: 11b7c7abbff0bad67b38192ee0609c5cc0180bc578b171c59395d0162fdcf60f
     bytes: 24430
     format: pdf
@@ -95,6 +101,8 @@ plans:
     source_url: https://raw.githubusercontent.com/rmabood9-web/dxf-drafting/main/examples/villa-plan.dxf
     repository: rmabood9-web/dxf-drafting
     license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 rmabood9-web. Checked 2026-12-07; the files are not redistributed.
     sha256: ea717d16227e80d1a3b83c041d1cb24d44f7956dead1d1284cdcac9bce8a9315
     bytes: 124207
     format: dxf
@@ -124,6 +132,8 @@ plans:
     source_url: https://raw.githubusercontent.com/rmabood9-web/dxf-drafting/main/examples/villa-plan.pdf
     repository: rmabood9-web/dxf-drafting
     license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 rmabood9-web. Checked 2026-12-07; the files are not redistributed.
     sha256: 8bb15e3e4d7fd4dd8ba20316b39e7d7ff939ca6181cab334805b62b454aad6cc
     bytes: 165796
     format: pdf
@@ -152,6 +162,8 @@ plans:
     source_url: https://raw.githubusercontent.com/jakubkowalczyk-builds/PDF2SKP/master/examples/demo-flat.dxf
     repository: jakubkowalczyk-builds/PDF2SKP
     license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Jakub Kowalczyk. Checked 2026-12-07; the files are not redistributed.
     sha256: 7cafc482b8d5fd10657c746ac42da6543d65e864bede294fd599204c3b6c289a
     bytes: 39926
     format: dxf
@@ -179,6 +191,8 @@ plans:
     source_url: https://raw.githubusercontent.com/jscad/sample-files/master/dxf/dxf-parser/floorplan.dxf
     repository: jscad/sample-files
     license: MIT
+    license_note: >
+      No LICENSE file at the repository root; MIT is stated in the README and in package.json ("license": "MIT"). dxf/dxf-parser/README.md says the files were imported from https://github.com/bjnortier/dxf under the MIT License. Checked 2026-12-07; the files are not redistributed.
     sha256: 6d761ecb1ab59664425eb1dcc6837a12611536c8e03e3f7855951a76786d159c
     bytes: 1117143
     format: dxf
@@ -208,6 +222,8 @@ plans:
     source_url: https://raw.githubusercontent.com/BartuOzasci/plan-to-walkthrough-demo/main/public/2plus1_kat_plani.dxf
     repository: BartuOzasci/plan-to-walkthrough-demo
     license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Bartu Ozasci. Checked 2026-12-07; the files are not redistributed.
     sha256: d3ec333833ef1187a7b93e739aaf6898d97ee1530b1f7093208fb0bc4c37d9cc
     bytes: 139066
     format: dxf

@@ -77,8 +77,10 @@ def _stated_scales(spans: list[Span]) -> list[str]:
         for m in STATED_SCALE_RE.finditer(text):
             found.add(f"1:{m.group(1)}")
         for m in IMPERIAL_SCALE_RE.finditer(text):
-            parts = m.group(1).split("/")
-            inches = float(parts[0]) / float(parts[1]) if len(parts) == 2 else float(parts[0])
+            parts = [float(x) for x in m.group(1).split("/")]
+            if len(parts) == 2 and parts[1] == 0:
+                continue  # "1/0" is not a scale
+            inches = parts[0] / parts[1] if len(parts) == 2 else parts[0]
             if inches > 0:
                 found.add(f"1:{12.0 / inches:g}")
     return sorted(found)

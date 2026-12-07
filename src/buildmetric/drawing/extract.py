@@ -119,7 +119,7 @@ def extract_drawing(
     schedule_tags = {row.tag for row in schedule_rows}
     tags = find_tags(spans, schedule_tags, exclude)
     rooms = find_room_labels(spans, exclude)
-    scale = calibrate(spans, segments, sheet=sheet)
+    scale = calibrate(spans, segments, sheet=sheet, marks=marks)
     if manual_ratio:
         how = f"set by hand ({manual_note or 'no note'})"
         scale = _given_scale(manual_ratio, how, scale, "manual")

@@ -147,14 +147,19 @@ def open_page(path: str | Path, page_index: int = 0) -> tuple[pymupdf.Document, 
 def read_page(path: str | Path, page_index: int = 0) -> PageContent:
     doc, page = open_page(path, page_index)
     try:
-        layers = sorted({ocg["name"] for ocg in doc.get_ocgs().values()})
+        spans = _merge_runs(_spans(page))
         segments, oblique, marks = _segments(page)
+        layers = sorted(
+            {ocg["name"] for ocg in doc.get_ocgs().values()}
+            | {s.layer for s in spans if s.layer}
+            | {g.layer for g in segments if g.layer}
+        )
         return PageContent(
             width=page.rect.width,
             height=page.rect.height,
             page_count=doc.page_count,
             layers=layers,
-            spans=_merge_runs(_spans(page)),
+            spans=spans,
             segments=segments,
             oblique=oblique,
             images=len(page.get_images(full=False)),

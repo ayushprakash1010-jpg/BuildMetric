@@ -11,13 +11,22 @@ often printed at another size.
 
 from __future__ import annotations
 
+import itertools
 import re
 import statistics
 from collections import defaultdict
+from collections.abc import Sequence
 
+from buildmetric.drawing.layers import guess_role
 from buildmetric.drawing.models import ScaleEstimate
-from buildmetric.drawing.patterns import NUMBER_RE, STATED_SCALE_RE
-from buildmetric.drawing.pdf import Segment, Span
+from buildmetric.drawing.patterns import (
+    IMPERIAL_SCALE_RE,
+    NUMBER_RE,
+    STATED_SCALE_RE,
+    parse_imperial_mm,
+    plain_text,
+)
+from buildmetric.drawing.pdf import Mark, Segment, Span
 
 PT_TO_PAPER_MM = 25.4 / 72
 #: Ratios within this relative band count as agreeing.
@@ -61,24 +70,56 @@ def ratio_from_points(paper_pt: float, real_mm: float) -> float:
         raise ValueError(f"{exc}; check the points and the length") from exc
 
 
+def _stated_scales(spans: list[Span]) -> list[str]:
+    found: set[str] = set()
+    for s in spans:
+        text = plain_text(s.text)
+        for m in STATED_SCALE_RE.finditer(text):
+            found.add(f"1:{m.group(1)}")
+        for m in IMPERIAL_SCALE_RE.finditer(text):
+            parts = m.group(1).split("/")
+            inches = float(parts[0]) / float(parts[1]) if len(parts) == 2 else float(parts[0])
+            if inches > 0:
+                found.add(f"1:{12.0 / inches:g}")
+    return sorted(found)
+
+
 def calibrate(
-    spans: list[Span], segments: list[Segment], *, sheet: list[Span] | None = None
+    spans: list[Span],
+    segments: list[Segment],
+    *,
+    sheet: list[Span] | None = None,
+    marks: Sequence[Mark] = (),
 ) -> ScaleEstimate:
     """``sheet`` is the text of the whole sheet when ``spans`` are those of one plan cropped
     out of it: a scale stated on the sheet ("SCALE 1:100") may sit outside the plan."""
-    stated = sorted(
-        {f"1:{m.group(1)}" for s in sheet or spans for m in STATED_SCALE_RE.finditer(s.text)}
-    )
-    has_dim_layers = any("DIM" in s.layer.upper() for s in spans)
+    stated = _stated_scales(sheet or spans)
+    has_dim_layers = any(guess_role(s.layer) == "dimension" for s in spans)
 
     def on_dim_layer(layer: str) -> bool:
-        return not has_dim_layers or "DIM" in layer.upper()
+        return not has_dim_layers or guess_role(layer) == "dimension"
 
-    numbers = [
-        s for s in spans if on_dim_layer(s.layer) and NUMBER_RE.fullmatch(s.text) and int(s.text)
+    metric = [
+        (s, int(s.text))
+        for s in spans
+        if on_dim_layer(s.layer) and NUMBER_RE.fullmatch(s.text) and int(s.text)
     ]
+    imperial = [
+        (s, mm)
+        for s in spans
+        if on_dim_layer(s.layer) and (mm := parse_imperial_mm(s.text)) is not None
+    ]
+    # When a sheet genuinely dimensions in feet-and-inches, bare integers (e.g. 3648 US window
+    # codes or room callouts) must not hijack calibration into an arbitrary scale.
+    if (
+        len({mm for _, mm in imperial}) >= MIN_AGREEING
+        and (not has_dim_layers or len(imperial) >= len(metric))
+    ) or (imperial and not metric):
+        numbers = imperial
+    else:
+        numbers = metric
     lines = [g for g in segments if on_dim_layer(g.layer)]
-    pairs = _pairs(numbers, lines)
+    pairs = _pairs(numbers, lines, marks)
     estimate = ScaleEstimate(stated=stated, samples=len(pairs))
     if not pairs:
         estimate.note = "No dimension text could be paired with a dimension line."
@@ -111,7 +152,7 @@ def calibrate(
             "(a second viewport or overridden dimension text?); check against a known length."
         )
     for text in stated:
-        stated_ratio = int(text.split(":")[1])
+        stated_ratio = float(text.split(":")[1])
         if abs(stated_ratio - ratio) / ratio > 0.02:
             estimate.note += (
                 f" The sheet states {text}; the PDF was probably printed at another paper size, "
@@ -153,35 +194,120 @@ def _densest(items: list[tuple[float, int]]) -> list[tuple[float, int]]:
     return best
 
 
-def _pairs(numbers: list[Span], lines: list[Segment]) -> list[tuple[int, float]]:
-    """(dimension value, paper length in mm) for each number paired with its line."""
-    by_row: dict[tuple[bool, int], list[Segment]] = defaultdict(list)
+def _split_chains(lines: list[Segment], marks: Sequence[Mark]) -> list[Segment]:
+    """Split continuous dimension chain lines at interior perpendicular extension lines and
+    diagonal tick marks so each chained sub-dimension keeps its true segment length."""
+    if not any(g.length >= 30 for g in lines):
+        return lines
+    horiz = [g for g in lines if g.horizontal and g.length >= 2]
+    vert = [g for g in lines if not g.horizontal and g.length >= 2]
+    ticks = [
+        (m.x0, m.y0, m.x1, m.y1) for m in marks if max(abs(m.x1 - m.x0), abs(m.y1 - m.y0)) < 15
+    ]
+    out = list(lines)
     for g in lines:
+        if g.length < 30:
+            continue
+        cuts: list[float] = []
+        if g.horizontal:
+            for p in vert:
+                if g.x0 + 2 < p.x0 < g.x1 - 2 and p.y0 - 6 <= g.y0 <= p.y1 + 6:
+                    cuts.append(p.x0)
+            for x0, y0, x1, y1 in ticks:
+                if min(y0, y1) - 2 <= g.y0 <= max(y0, y1) + 2:
+                    cx = (x0 + x1) / 2
+                    if g.x0 + 2 < cx < g.x1 - 2:
+                        cuts.append(cx)
+        else:
+            for p in horiz:
+                if g.y0 + 2 < p.y0 < g.y1 - 2 and p.x0 - 6 <= g.x0 <= p.x1 + 6:
+                    cuts.append(p.y0)
+            for x0, y0, x1, y1 in ticks:
+                if min(x0, x1) - 2 <= g.x0 <= max(x0, x1) + 2:
+                    cy = (y0 + y1) / 2
+                    if g.y0 + 2 < cy < g.y1 - 2:
+                        cuts.append(cy)
+        if not cuts:
+            continue
+        lo, hi = (g.x0, g.x1) if g.horizontal else (g.y0, g.y1)
+        pts = sorted({round(lo, 2), *[round(c, 2) for c in cuts], round(hi, 2)})
+        clean = [pts[0]]
+        for c in pts[1:]:
+            if c - clean[-1] > 2.0:
+                clean.append(c)
+        for a, b in itertools.pairwise(clean):
+            if b - a >= 2:
+                if g.horizontal:
+                    out.append(Segment(a, g.y0, b, g.y0, g.layer, g.pen))
+                else:
+                    out.append(Segment(g.x0, a, g.x0, b, g.layer, g.pen))
+    return out
+
+
+def _pairs(
+    numbers: list[tuple[Span, int]], lines: list[Segment], marks: Sequence[Mark] = ()
+) -> list[tuple[int, float]]:
+    """(dimension value, paper length in mm) for each number paired with its line."""
+    eff_lines = _split_chains(lines, marks)
+    by_row: dict[tuple[bool, int], list[Segment]] = defaultdict(list)
+    for g in eff_lines:
         if g.length < 2:
             continue
         across = g.y0 if g.horizontal else g.x0
         by_row[(g.horizontal, int(across // _BUCKET_PT))].append(g)
 
     pairs = []
-    for text in numbers:
+    for text, value in numbers:
         horizontal = text.horizontal
         across = text.cy if horizontal else text.cx
         along = text.cx if horizontal else text.cy
+        t_lo, t_hi = (text.x0, text.x1) if horizontal else (text.y0, text.y1)
         reach = max(2 * min(text.height, text.width), 4.0)
-        best: tuple[float, float, float] | None = None
+        cand: list[Segment] = []
         # Every bucket within reach: large text sits further from its line.
         for key in range(
             int((across - reach) // _BUCKET_PT), int((across + reach) // _BUCKET_PT) + 1
         ):
-            for g in by_row.get((horizontal, key), ()):
-                g_across = g.y0 if horizontal else g.x0
-                lo, hi = (g.x0, g.x1) if horizontal else (g.y0, g.y1)
-                perp = abs(across - g_across)
-                if perp > reach or not lo <= along <= hi:
+            cand.extend(by_row.get((horizontal, key), ()))
+
+        best: tuple[float, float, float] | None = None
+        for g in cand:
+            g_across = g.y0 if horizontal else g.x0
+            lo, hi = (g.x0, g.x1) if horizontal else (g.y0, g.y1)
+            perp = abs(across - g_across)
+            if perp > reach or not lo <= along <= hi:
+                continue
+            score = (round(perp, 1), abs((lo + hi) / 2 - along))
+            if best is None or score < best[:2]:
+                best = (*score, g.length)
+
+        # Inline-gapped CAD dimensions split a line on either side of the text; merge the
+        # collinear left/right pieces if no single segment on that same axis spans the text.
+        inline_reach = max(min(text.height, text.width) * 0.8, 3.0)
+        same_row = [g for g in cand if abs((g.y0 if horizontal else g.x0) - across) <= inline_reach]
+        if not any(
+            (g.x0 if horizontal else g.y0) <= t_lo and (g.x1 if horizontal else g.y1) >= t_hi
+            for g in same_row
+        ):
+            left = max(
+                (g for g in same_row if t_lo - 20 <= (g.x1 if horizontal else g.y1) <= t_lo + 4),
+                key=lambda g: g.x1 if horizontal else g.y1,
+                default=None,
+            )
+            right = min(
+                (g for g in same_row if t_hi - 4 <= (g.x0 if horizontal else g.y0) <= t_hi + 20),
+                key=lambda g: g.x0 if horizontal else g.y0,
+                default=None,
+            )
+            if left is not None and right is not None:
+                l_across = left.y0 if horizontal else left.x0
+                r_across = right.y0 if horizontal else right.x0
+                if abs(l_across - r_across) <= 1.0:
+                    l_lo = left.x0 if horizontal else left.y0
+                    r_hi = right.x1 if horizontal else right.y1
+                    pairs.append((value, (r_hi - l_lo) * PT_TO_PAPER_MM))
                     continue
-                score = (round(perp, 1), abs((lo + hi) / 2 - along))
-                if best is None or score < best[:2]:
-                    best = (*score, g.length)
+
         if best is not None:
-            pairs.append((int(text.text), best[2] * PT_TO_PAPER_MM))
+            pairs.append((value, best[2] * PT_TO_PAPER_MM))
     return pairs

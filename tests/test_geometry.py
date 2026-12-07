@@ -645,3 +645,15 @@ def test_a_room_closed_but_for_a_hairline_gap(tmp_path):
         True,
     )
     assert any("closed except for gaps under 50 mm" in i for i in ex.issues)
+
+
+def test_opening_in_internal_nib_wall_does_not_repeat_the_same_space():
+    from shapely import Polygon
+
+    from buildmetric.geometry.floor import _connect, _Opening
+
+    room = Polygon([(0, 0), (5000, 0), (5000, 4000), (0, 4000)])
+    # An opening in an internal nib wall inside one room has that same space on both sides.
+    op = _Opening(horizontal=False, a=2000, b=2115, lo=1000, hi=1900)
+    _connect([op], [room])
+    assert op.spaces == [0]

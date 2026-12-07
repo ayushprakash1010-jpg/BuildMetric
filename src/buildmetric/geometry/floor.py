@@ -1343,7 +1343,7 @@ def _connect(openings: list[_Opening], faces: list[Polygon]) -> None:
         op.spaces = []
         for probe in op.probes():
             hit = next((i for i, f in enumerate(faces) if f.contains(probe)), None)
-            if hit is not None:
+            if hit is not None and hit not in op.spaces:
                 op.spaces.append(hit)
 
 

@@ -73,7 +73,10 @@ Supported items:
 - brickwork (m³ or m²)
 - doors and windows, by type: shutters (m², optionally inside a frame), frames (Rmt), and
   counts of openings or of their leaves (Nos)
-- manual items
+- footings, from a footing schedule entered in the model: excavation with working space, the
+  PCC bed, footing concrete (pad, sloped top, pedestal) and its formwork
+- manual items, and items derived from other items' totals (such as the filling of the
+  foundation trenches: excavation less the PCC and the footing concrete)
 
 One BOQ item can measure more than one thing, for example a floor and its skirting under one
 item number.
@@ -99,6 +102,7 @@ From the command line:
 uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # read a drawing (PDF or DXF)
 uv run buildmetric extract plan.pdf --scale 1:100                        # when the scale read is wrong
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
+uv run buildmetric takeoff examples/sample_frame.yaml -o out/frame.xlsx      # footings
 uv run buildmetric compare out/sample.json reference.xlsx --sheet "Abstract"  # benchmark
 uv run buildmetric compare gf.yaml estimate.xlsx --sheet "Block A" --floor GF  # one floor
 uv run buildmetric compare gf.yaml estimate.xlsx --sheet "Block A" --floor GF --report out/gf.md

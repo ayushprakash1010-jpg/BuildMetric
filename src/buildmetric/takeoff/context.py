@@ -9,6 +9,8 @@ from buildmetric.model.building import (
     Beam,
     BoqItem,
     ExternalFace,
+    Footing,
+    FootingType,
     Level,
     Opening,
     OpeningType,
@@ -32,6 +34,7 @@ class Context:
     openings_by_wall: dict[str, list[Opening]]
     openings: dict[str, Opening]
     beams_by_room: dict[str, list[Beam]]
+    footing_types: dict[str, FootingType]
 
     @classmethod
     def build(cls, model: ProjectModel, rules: RuleSet) -> Context:
@@ -57,6 +60,7 @@ class Context:
             openings_by_wall=dict(by_wall),
             openings={o.id: o for o in model.openings},
             beams_by_room=dict(beams),
+            footing_types={t.tag: t for t in model.footing_types},
         )
 
     @property
@@ -88,6 +92,16 @@ class Context:
         return (item.material is None or wall.material == item.material) and (
             item.thickness_mm is None or wall.thickness_mm in item.thickness_mm
         )
+
+    @staticmethod
+    def footing_selected(item: BoqItem, footing: Footing) -> bool:
+        return item.tags is None or footing.type in item.tags
+
+    def footings_for(self, item: BoqItem, level_id: str) -> list[Footing]:
+        """Footings on a level whose type the item selects (by ``tags``; None: every type)."""
+        return [
+            f for f in self.model.footings if f.level == level_id and self.footing_selected(item, f)
+        ]
 
     def walls_for(self, item: BoqItem, level_id: str) -> list[Wall]:
         return [w for w in self.model.walls if w.level == level_id and self.wall_selected(item, w)]

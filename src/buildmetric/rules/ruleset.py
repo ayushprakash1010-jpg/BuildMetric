@@ -181,6 +181,12 @@ class FormworkRules(_Strict):
     ground_beam_soffit: bool
     #: Openings in formed surfaces up to this area each are not deducted.
     min_deductible_opening_m2: Dec
+    #: The sides of the PCC bed under a footing are formed (measured with the footing).
+    pcc_bed_sides: bool
+    #: The sloped top of a footing is not formed up to this inclination (degrees from the
+    #: horizontal); a steeper slope needs its top faces formed, which are not computed: its
+    #: line says so (MISSING_INFO).
+    max_unformed_slope_deg: Dec = Field(ge=0, le=90)
 
 
 class RuleSet(_Strict):

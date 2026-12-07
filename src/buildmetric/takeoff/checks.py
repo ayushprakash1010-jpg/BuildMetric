@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 
-from buildmetric.model.building import BoqItem
+from buildmetric.model.building import FOOTING_CALCULATORS, BoqItem
 from buildmetric.model.enums import Severity
 from buildmetric.model.results import Issue
 from buildmetric.takeoff.context import Context
@@ -156,6 +156,8 @@ def check_model(ctx: Context) -> list[Issue]:
 
     used_types = {op.type for op in model.openings}
     for part in parts:
+        if part.calculator != "openings":
+            continue
         for tag in part.tags or []:
             if tag not in used_types:
                 issues.append(
@@ -246,6 +248,8 @@ def check_model(ctx: Context) -> list[Issue]:
                 )
             )
 
+    issues += _footing_checks(ctx, parts)
+
     if brick_items:
         for wall in model.walls:
             codes = [
@@ -270,6 +274,89 @@ def check_model(ctx: Context) -> list[Issue]:
                         message=f"Wall {wall.id} ({wall.thickness_mm} mm {wall.material}) is not "
                         "selected by any brickwork item, so it is not measured.",
                         entities=[wall.id],
+                    )
+                )
+    return issues
+
+
+def _footing_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
+    """Footing types not in the schedule or not used; footings no item measures, or two items
+    measure; footing items whose tags select no footing."""
+    model = ctx.model
+    issues: list[Issue] = []
+    unknown: dict[str, list[str]] = defaultdict(list)
+    for footing in model.footings:
+        if footing.type not in ctx.footing_types:
+            unknown[footing.type].append(footing.id)
+    for tag, ids in unknown.items():
+        issues.append(
+            Issue(
+                severity=Severity.ERROR,
+                code="FOOTING_TYPE_NOT_IN_SCHEDULE",
+                message=f"Footing type {tag} is used by {len(ids)} footing entr"
+                f"{'y' if len(ids) == 1 else 'ies'} but is not in the footing schedule. Its "
+                "size is unknown, so its lines have no quantity.",
+                entities=ids,
+            )
+        )
+    used = {f.type for f in model.footings}
+    for ftype in model.footing_types:
+        if ftype.tag not in used:
+            issues.append(
+                Issue(
+                    severity=Severity.INFO,
+                    code="FOOTING_TYPE_UNUSED",
+                    message=f"Footing type {ftype.tag} is not used by any footing.",
+                    entities=[ftype.tag],
+                )
+            )
+
+    footing_parts = [p for p in parts if p.calculator in FOOTING_CALCULATORS]
+    present = {p.calculator for p in footing_parts}
+    for footing in model.footings:
+        ftype = ctx.footing_types.get(footing.type)
+        for calculator in FOOTING_CALCULATORS:
+            covering = [
+                p
+                for p in footing_parts
+                if p.calculator == calculator
+                and ctx.footing_selected(p, footing)
+                and _covers(p, footing.level)
+            ]
+            if len(covering) > 1:
+                codes = list(dict.fromkeys(p.code for p in covering))
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FOOTING_MEASURED_TWICE",
+                        message=f"Footing {footing.id} ({footing.description}) is selected "
+                        f"{len(covering)} times by {calculator} item(s) {', '.join(codes)}, so "
+                        "it is measured more than once.",
+                        entities=[footing.id, *(f"boq:{c}" for c in codes)],
+                    )
+                )
+            no_bed = ftype is not None and ftype.pcc_thickness_mm == 0
+            expected = calculator == "footing_concrete" or calculator in present
+            if not covering and expected and not (calculator == "footing_pcc" and no_bed):
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FOOTING_NOT_MEASURED",
+                        message=f"Footing {footing.id} ({footing.description}) is not selected "
+                        f"by any {calculator} item, so it is not measured for it.",
+                        entities=[footing.id],
+                    )
+                )
+    for part in footing_parts:
+        for tag in part.tags or []:
+            if tag not in used:
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="TAG_SELECTS_NOTHING",
+                        message=f"BOQ item {part.code} selects footing type {tag}, but no "
+                        "footing of the model has that type, so it measures nothing for it.",
+                        entities=[f"boq:{part.code}"],
                     )
                 )
     return issues

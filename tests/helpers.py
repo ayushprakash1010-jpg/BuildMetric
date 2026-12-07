@@ -101,6 +101,8 @@ def make_model(
     walls: Iterable[dict[str, Any]] = (),
     beams: Iterable[dict[str, Any]] = (),
     external_faces: Iterable[dict[str, Any]] = (),
+    footing_types: Iterable[dict[str, Any]] = (),
+    footings: Iterable[dict[str, Any]] = (),
 ) -> ProjectModel:
     return ProjectModel.model_validate(
         {
@@ -112,6 +114,8 @@ def make_model(
             "walls": list(walls),
             "beams": list(beams),
             "external_faces": list(external_faces),
+            "footing_types": list(footing_types),
+            "footings": list(footings),
             "boq_items": list(items),
         }
     )

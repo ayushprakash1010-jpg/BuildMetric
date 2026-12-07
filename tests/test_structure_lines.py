@@ -5,7 +5,6 @@ Synthetic values only; every expected quantity is worked out by hand in the comm
 
 import hashlib
 import json
-import math
 import re
 from decimal import Decimal as D
 
@@ -18,6 +17,7 @@ from buildmetric.excel import write_workbook
 from buildmetric.model.enums import LineForm, Severity, Status
 from buildmetric.units import frustum_dims, line_quantity, round_half_up
 from tests.helpers import item, item_result, level, make_model, rules, takeoff, wall
+from tests.workbook_check import excel_eval, rows_by_ref
 
 C_DESC, C_NOS, C_L, C_B, C_H, C_QTY, C_REF = 3, 4, 5, 6, 7, 8, 10
 
@@ -403,34 +403,6 @@ def test_round_at_line_and_at_item_total():
 # The workbook: every formula, recalculated, gives the engine's value
 
 
-def _excel_eval(formula: str, ws, row: int) -> float:
-    """Evaluate one of our formulas the way Excel does (doubles), from the cached cells."""
-
-    def value(ref: str) -> float:
-        cell = ws[ref].value
-        return 0.0 if cell is None else float(cell)
-
-    expr = formula.lstrip("=")
-    expr = re.sub(
-        r"PRODUCT\(D(\d+):G\1\)",
-        lambda m: "*".join(
-            str(ws.cell(int(m.group(1)), c).value)
-            for c in (C_NOS, C_L, C_B, C_H)
-            if ws.cell(int(m.group(1)), c).value is not None
-        ),
-        expr,
-    )
-    expr = re.sub(r"\b([D-G])(\d+)\b", lambda m: repr(value(m.group(0))), expr)
-    expr = expr.replace("PI()", repr(math.pi)).replace("SQRT", "math.sqrt").replace("^", "**")
-    expr = re.sub(r"ROUND\((.*),(\d+)\)$", r"_round(\1,\2)", expr)
-    return eval(expr, {"math": math, "_round": _excel_round})  # our own formulas, from our workbook
-
-
-def _excel_round(value: float, places: int) -> float:
-    # Excel rounds the value as it shows it, to 15 significant digits.
-    return float(round_half_up(D(f"{value:.15g}"), places))
-
-
 @pytest.fixture(scope="module")
 def frame_book(tmp_path_factory):
     result = takeoff(frame_model())
@@ -439,18 +411,10 @@ def frame_book(tmp_path_factory):
     return result, openpyxl.load_workbook(path, data_only=True), openpyxl.load_workbook(path)
 
 
-def _rows_by_ref(ws):
-    return {
-        ws.cell(r, C_REF).value: r
-        for r in range(1, ws.max_row + 1)
-        if str(ws.cell(r, C_REF).value or "").startswith("ML-")
-    }
-
-
 def test_every_form_formula_recalculates_to_the_engine_value(frame_book):
     result, cached, formulas = frame_book
     ws, wf = cached["Measurement"], formulas["Measurement"]
-    rows = _rows_by_ref(ws)
+    rows = rows_by_ref(ws)
     seen_forms = set()
     for line in result.all_lines():
         r = rows[line.id]
@@ -458,7 +422,7 @@ def test_every_form_formula_recalculates_to_the_engine_value(frame_book):
         seen_forms.add(line.form)
         assert D(str(ws.cell(r, C_QTY).value)) == line.quantity, line.id
         if line.derived_from is None:  # derived L cells refer to another cell: checked below
-            got = _excel_eval(formula, ws, r)
+            got = excel_eval(formula, ws, r)
             assert D(f"{got:.15g}") == line.quantity, (line.id, formula)
     assert seen_forms == set(LineForm)  # every form's formula has been recalculated
 
@@ -467,7 +431,7 @@ def test_frustum_cells_are_formulas_of_its_ends(frame_book):
     result, cached, formulas = frame_book
     ws, wf = cached["Measurement"], formulas["Measurement"]
     (line,) = [ln for ln in result.all_lines() if ln.form == LineForm.FRUSTUM]
-    r = _rows_by_ref(ws)[line.id]
+    r = rows_by_ref(ws)[line.id]
     assert [wf.cell(r, c).value for c in (C_L, C_B, C_H, C_QTY)] == [
         "=1.5*1.8+0.5*0.6",
         "=SQRT(1.5*1.8*0.5*0.6)",
@@ -503,7 +467,7 @@ def test_groups_have_totals_and_the_item_total_adds_lines_only(frame_book):
 def test_derived_lines_refer_to_the_total_cells(frame_book):
     result, cached, formulas = frame_book
     ws, wf = cached["Measurement"], formulas["Measurement"]
-    rows = _rows_by_ref(ws)
+    rows = rows_by_ref(ws)
     filling = item_result(result, "F1")
     targets = [wf.cell(rows[ln.id], C_L).value for ln in filling.lines]
     for target, line in zip(targets, filling.lines, strict=True):
@@ -520,7 +484,7 @@ def test_item_total_rounding_in_the_workbook(tmp_path):
     write_workbook(result, path)
     ws = openpyxl.load_workbook(path, data_only=True)["Measurement"]
     wf = openpyxl.load_workbook(path)["Measurement"]
-    rows = _rows_by_ref(ws)
+    rows = rows_by_ref(ws)
     line = item_result(result, "M1").lines[0]
     r = rows[line.id]
     assert wf.cell(r, C_QTY).value == f"=PRODUCT(D{r}:G{r})"  # not rounded

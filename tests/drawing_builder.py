@@ -740,3 +740,159 @@ def build_floor_dxf(path: Path, *, units: int = 4) -> Path:
         note(text, 14000, 8000 + 450 * i, 200)
     doc.saveas(path)
     return path
+
+
+# -- a structural foundation plan ----------------------------------------------------------------
+#
+# Drawn at exactly 1:100, millimetres y down from the plan origin. Four sloped F1 footings carry
+# rectangular C1 columns; two block F2 footings carry circular C2 columns. All values invented.
+
+#: Footing mark -> (length, breadth) drawn, and their centres.
+FOUNDATION_FOOTINGS = {
+    "F1": ((1500, 1500), [(1500, 1500), (7500, 1500), (1500, 7500), (7500, 7500)]),
+    "F2": ((2000, 1800), [(13500, 1500), (13500, 7500)]),
+}
+#: Column mark -> (width, depth) or diameter, at the footing centres.
+FOUNDATION_COLUMNS = {"C1": ((300, 450), "F1"), "C2": (450, "F2")}
+
+
+def build_foundation_plan(
+    path: Path,
+    *,
+    column_schedule: str = "rows",
+    conflict: bool = False,
+    column_layer: bool = True,
+) -> Path:
+    """``column_schedule``: "rows" (one row per mark) or "across" (marks across the top, floor
+    ranges down the side). ``conflict`` draws F2 1900 wide (its schedule says 1800).
+    ``column_layer`` False draws the columns on the wall layer instead (no column layer)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=1190, height=842)
+    foot = doc.add_ocg("S-FOOT")
+    cols = doc.add_ocg("S-COLS" if column_layer else "A-WALL")
+    text = doc.add_ocg("S-TEXT")
+    dims = doc.add_ocg("S-DIMS")
+
+    def pt(x: float, y: float) -> tuple[float, float]:
+        return 60 + x / MM_PER_PT, 120 + y / MM_PER_PT
+
+    def rect(cx, cy, w, d, layer, **kw):
+        a, b = pt(cx - w / 2, cy - d / 2), pt(cx + w / 2, cy + d / 2)
+        page.draw_rect(pymupdf.Rect(*a, *b), oc=layer, **kw)
+
+    for mark, ((length, breadth), centres) in FOUNDATION_FOOTINGS.items():
+        if conflict and mark == "F2":
+            breadth = 1900
+        for cx, cy in centres:
+            rect(cx, cy, length, breadth, foot)
+            if mark == "F1":
+                rect(cx, cy, length + 200, breadth + 200, foot, dashes="[3 2] 0")  # PCC, hidden
+                rect(cx, cy, 500, 500, foot)  # the top of the slope
+            page.insert_text(pt(cx - 650, cy + 650), mark, fontsize=6, oc=text)
+    for mark, (size, footing) in FOUNDATION_COLUMNS.items():
+        for cx, cy in FOUNDATION_FOOTINGS[footing][1]:
+            if isinstance(size, tuple):
+                rect(cx, cy, *size, cols)
+            else:
+                page.draw_circle(pt(cx, cy), size / 2 / MM_PER_PT, oc=cols)
+            page.insert_text(pt(cx + 350, cy - 350), mark, fontsize=6, oc=text)
+
+    for value, x, y in ((6000, 1500, 9500), (6000, 7500, 9500), (4500, 1500, 10200)):
+        a = pt(x, y)
+        _dimension(page, dims, value, a[0], a[1], overshoot=0)
+    for value, x, y in ((6000, 0, 10800), (3000, 9000, 10800)):
+        a = pt(x, y)
+        _dimension(page, dims, value, a[0], a[1], overshoot=0)
+    page.insert_text((60, 100), "FOUNDATION PLAN", fontsize=10, oc=text)
+    page.insert_text((900, 800), "SCALE 1:100", fontsize=8, oc=text)
+
+    # Footing schedule: MARK, SIZE (L X B), D (overall), d (edge), reinforcement.
+    page.insert_text((760, 100), "FOOTING SCHEDULE", fontsize=9, oc=text)
+    for x, head in (
+        (760, "MARK"),
+        (800, "SIZE (L X B)"),
+        (880, "D"),
+        (910, "d"),
+        (940, "REINFORCEMENT"),
+    ):
+        page.insert_text((x, 120), head, fontsize=7, oc=text)
+    rows = [
+        ("F1", "1500 X 1500", "550", "300", "12 @ 150 C/C"),
+        ("F2", "2000 X 1800", "450", "-", "16 @ 150 C/C"),
+    ]
+    for i, row in enumerate(rows):
+        for x, cell in zip((760, 800, 880, 910, 940), row, strict=True):
+            page.insert_text((x, 140 + 16 * i), cell, fontsize=7, oc=text)
+
+    page.insert_text((760, 220), "COLUMN SCHEDULE", fontsize=9, oc=text)
+    if column_schedule == "rows":
+        for x, head in ((760, "MARK"), (800, "SIZE"), (880, "REINFORCEMENT")):
+            page.insert_text((x, 240), head, fontsize=7, oc=text)
+        for i, row in enumerate([("C1", "300 X 450", "4-16 + 2-12"), ("C2", "450 DIA", "6-16")]):
+            for x, cell in zip((760, 800, 880), row, strict=True):
+                page.insert_text((x, 260 + 16 * i), cell, fontsize=7, oc=text)
+    else:
+        page.insert_text((760, 240), "COLUMN", fontsize=7, oc=text)
+        for x, mark in ((860, "C1"), (930, "C2")):
+            page.insert_text((x, 240), mark, fontsize=7, oc=text)
+        table = [
+            ("FDN TO GF", "300 X 600", "450 DIA"),
+            ("GF TO FF", "300 X 450", "450 DIA"),
+            ("REINF", "4-16", "6-16"),
+        ]
+        for i, (label, a, b) in enumerate(table):
+            y = 260 + 16 * i
+            page.insert_text((760, y), label, fontsize=7, oc=text)
+            page.insert_text((850, y), a, fontsize=7, oc=text)
+            page.insert_text((920, y), b, fontsize=7, oc=text)
+
+    path.write_bytes(doc.tobytes())
+    doc.close()
+    return path
+
+
+def build_foundation_dxf_imperial(path: Path) -> Path:
+    """A foundation plan DXF drafted in inches ($INSUNITS 1), its schedule in feet and inches:
+    F1 5'-0" x 5'-0" footings carrying 12" x 18" C1 columns. All values invented."""
+    import ezdxf
+
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 1
+    for name in ("S-FOOT", "S-COLS", "S-TEXT"):
+        doc.layers.add(name)
+    msp = doc.modelspace()
+    for cx, cy in ((60, 60), (300, 60), (60, -180)):
+        msp.add_lwpolyline(
+            [(cx - 30, cy - 30), (cx + 30, cy - 30), (cx + 30, cy + 30), (cx - 30, cy + 30)],
+            close=True,
+            dxfattribs={"layer": "S-FOOT"},
+        )
+        msp.add_lwpolyline(
+            [(cx - 6, cy - 9), (cx + 6, cy - 9), (cx + 6, cy + 9), (cx - 6, cy + 9)],
+            close=True,
+            dxfattribs={"layer": "S-COLS"},
+        )
+        msp.add_text("F1", height=4, dxfattribs={"layer": "S-TEXT"}).set_placement(
+            (cx - 25, cy - 25)
+        )
+        msp.add_text("C1", height=4, dxfattribs={"layer": "S-TEXT"}).set_placement(
+            (cx + 8, cy + 10)
+        )
+    lines = [
+        ((400, 80), "FOOTING SCHEDULE"),
+        ((400, 70), "MARK"),
+        ((430, 70), "SIZE"),
+        ((480, 70), "DEPTH"),
+        ((400, 62), "F1"),
+        ((430, 62), "5'-0\" X 5'-0\""),
+        ((480, 62), "1'-6\""),
+        ((400, 40), "COLUMN SCHEDULE"),
+        ((400, 30), "MARK"),
+        ((430, 30), "SIZE"),
+        ((400, 22), "C1"),
+        ((430, 22), '12" X 18"'),
+    ]
+    for (x, y), value in lines:
+        msp.add_text(value, height=3, dxfattribs={"layer": "S-TEXT"}).set_placement((x, y))
+    doc.saveas(path)
+    return path

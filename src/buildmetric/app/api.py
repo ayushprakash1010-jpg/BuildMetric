@@ -26,6 +26,7 @@ from buildmetric.app.review import apply_review, fingerprint, record
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import read_boq
 from buildmetric.drawing import DraftConflict, apply_extraction, extract_drawing, render_png
+from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.dxf import DxfError, convert_dxf
 from buildmetric.drawing.layers import ROLES
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, check_ratio, ratio_from_points
@@ -89,6 +90,8 @@ class ReadOptions(BaseModel):
     #: The part of the page to read (x0, y0, x1, y1 in page points): one plan cropped out of a
     #: sheet of several. An empty list reads the whole page again; None keeps the stored one.
     region: list[_Finite] | None = Field(default=None, max_length=4)
+    #: How to read the drawing (architectural or structural); None keeps the stored kind.
+    kind: Literal["architectural", "structural"] | None = None
 
 
 class ConfirmRules(BaseModel):
@@ -375,6 +378,9 @@ def create_app(data_dir: str | Path) -> FastAPI:
                 raise HTTPException(400, f"unknown layer role(s): {', '.join(bad)}")
             store.update_drawing(pid, did, profile=options.profile)
             store.audit(pid, "layer roles changed", f"{entry['filename']}")
+        if options.kind is not None and options.kind != entry.get("kind", "architectural"):
+            store.update_drawing(pid, did, kind=options.kind)
+            store.audit(pid, "drawing kind set", f"{entry['filename']}: read as {options.kind}")
         if options.scale is not None:
             choice = _scale_choice(options.scale)
             store.update_drawing(pid, did, scale=choice)
@@ -504,8 +510,9 @@ def create_app(data_dir: str | Path) -> FastAPI:
             for k, v in store.evidence(pid).items()
             if isinstance(v, dict) and v.get("drawing") == did
         }
+        apply = apply_structure if extraction.kind == "structural" else apply_extraction
         try:
-            draft = apply_extraction(
+            draft = apply(
                 store.model(pid),
                 extraction,
                 body.level,
@@ -607,6 +614,10 @@ def create_app(data_dir: str | Path) -> FastAPI:
         kinds.update({w.id: "wall" for w in model.walls})
         kinds.update({o.id: "opening" for o in model.openings})
         kinds.update({f.id: "face" for f in model.external_faces})
+        kinds.update({f.id: "footing" for f in model.footings})
+        kinds.update({c.id: "column" for c in model.columns})
+        kinds.update({b.id: "beam" for b in model.frame_beams})
+        kinds.update({s.id: "slab" for s in model.slabs})
         found: dict[str, list[Highlight]] = {}
         for entity, at in store.evidence(pid).items():
             if entity in kinds and isinstance(at, dict) and at.get("drawing"):
@@ -879,6 +890,7 @@ def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]
         boundaries=[(x0, y0, x1, y1) for x0, y0, x1, y1 in entry.get("boundaries") or []],
         region=tuple(entry["region"]) if entry.get("region") else None,
         edits=[_EDIT.validate_python(e) for e in entry.get("edits") or []],
+        kind=entry.get("kind", "architectural"),
     )
     store.save_extraction(pid, did, extraction)
     store.drawing_path(pid, did, ".png").unlink(missing_ok=True)
@@ -896,17 +908,32 @@ def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]
         issues=len(extraction.issues),
         title=extraction.title_block.title,
         suggested_level=extraction.title_block.level,
+        kind=extraction.kind,
+        suggested_kind=extraction.suggested_kind,
+        footings=len(extraction.structure.footings) if extraction.structure else None,
+        columns=len(extraction.structure.columns) if extraction.structure else None,
     )
     return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
 
 
 _EDIT: TypeAdapter[Any] = TypeAdapter(DrawingEdit)
-_ENTITY_KEYS = ("rooms", "openings", "walls", "external_faces", "beams")
+_ENTITY_KEYS = (
+    "rooms",
+    "openings",
+    "walls",
+    "external_faces",
+    "beams",
+    "footings",
+    "columns",
+    "frame_beams",
+    "slabs",
+)
+_TYPE_KEYS = ("opening_types", "footing_types", "column_types")
 
 
 def _entity_ids(model: dict[str, Any]) -> set[str]:
     ids = {str(e.get("id")) for key in _ENTITY_KEYS for e in model.get(key, [])}
-    return ids | {str(t.get("tag")) for t in model.get("opening_types", [])}
+    return ids | {str(t.get("tag")) for key in _TYPE_KEYS for t in model.get(key, [])}
 
 
 def _run(store: Store, pid: str) -> TakeoffResult:

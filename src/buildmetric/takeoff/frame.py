@@ -34,6 +34,18 @@ def column_formwork(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
 
 
 def _columns(item: BoqItem, ctx: Context, *, formwork: bool) -> list[MeasurementLine]:
+    lines = _column_lines(item, ctx, formwork=formwork)
+    # A doubt recorded when the type was read (drawing and schedule disagree): review.
+    for line in lines:
+        column = next((c for c in ctx.model.columns if c.id in line.sources), None)
+        ctype = ctx.column_types.get(column.type) if column else None
+        if ctype and ctype.review_note and line.status == Status.CALCULATED:
+            line.status = Status.NEEDS_REVIEW
+            line.notes.append(ctype.review_note)
+    return lines
+
+
+def _column_lines(item: BoqItem, ctx: Context, *, formwork: bool) -> list[MeasurementLine]:
     factory = LineFactory(item, ctx.line_places)
     rules = ctx.rules.concrete
     lines: list[MeasurementLine] = []

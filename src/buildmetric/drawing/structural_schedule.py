@@ -1,0 +1,364 @@
+"""Footing and column schedules on structural drawings.
+
+A footing schedule gives each mark its size (L x B in one cell, or in columns of their own) and
+depth; a sloped footing has an overall depth D and an edge depth d. A column schedule gives each
+mark b x d or a diameter, either one row per mark or, as many Indian sheets do, the marks across
+the top and the floor ranges down the side (one size per mark and range). Sizes may be in
+millimetres, metres or feet and inches. A value the schedule does not give stays None: nothing
+is assumed here, and nothing is computed.
+"""
+
+from __future__ import annotations
+
+import itertools
+import re
+import statistics
+
+from buildmetric.drawing.models import (
+    ColumnScheduleRow,
+    FootingScheduleRow,
+    StructuralSchedule,
+)
+from buildmetric.drawing.patterns import parse_imperial_mm, parse_size, plain_text
+from buildmetric.drawing.pdf import Span
+
+#: Structural marks: F1, CF2, C1A, C-3, PF4.
+MARK_RE = re.compile(r"[A-Z]{1,3}-?\d{1,3}[A-Z]?")
+_FOOTING_HEAD = re.compile(r"FOOTING|FOUNDATION", re.I)
+_COLUMN_HEAD = re.compile(r"COLUMN", re.I)
+#: "1500 X 1800 X 450": L x B x depth in one cell.
+_THREE = re.compile(r"(\d{3,5})\s*[Xx×]\s*(\d{3,5})\s*[Xx×]\s*(\d{3,5})")
+#: Inches only: 12" X 18" (sizes of columns in feet-and-inch schedules).
+_INCHES = re.compile(r"""(\d{1,3}(?:\.\d+)?)\s*(?:"|'')\s*[Xx×]\s*(\d{1,3}(?:\.\d+)?)\s*(?:"|'')""")
+
+
+def _pair(text: str) -> tuple[int, int] | None:
+    """A written size in mm: millimetres, metres, feet and inches, or inches alone."""
+    found = parse_size(text)
+    if found is not None:
+        return found
+    m = _INCHES.fullmatch(plain_text(text).strip())
+    if m:
+        return round(float(m.group(1)) * 25.4), round(float(m.group(2)) * 25.4)
+    return None
+
+
+#: Diameters: "450 DIA", "DIA 450", "Ø450", "450Ø", "450 DIAMETER" (100 mm and more, so a
+#: reinforcement note "16Ø" is not a column).
+_DIAMETER = re.compile(
+    r"(?:(?:DIA(?:METER)?\.?|[ØΦ])\s*(\d{3,4})|(\d{3,4})\s*(?:MM\s*)?(?:DIA(?:METER)?\.?|[ØΦ]))",
+    re.I,
+)
+
+
+def normal_mark(text: str) -> str:
+    """A mark as compared between plan and schedule: "C-1" and "C1" are the same mark."""
+    return plain_text(text).upper().replace("-", "").replace(" ", "")
+
+
+def is_mark(text: str) -> bool:
+    return MARK_RE.fullmatch(plain_text(text).strip().upper()) is not None
+
+
+def mark_family(mark: str) -> str | None:
+    """footing for F-marks (F1, CF2, PF3, IF4), column for C-marks (C1, C2A), else None."""
+    prefix = re.match(r"[A-Z]+", mark)
+    if prefix is None:
+        return None
+    letters = prefix.group(0)
+    if "F" in letters:
+        return "footing"
+    if letters.startswith("C"):
+        return "column"
+    return None
+
+
+def find_structural_schedules(spans: list[Span]) -> list[StructuralSchedule]:
+    schedules: list[StructuralSchedule] = []
+    for heading in spans:
+        text = plain_text(heading.text).upper()
+        if not heading.horizontal or "SCHEDULE" not in text:
+            continue
+        footing = _FOOTING_HEAD.search(text)
+        column = _COLUMN_HEAD.search(text)
+        if footing and (not column or footing.start() < column.start()):
+            kind = "footing"
+        elif column:
+            kind = "column"
+        else:
+            continue
+        schedule = _read(heading, spans, kind)
+        if schedule is not None:
+            schedules.append(schedule)
+    return schedules
+
+
+# ------------------------------------------------------------------------------------------
+
+
+def _read(heading: Span, spans: list[Span], kind: str) -> StructuralSchedule | None:
+    unit = max(heading.height, 1.0)
+    reach = max(3 * heading.width, 40 * unit)
+    region = [
+        s
+        for s in spans
+        if s is not heading
+        and s.horizontal
+        and heading.y0 - 1 <= s.y0 <= heading.y1 + 40 * unit
+        and heading.x0 - reach <= s.cx <= heading.x1 + reach
+    ]
+    marks = [s for s in region if is_mark(s.text) and mark_family(normal_mark(s.text)) == kind]
+    if not marks:
+        return None
+    down = _nearest_group(heading, marks, key=lambda s: s.x0, tol=0.8 * unit, unit=unit)
+    across = _nearest_group(heading, marks, key=lambda s: s.cy, tol=0.5 * unit, unit=unit)
+    if kind == "column" and len(across) >= 2 and len(across) > len(down):
+        return _read_transposed(heading, region, sorted(across, key=lambda s: s.cx), unit)
+    if not down:
+        return None
+    return _read_rows(heading, region, sorted(down, key=lambda s: s.cy), kind, unit)
+
+
+def _nearest_group(heading: Span, spans: list[Span], key, tol: float, unit: float) -> list[Span]:
+    """The largest group of marks aligned on ``key`` whose first mark sits just below the
+    heading (marks of the plan nearby are not the table's); the nearest of equal groups."""
+    ordered = sorted(spans, key=key)
+    groups = [[ordered[0]]]
+    for s in ordered[1:]:
+        if key(s) - key(groups[-1][-1]) <= tol:
+            groups[-1].append(s)
+        else:
+            groups.append([s])
+
+    def gap(group: list[Span]) -> float:
+        return min(s.y0 for s in group) - heading.y1
+
+    near = [g for g in groups if -unit <= gap(g) <= 25 * unit]
+    if not near:
+        return []
+    return max(near, key=lambda g: (len(g), -gap(g)))
+
+
+def _rows_kept(heading: Span, rows: list[Span], unit: float) -> list[Span]:
+    """The rows of the table: from just below the heading to the first large gap."""
+    if rows[0].y0 - heading.y1 > 25 * unit:
+        return []
+    gaps = [b.cy - a.cy for a, b in itertools.pairwise(rows)]
+    pitch = statistics.median(gaps) if gaps else 2.5 * rows[0].height
+    kept = [rows[0]]
+    for gap, row in zip(gaps, rows[1:], strict=False):
+        if gap > 3 * pitch:
+            break
+        kept.append(row)
+    return kept
+
+
+def _read_rows(
+    heading: Span, region: list[Span], rows: list[Span], kind: str, unit: float
+) -> StructuralSchedule | None:
+    kept = _rows_kept(heading, rows, unit)
+    if not kept:
+        return None
+    gaps = [b.cy - a.cy for a, b in itertools.pairwise(kept)]
+    pitch = statistics.median(gaps) if gaps else 2.5 * kept[0].height
+    first_top = min(s.y0 for s in kept)
+    headers = [
+        s
+        for s in region
+        if heading.y1 - 1 <= s.cy <= first_top and not is_mark(s.text) and s.cx > kept[0].x1
+    ]
+    fields = {id(h): _field(h.text, kind, headers) for h in headers}
+    columns = [h for h in headers if fields[id(h)] is not None]
+    used = [heading, *headers, *kept]
+    footings: list[FootingScheduleRow] = []
+    column_rows: list[ColumnScheduleRow] = []
+    for mark in kept:
+        band = [
+            s
+            for s in region
+            if abs(s.cy - mark.cy) <= pitch / 2 and s is not mark and s.cx > mark.x1
+        ]
+        cells: dict[str, Span] = {}
+        for s in band:
+            if columns:
+                # The nearest header of any kind: a cell under REINFORCEMENT is not a size.
+                header = min(headers, key=lambda h: abs(h.cx - s.cx))
+                field = fields[id(header)]
+                if field is not None and field not in cells:
+                    cells[field] = s
+            elif "size" not in cells and _looks_like_size(s.text):
+                cells["size"] = s
+        used += list(cells.values())
+        box = _box([mark, *cells.values()])
+        tag = normal_mark(mark.text)
+        if kind == "footing":
+            footings.append(_footing_row(tag, cells, box))
+        else:
+            column_rows.append(_column_row(tag, cells, box, None))
+    return StructuralSchedule(
+        kind=kind,  # type: ignore[arg-type]
+        heading=heading.text,
+        bbox=_box(used),
+        footings=footings,
+        columns=column_rows,
+    )
+
+
+def _read_transposed(
+    heading: Span, region: list[Span], marks: list[Span], unit: float
+) -> StructuralSchedule | None:
+    """Marks across the top; each row below: a floor range at the left, a size under each
+    mark."""
+    top = max(m.y1 for m in marks)
+    spacing = statistics.median(b.cx - a.cx for a, b in itertools.pairwise(marks))
+    below = sorted((s for s in region if s.y0 >= top - 0.5), key=lambda s: s.cy)
+    bands: list[list[Span]] = []
+    for s in below:
+        if bands and abs(s.cy - bands[-1][0].cy) <= 0.6 * unit:
+            bands[-1].append(s)
+        else:
+            bands.append([s])
+    rows: list[ColumnScheduleRow] = []
+    used = [heading, *marks]
+    last_cy = top
+    for band in bands:
+        if band[0].cy - last_cy > 12 * unit:
+            break
+        label = " ".join(
+            s.text for s in sorted(band, key=lambda s: s.x0) if s.x1 <= marks[0].x0 + 0.5 * unit
+        ).strip()
+        found = False
+        for mark in marks:
+            cell = min(band, key=lambda s: abs(s.cx - mark.cx))
+            if abs(cell.cx - mark.cx) > spacing / 2 or not _looks_like_size(cell.text):
+                continue
+            row = _column_row(
+                normal_mark(mark.text), {"size": cell}, _box([mark, cell]), label or None
+            )
+            if row.width_mm or row.diameter_mm:
+                rows.append(row)
+                used.append(cell)
+                found = True
+        if found:
+            last_cy = band[0].cy
+    if not rows:
+        return None
+    return StructuralSchedule(
+        kind="column",
+        heading=heading.text,
+        bbox=_box(used),
+        columns=rows,
+        transposed=True,
+    )
+
+
+# ------------------------------------------------------------------------------------------
+# Headers and cells
+
+
+def _field(text: str, kind: str, headers: list[Span]) -> str | None:
+    raw = plain_text(text).strip()
+    t = raw.upper()
+    if kind == "footing":
+        if "SIZE" in t or re.fullmatch(r"L\s*[X×]\s*B", t):
+            return "size"
+        if "EDGE" in t or raw == "d":
+            return "edge"
+        if re.search(r"CENTRE|CENTER|OVERALL|TOTAL", t):
+            return "total"
+        if t in {"L", "LENGTH"} or t.startswith("LENGTH"):
+            return "length"
+        if t in {"B", "W", "BREADTH", "WIDTH"} or t.startswith(("BREADTH", "WIDTH")):
+            return "breadth"
+        if raw == "D":
+            # D beside a d column is the overall depth; alone it is the depth.
+            return "total" if any(plain_text(h.text).strip() == "d" for h in headers) else "depth"
+        if re.search(r"DEPTH|THICK", t):
+            return "depth"
+        return None
+    if "SIZE" in t:
+        return "size"
+    if re.search(r"DIA|Ø|Φ", t):
+        return "diameter"
+    if t in {"B", "W", "WIDTH", "BREADTH"} or t.startswith(("WIDTH", "BREADTH")):
+        return "width"
+    if t in {"D", "DEPTH"} or t.startswith("DEPTH"):
+        return "depth"
+    return None
+
+
+def _looks_like_size(text: str) -> bool:
+    t = plain_text(text)
+    return bool(_pair(t) or _THREE.search(t) or _DIAMETER.search(t))
+
+
+def _length(cell: Span | None) -> int | None:
+    """One length in mm: "450", "0.45" (metres), "1'-6"" (feet and inches)."""
+    if cell is None:
+        return None
+    t = plain_text(cell.text).strip().upper().removesuffix("MM").strip()
+    if re.fullmatch(r"\d{2,5}", t):
+        return int(t)
+    if re.fullmatch(r"\d{1,2}\.\d{1,3}\s*M?", t):
+        return round(float(t.rstrip("M ")) * 1000)
+    return parse_imperial_mm(t)
+
+
+def _footing_row(tag: str, cells: dict[str, Span], box) -> FootingScheduleRow:
+    row = FootingScheduleRow(tag=tag, bbox=box)
+    size = cells.get("size")
+    if size is not None:
+        text = plain_text(size.text)
+        three = _THREE.search(text)
+        if three:
+            row.length_mm, row.breadth_mm, row.depth_mm = (int(g) for g in three.groups())
+        elif (pair := _pair(text)) is not None:
+            row.length_mm, row.breadth_mm = pair
+        else:
+            row.notes.append(f"Size '{size.text}' not read.")
+    row.length_mm = row.length_mm or _length(cells.get("length"))
+    row.breadth_mm = row.breadth_mm or _length(cells.get("breadth"))
+    edge, total = _length(cells.get("edge")), _length(cells.get("total"))
+    depth = _length(cells.get("depth"))
+    if edge is not None:
+        row.depth_mm, row.total_depth_mm = edge, total
+    elif depth is not None:
+        row.depth_mm = depth
+    elif total is not None:
+        row.depth_mm = total
+    if row.length_mm is None or row.breadth_mm is None:
+        row.notes.append(f"Footing {tag}: size not read from the schedule.")
+    if row.depth_mm is None:
+        row.notes.append(f"Footing {tag}: depth not read from the schedule.")
+    return row
+
+
+def _column_row(tag: str, cells: dict[str, Span], box, levels: str | None) -> ColumnScheduleRow:
+    row = ColumnScheduleRow(tag=tag, bbox=box, levels=levels)
+    size = cells.get("size")
+    if size is not None:
+        text = plain_text(size.text)
+        dia = _DIAMETER.search(text)
+        if dia:
+            row.diameter_mm = int(dia.group(1) or dia.group(2))
+        elif (pair := _pair(text)) is not None:
+            row.width_mm, row.depth_mm = pair
+        else:
+            row.notes.append(f"Size '{size.text}' not read.")
+    if "diameter" in cells and row.diameter_mm is None:
+        dia = _DIAMETER.search(plain_text(cells["diameter"].text))
+        row.diameter_mm = int(dia.group(1) or dia.group(2)) if dia else _length(cells["diameter"])
+    row.width_mm = row.width_mm or _length(cells.get("width"))
+    row.depth_mm = row.depth_mm or _length(cells.get("depth"))
+    if row.diameter_mm is None and (row.width_mm is None or row.depth_mm is None):
+        row.notes.append(f"Column {tag}: size not read from the schedule.")
+    return row
+
+
+def _box(spans: list[Span]):
+    return (
+        min(s.x0 for s in spans),
+        min(s.y0 for s in spans),
+        max(s.x1 for s in spans),
+        max(s.y1 for s in spans),
+    )

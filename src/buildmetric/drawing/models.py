@@ -12,13 +12,18 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from buildmetric.drawing.titleblock import TitleBlock
-from buildmetric.geometry.models import DrawingEdit, EditResult, FloorGeometry
+from buildmetric.geometry.models import (
+    DrawingEdit,
+    EditResult,
+    FloorGeometry,
+    StructureGeometry,
+)
 from buildmetric.model.enums import OpeningKind
 
 #: (x0, y0, x1, y1) in PDF points, origin top-left.
 Box = tuple[float, float, float, float]
 
-EXTRACTOR_VERSION = "0.3"
+EXTRACTOR_VERSION = "0.4"
 
 
 class ScheduleRow(BaseModel):
@@ -40,6 +45,44 @@ class Schedule(BaseModel):
     rows: list[ScheduleRow]
     #: True when the size column was headed "H X W" instead of "W X H".
     height_first: bool = False
+
+
+class FootingScheduleRow(BaseModel):
+    """One row of a footing schedule. Values the schedule does not give stay None."""
+
+    tag: str
+    length_mm: int | None = None
+    breadth_mm: int | None = None
+    #: Depth of the pad (at its edge, for a sloped footing: the schedule's "d").
+    depth_mm: int | None = None
+    #: Overall depth at the centre of a sloped footing (the schedule's "D").
+    total_depth_mm: int | None = None
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
+class ColumnScheduleRow(BaseModel):
+    """One column size in a column schedule: rectangular (width x depth) or circular. A
+    schedule with the marks across and the floors down gives one row per mark and floor range."""
+
+    tag: str
+    width_mm: int | None = None
+    depth_mm: int | None = None
+    diameter_mm: int | None = None
+    #: The floors it applies to, as written ("GF TO FF"); None in a schedule of one size each.
+    levels: str | None = None
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
+class StructuralSchedule(BaseModel):
+    kind: Literal["footing", "column"]
+    heading: str
+    bbox: Box
+    footings: list[FootingScheduleRow] = Field(default_factory=list)
+    columns: list[ColumnScheduleRow] = Field(default_factory=list)
+    #: Marks across the top and floors down the side (column schedules).
+    transposed: bool = False
 
 
 class TagHit(BaseModel):
@@ -89,9 +132,18 @@ class StrokeTextHit(BaseModel):
     text: str | None = None
 
 
+DrawingKind = Literal["architectural", "structural"]
+
+
 class DrawingExtraction(BaseModel):
     extractor_version: str = EXTRACTOR_VERSION
     source: str
+    #: How the drawing was read: as an architectural plan (rooms, walls, openings) or a
+    #: structural one (footings, columns, ...). A person confirms it.
+    kind: DrawingKind = "architectural"
+    #: What the drawing looks like, from its layers, schedules and title (for the person who
+    #: confirms ``kind``).
+    suggested_kind: DrawingKind = "architectural"
     sha256: str
     page: int
     page_count: int
@@ -103,6 +155,8 @@ class DrawingExtraction(BaseModel):
     vector_lines: int = 0
     images: int = 0
     schedules: list[Schedule]
+    #: Footing and column schedules (read on every drawing; used by structural readings).
+    structural_schedules: list[StructuralSchedule] = Field(default_factory=list)
     tags: list[TagHit]
     rooms: list[RoomLabel]
     scale: ScaleEstimate
@@ -121,6 +175,8 @@ class DrawingExtraction(BaseModel):
     unlayered: bool = False
     #: Walls, spaces and openings read from the drawing lines (None if not possible).
     geometry: FloorGeometry | None = None
+    #: Footings and columns read from a structural drawing (None for an architectural one).
+    structure: StructureGeometry | None = None
     #: Edits a person made on the drawing (stored with it, applied on every reading), and what
     #: each found in this reading.
     edits: list[DrawingEdit] = Field(default_factory=list)

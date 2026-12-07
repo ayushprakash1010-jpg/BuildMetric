@@ -1,6 +1,6 @@
-# M4 Public Cross-Building Validation Report
+# M4 / M5b Public Cross-Building Validation Report
 
-Milestone 4 validates BuildMetric end-to-end across **8 diverse, openly licensed architectural drawings** collected from public repositories outside `benchmarks/private/`. Every downloaded drawing stays git-ignored under `benchmarks/public/`, while provenance, SHA-256 checksums, test scenarios, and baseline expectations are committed in [`benchmarks/public_manifest.yaml`](../benchmarks/public_manifest.yaml).
+Milestone 4 validates BuildMetric end-to-end across **8 diverse, openly licensed architectural drawings**, and Milestone 5b-1 adds **3 public structural/CAD plans** (`StructOptima` MIT + `Innerscene` CC0-1.0), all collected from public repositories/libraries outside `benchmarks/private/`. Every downloaded drawing stays git-ignored under `benchmarks/public/`, while provenance, SHA-256 checksums, test scenarios, and baseline expectations are committed in [`benchmarks/public_manifest.yaml`](../benchmarks/public_manifest.yaml).
 
 To reproduce the suite cleanly:
 

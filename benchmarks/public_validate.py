@@ -15,6 +15,7 @@ import json
 import sys
 import tempfile
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -215,6 +216,126 @@ def _check_workbook(xlsx_bytes: bytes) -> dict[str, int]:
     return {"sheets": len(wb_f.sheetnames), "formulas_cached_ok": formulas}
 
 
+def _complete_structural(model: dict[str, Any], ex: dict[str, Any]) -> dict[str, Any]:
+    """Fill what a person enters on a structural draft: depths, the PCC bed, storey heights.
+    Unmarked outlines get types named after the size the drawing measured (nothing invented)."""
+    structure = ex["structure"]
+    for lv in model.get("levels", []):
+        lv["storey_height_mm"] = lv.get("storey_height_mm") or 3000
+    footing_sizes = {f"F-{f['length_mm']}x{f['breadth_mm']}": f for f in structure["footings"]}
+    column_sizes = {
+        f"C-{c['diameter_mm']}dia" if c["diameter_mm"] else f"C-{c['width_mm']}x{c['depth_mm']}": c
+        for c in structure["columns"]
+    }
+    for f in model.get("footings", []):
+        f["excavation_depth_mm"] = f.get("excavation_depth_mm") or 1500
+        if f.get("type") is None:
+            key = f["id"].split("-", 1)[1]
+            shape = footing_sizes[key]
+            tag = key.replace("-", "")
+            if tag not in {t["tag"] for t in model["footing_types"]}:
+                model["footing_types"].append(
+                    {"tag": tag, "length_mm": shape["length_mm"], "breadth_mm": shape["breadth_mm"]}
+                )
+            f["type"] = tag
+    for t in model.get("footing_types", []):
+        t["depth_mm"] = t.get("depth_mm") or 450
+        t.setdefault("pcc_thickness_mm", 100)
+        t.setdefault("pcc_projection_mm", 75)
+    for c in model.get("columns", []):
+        if c.get("type") is None:
+            key = c["id"].split("-", 1)[1].replace("x", "x", 1)
+            shape = column_sizes[key]
+            tag = key.replace("-", "")
+            if tag not in {t["tag"] for t in model["column_types"]}:
+                entry = {"tag": tag}
+                if shape["diameter_mm"]:
+                    entry["diameter_mm"] = shape["diameter_mm"]
+                else:
+                    entry |= {"width_mm": shape["width_mm"], "depth_mm": shape["depth_mm"]}
+                model["column_types"].append(entry)
+            c["type"] = tag
+    items = []
+    for item_code_idx, item_dict in enumerate(
+        [
+            {
+                "code": "S1",
+                "description": "Excavation",
+                "unit": "Cum",
+                "calculator": "excavation",
+            },
+            {
+                "code": "S2",
+                "description": "PCC bed",
+                "unit": "Cum",
+                "calculator": "footing_pcc",
+            },
+            {
+                "code": "S3",
+                "description": "RCC footings",
+                "unit": "Cum",
+                "calculator": "footing_concrete",
+            },
+            {
+                "code": "S4",
+                "description": "Formwork footings",
+                "unit": "Sqm",
+                "calculator": "footing_formwork",
+            },
+        ]
+    ):
+        _ = item_code_idx
+        if model.get("footings"):
+            items.append(item_dict)
+    if model.get("columns"):
+        items += [
+            {
+                "code": "S5",
+                "description": "RCC columns",
+                "unit": "Cum",
+                "calculator": "column_concrete",
+            },
+            {
+                "code": "S6",
+                "description": "Formwork columns",
+                "unit": "Sqm",
+                "calculator": "column_formwork",
+            },
+        ]
+    model["boq_items"] = items
+    return model
+
+
+def _assert_structure(pid: str, want: dict[str, Any], ex: dict[str, Any]) -> None:
+    st = ex["structure"]
+    if st is None:
+        raise AssertionError(f"{pid}: no structure read")
+    footings, columns = st["footings"], st["columns"]
+    if len(footings) != want["footings"]:
+        raise AssertionError(f"{pid}: footings={len(footings)} != {want['footings']}")
+    if len(columns) != want["columns"]:
+        raise AssertionError(f"{pid}: columns={len(columns)} != {want['columns']}")
+    for key, found in (("footing_size", footings), ("column_size", columns)):
+        if key in want:
+            sizes = Counter(
+                (e["diameter_mm"],)
+                if e.get("diameter_mm")
+                else tuple(
+                    sorted(
+                        (
+                            e.get("length_mm") or e.get("width_mm"),
+                            e.get("breadth_mm") or e.get("depth_mm"),
+                        )
+                    )
+                )
+                for e in found
+            )
+            common = list(sizes.most_common(1)[0][0])
+            expected = want[key] if isinstance(want[key], list) else [want[key]]
+            if common != sorted(expected):
+                raise AssertionError(f"{pid}: {key}={common} != {expected}")
+
+
 def _assert_baseline(plan: dict[str, Any], ex: dict[str, Any]) -> None:
     base = plan["baseline"]
     pid = plan["id"]
@@ -234,6 +355,8 @@ def _assert_baseline(plan: dict[str, Any], ex: dict[str, Any]) -> None:
             f"{pid}: scale ratio={sc['ratio']} "
             f"expected {base['expected_scale_ratio']}±{base['scale_tol']}"
         )
+    if "structural" in base:
+        _assert_structure(pid, base["structural"], ex)
     geom = ex["geometry"] or {}
     walls = len(geom.get("walls", []))
     spaces = len(geom.get("spaces", []))
@@ -288,6 +411,9 @@ def validate_one(plan: dict[str, Any]) -> dict[str, Any]:
             read_body["region"] = rp["region"]
         if rp.get("scale", {}).get("source", "auto") != "auto":
             read_body["scale"] = rp["scale"]
+        structural = rp.get("kind") == "structural"
+        if structural:
+            read_body["kind"] = "structural"
         if read_body:
             rd = client.post(f"/api/projects/{pid}/drawings/{did}/read", json=read_body)
             rd.raise_for_status()
@@ -306,10 +432,13 @@ def validate_one(plan: dict[str, Any]) -> dict[str, Any]:
 
         ap = client.post(
             f"/api/projects/{pid}/drawings/{did}/apply",
-            json={"level": "GF", "replace": False},
+            json={"level": rp.get("apply_level", "GF"), "replace": False},
         )
         ap.raise_for_status()
-        model = _complete_minimal_model(ap.json()["model"], ex)
+        if structural:
+            model = _complete_structural(ap.json()["model"], ex)
+        else:
+            model = _complete_minimal_model(ap.json()["model"], ex)
         save_res = client.put(
             f"/api/projects/{pid}/model", json=model, params={"reason": "M4 check"}
         )
@@ -351,6 +480,8 @@ def validate_one(plan: dict[str, Any]) -> dict[str, Any]:
             "walls": len(geom.get("walls", [])),
             "openings": len(geom.get("openings", [])),
             "external_loops": len(geom.get("external", [])),
+            "footings": len((ex.get("structure") or {}).get("footings", [])),
+            "columns": len((ex.get("structure") or {}).get("columns", [])),
             "takeoff_items": len(tk["items"]),
             "takeoff_lines": sum(len(item["lines"]) for item in tk["items"]),
             "xlsx_formulas": wb_info["formulas_cached_ok"],
@@ -379,10 +510,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(results, indent=2))
     else:
         for r in results:
+            if r["footings"] or r["columns"]:
+                geom_summary = f"footings={r['footings']} columns={r['columns']}"
+            else:
+                geom_summary = f"spaces={r['spaces']} walls={r['walls']} openings={r['openings']}"
             print(
                 f"PASS {r['id']}: layers={r['layers']} unlayered={r['unlayered']} "
-                f"scale=1:{r['scale_ratio']}({r['scale_source']}) "
-                f"spaces={r['spaces']} walls={r['walls']} openings={r['openings']} "
+                f"scale=1:{r['scale_ratio']}({r['scale_source']}) {geom_summary} "
                 f"takeoff_lines={r['takeoff_lines']} xlsx_formulas={r['xlsx_formulas']}"
             )
     return 0

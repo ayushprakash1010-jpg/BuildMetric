@@ -393,6 +393,9 @@ class FootingType(_Strict):
     #: footing on every side (0: flush). None: not known, so what needs it is MISSING_INFO.
     pcc_thickness_mm: NonNegativeInt | None = None
     pcc_projection_mm: NonNegativeInt | None = None
+    #: A doubt recorded when the type was read (the drawing and the schedule disagree): its
+    #: lines are NEEDS_REVIEW with this note until a person verifies them or clears it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -457,6 +460,8 @@ class ColumnType(_Strict):
     width_mm: PositiveInt | None = None
     depth_mm: PositiveInt | None = None
     diameter_mm: PositiveInt | None = None
+    #: See FootingType.review_note.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")

@@ -122,6 +122,9 @@ outside any closed space, or dimensions that disagree with the stated scale.
     and press **Set from the measured line**;
   - for a DXF whose units were set wrongly in CAD, press **Use the dimension text, not the DXF
     units**.
+- **Kind of drawing**: architectural plans read rooms, walls, openings and door/window schedules;
+  structural drawings (`structural`) read footing/column schedules and footing/column outlines
+  (set **Kind of drawing** and press **Read as this kind**, or pass `--structural` in the CLI).
 
   The page is then read again. The dimension text is still checked against a scale you set,
   and the Findings say when the two disagree.

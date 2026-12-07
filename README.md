@@ -105,6 +105,7 @@ From the command line:
 
 ```
 uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # read a drawing (PDF or DXF)
+uv run buildmetric extract fdn.pdf --structural --draft out/fdn.yaml --level FDN  # foundation/column plan
 uv run buildmetric extract plan.pdf --scale 1:100                        # when the scale read is wrong
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
 uv run buildmetric takeoff examples/sample_frame.yaml -o out/frame.xlsx      # footings

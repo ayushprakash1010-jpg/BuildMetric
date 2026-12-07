@@ -130,3 +130,9 @@ a.button.small { padding: 2px 8px; font-size: 12px; }
 .ov-drawn { fill: rgba(255,111,0,.12); stroke: #ff6f00; stroke-width: 3; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
 tr.focus td { background: #fff3c4 !important; }
 tr.focus td input, tr.focus td select { background: #fff3c4; }
+
+/* A reading that looks like another kind of drawing (structural / architectural). */
+.warn-text {
+  color: var(--warn, #9c5700);
+  margin: 4px 0;
+}

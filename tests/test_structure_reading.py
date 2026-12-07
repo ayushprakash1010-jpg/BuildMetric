@@ -642,3 +642,51 @@ def test_structural_drawing_edits_persist_and_apply(tmp_path):
     assert any(
         t["tag"] == "C3" and t["diameter_mm"] == 400 for t in applied["model"]["column_types"]
     )
+
+
+def test_schedule_unit_headers_and_mm_inline_sizes():
+    from buildmetric.drawing.pdf import Span
+    from buildmetric.drawing.structural_schedule import find_structural_schedules
+
+    def sp(text, x, y):
+        return Span(
+            text=text,
+            x0=x,
+            y0=y,
+            x1=x + len(text) * 4,
+            y1=y + 8,
+            layer="T",
+            size=8,
+            horizontal=True,
+        )
+
+    spans = [
+        sp("FOOTING SCHEDULE", 10, 10),
+        sp("MARK", 10, 26),
+        sp("L (mm)", 60, 26),
+        sp("B (mm)", 110, 26),
+        sp("D (mm)", 160, 26),
+        sp("d (mm)", 210, 26),
+        sp("F1", 10, 42),
+        sp("1800", 60, 42),
+        sp("1500", 110, 42),
+        sp("600", 160, 42),
+        sp("250", 210, 42),
+        # Beam & slab schedules side by side ("230mm X 450mm" and adjacent SLAB SCHEDULE heading).
+        sp("BEAM SCHEDULE", 10, 90),
+        sp("SLAB SCHEDULE", 250, 90),
+        sp("MARK", 10, 106),
+        sp("SIZE", 70, 106),
+        sp("MARK", 250, 106),
+        sp("T (mm)", 300, 106),
+        sp("FB1", 10, 122),
+        sp("230mm X 450mm", 70, 122),
+        sp("S1", 250, 122),
+        sp("135", 300, 122),
+    ]
+    by_kind = {s.kind: s for s in find_structural_schedules(spans)}
+    f1 = by_kind["footing"].footings[0]
+    assert (f1.length_mm, f1.breadth_mm, f1.depth_mm, f1.total_depth_mm) == (1800, 1500, 250, 600)
+    fb1 = by_kind["beam"].beams[0]
+    assert (fb1.width_mm, fb1.depth_mm, fb1.slab_thickness_mm) == (230, 450, None)
+    assert by_kind["slab"].slabs[0].thickness_mm == 135

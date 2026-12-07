@@ -429,10 +429,12 @@ function cell(row, c, draw) {
       onchange: (e) => update(row, c, Boolean(e.target.checked), draw, e.target),
     });
   } else {
+    const textVal = c.show ? c.show(value) : Array.isArray(value) ? value.join(", ") : fmt(value);
     el = h("input", {
-      value: c.show ? c.show(value) : Array.isArray(value) ? value.join(", ") : fmt(value),
+      value: textVal,
       list: c.list || null,
       placeholder: c.placeholder || null,
+      title: c.key === "review_note" && textVal ? textVal : null,
       inputmode: c.type === "int" ? "numeric" : null,
       onchange: (e) => update(row, c, parse(c, e.target.value), draw, e.target),
     });

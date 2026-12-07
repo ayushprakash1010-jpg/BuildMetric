@@ -25,7 +25,12 @@ import openpyxl
 import pytest
 
 from buildmetric.app import create_app
-from tests.drawing_builder import MM_PER_PT, build_floor_plan, build_foundation_plan
+from tests.drawing_builder import (
+    MM_PER_PT,
+    build_floor_plan,
+    build_foundation_plan,
+    build_framing_plan,
+)
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
@@ -519,4 +524,117 @@ def test_structural_journey(server, browser, tmp_path):
     panel("Selected (4)").locator("a", has_text="FDN-F1").click()
     page.locator("tr.focus").first.wait_for()
     assert page.evaluate("state.tab") == "structure"
+    assert errors == []
+
+
+def test_framing_journey(server, browser, tmp_path):
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+
+    page.goto(server + "/")
+    page.locator("input[placeholder^='e.g.']").fill("E2E framing")
+    page.get_by_role("button", name="Create").click()
+    page.get_by_text("Upload a vector PDF").wait_for()
+
+    # Add GF and FF levels with storey heights before applying the FF framing plan.
+    page.locator("#tabs a[data-tab=project]").click()
+    levels = panel("Levels")
+    levels.get_by_role("button", name="Add level").click()
+    gf_row = levels.locator("table.edit tbody tr").nth(0)
+    gf_row.locator("td").nth(0).locator("input").fill("GF")
+    gf_row.locator("td").nth(1).locator("input").fill("Ground floor")
+    gf_row.locator("td").nth(5).locator("input").fill("3000")
+    gf_row.locator("td").nth(5).locator("input").press("Tab")
+    levels.get_by_role("button", name="Add level").click()
+    ff_row = levels.locator("table.edit tbody tr").nth(1)
+    ff_row.locator("td").nth(0).locator("input").fill("FF")
+    ff_row.locator("td").nth(1).locator("input").fill("First floor")
+    ff_row.locator("td").nth(5).locator("input").fill("3000")
+    ff_row.locator("td").nth(5).locator("input").press("Tab")
+    saved()
+
+    # Upload framing plan with beam width conflict (drawn 300 vs schedule 230).
+    page.locator("#tabs a[data-tab=drawings]").click()
+    plan = build_framing_plan(tmp_path / "framing.pdf", beam_conflict=True)
+    page.locator("input[type=file]").first.set_input_files(str(plan))
+    page.get_by_role("button", name="Upload and read").click()
+    page.get_by_text("This looks like a structural drawing").wait_for(timeout=60000)
+
+    kind = panel("Kind of drawing")
+    kind.locator("select").select_option("structural")
+    kind.get_by_role("button", name="Read as this kind").click()
+    page.get_by_role("heading", name="Beams found (7)").wait_for(timeout=60000)
+    page.get_by_role("heading", name="Slabs found (2)").wait_for()
+    assert page.locator(".viewer svg .ov-beam").count() == 7
+    assert page.locator(".viewer svg .ov-slab").count() == 2
+    assert page.locator(".viewer svg .ov-slab-opening").count() >= 1
+
+    # Apply framing plan to FF while directing its supporting columns onto GF.
+    apply_panel = panel("Use in the model")
+    apply_panel.locator("input").first.fill("FF")
+    apply_panel.locator("select").select_option("GF")
+    apply_panel.get_by_role("button", name="Apply to model").click()
+    apply_panel.locator("ul.issues").get_by_text(
+        re.compile(r"schedule is used|need review", re.I)
+    ).first.wait_for(timeout=30000)
+
+    # In Structure tab, confirm columns landed on GF and clear the beam conflict note.
+    page.locator("#tabs a[data-tab=structure]").click()
+    assert (
+        panel("Columns")
+        .locator("table.edit tbody tr")
+        .first.locator("td")
+        .nth(2)
+        .locator("select")
+        .input_value()
+        == "GF"
+    )
+    beams = panel("Frame beams")
+    assert beams.locator("table.edit tbody tr").count() == 2
+    for idx in range(2):
+        note_in = (
+            beams.locator("table.edit tbody tr").nth(idx).locator("td").nth(11).locator("input")
+        )
+        assert "Drawn" in note_in.input_value()
+        note_in.fill("")
+        note_in.press("Tab")
+    slabs = panel("Slabs")
+    assert slabs.locator("table.edit tbody tr").count() == 2
+    saved()
+
+    # Add structural BOQ items and verify beams & slabs compute CALCULATED once reviewed.
+    page.locator("#tabs a[data-tab=boq]").click()
+    boq = panel("BOQ items")
+    boq.get_by_role("button", name="Add typical structural items").click()
+    rows = boq.locator("table.edit tbody tr")
+    for idx in range(10):
+        inp = rows.nth(idx).locator("td").first.locator("input")
+        inp.fill(str(idx + 1))
+        inp.press("Tab")
+    saved()
+
+    page.locator("#tabs a[data-tab=takeoff]").click()
+    page.get_by_role("button", name="Run takeoff").click()
+    page.locator("tr.clickable", has_text="RCC in beams").wait_for(timeout=60000)
+    page.locator("tr.clickable", has_text="RCC in beams").locator(
+        "td.total", has_text="3.154"
+    ).wait_for()
+    page.locator("tr.clickable", has_text="RCC in slabs").locator(
+        "td.total", has_text="4.248"
+    ).wait_for()
+    pid = page.evaluate("state.pid")
+    mk_res = _api(server, f"/api/projects/{pid}/takeoff", "POST")
+    beams_item = next(i for i in mk_res["items"] if i["calculator"] == "beam_concrete")
+    assert {ln["status"] for ln in beams_item["lines"]} == {"CALCULATED"}
     assert errors == []

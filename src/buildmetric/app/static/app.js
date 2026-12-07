@@ -4,7 +4,7 @@
 // nodes, never as HTML.
 
 const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster"];
-const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "manual"];
+const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "manual", "derived"];
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "rooms", "openings", "walls", "boq", "takeoff", "history"];
@@ -79,6 +79,16 @@ function field(label, input) {
 function datalist(id, values) {
   return h("datalist", { id }, [...new Set(values.filter(Boolean))].sort().map((v) => h("option", { value: v })));
 }
+
+// How a line's quantity follows from its dimensions, for every form but Nos x L x B x H.
+const LINE_FORMS = {
+  perimeter: "Nos × 2(L+B) × H",
+  u_section: "Nos × L × (B+2H)",
+  two_sides: "Nos × 2 × L × H",
+  frustum: "Nos × (L+B) × H; L = A1+A2, B = √(A1·A2), H = h/3",
+  circle_area: "Nos × π × L²/4 × H",
+  circumference: "Nos × π × L × H",
+};
 
 function fmt(v) {
   return v === null || v === undefined ? "" : String(v);
@@ -1958,8 +1968,10 @@ function viewBoq() {
             else delete i.per_leaf;
           },
         },
+        { label: "Levels", key: "levels", parse: wordList, dropEmpty: true, width: 80, help: "Measure only these levels (e.g. FDN, PL for work up to plinth level); empty: every level. Extra and derived lines keep their own levels." },
         { label: "Also measures", type: "readonly", get: (i) => partsText(i), help: "Further calculators under this item (set in the model file)" },
         { label: "Extra lines", type: "readonly", get: (i) => (i.extra_lines?.length ? `${i.extra_lines.length} (below)` : "") },
+        { label: "Derived lines", type: "readonly", get: (i) => (i.derived?.length ? `${i.derived.length} (below)` : "") },
       ], {
         newRow: () => ({ code: null, description: null, unit: "Sqm", calculator: null, finish: null }),
         addLabel: "Add item",
@@ -1992,8 +2004,41 @@ function lineCols(withLevel) {
     mm("L (mm)", "length_mm"),
     mm("B (mm)", "breadth_mm"),
     mm("H (mm)", "height_mm"),
+    {
+      label: "Form",
+      key: "form",
+      type: "select",
+      options: Object.entries(LINE_FORMS),
+      placeholder: "Nos × L × B × H",
+      dropEmpty: true,
+      width: 120,
+      help: "How the quantity follows from L, B and H. A frustum (the sloped part of a footing) is L × B at the bottom, top L × B at the top, H high; a circle form takes the diameter as L.",
+    },
+    mm("Top L (mm)", "top_length_mm"),
+    mm("Top B (mm)", "top_breadth_mm"),
+    ...(withLevel ? [{ label: "Group", key: "group", dropEmpty: true, width: 100, help: "A group of the item's lines (e.g. Footings): the item shows a total for each group" }] : []),
     { label: "Note", key: "note", dropEmpty: true, width: 160 },
   ];
+}
+
+// Lines whose L is the total of another item, or of one group of its lines (filling as the
+// excavation less the concrete in it). The engine computes the quantity.
+function derivedEditor(item) {
+  item.derived = item.derived || [];
+  const others = () => (state.model.boq_items || []).filter((i) => i !== item && i.code !== null).map((i) => [String(i.code), `${i.code} – ${(i.description ?? "").slice(0, 40)}`]);
+  return editTable(item.derived, [
+    { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+    { label: "Description", key: "description", required: true, width: 220 },
+    { label: "From item", key: "from_item", type: "select", options: others, required: true, width: 160 },
+    { label: "From group", key: "from_group", dropEmpty: true, width: 100, help: "One group of that item's lines; empty for its whole total" },
+    { label: "Factor", key: "factor", num: true, width: 60, help: "The line's Nos: -1 to deduct, 0.25 for a share", parse: (v) => (v === "" ? null : /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v) },
+    { label: "Group", key: "group", dropEmpty: true, width: 90 },
+    { label: "Note", key: "note", dropEmpty: true, width: 140 },
+  ], {
+    newRow: () => ({ level: state.model.levels?.[0]?.id ?? null, description: null, from_item: null, factor: 1 }),
+    addLabel: "Add derived line",
+    empty: "No derived lines for this item.",
+  });
 }
 
 function linesEditor(owner, key, withLevel, empty) {
@@ -2011,13 +2056,15 @@ function itemLinesPanel() {
   const pick = h("select", {}, items.map((it, i) => h("option", { value: i }, `${it.code ?? "?"} – ${(it.description ?? "").slice(0, 70)}${it.extra_lines?.length ? ` (${it.extra_lines.length})` : ""}`)));
   const draw = () => {
     const item = items[Number(pick.value)];
-    box.replaceChildren(item ? linesEditor(item, "extra_lines", true, "No extra lines for this item.") : h("p", { class: "muted" }, "Add a BOQ item first."));
+    box.replaceChildren(...(item
+      ? [linesEditor(item, "extra_lines", true, "No extra lines for this item."), h("h4", {}, "Derived lines"), derivedEditor(item)]
+      : [h("p", { class: "muted" }, "Add a BOQ item first.")]));
   };
   pick.addEventListener("change", draw);
   draw();
   return panel(
     "Extra measurement lines",
-    h("p", { class: "hint" }, "Lines added to an item as written. Quantity = Nos × each dimension given: L × B for Sqm, L × B × H for Cum, L alone for Rmt, none for Nos. A manual item is measured only by these lines. Use a negative Nos for a deduction."),
+    h("p", { class: "hint" }, "Lines added to an item as written. Quantity = Nos × each dimension given: L × B for Sqm, L × B × H for Cum, L alone for Rmt, none for Nos, unless the line's form says otherwise (2(L+B) × H for the sides of a column, a frustum for a sloped footing, ...). A manual item is measured only by these lines. Use a negative Nos for a deduction. Derived lines take another item's total as L: a derived item is measured only by them."),
     field("BOQ item", pick),
     box,
   );
@@ -2332,7 +2379,9 @@ function resultView(r) {
         h("td", {}, ln.level),
         h("td", {}, ln.sources.some((src) => state.evidence?.[src])
           ? h("a", { title: "Show what it was measured from on the drawing", onclick: () => showOnDrawing(ln.sources.filter((src) => state.evidence?.[src])) }, ln.description || ln.location)
-          : ln.description || h("span", { class: "muted" }, ln.location)),
+          : ln.description || h("span", { class: "muted" }, ln.location),
+          LINE_FORMS[ln.form] ? h("span", { class: "prov" }, ` · ${LINE_FORMS[ln.form]}`) : null,
+          ln.derived_from ? h("span", { class: "prov" }, ` · L = total of item ${ln.derived_from.item}${ln.derived_from.group ? ` (${ln.derived_from.group})` : ""}`) : null),
         ...[ln.nos, ln.length_m, ln.breadth_m, ln.height_m, ln.quantity].map((v) => h("td", { class: "num" }, fmt(v))),
         h("td", {}, badge(ln.status)),
         h("td", {}, ln.sources.some((src) => state.evidence?.[src]) ? h("button", { class: "small", title: "Show on the drawing", onclick: () => showOnDrawing(ln.sources) }, "◎") : null),

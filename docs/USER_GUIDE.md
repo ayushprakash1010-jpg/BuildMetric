@@ -272,6 +272,36 @@ The banner at the top lists what is still missing.
   or an item measured by hand. Add them under the BOQ items table for an item, or under the
   rooms table for one room and calculator. Quantity = `Nos` × each dimension given; a negative
   `Nos` is a deduction. A manual item is measured only by its extra lines.
+  - **Form**: a line can take another shape than `Nos × L × B × H`, written with its own
+    formula in the workbook:
+
+    | Form | Quantity | For example |
+    |---|---|---|
+    | `perimeter` | Nos × 2(L + B) × H | formwork to the four sides of a column or footing |
+    | `u_section` | Nos × L × (B + 2H) | formwork to a beam's soffit and two sides |
+    | `two_sides` | Nos × 2 × L × H | formwork to a beam cast on the ground (no B) |
+    | `frustum` | Nos × (L + B) × H, with L = A1 + A2, B = √(A1·A2), H = h/3 | the sloped part of a footing: L × B at the bottom, Top L × Top B at the top, H high |
+    | `circle_area` | Nos × π × L² / 4 × H | a round column, L its diameter (no B) |
+    | `circumference` | Nos × π × L × H | its formwork |
+
+    A frustum's L, B and H are written in the workbook as formulas of its two ends and height
+    (`=1.5*1.8+0.5*0.6`, `=SQRT(1.5*1.8*0.5*0.6)`, `=0.25/3`), as measurement sheets write
+    them, and its quantity is computed from the exact ends.
+  - **Group**: an item's lines can be put in groups (Footings, Columns from foundation to
+    plinth, ...). Each group gets a heading and its own total in the workbook; the item total
+    adds up the lines, not the group totals.
+- **Derived lines**: a line whose L is the total of another item, or of one group of its lines,
+  with a factor as its Nos: filling as the excavation (factor 1), less the PCC (−1), less the
+  concrete in the footings (−1, group Footings); an "extra for" item on a share of another
+  item's quantity (0.25). Add them below an item's extra lines; an item whose calculator is
+  `derived` is measured by them alone. The two items must be in the same unit, and items may
+  not derive from one another in a circle. In the workbook the L cell refers to the other
+  item's total cell. If that total has lines to review or missing, the derived line is marked
+  NEEDS REVIEW; if the group does not exist, MISSING INFO.
+- **Levels** of an item: an item measures every level unless its **Levels** column names some,
+  such as the work up to plinth level in one item and above it in another. Enter the
+  foundation and plinth as levels of their own for this. Extra and derived lines keep the
+  level written on them.
 
 The **Show on the drawing** button next to a room or opening shows where it was read from.
 
@@ -346,7 +376,11 @@ Rules such as these live in a rule set:
 - whether beam sides are measured with the ceiling plaster;
 - which openings are deducted from external plaster, by how much, and how deep their reveals
   are;
-- rounding.
+- the working space round footing excavation, which member a column-beam-slab junction is
+  measured with, and which faces of a member are formed (for the structural items to come);
+- rounding: to how many decimals, and where. `round_at: line` (the default) rounds each line
+  and adds up the rounded lines; `round_at: item_total` leaves the lines unrounded, as many
+  sheets do for excavation and concrete, and rounds only the item total.
 
 The supplied rule set, `india_pwd_default`, is **DRAFT_UNCONFIRMED**. It follows common
 IS 1200 / CPWD practice, but the engineer-in-charge must confirm it against the contract before

@@ -8,6 +8,7 @@ This module performs no quantity arithmetic: all numbers come from the TakeoffRe
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 import xlsxwriter
@@ -15,8 +16,8 @@ from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
 from buildmetric.excel.styles import FILL_FOR_SEVERITY, FILL_FOR_STATUS, Styles
-from buildmetric.model.enums import Provenance, Severity, Status
-from buildmetric.model.results import TakeoffResult
+from buildmetric.model.enums import LineForm, Provenance, Severity, Status
+from buildmetric.model.results import FrustumTerms, MeasurementLine, TakeoffResult
 
 MEASUREMENT = "Measurement"
 SHEETS = ("Summary", MEASUREMENT, "Abstract", "Schedules", "Review", "Trace")
@@ -125,6 +126,13 @@ def _measurement(
     totals: dict[str, str] = {}
     row = header_row + 1
 
+    # Lines are rounded as the rule set says: each line, or only the item totals.
+    line_places = places if result.ruleset.rounding.round_at == "line" else None
+    group_cells: dict[tuple[str, str], str] = {}
+    # Derived lines' L cells refer to another item's total cell, which may come further down:
+    # written once every total has its cell.
+    pending: list[tuple[int, MeasurementLine, str | None]] = []
+
     for sl, item_result in enumerate(result.items, start=1):
         item = item_result.item
         ws.write_number(row, COL_SL, sl, styles.get("center"))
@@ -135,56 +143,57 @@ def _measurement(
         row += 1
         first_row = row
         current_level: str | None = None
+        current_group: str | None = None
+        lines = item_result.lines
+        last_of_group = {ln.group: i for i, ln in enumerate(lines) if ln.group is not None}
+        line_rows: list[int] = []
+        group_rows: dict[str, list[int]] = {}
 
-        for line in item_result.lines:
+        for i, line in enumerate(lines):
             if line.level != current_level:
-                current_level = line.level
-                for col in range(COL_SL, COL_NOTES + 1):
-                    ws.write_blank(row, col, None, styles.get("text"))
+                current_level, current_group = line.level, None
+                _blank_row(ws, styles, row)
                 ws.write_string(row, COL_DESC, level_label[line.level], styles.get("level"))
                 row += 1
-            fill = FILL_FOR_STATUS.get(line.status)
+            if line.group is not None and line.group != current_group:
+                _blank_row(ws, styles, row)
+                ws.write_string(row, COL_DESC, line.group, styles.get("group"))
+                row += 1
+            current_group = line.group
             excel_row = row + 1
-            ws.write_blank(row, COL_SL, None, styles.get("text", fill))
-            ws.write_blank(row, COL_BOQ, None, styles.get("text", fill))
-            ws.write(row, COL_DESC, line.description or None, styles.get("text", fill))
-            ws.write_number(row, COL_NOS, float(line.nos), styles.get("nos", fill))
-            for col, value in (
-                (COL_L, line.length_m),
-                (COL_B, line.breadth_m),
-                (COL_H, line.height_m),
-            ):
-                if value is None:
-                    ws.write_blank(row, col, None, styles.get("dim", fill))
-                else:
-                    ws.write_number(row, col, float(value), styles.get("dim", fill))
-            if line.quantity is None:
-                ws.write_string(row, COL_QTY, "MISSING", styles.get("text", fill))
-            else:
+            _line_row(ws, styles, line, row, line_places)
+            if line.derived_from is not None and line.length_m is not None:
+                pending.append((row, line, FILL_FOR_STATUS.get(line.status)))
+            ws.write_string(row, COL_ITEM, item.code)
+            ws.write_string(row, COL_LEVEL, line.level)
+            line_rows.append(excel_row)
+            if line.group is not None:
+                group_rows.setdefault(line.group, []).append(excel_row)
+            row += 1
+            if line.group is not None and last_of_group[line.group] == i:
+                _blank_row(ws, styles, row)
+                ws.write_string(row, COL_DESC, f"Total {line.group}", styles.get("subtotal_label"))
                 ws.write_formula(
                     row,
                     COL_QTY,
-                    f"=ROUND(PRODUCT(D{excel_row}:G{excel_row}),{places})",
-                    styles.get("qty", fill),
-                    float(line.quantity),
+                    _rounded(f"SUM({_ranges(group_rows[line.group])})", line_places),
+                    styles.get("subtotal"),
+                    float(item_result.group_totals[line.group]),
                 )
-            ws.write_blank(row, COL_UNIT, None, styles.get("text", fill))
-            ws.write_string(row, COL_REF, line.id, styles.get("text", fill))
-            ws.write_string(row, COL_STATUS, line.status.value, styles.get("text", fill))
-            ws.write(row, COL_NOTES, "; ".join(line.notes) or None, styles.get("text", fill))
-            ws.write_string(row, COL_ITEM, item.code)
-            ws.write_string(row, COL_LEVEL, line.level)
-            row += 1
+                group_cells[(item.code, line.group)] = f"{MEASUREMENT}!$H${row + 1}"
+                row += 1
 
         last_row = row - 1
         for col in range(COL_SL, COL_NOTES + 1):
             ws.write_blank(row, col, None, styles.get("text"))
         ws.write_string(row, COL_DESC, "Total Qty.", styles.get("total_label"))
-        if item_result.lines:
+        if lines:
+            # Group totals sit among the lines: then only the line cells are added up.
+            summed = _ranges(line_rows) if group_rows else f"H{first_row + 1}:H{last_row + 1}"
             ws.write_formula(
                 row,
                 COL_QTY,
-                f"=ROUND(SUM(H{first_row + 1}:H{last_row + 1}),{places})",
+                f"=ROUND(SUM({summed}),{places})",
                 styles.get("total"),
                 float(item_result.total),
             )
@@ -195,9 +204,112 @@ def _measurement(
         totals[item.code] = f"{MEASUREMENT}!$H${row + 1}"
         row += 2
 
+    for at, line, fill in pending:
+        source = line.derived_from
+        assert source is not None and line.length_m is not None
+        cell = (
+            totals[source.item]
+            if source.group is None
+            else group_cells[(source.item, source.group)]
+        )
+        ws.write_formula(at, COL_L, f"={cell}", styles.get("dim", fill), float(line.length_m))
+
     ws.print_area(0, 0, row, COL_UNIT)
     _print_setup(ws, landscape=False)
     return totals
+
+
+def _blank_row(ws: Worksheet, styles: Styles, row: int) -> None:
+    for col in range(COL_SL, COL_NOTES + 1):
+        ws.write_blank(row, col, None, styles.get("text"))
+
+
+#: The quantity formula of each line form; {r} is the Excel row (D Nos, E L, F B, G H).
+_FORM_FORMULA = {
+    LineForm.PRODUCT: "PRODUCT(D{r}:G{r})",
+    LineForm.PERIMETER: "D{r}*2*(E{r}+F{r})*G{r}",
+    LineForm.U_SECTION: "D{r}*E{r}*(F{r}+2*G{r})",
+    LineForm.TWO_SIDES: "D{r}*2*E{r}*G{r}",
+    LineForm.FRUSTUM: "D{r}*(E{r}+F{r})*G{r}",
+    LineForm.CIRCLE_AREA: "D{r}*PI()*E{r}^2/4*G{r}",
+    LineForm.CIRCUMFERENCE: "D{r}*PI()*E{r}*G{r}",
+}
+
+
+def _rounded(expression: str, places: int | None) -> str:
+    return f"={expression}" if places is None else f"=ROUND({expression},{places})"
+
+
+def _line_row(
+    ws: Worksheet, styles: Styles, line: MeasurementLine, row: int, places: int | None
+) -> None:
+    """One measurement line: its dimensions (a frustum's as formulas of its ends and height)
+    and its quantity formula, each with the engine's value cached."""
+    fill = FILL_FOR_STATUS.get(line.status)
+    excel_row = row + 1
+    ws.write_blank(row, COL_SL, None, styles.get("text", fill))
+    ws.write_blank(row, COL_BOQ, None, styles.get("text", fill))
+    ws.write(row, COL_DESC, line.description or None, styles.get("text", fill))
+    ws.write_number(row, COL_NOS, float(line.nos), styles.get("nos", fill))
+    formulas = _frustum_formulas(line.frustum) if line.frustum is not None else (None,) * 3
+    for col, value, formula in zip(
+        (COL_L, COL_B, COL_H), (line.length_m, line.breadth_m, line.height_m), formulas, strict=True
+    ):
+        if value is None:
+            ws.write_blank(row, col, None, styles.get("dim", fill))
+        elif formula is not None:
+            ws.write_formula(row, col, formula, styles.get("dim", fill), float(value))
+        else:
+            ws.write_number(row, col, float(value), styles.get("dim", fill))
+    if line.quantity is None:
+        ws.write_string(row, COL_QTY, "MISSING", styles.get("text", fill))
+    else:
+        ws.write_formula(
+            row,
+            COL_QTY,
+            _rounded(_FORM_FORMULA[line.form].format(r=excel_row), places),
+            styles.get("qty", fill),
+            float(line.quantity),
+        )
+    ws.write_blank(row, COL_UNIT, None, styles.get("text", fill))
+    ws.write_string(row, COL_REF, line.id, styles.get("text", fill))
+    ws.write_string(row, COL_STATUS, line.status.value, styles.get("text", fill))
+    ws.write(row, COL_NOTES, "; ".join(line.notes) or None, styles.get("text", fill))
+
+
+def _frustum_formulas(terms: FrustumTerms) -> tuple[str, str, str]:
+    """L = A1 + A2, B = SQRT(A1 x A2), H = h / 3 as formulas of the frustum's exact ends and
+    height, the way measurement sheets write them, so nothing recurring is typed in."""
+    l1, b1, l2, b2, h = (
+        _number(v)
+        for v in (
+            terms.bottom_length_m,
+            terms.bottom_breadth_m,
+            terms.top_length_m,
+            terms.top_breadth_m,
+            terms.height_m,
+        )
+    )
+    return f"={l1}*{b1}+{l2}*{b2}", f"=SQRT({l1}*{b1}*{l2}*{b2})", f"={h}/3"
+
+
+def _number(value: Decimal) -> str:
+    """A dimension as formula text: 1.600 -> 1.6, 10.000 -> 10."""
+    return format(value.normalize(), "f")
+
+
+def _ranges(rows: list[int]) -> str:
+    """Quantity cells of these Excel rows as ranges: [5, 6, 7, 9] -> H5:H7,H9."""
+    parts: list[str] = []
+    start = prev = rows[0]
+    for r in [*rows[1:], None]:
+        if r is not None and r == prev + 1:
+            prev = r
+            continue
+        parts.append(f"H{start}" if start == prev else f"H{start}:H{prev}")
+        if r is not None:
+            start = prev = r
+    return ",".join(parts)
 
 
 def _abstract(
@@ -247,8 +359,10 @@ def _abstract(
         ws.write_formula(
             row,
             total_col + 1,
-            f"=ROUND(SUM({first_level}{excel_row}:{last_level}{excel_row})"
-            f"-{total_name}{excel_row},{places})",
+            # The level totals are rounded as the lines are (not at all with round_at
+            # item_total); rounded together they give the item total.
+            f"=ROUND(SUM({first_level}{excel_row}:{last_level}{excel_row}),{places})"
+            f"-{total_name}{excel_row}",
             styles.get("qty"),
             0.0,
         )
@@ -388,6 +502,13 @@ def _ruleset_status(result: TakeoffResult) -> str:
     return f"{text}, edited from {rules.based_on}" if rules.based_on else text
 
 
+def _rounding(result: TakeoffResult) -> str:
+    rounding = result.ruleset.rounding
+    if rounding.round_at == "line":
+        return f"each line's quantity to {rounding.quantity_decimals} decimals"
+    return f"item totals to {rounding.quantity_decimals} decimals; lines are not rounded"
+
+
 def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetime) -> None:
     project = result.model.project
     row = _title(ws, styles, result, "Project Summary", 4)
@@ -405,6 +526,7 @@ def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetim
         ("Agency", project.agency or ""),
         ("Agreement no.", project.agreement_no or ""),
         ("Rule set", _ruleset_status(result)),
+        ("Rounding", _rounding(result)),
         ("Engine", f"BuildMetric {result.engine_version}"),
         ("Input model SHA-256", result.input_sha256 or "(not recorded)"),
         ("Generated", when.isoformat(sep=" ")),
@@ -478,6 +600,10 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
         if line.manual:
             # An extra line typed in by a person: its numbers come from nobody's drawing.
             obtained = f"{Provenance.USER_INPUT.value} (extra line)"
+        elif line.derived_from is not None:
+            source = line.derived_from
+            group = f" ({source.group})" if source.group else ""
+            obtained = f"total of BOQ item {source.item}{group}"
         else:
             obtained = ", ".join(provenance.get(s, "-") for s in line.sources)
         cells = (

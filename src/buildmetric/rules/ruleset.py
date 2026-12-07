@@ -139,6 +139,48 @@ class OpeningsRules(_Strict):
 
 class RoundingRules(_Strict):
     quantity_decimals: int = Field(3, ge=0, le=6)
+    #: line: each line's quantity is rounded and the item total adds up the rounded lines;
+    #: item_total: lines (and their group and level totals) are left unrounded, only the item
+    #: total is rounded.
+    round_at: Literal["line", "item_total"] = "line"
+
+
+class ExcavationRules(_Strict):
+    """Excavation for footings (measured by the structural calculators)."""
+
+    #: Working space added on every side, beyond the face named by working_space_from.
+    working_space_mm: int = Field(ge=0)
+    #: pcc: beyond the edge of the PCC bed under the footing; footing: beyond the footing.
+    working_space_from: Literal["pcc", "footing"]
+
+
+class ConcreteRules(_Strict):
+    """Which member a junction of columns, beams and slabs is measured with, so each volume is
+    measured once."""
+
+    #: storey: columns their full storey height (top of footing or floor to top of the floor
+    #: above); to_slab_soffit: up to the underside of the slab above.
+    column_height: Literal["storey", "to_slab_soffit"]
+    #: overall: beams their full depth, slabs clear between beams; below_slab: beams from the
+    #: slab soffit down, slabs through.
+    beam_depth: Literal["overall", "below_slab"]
+    #: Stair landing beams: their full depth, or the depth below the waist slab.
+    landing_beam_depth: Literal["overall", "below_waist"]
+    #: Openings in concrete up to this area are not deducted.
+    min_deductible_opening_m2: Dec
+
+
+class FormworkRules(_Strict):
+    """Which faces of a member are formed (measured as the area in contact with the concrete)."""
+
+    #: below_slab: beam sides from the slab soffit down, D - slab thickness each (the slab's
+    #: soffit formwork covers the rest); overall: the full depth D.
+    beam_sides: Literal["below_slab", "overall"]
+    #: Beams cast on the ground or a PCC bed (tie and plinth beams) have a formed soffit; false:
+    #: their two sides only.
+    ground_beam_soffit: bool
+    #: Openings in formed surfaces up to this area each are not deducted.
+    min_deductible_opening_m2: Dec
 
 
 class RuleSet(_Strict):
@@ -170,6 +212,11 @@ class RuleSet(_Strict):
     brickwork: BrickworkRules
     #: Door and window items; None in rule sets written before they existed (see dado).
     openings: OpeningsRules | None = None
+    #: Structural work (excavation, concrete, formwork); None in rule sets written before it
+    #: existed (see dado).
+    excavation: ExcavationRules | None = None
+    concrete: ConcreteRules | None = None
+    formwork: FormworkRules | None = None
     #: rule reference (e.g. "wall_plaster.shared_split") -> source / justification.
     citations: dict[str, str] = Field(default_factory=dict)
 

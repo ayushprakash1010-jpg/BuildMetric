@@ -10,7 +10,7 @@ from buildmetric.takeoff.factory import LineFactory, overlap_mm
 
 
 def brickwork(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
-    factory = LineFactory(item, ctx.places)
+    factory = LineFactory(item, ctx.line_places)
     by_volume = item.unit == Unit.CUM
     threshold = ctx.rules.brickwork.min_deductible_opening_m2
     rule_ref = "brickwork.min_deductible_opening_m2"

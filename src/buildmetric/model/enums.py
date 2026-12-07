@@ -63,6 +63,45 @@ class Unit(StrEnum):
     KG = "Kg"
 
 
+class LineForm(StrEnum):
+    """How a measurement line's quantity follows from Nos, L, B and H: a short, closed list of
+    the shapes measurement sheets use (no formula language). Each has one Excel formula."""
+
+    #: Nos x L x B x H, the dimensions given (most lines).
+    PRODUCT = "product"
+    #: Nos x 2(L + B) x H: the four sides of a rectangle, L x B, H high (column and footing
+    #: formwork).
+    PERIMETER = "perimeter"
+    #: Nos x L x (B + 2H): a soffit B wide and two sides H high, L long (beam and lintel
+    #: formwork).
+    U_SECTION = "u_section"
+    #: Nos x 2 x L x H: two sides H high, L long (formwork to a beam cast on the ground).
+    TWO_SIDES = "two_sides"
+    #: Nos x (L + B) x H with L = A1 + A2, B = sqrt(A1 x A2), H = h / 3: the frustum of a
+    #: pyramid (the sloped part of a footing), A1 and A2 the areas of its two ends, h its height.
+    FRUSTUM = "frustum"
+    #: Nos x pi x L^2 / 4 x H: a cylinder of diameter L, H high (circular columns).
+    CIRCLE_AREA = "circle_area"
+    #: Nos x pi x L x H: the curved side of a cylinder of diameter L, H high (its formwork).
+    CIRCUMFERENCE = "circumference"
+
+    @property
+    def formula(self) -> str:
+        """The form as a reader writes it, e.g. 2(L+B)xH."""
+        return _FORM_TEXT[self]
+
+
+_FORM_TEXT = {
+    LineForm.PRODUCT: "Nos x L x B x H",
+    LineForm.PERIMETER: "Nos x 2(L+B) x H",
+    LineForm.U_SECTION: "Nos x L x (B+2H)",
+    LineForm.TWO_SIDES: "Nos x 2 x L x H",
+    LineForm.FRUSTUM: "Nos x (L+B) x H; L = A1+A2, B = sqrt(A1 x A2), H = h/3",
+    LineForm.CIRCLE_AREA: "Nos x pi x L^2/4 x H",
+    LineForm.CIRCUMFERENCE: "Nos x pi x L x H",
+}
+
+
 class OpeningKind(StrEnum):
     DOOR = "door"
     WINDOW = "window"

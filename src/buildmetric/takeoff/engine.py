@@ -6,7 +6,7 @@ from collections.abc import Callable
 from decimal import Decimal
 
 from buildmetric import __version__
-from buildmetric.model.building import BoqItem, ProjectModel
+from buildmetric.model.building import BoqItem, DerivedLine, ProjectModel
 from buildmetric.model.enums import NO_QUANTITY, Severity, Status, worst_status
 from buildmetric.model.results import Issue, ItemResult, MeasurementLine, TakeoffResult
 from buildmetric.rules.ruleset import RuleSet
@@ -36,6 +36,7 @@ CALCULATORS: dict[str, Calculator] = {
     "brickwork": brickwork,
     "openings": openings,
     "manual": lambda item, ctx: [],
+    "derived": lambda item, ctx: [],
 }
 
 
@@ -44,46 +45,11 @@ def run_takeoff(
 ) -> TakeoffResult:
     ctx = Context.build(model, rules)
     issues = check_model(ctx)
-    items: list[ItemResult] = []
-
-    for item in model.boq_items:
-        factory = LineFactory(item, ctx.places)
-        lines: list[MeasurementLine] = []
-        for part in item.parts():
-            lines += CALCULATORS[part.calculator](part, ctx)
-        for extra in item.extra_lines:
-            lines.append(
-                factory.extra(
-                    extra, level=extra.level, location=extra.description, source=f"boq:{item.code}"
-                )
-            )
-        # sorted() is stable: level order first, generation order kept within a level.
-        lines = sorted(lines, key=lambda ln: ctx.level_order[ln.level])
-        if rules.consolidate_identical_lines:
-            lines = consolidate(lines, ctx.places)
-
-        if not lines:
-            issues.append(
-                Issue(
-                    severity=Severity.WARNING,
-                    code="ITEM_SELECTS_NOTHING",
-                    message=f"BOQ item {item.code} ({_calculators(item)}) produced no "
-                    "measurement lines; check its finish/material/thickness/tags selector.",
-                    entities=[f"boq:{item.code}"],
-                )
-            )
-        items.append(
-            ItemResult(
-                item=item,
-                lines=lines,
-                total=_sum(lines, ctx.places),
-                level_totals={
-                    lv.id: _sum([ln for ln in lines if ln.level == lv.id], ctx.places)
-                    for lv in model.levels
-                },
-                status=worst_status(ln.status for ln in lines) if lines else Status.NEEDS_REVIEW,
-            )
-        )
+    # An item derived from others is measured after them; the results keep the model's order.
+    results: dict[str, ItemResult] = {}
+    for item in _in_dependency_order(model.boq_items):
+        results[item.code] = _measure(item, ctx, results, issues)
+    items = [results[item.code] for item in model.boq_items]
 
     number = 0
     for result in items:
@@ -103,7 +69,125 @@ def run_takeoff(
     )
 
 
-def consolidate(lines: list[MeasurementLine], places: int) -> list[MeasurementLine]:
+def _measure(
+    item: BoqItem, ctx: Context, results: dict[str, ItemResult], issues: list[Issue]
+) -> ItemResult:
+    factory = LineFactory(item, ctx.line_places)
+    lines: list[MeasurementLine] = []
+    for part in item.parts():
+        lines += CALCULATORS[part.calculator](part, ctx)
+    if item.levels is not None:
+        lines = [ln for ln in lines if ln.level in item.levels]
+    for extra in item.extra_lines:
+        lines.append(
+            factory.extra(
+                extra, level=extra.level, location=extra.description, source=f"boq:{item.code}"
+            )
+        )
+    for derived in item.derived:
+        lines.append(_derived_line(factory, derived, results))
+    # sorted() is stable: level order first, then the groups in the order they first appear;
+    # generation order is kept within a group.
+    group_order: dict[str | None, int] = {}
+    for line in lines:
+        group_order.setdefault(line.group, len(group_order))
+    lines = sorted(lines, key=lambda ln: (ctx.level_order[ln.level], group_order[ln.group]))
+    if ctx.rules.consolidate_identical_lines:
+        lines = consolidate(lines, ctx.line_places)
+
+    if not lines:
+        issues.append(
+            Issue(
+                severity=Severity.WARNING,
+                code="ITEM_SELECTS_NOTHING",
+                message=f"BOQ item {item.code} ({_calculators(item)}) produced no "
+                "measurement lines; check its finish/material/thickness/tags/levels selector.",
+                entities=[f"boq:{item.code}"],
+            )
+        )
+    # Level and group totals are rounded as the lines are: not at all with round_at item_total.
+    sub_places = ctx.line_places
+    return ItemResult(
+        item=item,
+        lines=lines,
+        total=_sum(lines, ctx.places),
+        level_totals={
+            lv.id: _sum([ln for ln in lines if ln.level == lv.id], sub_places)
+            for lv in ctx.model.levels
+        },
+        group_totals={
+            group: _sum([ln for ln in lines if ln.group == group], sub_places)
+            for group in group_order
+            if group is not None
+        },
+        status=worst_status(ln.status for ln in lines) if lines else Status.NEEDS_REVIEW,
+    )
+
+
+def _derived_line(
+    factory: LineFactory, derived: DerivedLine, results: dict[str, ItemResult]
+) -> MeasurementLine:
+    """A line whose L is the total of the item (or one group of it) it is derived from. The
+    source's doubts carry over: a total with lines to review or missing makes this line
+    NEEDS_REVIEW."""
+    source = results[derived.from_item]
+    what = f"Item {source.item.code}"
+    if derived.from_group is None:
+        value = source.total
+        lines = source.lines
+    else:
+        what += f" group '{derived.from_group}'"
+        if derived.from_group not in source.group_totals:
+            groups = ", ".join(f"'{g}'" for g in source.group_totals) or "none"
+            return factory.derived(
+                derived,
+                value=None,
+                status=Status.MISSING_INFO,
+                notes=[
+                    f"Item {source.item.code} has no group '{derived.from_group}' "
+                    f"(its groups: {groups})."
+                ],
+            )
+        value = source.group_totals[derived.from_group]
+        lines = [ln for ln in source.lines if ln.group == derived.from_group]
+    if not lines:
+        return factory.derived(
+            derived,
+            value=value,
+            status=Status.NEEDS_REVIEW,
+            notes=[f"{what} has no measurement lines, so its total is 0."],
+        )
+    worst = worst_status(ln.status for ln in lines)
+    if worst.severity > Status.CALCULATED.severity:
+        return factory.derived(
+            derived,
+            value=value,
+            status=Status.NEEDS_REVIEW,
+            notes=[f"{what} has lines {worst.value}: its total may be incomplete."],
+        )
+    return factory.derived(derived, value=value)
+
+
+def _in_dependency_order(items: list[BoqItem]) -> list[BoqItem]:
+    """Every item after the items its derived lines come from (the model has no circles)."""
+    by_code = {item.code: item for item in items}
+    seen: set[str] = set()
+    order: list[BoqItem] = []
+
+    def visit(item: BoqItem) -> None:
+        if item.code in seen:
+            return
+        seen.add(item.code)
+        for derived in item.derived:
+            visit(by_code[derived.from_item])
+        order.append(item)
+
+    for item in items:
+        visit(item)
+    return order
+
+
+def consolidate(lines: list[MeasurementLine], places: int | None) -> list[MeasurementLine]:
     """Merge lines identical except for Nos (e.g. two entries for identical rooms).
 
     The quantity is recomputed from the merged Nos, not summed from rounded quantities, exactly as
@@ -123,6 +207,10 @@ def consolidate(lines: list[MeasurementLine], places: int) -> list[MeasurementLi
             tuple(line.rule_refs),
             line.nos < 0,
             line.manual,
+            line.form,
+            line.group,
+            None if line.frustum is None else line.frustum.areas_and_height,
+            None if line.derived_from is None else tuple(line.derived_from.model_dump().values()),
         )
         if key not in index:
             index[key] = len(merged)
@@ -134,7 +222,8 @@ def consolidate(lines: list[MeasurementLine], places: int) -> list[MeasurementLi
         target.notes = _unique(target.notes + line.notes)
         if target.status not in NO_QUANTITY:
             dims = (target.length_m, target.breadth_m, target.height_m)
-            target.quantity = line_quantity(target.nos, dims, places)
+            ends = None if target.frustum is None else target.frustum.areas_and_height
+            target.quantity = line_quantity(target.nos, dims, places, target.form, ends)
     return merged
 
 
@@ -142,9 +231,9 @@ def _calculators(item: BoqItem) -> str:
     return ", ".join(dict.fromkeys(part.calculator for part in item.parts()))
 
 
-def _sum(lines: list[MeasurementLine], places: int) -> Decimal:
+def _sum(lines: list[MeasurementLine], places: int | None) -> Decimal:
     total = sum((ln.quantity for ln in lines if ln.quantity is not None), Decimal(0))
-    return round_half_up(total, places)
+    return total if places is None else round_half_up(total, places)
 
 
 def _unique(values: list[str]) -> list[str]:

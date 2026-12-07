@@ -8,12 +8,42 @@ from decimal import Decimal
 from pydantic import BaseModel, Field
 
 from buildmetric.model.building import BoqItem, ProjectModel
-from buildmetric.model.enums import OpeningKind, Severity, Status
+from buildmetric.model.enums import LineForm, OpeningKind, Severity, Status
 from buildmetric.rules.ruleset import RuleSet
 
 
+class FrustumTerms(BaseModel):
+    """The exact ends and height of a frustum line (``LineForm.FRUSTUM``), in metres. The line's
+    L, B and H (A1 + A2, sqrt(A1 x A2), h / 3) are computed from them, and so is its quantity;
+    the workbook writes them as formulas of these numbers."""
+
+    bottom_length_m: Decimal
+    bottom_breadth_m: Decimal
+    top_length_m: Decimal
+    top_breadth_m: Decimal
+    height_m: Decimal
+
+    @property
+    def areas_and_height(self) -> tuple[Decimal, Decimal, Decimal]:
+        """(A1, A2, h): exact, as products of the dimensions."""
+        return (
+            self.bottom_length_m * self.bottom_breadth_m,
+            self.top_length_m * self.top_breadth_m,
+            self.height_m,
+        )
+
+
+class DerivedFrom(BaseModel):
+    """Where a derived line's L comes from: the total of another BOQ item, or of one group of
+    its lines (see ``DerivedLine``)."""
+
+    item: str
+    group: str | None = None
+
+
 class MeasurementLine(BaseModel):
-    """One row of a detailed measurement sheet: Nos x L x B x H = Quantity."""
+    """One row of a detailed measurement sheet: Nos x L x B x H = Quantity, or another of the
+    ``LineForm`` shapes."""
 
     id: str = ""
     item_code: str
@@ -35,6 +65,14 @@ class MeasurementLine(BaseModel):
     #: Entered by a person as an extra line (of a room or a BOQ item), not computed from the
     #: model's entities.
     manual: bool = False
+    #: How the quantity follows from the dimensions (Nos x L x B x H unless stated).
+    form: LineForm = LineForm.PRODUCT
+    #: Frustum lines only: the ends and height L, B and H were computed from.
+    frustum: FrustumTerms | None = None
+    #: Derived lines only: the item (or group) whose total is this line's L.
+    derived_from: DerivedFrom | None = None
+    #: A group of the item's lines (e.g. "Footings"); items with groups show a total for each.
+    group: str | None = None
 
 
 class Issue(BaseModel):
@@ -49,6 +87,8 @@ class ItemResult(BaseModel):
     lines: list[MeasurementLine]
     total: Decimal
     level_totals: dict[str, Decimal]
+    #: Total of each group of lines, in the order the groups appear.
+    group_totals: dict[str, Decimal] = Field(default_factory=dict)
     status: Status
 
 

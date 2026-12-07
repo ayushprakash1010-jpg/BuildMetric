@@ -10,19 +10,28 @@ from typing import Literal
 
 from buildmetric.drawing.labels import find_room_labels, find_tags
 from buildmetric.drawing.layers import auto_profile, layers_with
-from buildmetric.drawing.models import Box, DrawingExtraction, ScaleEstimate, StrokeTextHit
+from buildmetric.drawing.models import (
+    Box,
+    DrawingExtraction,
+    DrawingKind,
+    ScaleEstimate,
+    StrokeTextHit,
+    StructuralSchedule,
+)
 from buildmetric.drawing.ocr import ENV as OCR_ENV
 from buildmetric.drawing.ocr import OcrError, TextReader, find_reader, read_stroke_text
 from buildmetric.drawing.pdf import Segment, Span, read_page
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, calibrate
 from buildmetric.drawing.schedule import find_schedules
 from buildmetric.drawing.strokes import find_stroke_text
+from buildmetric.drawing.structural_schedule import find_structural_schedules
 from buildmetric.drawing.titleblock import read_title_block
 from buildmetric.drawing.unlayered import is_unlayered, sort_lines
 from buildmetric.geometry.edits import apply_edits
 from buildmetric.geometry.exterior import external_faces
 from buildmetric.geometry.floor import read_floor
 from buildmetric.geometry.models import AddWall, DrawingEdit, RemoveOpening, RemoveWall
+from buildmetric.geometry.structure import read_structure
 
 #: Margin (points) around a schedule table whose text is not part of the plan.
 _SCHEDULE_MARGIN_PT = 4.0
@@ -35,6 +44,18 @@ _MIN_CLIPPED_PT = 1.0
 _STROKE_TEXT_SHARE = 0.25
 #: Roles whose short lines are shapes (a jamb, a door leaf, a grid bubble), never text.
 _SHAPE_ROLES = {"wall", "column", "edge", "door", "window", "grid"}
+#: Sheet titles of structural drawings.
+_STRUCTURAL_TITLE = (
+    "FOUNDATION PLAN",
+    "FOOTING LAYOUT",
+    "FOOTING PLAN",
+    "COLUMN LAYOUT",
+    "COLUMN PLAN",
+    "FRAMING PLAN",
+    "BEAM LAYOUT",
+    "SLAB LAYOUT",
+    "STRUCTURAL LAYOUT",
+)
 
 
 def extract_drawing(
@@ -50,8 +71,13 @@ def extract_drawing(
     region: Box | None = None,
     ocr: TextReader | Literal["auto"] | None = "auto",
     edits: list[DrawingEdit] | None = None,
+    kind: DrawingKind = "architectural",
 ) -> DrawingExtraction:
     """Reads one page.
+
+    ``kind`` says what to read: an architectural plan (rooms, walls, openings, door/window
+    schedule) or a structural one (footings and columns, their schedules). The reading also
+    suggests a kind from the layers, schedules and title, for the person who confirms it.
 
     ``profile`` (layer -> role) overrides the roles guessed from layer names. ``known_ratio``
     is an exact scale (100.0 for 1:100) that the caller knows, e.g. for a PDF made from a DXF.
@@ -100,6 +126,7 @@ def extract_drawing(
 
     schedules = find_schedules(sheet)
     schedule_rows = [row for schedule in schedules for row in schedule.rows]
+    structural = find_structural_schedules(sheet)
     exclude = [
         (
             x0 - _SCHEDULE_MARGIN_PT,
@@ -107,7 +134,9 @@ def extract_drawing(
             x1 + _SCHEDULE_MARGIN_PT,
             y1 + _SCHEDULE_MARGIN_PT,
         )
-        for x0, y0, x1, y1 in (s.bbox for s in schedules)
+        for x0, y0, x1, y1 in (
+            s.bbox for s in [*schedules, *(structural if kind == "structural" else [])]
+        )
     ]
     if region is not None:
         spans = [s for s in sheet if _inside(s.cx, s.cy, region)]
@@ -117,8 +146,11 @@ def extract_drawing(
     else:
         spans, segments, marks, oblique = sheet, content.segments, content.marks, content.oblique
     schedule_tags = {row.tag for row in schedule_rows}
-    tags = find_tags(spans, schedule_tags, exclude)
-    rooms = find_room_labels(spans, exclude)
+    if kind == "structural":
+        tags, rooms = [], []  # marks are read with the footings and columns
+    else:
+        tags = find_tags(spans, schedule_tags, exclude)
+        rooms = find_room_labels(spans, exclude)
     scale = calibrate(spans, segments, sheet=sheet, marks=marks)
     if manual_ratio:
         how = f"set by hand ({manual_note or 'no note'})"
@@ -147,6 +179,9 @@ def extract_drawing(
 
     extraction = DrawingExtraction(
         source=source or path.name,
+        kind=kind,
+        suggested_kind=_suggest_kind(roles, segments, marks, sheet, structural),
+        structural_schedules=structural,
         sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
         page=page,
         page_count=content.page_count,
@@ -170,7 +205,21 @@ def extract_drawing(
         ocr_engine=ocr_engine,
         unlayered=unlayered,
     )
-    if scale.mm_per_pt and layers_with(roles, "wall"):
+    if kind == "structural":
+        if scale.mm_per_pt:
+            extraction.structure = read_structure(
+                segments=segments,
+                marks=marks,
+                spans=spans,
+                profile=roles,
+                mm_per_pt=scale.mm_per_pt,
+                footing_marks={r.tag for s in structural for r in s.footings},
+                column_marks={r.tag for s in structural for r in s.columns},
+                exclude=exclude,
+            )
+        if edits:
+            extraction.edits = list(edits)
+    elif scale.mm_per_pt and layers_with(roles, "wall"):
         widths = {row.tag: row.width_mm for row in schedule_rows}
         extraction.geometry = read_floor(
             segments=segments,
@@ -289,7 +338,63 @@ def _given_scale(
     )
 
 
+def _suggest_kind(
+    roles: dict[str, str],
+    segments: list[Segment],
+    marks: list,
+    sheet: list[Span],
+    structural: list[StructuralSchedule],
+) -> DrawingKind:
+    """Structural when the sheet has a footing or column schedule, a structural title, or lines
+    on footing or slab layers (or on beam layers with no walls). A beam layer on an
+    architectural plan (beams shown above the cut) does not make it structural."""
+    if structural:
+        return "structural"
+    if any(title in s.text.upper() for s in sheet for title in _STRUCTURAL_TITLE):
+        return "structural"
+    lines = Counter(roles.get(g.layer) for g in segments) + Counter(
+        roles.get(m.layer) for m in marks
+    )
+    if lines["footing"] or lines["slab"] or (lines["beam"] and not lines["wall"]):
+        return "structural"
+    return "architectural"
+
+
+def _structural_issues(ex: DrawingExtraction) -> list[str]:
+    issues: list[str] = []
+    footing_rows = [r for s in ex.structural_schedules for r in s.footings]
+    column_rows = [r for s in ex.structural_schedules for r in s.columns]
+    if not ex.structural_schedules:
+        issues.append(
+            "No footing or column schedule found (looked for a heading containing SCHEDULE and "
+            "FOOTING or COLUMN). Sizes come from the drawing alone; depths must be entered."
+        )
+    for row in [*footing_rows, *column_rows]:
+        issues += [f"Schedule {row.tag}: {note}" for note in row.notes]
+    if ex.scale.ratio is None:
+        issues.append(f"Scale not calibrated: {ex.scale.note}")
+    if ex.structure is None:
+        issues.append(
+            "Footings and columns were not read from the drawing (the scale is not "
+            "calibrated): set the scale, or enter them by hand."
+        )
+        return issues
+    issues += [f"Structure: {issue}" for issue in ex.structure.issues]
+    scheduled = {r.tag for r in footing_rows} | {r.tag for r in column_rows}
+    drawn = Counter(e.tag for e in [*ex.structure.footings, *ex.structure.columns] if e.tag)
+    for tag, n in sorted(drawn.items()):
+        if scheduled and tag not in scheduled:
+            issues.append(f"Mark {tag} is used {n} time(s) on the plan but is not in a schedule.")
+    if drawn:
+        unused = sorted(t for t in scheduled if t not in drawn)
+        if unused:
+            issues.append(f"Schedule mark(s) not found on this plan: {', '.join(unused)}.")
+    return issues
+
+
 def _issues(ex: DrawingExtraction) -> list[str]:
+    if ex.kind == "structural":
+        return _structural_issues(ex)
     issues: list[str] = []
     if ex.text_spans == 0 and ex.vector_lines == 0:
         what = "like a scan or an image" if ex.images else "empty"

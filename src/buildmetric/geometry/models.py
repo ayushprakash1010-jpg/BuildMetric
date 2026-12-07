@@ -242,3 +242,41 @@ class FloorGeometry(BaseModel):
     #: Openings a person removed (page points): left out before the spaces were closed.
     removed_openings: list[Box] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
+
+
+class FootingGeom(BaseModel):
+    """A footing outline on a structural drawing (a closed rectangle on a footing layer)."""
+
+    id: str
+    bbox: Box
+    #: Sizes measured on the drawing, mm (as drawn: x then y).
+    length_mm: int
+    breadth_mm: int
+    #: The mark written at it (F1), None if none is near.
+    tag: str | None = None
+    layer: str = ""
+
+
+class ColumnGeom(BaseModel):
+    """A column outline: a closed rectangle (width x depth) or circle (diameter)."""
+
+    id: str
+    bbox: Box
+    width_mm: int | None = None
+    depth_mm: int | None = None
+    diameter_mm: int | None = None
+    tag: str | None = None
+    layer: str = ""
+    #: Found as a small closed square on a wall layer (no column layer has any).
+    on_wall_layer: bool = False
+
+
+class StructureGeometry(BaseModel):
+    """What a structural drawing shows (footings and columns so far), measured on the drawing.
+    Sizes only: no quantity is computed here."""
+
+    mm_per_pt: float
+    footings: list[FootingGeom] = Field(default_factory=list)
+    columns: list[ColumnGeom] = Field(default_factory=list)
+    grid: list[GridLine] = Field(default_factory=list)
+    issues: list[str] = Field(default_factory=list)

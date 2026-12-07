@@ -911,10 +911,11 @@ function drawingReview(entry, ex) {
     { class: "side" },
     pending,
     selection,
+    kindPanel(entry, ex),
     panel(
       "Use in the model",
       tb.title || tb.drawing_no ? h("p", { class: "notes" }, [tb.drawing_no && `Drawing ${tb.drawing_no}`, tb.title, tb.revision && `Rev ${tb.revision}`].filter(Boolean).join(" · ")) : null,
-      h("p", { class: "hint" }, g
+      ex.kind === "structural" ? h("p", { class: "hint" }, "Adds the footing and column schedules as footing and column types (what you set on a type that the schedule does not give, such as the PCC bed, is kept), and the footings and columns drawn, grouped by mark, on this level. Depths of excavation and column heights are not on a plan: enter them. Where a drawn size differs from its schedule, the schedule is used and the lines need review.") : h("p", { class: "hint" }, g
         ? "Adds the schedule as opening types, each closed space as a room (identical rooms grouped), each wall for brickwork, each opening with its host wall and the rooms on either side, and the outlines of the external faces. Then set the finishes of the rooms and check the walls. Applying again after edits keeps what you set by hand on the entries read again."
         : "Adds the schedule as opening types, the room labels as rooms (identical rooms grouped) and one opening group per tag. No walls were read, so assign the rooms of each opening by hand."),
       datalist("dl-levels", (state.model.levels || []).map((l) => l.id)),
@@ -990,6 +991,26 @@ function drawingReview(entry, ex) {
     setTimeout(() => view.highlight(boxes), 0);
   }
   return h("div", { class: "viewer-layout" }, view.el, side);
+}
+
+// Architectural or structural: what the reader looks for. It suggests one; a person confirms.
+function kindPanel(entry, ex) {
+  const kind = h("select", {}, [["architectural", "Architectural plan (rooms, walls, openings)"], ["structural", "Structural drawing (footings, columns)"]].map(([v, label]) => h("option", { value: v, selected: v === ex.kind }, label)));
+  const reread = async () => {
+    try {
+      await api("POST", projectUrl(`/drawings/${entry.id}/read`), { kind: kind.value });
+      await loadProject(state.pid);
+      render();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  const differs = ex.suggested_kind && ex.suggested_kind !== ex.kind;
+  return panel(
+    "Kind of drawing",
+    differs ? h("p", { class: "warn-text" }, `This looks like a ${ex.suggested_kind} drawing (from its layers, schedules and title).`) : null,
+    h("div", { class: "row" }, kind, h("button", { onclick: reread }, "Read as this kind")),
+  );
 }
 
 function editsPanel(entry, ex, view) {

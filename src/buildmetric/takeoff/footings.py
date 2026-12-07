@@ -66,7 +66,7 @@ def excavation(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                     group=GROUP,
                 )
             )
-    return lines
+    return _with_doubts(lines, ctx)
 
 
 def footing_pcc(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
@@ -100,7 +100,7 @@ def footing_pcc(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                     group=GROUP,
                 )
             )
-    return lines
+    return _with_doubts(lines, ctx)
 
 
 def footing_concrete(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
@@ -159,7 +159,7 @@ def footing_concrete(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                         group=GROUP,
                     )
                 )
-    return lines
+    return _with_doubts(lines, ctx)
 
 
 def footing_formwork(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
@@ -268,6 +268,18 @@ def footing_formwork(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                     group=GROUP,
                 )
             )
+    return _with_doubts(lines, ctx)
+
+
+def _with_doubts(lines: list[MeasurementLine], ctx: Context) -> list[MeasurementLine]:
+    """Lines of footings whose type carries a doubt recorded when it was read (the drawing and
+    the schedule disagree) need review, with that note."""
+    types = {f.id: ctx.footing_types.get(f.type) for f in ctx.model.footings}
+    for line in lines:
+        doubts = {t.review_note for s in line.sources if (t := types.get(s)) and t.review_note}
+        if doubts and line.status == Status.CALCULATED:
+            line.status = Status.NEEDS_REVIEW
+            line.notes += sorted(doubts)
     return lines
 
 

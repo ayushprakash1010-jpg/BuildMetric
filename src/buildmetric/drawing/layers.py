@@ -11,8 +11,22 @@ from typing import Literal, get_args
 
 #: ``edge``: lines that close a space without being a wall (a railing, the outline of a cut-out
 #: or courtyard); the sides of a space along them are open and get no wall finish.
+#: ``footing``, ``beam``, ``slab``: outlines on structural drawings (foundation and framing
+#: plans); the architectural reader does not use them.
 LayerRole = Literal[
-    "wall", "column", "edge", "door", "window", "tag", "dimension", "text", "grid", "other"
+    "wall",
+    "column",
+    "edge",
+    "door",
+    "window",
+    "tag",
+    "dimension",
+    "text",
+    "grid",
+    "footing",
+    "beam",
+    "slab",
+    "other",
 ]
 ROLES: tuple[str, ...] = get_args(LayerRole)
 
@@ -21,7 +35,8 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("dimension", re.compile(r"DIM|OLCU|BEMASS|COTATION", re.I)),
     ("tag", re.compile(r"TAG", re.I)),
     ("grid", re.compile(r"GRID|AXES|(?:^|[^A-Z])AKS(?=$|[^A-Z])", re.I)),
-    ("column", re.compile(r"\bCOL\b|COLUMN|COLOUMN|COL[-_ ]", re.I)),
+    # S-COLS (the NCS structural layer) as a whole word only.
+    ("column", re.compile(r"\bCOL\b|COLUMN|COLOUMN|COL[-_ ]|(?:^|[^A-Z])COLS(?=$|[^A-Z])", re.I)),
     # Railings are not guessed as edges: a stair railing would split a stair hall. A floor or
     # slab opening (a shaft, A-FLOR-OPEN) is an edge, matched here before OPEN means a door.
     (
@@ -55,6 +70,16 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             re.I,
         ),
     ),
+    # Structural outlines, after edge (slab or floor openings) and other (hatching) and before
+    # wall, with word boundaries for the short forms (BM, FTG, FDN).
+    (
+        "footing",
+        re.compile(
+            r"FOOTING|FOUNDATION|PILE[-_ ]?CAP|(?:^|[^A-Z])(?:FTGS?|FDN|FOOT)(?=$|[^A-Z])", re.I
+        ),
+    ),
+    ("beam", re.compile(r"BEAM|GIRDER|(?:^|[^A-Z])BMS?(?=$|[^A-Z])", re.I)),
+    ("slab", re.compile(r"SLAB", re.I)),
     ("wall", re.compile(r"WALL|MASONRY|BRICK|DUVAR|WAND|MURO", re.I)),
     (
         "text",

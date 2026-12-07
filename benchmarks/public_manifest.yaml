@@ -245,3 +245,108 @@ plans:
       min_walls: 20
       min_spaces: 5
       min_openings: 18
+
+  # -- structural (M5b) ----------------------------------------------------------------------
+
+  - id: structoptima_sample_design
+    filename: structoptima_sample_design.dxf
+    source_url: https://raw.githubusercontent.com/Ameerpeta-Srinidh/StructOptima/main/samples/sample_design.dxf
+    repository: Ameerpeta-Srinidh/StructOptima
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Srinidh Ameerpta. Checked
+      2026-12-07; the files are not redistributed.
+    sha256: 44c809a9d7cd21732c3c820ba8d3b226035087bd39bb0b3fbb6b7362c0198311
+    bytes: 20378
+    format: dxf
+    units: drafted in mm with $INSUNITS=6 (metres); scale set by hand
+    scenario: >
+      Structural sketch with FOOTINGS, COLUMNS and BEAMS layers (closed polylines, no text, so
+      no marks and no schedules): footing and column outlines read from geometry alone, their
+      types left unmarked for a person to choose.
+    read_params:
+      page: 1
+      region: null
+      kind: structural
+      apply_level: FDN
+      scale:
+        source: ratio
+        ratio: 10.0
+    baseline:
+      unlayered: false
+      scale_source: manual
+      expected_scale_ratio: 10.0
+      scale_tol: 0.01
+      structural:
+        footings: 6
+        footing_size: [1500, 1500]
+        columns: 6
+        column_size: [300, 300]
+
+  - id: structoptima_preplaced_columns
+    filename: structoptima_preplaced_columns.dxf
+    source_url: https://raw.githubusercontent.com/Ameerpeta-Srinidh/StructOptima/main/samples/plans/preplaced_columns.dxf
+    repository: Ameerpeta-Srinidh/StructOptima
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Srinidh Ameerpta. Checked
+      2026-12-07; the files are not redistributed.
+    sha256: 8eb83439b22d11c401e569e08f0ba7eb5db994a4dad928145a48253bfacf662c
+    bytes: 20269
+    format: dxf
+    units: drafted in mm with $INSUNITS=6 (metres); scale set by hand
+    scenario: >
+      Column layout with walls and beams (COLUMNS, WALLS, BEAMS layers, no text): nine column
+      outlines on a column layer, no footings.
+    read_params:
+      page: 1
+      region: null
+      kind: structural
+      apply_level: GF
+      scale:
+        source: ratio
+        ratio: 10.0
+    baseline:
+      unlayered: false
+      scale_source: manual
+      expected_scale_ratio: 10.0
+      scale_tol: 0.01
+      structural:
+        footings: 0
+        columns: 9
+        column_size: [300, 300]
+
+  - id: innerscene_factory
+    filename: innerscene_factory.dxf
+    source_url: https://www.innerscene.com/api/library/factory-site-and-floor-plan-1-200-f66ce057/download
+    repository: innerscene.com drawing library (factory site and floor plan 1:200)
+    license: CC0-1.0
+    license_note: >
+      Public domain: the file's own header reads "Authored by Innerscene Corp (innerscene.com).
+      Public domain: dedicated under CC0 1.0 Universal" and the library page states "Every file
+      here is public domain". Checked 2026-12-07; the file is not redistributed.
+    sha256: 0d4fe9c32ca47aee461f6170019291210faa1d42c0165d6080b1969cfd5cfb58
+    bytes: 215952
+    format: dxf
+    units: mm ($INSUNITS=4, exact)
+    scenario: >
+      Real CAD factory plan drawn as one block: 21 columns drawn as free-standing 400 x 400
+      squares on the wall layer (no column layer), read as columns with a finding; grid with
+      bubbles; hatching on A-WALL-PATT.
+    read_params:
+      page: 1
+      region: null
+      kind: structural
+      apply_level: GF
+      scale:
+        source: auto
+    baseline:
+      unlayered: false
+      scale_source: units
+      expected_scale_ratio: 100.0
+      scale_tol: 0.1
+      expect_issue_substring: free-standing square
+      structural:
+        footings: 0
+        columns: 21
+        column_size: [400, 400]

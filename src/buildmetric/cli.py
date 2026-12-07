@@ -4,7 +4,7 @@ buildmetric takeoff MODEL.yaml -o OUT.xlsx [--rules RULES] [--json OUT.json] [--
 buildmetric check MODEL.yaml [--rules RULES]
 buildmetric rules
 buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draft OUT.yaml]
-                    [--level GF] [--scale 1:100] [--dimension-scale]
+                    [--level GF] [--scale 1:100] [--dimension-scale] [--structural]
 buildmetric compare MODEL.yaml|RESULT.json REFERENCE.xlsx|.csv [--sheet NAME] [--tolerance 0.5]
                     [--csv OUT.csv] [--report OUT.md] [--rules RULES] [--floor GF [--level ID]]
 buildmetric serve [--data DIR] [--port 8765]
@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 from pydantic import ValidationError
@@ -26,6 +27,9 @@ from buildmetric.model.enums import Severity, Status
 from buildmetric.model.results import TakeoffResult
 from buildmetric.rules import list_presets, load_ruleset
 from buildmetric.takeoff import run_takeoff
+
+if TYPE_CHECKING:  # the drawing package loads the PDF library: only when reading
+    from buildmetric.drawing.models import DrawingExtraction
 
 EXIT_OK, EXIT_INPUT_ERROR, EXIT_STRICT = 0, 1, 2
 
@@ -70,6 +74,11 @@ def main(argv: list[str] | None = None) -> int:
         "--dimension-scale",
         action="store_true",
         help="DXF: take the scale from the dimension text, not the units the DXF states",
+    )
+    extract.add_argument(
+        "--structural",
+        action="store_true",
+        help="read a structural drawing: footing and column schedules, footings and columns",
     )
 
     compare = sub.add_parser(
@@ -150,7 +159,10 @@ def _extract(args: argparse.Namespace) -> int:
     # Imported here so `takeoff`/`check` do not load the PDF library.
     from buildmetric.app.store import starter_model
     from buildmetric.drawing import apply_extraction, extract_drawing
+    from buildmetric.drawing.draft_structure import apply_structure
     from buildmetric.drawing.scale import parse_ratio
+
+    kind = "structural" if args.structural else "architectural"
 
     try:
         manual = parse_ratio(args.scale) if args.scale else None
@@ -171,9 +183,12 @@ def _extract(args: argparse.Namespace) -> int:
                 known_ratio=info.ratio if info.exact and not args.dimension_scale else None,
                 manual_ratio=manual,
                 manual_note=how,
+                kind=kind,
             )
         else:
-            ex = extract_drawing(args.drawing, args.page - 1, manual_ratio=manual, manual_note=how)
+            ex = extract_drawing(
+                args.drawing, args.page - 1, manual_ratio=manual, manual_note=how, kind=kind
+            )
     except FileNotFoundError as exc:
         print(f"error: file not found: {exc.filename}", file=sys.stderr)
         return EXIT_INPUT_ERROR
@@ -182,6 +197,11 @@ def _extract(args: argparse.Namespace) -> int:
         return EXIT_INPUT_ERROR
 
     print(f"{ex.source}: page {ex.page + 1} of {ex.page_count}, {ex.text_spans} text items")
+    if ex.suggested_kind != ex.kind:
+        flag = "--structural" if ex.suggested_kind == "structural" else "no --structural"
+        print(f"  ! This looks like a {ex.suggested_kind} drawing: read it with {flag}.")
+    if ex.kind == "structural":
+        return _structural_extract(args, ex, apply_structure, starter_model)
     for row in ex.schedule_rows:
         kind = row.kind.value if row.kind else "?"
         sill = "?" if row.sill_mm is None else row.sill_mm
@@ -203,6 +223,48 @@ def _extract(args: argparse.Namespace) -> int:
     if args.draft:
         try:
             draft = apply_extraction(starter_model(args.drawing.stem), ex, args.level, replace=True)
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        args.draft.parent.mkdir(parents=True, exist_ok=True)
+        args.draft.write_text(
+            yaml.safe_dump(draft.model, sort_keys=False, allow_unicode=True, width=100),
+            encoding="utf-8",
+        )
+        for note in draft.notes:
+            print(f"  - {note}")
+        print(f"Wrote {args.draft} (a draft: complete it before running a takeoff)")
+    return EXIT_OK
+
+
+def _structural_extract(
+    args: argparse.Namespace, ex: DrawingExtraction, apply_structure, starter_model
+) -> int:
+    for schedule in ex.structural_schedules:
+        layout = " (marks across, floors down)" if schedule.transposed else ""
+        print(f"{schedule.kind.capitalize()} schedule{layout}: {schedule.heading}")
+        for row in schedule.footings:
+            sizes = f"{row.length_mm} x {row.breadth_mm}, depth {row.depth_mm}"
+            sloped = f" (D {row.total_depth_mm})" if row.total_depth_mm else ""
+            print(f"  {row.tag:<6}{sizes}{sloped}")
+        for row in schedule.columns:
+            size = (
+                f"{row.diameter_mm} dia" if row.diameter_mm else f"{row.width_mm} x {row.depth_mm}"
+            )
+            print(f"  {row.tag:<6}{size}{f'  ({row.levels})' if row.levels else ''}")
+    if ex.structure is not None:
+        st = ex.structure
+        print(f"Structure: {len(st.footings)} footings, {len(st.columns)} columns")
+    print(f"Scale: {ex.scale.note or 'not calibrated'}")
+    for issue in ex.issues:
+        print(f"  ! {issue}")
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(ex.model_dump_json(indent=1), encoding="utf-8")
+        print(f"Wrote {args.json}")
+    if args.draft:
+        try:
+            draft = apply_structure(starter_model(args.drawing.stem), ex, args.level, replace=True)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_INPUT_ERROR

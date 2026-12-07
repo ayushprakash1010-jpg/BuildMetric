@@ -18,21 +18,42 @@ ROLES: tuple[str, ...] = get_args(LayerRole)
 
 # First match wins: "DOOR WINDOW TAGS" is a tag layer, "AR - Col-Grid" a grid layer.
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("dimension", re.compile(r"DIM", re.I)),
+    ("dimension", re.compile(r"DIM|OLCU|BEMASS|COTATION", re.I)),
     ("tag", re.compile(r"TAG", re.I)),
-    ("grid", re.compile(r"GRID", re.I)),
+    ("grid", re.compile(r"GRID|AXES|(?:^|[^A-Z])AKS(?=$|[^A-Z])", re.I)),
     ("column", re.compile(r"\bCOL\b|COLUMN|COLOUMN|COL[-_ ]", re.I)),
     # Railings are not guessed as edges: a stair railing would split a stair hall.
     (
         "edge",
         re.compile(r"CUT[- ]?OUT|\bO\.?T\.?S\b|COURT ?YARD|\bVOID\b|OPEN TO SKY|\bEDGE\b", re.I),
     ),
-    ("window", re.compile(r"WINDOW|GLAZ|GLASS|\bWIN\b|VENT", re.I)),
-    ("door", re.compile(r"DOOR", re.I)),
-    # A hatch pattern fills walls ("brick hatch"); its lines are not wall faces.
-    ("other", re.compile(r"HATCH|PATTERN", re.I)),
-    ("wall", re.compile(r"WALL|MASONRY|BRICK", re.I)),
-    ("text", re.compile(r"TEXT|ANNO|NOTE|LABEL|ROOM", re.I)),
+    (
+        "window",
+        re.compile(
+            r"(?:^|[^A-Z])WIN(?:D(?:OWS?)?)?(?=$|[^A-Z])|GLAZ|GLASS|VENT|PENCERE|FENSTER|VENTANA|OKN",
+            re.I,
+        ),
+    ),
+    (
+        "door",
+        re.compile(
+            r"DOOR|KAPI|TUER|PUERTA|(?:^|[^A-Z])OPEN(?:ING|INGS)?(?=$|[^A-Z])",
+            re.I,
+        ),
+    ),
+    # A hatch pattern fills walls ("brick hatch", A-WALL-PATT); its lines are not wall faces.
+    (
+        "other",
+        re.compile(
+            r"HATCH|(?:^|[^A-Z])PATT(?:ERN)?(?=$|[^A-Z])|TARAMA|SCHRAFFUR",
+            re.I,
+        ),
+    ),
+    ("wall", re.compile(r"WALL|MASONRY|BRICK|DUVAR|WAND|MURO", re.I)),
+    (
+        "text",
+        re.compile(r"TEXT|ANNO|NOTE|LABEL|ROOM|AREA[-_ ]?IDEN|METIN|BESCHRIFT", re.I),
+    ),
 ]
 
 

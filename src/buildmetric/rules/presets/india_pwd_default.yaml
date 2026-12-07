@@ -1,19 +1,23 @@
 # Starting-point rule set for Indian public-works measurement sheets.
 # Based on IS 1200, Method of measurement of building and civil engineering works, cited clause
-# by clause below from the 1976/1977 editions (Part 3: brickwork; Part 11: paving, floor
-# finishes, dado and skirting; Part 12: plastering), plus conventions observed in a state-PWD
-# measurement sheet. Newer editions of these parts exist: check the edition the contract names.
+# by clause below from the editions whose text is public (Part 1:1992 earthwork; Part 2:1974
+# concrete works; Part 3:1976 brickwork; Part 5:1982 formwork; Part 11:1977 paving, floor
+# finishes, dado and skirting; Part 12:1976 plastering), plus conventions observed in a
+# state-PWD measurement sheet. Newer editions exist (BIS published IS 1200 Part 2:2025 and
+# Part 5:2025): check the edition the contract names.
 # NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
 # against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.3.0
+version: 0.4.0
 status: DRAFT_UNCONFIRMED
 description: >
   Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling, external
-  plaster, masonry and door/window items. Quantities in m / m2 / m3, 3 decimals.
+  plaster, masonry, door/window items, and structural excavation, concrete and formwork.
+  Quantities in m / m2 / m3, 3 decimals.
 
 rounding:
   quantity_decimals: 3
+  round_at: line
 
 consolidate_identical_lines: true
 
@@ -75,8 +79,24 @@ brickwork:
 openings:
   frame_sill_kinds: [window, ventilator, glazing]
 
+excavation:
+  working_space_mm: 300
+  working_space_from: pcc
+
+concrete:
+  column_height: storey
+  beam_depth: overall
+  landing_beam_depth: below_waist
+  min_deductible_opening_m2: 0.1
+
+formwork:
+  beam_sides: below_slab
+  ground_beam_soffit: false
+  min_deductible_opening_m2: 0.4
+
 citations:
   rounding.quantity_decimals: "Observed in a state PWD measurement sheet: quantities to 3 decimals; IS 1200 general rules to be confirmed"
+  rounding.round_at: "Observed in a state PWD measurement sheet: finishes rounded line by line to 3 decimals, structural lines (excavation, concrete, formwork) left unrounded; for those use item_total. IS 1200 (Part 2):1974 cl. 2.4.3 works out cubic contents to the nearest 0.01 m3 and IS 1200 (Part 5):1982 cl. 2.4.2 areas to the nearest 0.01 m2 - confirm which the contract follows"
   consolidate_identical_lines: "Observed in a state PWD measurement sheet: identical rooms are one line with Nos"
   flooring.include_door_sills: "Observed in a state PWD measurement sheet: door sills measured with the floor as Nos x opening width x wall thickness. IS 1200 (Part 11):1977 has no sill clause - confirm"
   flooring.sill_opening_kinds: "Observed in a state PWD measurement sheet: sills measured for doors only - confirm"
@@ -107,3 +127,12 @@ citations:
   external_plaster.sill_surface_kinds: "IS 1200 (Part 12):1976 cl. 3.8.2 measures sills of openings over 3 m2; doors have no sill surface - confirm"
   brickwork.min_deductible_opening_m2: "IS 1200 (Part 3):1976 cl. 4.1.4(b): no deduction for openings up to 0.1 m2 in area"
   openings.frame_sill_kinds: "Observed in a state PWD measurement sheet: door frames and frame fasteners measured as 2 x height + width per door (no sill member); windows and ventilators framed on four sides - confirm"
+  excavation.working_space_mm: "Observed in a state PWD measurement sheet: footing excavation 300 mm beyond the PCC bed on every side. IS 1200 (Part 1):1992 cl. 4.2.5 and 4.2.5.1: for work which requires formwork, the quantity on the authorised working space or the quantity actually excavated, whichever is less; where the working space is not specified, 600 mm from the face of the substructure at its lowest level - confirm"
+  excavation.working_space_from: "Observed in a state PWD measurement sheet: working space measured beyond the edge of the PCC bed. IS 1200 (Part 1):1992 cl. 4.2.5.1 measures it from the face of the substructure, protective measures included - confirm"
+  concrete.column_height: "Observed in a state PWD measurement sheet: columns measured their full storey height, with beams their full depth and slabs clear between beams. IS 1200 (Part 2):1974 cl. 4.2.2.1 instead measures columns from the top of the column base to the underside of the slab above, and from the top of each floor slab to the underside of the slab above (to_slab_soffit) - confirm"
+  concrete.beam_depth: "Observed in a state PWD measurement sheet: beams measured their full depth, slab panels clear between beams. IS 1200 (Part 2):1974 cl. 4.2.2.3 instead measures beams face to face of columns, their depth from the bottom of the slab to the bottom of the beam (below_slab), the slab measured through - confirm"
+  concrete.landing_beam_depth: "Observed in a state PWD measurement sheet: stair landing beams measured for their depth below the waist slab (the waist and landing slabs measured through) - confirm"
+  concrete.min_deductible_opening_m2: "IS 1200 (Part 2):1974 cl. 4.1.8(b): no deduction for openings up to 0.1 m2; cl. 4.1.8(c): none for the volume occupied by reinforcement"
+  formwork.beam_sides: "Observed in a state PWD measurement sheet: beam formwork measured as the soffit and two sides below the slab, L x (b + 2(D - slab thickness)). IS 1200 (Part 5):1982 cl. 6.1 measures formwork as the surfaces in contact with the concrete; the slab's soffit formwork covers the rest - confirm"
+  formwork.ground_beam_soffit: "Observed in a state PWD measurement sheet: tie and plinth beams cast on the ground measured for their two sides only, 2 x L x D. IS 1200 (Part 5):1982 cl. 6.1: only surfaces in contact with formwork are measured - confirm"
+  formwork.min_deductible_opening_m2: "IS 1200 (Part 5):1982 cl. 6.4 as amended (Amendment No. 1, February 1989): no deduction for openings up to 0.4 m2 each"

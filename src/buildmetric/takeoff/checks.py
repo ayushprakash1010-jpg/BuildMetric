@@ -4,9 +4,19 @@ from __future__ import annotations
 
 from collections import defaultdict
 
+from buildmetric.model.building import BoqItem
 from buildmetric.model.enums import Severity
 from buildmetric.model.results import Issue
 from buildmetric.takeoff.context import Context
+
+
+def _covers(part: BoqItem, level_id: str) -> bool:
+    """The item measures this level (an item without ``levels`` measures every level)."""
+    return part.levels is None or level_id in part.levels
+
+
+def _share_a_level(a: BoqItem, b: BoqItem) -> bool:
+    return a.levels is None or b.levels is None or bool(set(a.levels) & set(b.levels))
 
 
 def check_model(ctx: Context) -> list[Issue]:
@@ -116,11 +126,17 @@ def check_model(ctx: Context) -> list[Issue]:
                 )
             )
 
-    selectors: dict[tuple[str, str], list[str]] = defaultdict(list)
+    selectors: dict[tuple[str, str], list[BoqItem]] = defaultdict(list)
     for part in parts:
         if part.finish:
-            selectors[(part.calculator, part.finish)].append(part.code)
-    for (calculator, finish), codes in selectors.items():
+            selectors[(part.calculator, part.finish)].append(part)
+    for (calculator, finish), same in selectors.items():
+        # Items that split one finish by level (up to plinth / above it) do not overlap.
+        codes = [
+            a.code
+            for i, a in enumerate(same)
+            if any(_share_a_level(a, b) for j, b in enumerate(same) if j != i)
+        ]
         if len(codes) > 1:
             unique = list(dict.fromkeys(codes))
             who = (
@@ -152,7 +168,12 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
 
-    measured = {(p.calculator, p.finish) for p in parts if p.finish}
+    def measured(calculator: str, finish: str, level_id: str) -> bool:
+        return any(
+            p.calculator == calculator and p.finish == finish and _covers(p, level_id)
+            for p in parts
+        )
+
     for room in model.rooms:
         if not room.finishes:
             issues.append(
@@ -164,7 +185,7 @@ def check_model(ctx: Context) -> list[Issue]:
                 )
             )
         for calculator, finish in room.finishes.items():
-            if (calculator, finish) not in measured:
+            if not measured(calculator, finish, room.level):
                 issues.append(
                     Issue(
                         severity=Severity.WARNING,
@@ -189,7 +210,7 @@ def check_model(ctx: Context) -> list[Issue]:
     for face in model.external_faces:
         if not face.finish:
             reason = "has no finish"
-        elif ("external_plaster", face.finish) not in measured:
+        elif not measured("external_plaster", face.finish, face.level):
             reason = f"has finish '{face.finish}', which no external_plaster BOQ item measures"
         else:
             continue
@@ -227,7 +248,9 @@ def check_model(ctx: Context) -> list[Issue]:
 
     if brick_items:
         for wall in model.walls:
-            codes = [p.code for p in brick_items if ctx.wall_selected(p, wall)]
+            codes = [
+                p.code for p in brick_items if ctx.wall_selected(p, wall) and _covers(p, wall.level)
+            ]
             if len(codes) > 1:
                 unique = list(dict.fromkeys(codes))
                 issues.append(

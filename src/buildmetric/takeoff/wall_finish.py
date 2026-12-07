@@ -27,7 +27,7 @@ from buildmetric.takeoff.factory import (
 
 def wall_finish(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
     rules: WallFinishRules | None = getattr(ctx.rules, item.calculator)
-    factory = LineFactory(item, ctx.places)
+    factory = LineFactory(item, ctx.line_places)
     lines: list[MeasurementLine] = []
     for level in ctx.model.levels:
         for room in ctx.rooms_for(item, level.id):

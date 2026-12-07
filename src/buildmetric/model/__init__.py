@@ -5,6 +5,7 @@ from buildmetric.model.building import (
     ROOM_CALCULATORS,
     Beam,
     BoqItem,
+    DerivedLine,
     ExternalFace,
     ExtraLine,
     ItemExtraLine,
@@ -16,17 +17,26 @@ from buildmetric.model.building import (
     Room,
     Wall,
 )
-from buildmetric.model.enums import OpeningKind, Provenance, Severity, Status, Unit
+from buildmetric.model.enums import (
+    LineForm,
+    OpeningKind,
+    Provenance,
+    Severity,
+    Status,
+    Unit,
+)
 
 __all__ = [
     "FINISH_CALCULATORS",
     "ROOM_CALCULATORS",
     "Beam",
     "BoqItem",
+    "DerivedLine",
     "ExternalFace",
     "ExtraLine",
     "ItemExtraLine",
     "Level",
+    "LineForm",
     "Opening",
     "OpeningKind",
     "OpeningType",

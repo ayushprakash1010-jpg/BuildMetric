@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from buildmetric.model.enums import OpeningKind, Provenance, Unit
+from buildmetric.model.enums import LineForm, OpeningKind, Provenance, Unit
 from buildmetric.units import Dec, mm2_to_m2
 
 CalculatorName = Literal[
@@ -34,6 +34,7 @@ CalculatorName = Literal[
     "brickwork",
     "openings",
     "manual",
+    "derived",
 ]
 
 #: Calculators that measure rooms. A room opts in through ``finishes[<calculator>] = <finish>``.
@@ -58,6 +59,8 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     #: Sqm: width x height (of the shutter, with frame_mm); Nos: openings or leaves; Rmt: frame.
     "openings": frozenset({Unit.SQM, Unit.NOS, Unit.RMT}),
     "manual": frozenset(Unit),
+    #: Lines from other items' totals, in this item's unit (the same unit as theirs).
+    "derived": frozenset(Unit),
 }
 #: Calculator -> units it can produce.
 ALLOWED_UNITS = _ALLOWED_UNITS
@@ -126,19 +129,84 @@ class OpeningType(_Strict):
         return f"{self.kind.label} ({self.tag})"
 
 
+#: The dimensions each line form needs (and, for the rest, must not have).
+_FORM_DIMS: dict[LineForm, tuple[str, ...]] = {
+    LineForm.PERIMETER: ("length_mm", "breadth_mm", "height_mm"),
+    LineForm.U_SECTION: ("length_mm", "breadth_mm", "height_mm"),
+    LineForm.TWO_SIDES: ("length_mm", "height_mm"),
+    LineForm.FRUSTUM: ("length_mm", "breadth_mm", "height_mm", "top_length_mm", "top_breadth_mm"),
+    LineForm.CIRCLE_AREA: ("length_mm", "height_mm"),
+    LineForm.CIRCUMFERENCE: ("length_mm", "height_mm"),
+}
+_ALL_DIMS = ("length_mm", "breadth_mm", "height_mm", "top_length_mm", "top_breadth_mm")
+
+
 class ExtraLine(_Strict):
-    """A manual measurement line (e.g. column offsets). ``nos`` is the total for the group."""
+    """A manual measurement line (e.g. column offsets). ``nos`` is the total for the group.
+
+    ``form`` says how the quantity follows from the dimensions (see ``LineForm``): Nos x L x B x
+    H unless stated. A frustum (the sloped part of a footing) is L x B at the bottom,
+    top_length_mm x top_breadth_mm at the top and height_mm high; a circle form takes the
+    diameter as length_mm."""
 
     description: str
     nos: Dec
     length_mm: PositiveInt | None = None
     breadth_mm: PositiveInt | None = None
     height_mm: PositiveInt | None = None
+    form: LineForm = LineForm.PRODUCT
+    top_length_mm: PositiveInt | None = None
+    top_breadth_mm: PositiveInt | None = None
     note: str | None = None
+
+    @model_validator(mode="after")
+    def _dims_for_form(self) -> ExtraLine:
+        if self.form == LineForm.PRODUCT:
+            needed: tuple[str, ...] = ()
+            allowed: tuple[str, ...] = ("length_mm", "breadth_mm", "height_mm")
+        else:
+            needed = allowed = _FORM_DIMS[self.form]
+        missing = [name for name in needed if getattr(self, name) is None]
+        extra = [name for name in _ALL_DIMS if name not in allowed and getattr(self, name)]
+        if missing:
+            raise ValueError(
+                f"extra line '{self.description}': a {self.form.value} line needs "
+                f"{', '.join(missing)}"
+            )
+        if extra:
+            raise ValueError(
+                f"extra line '{self.description}': a {self.form.value} line has no "
+                f"{', '.join(extra)}"
+            )
+        return self
 
 
 class ItemExtraLine(ExtraLine):
     level: str
+    #: A group of the item's lines (e.g. "Drains"); items with groups show a total for each.
+    group: str | None = None
+
+
+class DerivedLine(_Strict):
+    """A line whose L is the total of another BOQ item, or of one group of its lines: filling
+    as the excavation less the concrete placed in it, an "extra for" item on the quantity of
+    the item it is extra to. ``factor`` is the line's Nos: -1 to deduct, 0.25 for a share."""
+
+    description: str
+    level: str
+    from_item: BoqCode
+    #: One group of that item's lines (see ItemExtraLine.group); None for its whole total.
+    from_group: str | None = None
+    factor: Dec = Decimal(1)
+    #: A group of this item's lines that the derived line belongs to.
+    group: str | None = None
+    note: str | None = None
+
+    @model_validator(mode="after")
+    def _factor_not_zero(self) -> DerivedLine:
+        if self.factor == 0:
+            raise ValueError(f"derived line '{self.description}': factor 0 measures nothing")
+        return self
 
 
 class Cutout(_Strict):
@@ -292,7 +360,12 @@ class BoqItem(_Strict):
     per_leaf: bool = False
     #: Further measurements under this item (see ItemPart).
     also: list[ItemPart] = Field(default_factory=list)
+    #: Only these levels are measured (e.g. the work up to plinth level in one item, above it in
+    #: another); None measures every level. Extra and derived lines keep their own levels.
+    levels: list[str] | None = Field(None, min_length=1)
     extra_lines: list[ItemExtraLine] = Field(default_factory=list)
+    #: Lines from other items' totals (see DerivedLine).
+    derived: list[DerivedLine] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_item(self) -> BoqItem:
@@ -327,18 +400,23 @@ class BoqItem(_Strict):
                 raise ValueError(f"BOQ item {self.code}: 'per_leaf' applies to numbers (Nos)")
         if self.calculator == "manual" and not self.extra_lines:
             raise ValueError(f"BOQ item {self.code}: a manual item needs 'extra_lines'")
-        if any(part.calculator == "manual" for part in self.also):
+        if self.calculator == "derived" and not self.derived:
+            raise ValueError(f"BOQ item {self.code}: a derived item needs 'derived' lines")
+        if any(part.calculator in ("manual", "derived") for part in self.also):
             raise ValueError(
-                f"BOQ item {self.code}: a part cannot be manual; give the item extra lines"
+                f"BOQ item {self.code}: a part cannot be manual or derived; give the item "
+                "extra or derived lines"
             )
+        if self.levels is not None and len(set(self.levels)) != len(self.levels):
+            raise ValueError(f"BOQ item {self.code}: a level is listed twice in 'levels'")
         if self.also:
             self.parts()  # each part must be a valid item of this code and unit
         return self
 
     def parts(self) -> list[BoqItem]:
         """What the item measures: itself, then each ``also`` part as an item of the same code,
-        description and unit (extra lines stay with the item itself)."""
-        base = self.model_dump(exclude={"also", "extra_lines", *_SELECTORS})
+        description, unit and levels (extra and derived lines stay with the item itself)."""
+        base = self.model_dump(exclude={"also", "extra_lines", "derived", *_SELECTORS})
         return [self] + [
             BoqItem.model_validate({**base, **part.model_dump(exclude_defaults=True)})
             for part in self.also
@@ -443,14 +521,69 @@ class ProjectModel(_Strict):
                         f"external face {face.id}: opening '{op_id}' is on level {op.level}, "
                         f"the face is on {face.level}"
                     )
+        items = {i.code: i for i in self.boq_items}
         for item in self.boq_items:
             for line in item.extra_lines:
                 if line.level not in level_ids:
                     problems.append(f"BOQ item {item.code}: unknown level '{line.level}'")
+            for level_id in item.levels or []:
+                if level_id not in level_ids:
+                    problems.append(
+                        f"BOQ item {item.code}: 'levels' names unknown level '{level_id}'"
+                    )
+            for line in item.derived:
+                if line.level not in level_ids:
+                    problems.append(f"BOQ item {item.code}: unknown level '{line.level}'")
+                source = items.get(line.from_item)
+                if source is None:
+                    problems.append(
+                        f"BOQ item {item.code}: derived line '{line.description}' is from "
+                        f"unknown item '{line.from_item}'"
+                    )
+                elif source.code == item.code:
+                    problems.append(
+                        f"BOQ item {item.code}: derived line '{line.description}' is from the "
+                        "item itself"
+                    )
+                elif source.unit != item.unit:
+                    problems.append(
+                        f"BOQ item {item.code}: derived line '{line.description}' is from item "
+                        f"{source.code} in {source.unit.value}, not {item.unit.value}"
+                    )
+        cycle = _derivation_cycle(self.boq_items)
+        if cycle:
+            problems.append("BOQ items derive from one another in a circle: " + " -> ".join(cycle))
 
         if problems:
             raise ValueError("invalid building model:\n  - " + "\n  - ".join(problems))
         return self
+
+
+def _derivation_cycle(items: list[BoqItem]) -> list[str]:
+    """Item codes of a circle of derived lines (a -> b -> a), or [] when there is none. Only
+    items that exist are followed (an unknown item is reported on its own)."""
+    deps = {i.code: [d.from_item for d in i.derived if d.from_item != i.code] for i in items}
+    state: dict[str, int] = {}  # 1: on the current path, 2: done
+    path: list[str] = []
+
+    def visit(code: str) -> list[str]:
+        state[code] = 1
+        path.append(code)
+        for nxt in deps.get(code, []):
+            if nxt not in deps:
+                continue
+            if state.get(nxt) == 1:
+                return [*path[path.index(nxt) :], nxt]
+            if state.get(nxt) is None and (found := visit(nxt)):
+                return found
+        path.pop()
+        state[code] = 2
+        return []
+
+    for code in deps:
+        if state.get(code) is None and (found := visit(code)):
+            return found
+    return []
 
 
 def _require_unique(problems: list[str], what: str, values: list[str]) -> None:

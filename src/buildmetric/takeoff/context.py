@@ -61,7 +61,13 @@ class Context:
 
     @property
     def places(self) -> int:
+        """Decimal places of item totals."""
         return self.rules.rounding.quantity_decimals
+
+    @property
+    def line_places(self) -> int | None:
+        """Decimal places of line quantities: None when only item totals are rounded."""
+        return self.places if self.rules.rounding.round_at == "line" else None
 
     def rooms_for(self, item: BoqItem, level_id: str) -> list[Room]:
         """Rooms on a level whose finish for this item's calculator matches the item."""

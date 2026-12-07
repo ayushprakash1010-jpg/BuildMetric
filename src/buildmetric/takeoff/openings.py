@@ -23,7 +23,7 @@ RULE = "openings.frame_sill_kinds"
 
 
 def openings(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
-    factory = LineFactory(item, ctx.places)
+    factory = LineFactory(item, ctx.line_places)
     lines: list[MeasurementLine] = []
     for level in ctx.model.levels:
         counts: dict[str, int] = {}

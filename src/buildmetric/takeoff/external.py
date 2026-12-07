@@ -22,7 +22,7 @@ from buildmetric.takeoff.factory import LineFactory, overlap_mm
 
 def external_plaster(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
     rules = ctx.rules.external_plaster
-    factory = LineFactory(item, ctx.places)
+    factory = LineFactory(item, ctx.line_places)
     lines: list[MeasurementLine] = []
     for level in ctx.model.levels:
         for face in ctx.faces_for(item, level.id):

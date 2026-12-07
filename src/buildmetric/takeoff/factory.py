@@ -5,14 +5,17 @@ from __future__ import annotations
 from collections.abc import Iterable
 from decimal import Decimal
 
-from buildmetric.model.building import BoqItem, ExtraLine, Room
-from buildmetric.model.enums import NO_QUANTITY, Status
-from buildmetric.model.results import MeasurementLine
-from buildmetric.units import line_quantity, mm_to_m
+from buildmetric.model.building import BoqItem, DerivedLine, ExtraLine, Room
+from buildmetric.model.enums import NO_QUANTITY, LineForm, Status
+from buildmetric.model.results import DerivedFrom, FrustumTerms, MeasurementLine
+from buildmetric.units import frustum_dims, line_quantity, mm_to_m
 
 
 class LineFactory:
-    def __init__(self, item: BoqItem, places: int) -> None:
+    """``places``: decimal places of each line's quantity; None leaves lines unrounded (the rule
+    set rounds the item totals instead)."""
+
+    def __init__(self, item: BoqItem, places: int | None) -> None:
         self.item = item
         self.places = places
 
@@ -30,10 +33,42 @@ class LineFactory:
         sources: Iterable[str] = (),
         rule_refs: Iterable[str] = (),
         notes: Iterable[str] = (),
+        form: LineForm = LineForm.PRODUCT,
+        top_mm: tuple[int, int] | None = None,
+        group: str | None = None,
     ) -> MeasurementLine:
+        """A line of the given form (see ``LineForm``). A frustum is ``length_mm`` x
+        ``breadth_mm`` at the bottom, ``top_mm`` (length, breadth) at the top and ``height_mm``
+        high; its L, B and H are A1 + A2, sqrt(A1 x A2) and h / 3."""
         nos_d = Decimal(nos)
-        dims = [None if v is None else mm_to_m(v) for v in (length_mm, breadth_mm, height_mm)]
-        quantity = None if status in NO_QUANTITY else line_quantity(nos_d, dims, self.places)
+        dims: list[Decimal | None] = [
+            None if v is None else mm_to_m(v) for v in (length_mm, breadth_mm, height_mm)
+        ]
+        frustum: FrustumTerms | None = None
+        if form == LineForm.FRUSTUM:
+            if None in (length_mm, breadth_mm, height_mm) or top_mm is None:
+                raise ValueError("a frustum line needs both ends and its height")
+            frustum = FrustumTerms(
+                bottom_length_m=dims[0],
+                bottom_breadth_m=dims[1],
+                top_length_m=mm_to_m(top_mm[0]),
+                top_breadth_m=mm_to_m(top_mm[1]),
+                height_m=dims[2],
+            )
+            dims = list(frustum_dims(*frustum.areas_and_height))
+        elif top_mm is not None:
+            raise ValueError("only a frustum line has a top")
+        quantity = (
+            None
+            if status in NO_QUANTITY
+            else line_quantity(
+                nos_d,
+                dims,
+                self.places,
+                form,
+                frustum.areas_and_height if frustum else None,
+            )
+        )
         return MeasurementLine(
             item_code=self.item.code,
             level=level,
@@ -48,9 +83,15 @@ class LineFactory:
             sources=list(sources),
             rule_refs=list(rule_refs),
             notes=list(notes),
+            form=form,
+            frustum=frustum,
+            group=group,
         )
 
     def extra(self, extra: ExtraLine, *, level: str, location: str, source: str) -> MeasurementLine:
+        top = None
+        if extra.top_length_mm and extra.top_breadth_mm:  # a frustum (ExtraLine checks)
+            top = (extra.top_length_mm, extra.top_breadth_mm)
         line = self.line(
             level=level,
             location=location,
@@ -61,9 +102,40 @@ class LineFactory:
             height_mm=extra.height_mm,
             sources=[source],
             notes=[extra.note] if extra.note else [],
+            form=extra.form,
+            top_mm=top,
+            group=getattr(extra, "group", None),
         )
         line.manual = True
         return line
+
+    def derived(
+        self,
+        derived: DerivedLine,
+        *,
+        value: Decimal | None,
+        status: Status = Status.CALCULATED,
+        notes: Iterable[str] = (),
+    ) -> MeasurementLine:
+        """A line whose L is ``value``, the total it is derived from (None: not available)."""
+        nos = derived.factor
+        if value is None and status not in NO_QUANTITY:
+            raise ValueError("a derived line without a value must say why (MISSING_INFO)")
+        quantity = None if status in NO_QUANTITY else line_quantity(nos, [value], self.places)
+        return MeasurementLine(
+            item_code=self.item.code,
+            level=derived.level,
+            location=derived.description,
+            description=derived.description,
+            nos=nos,
+            length_m=value,
+            quantity=quantity,
+            status=status,
+            sources=[f"boq:{derived.from_item}"],
+            notes=[*notes, *([derived.note] if derived.note else [])],
+            derived_from=DerivedFrom(item=derived.from_item, group=derived.from_group),
+            group=derived.group,
+        )
 
 
 def overlap_mm(a_low: int, a_high: int, b_low: int, b_high: int) -> int:

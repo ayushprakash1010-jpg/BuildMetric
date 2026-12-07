@@ -14,7 +14,7 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from buildmetric.model.enums import Status, worst_status
+from buildmetric.model.enums import LineForm, Status, worst_status
 from buildmetric.model.results import MeasurementLine, TakeoffResult
 
 #: Lines in these statuses can be verified; lines without a quantity cannot.
@@ -34,6 +34,14 @@ def fingerprint(line: MeasurementLine) -> str:
         str(line.quantity),
         sorted(line.sources),
     ]
+    # What else a line can say (M5); added only when it says it, so the fingerprints of lines
+    # verified before these existed stay as they were.
+    if line.form != LineForm.PRODUCT:
+        content.append(line.form.value)
+    if line.frustum is not None:
+        content.append(line.frustum.model_dump(mode="json"))
+    if line.derived_from is not None:
+        content.append(line.derived_from.model_dump(mode="json"))
     return hashlib.sha256(json.dumps(content).encode("utf-8")).hexdigest()[:24]
 
 

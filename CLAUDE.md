@@ -5,6 +5,10 @@ Built:
 - the takeoff engine and Excel output: flooring, skirting, wall plaster and paint, dado tiles,
   ceiling plaster (with beam sides), external plaster, brickwork, and door/window shutters,
   frames and counts; one BOQ item can measure with several calculators (`also` parts);
+- line forms beyond Nos x L x B x H (`LineForm`: perimeter, u_section, two_sides, frustum,
+  circle_area, circumference), each with its own Excel formula; derived lines (L = another
+  item's total, or one group's); line groups with subtotals; an item-wide `levels` selector;
+  `rounding.round_at: line | item_total`. Structural calculators (M5a-2 on) use them;
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by

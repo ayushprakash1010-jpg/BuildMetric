@@ -10,7 +10,7 @@ from buildmetric.takeoff.factory import LineFactory, perimeter_segments, room_ex
 
 
 def skirting(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
-    factory = LineFactory(item, ctx.places)
+    factory = LineFactory(item, ctx.line_places)
     by_area = item.unit == Unit.SQM
     deduct = ctx.rules.skirting.deduct_openings_below_skirting
     rule_ref = "skirting.deduct_openings_below_skirting"

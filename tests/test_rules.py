@@ -13,7 +13,7 @@ from tests.helpers import PRESET
 def test_default_preset_is_an_unconfirmed_draft():
     rules = load_ruleset(PRESET)
     assert PRESET in list_presets()
-    assert rules.ref == "india_pwd_default@0.3.0"
+    assert rules.ref == "india_pwd_default@0.4.0"
     assert rules.status == "DRAFT_UNCONFIRMED"
     assert rules.rounding.quantity_decimals == 3
 

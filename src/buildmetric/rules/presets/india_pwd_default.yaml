@@ -93,6 +93,8 @@ formwork:
   beam_sides: below_slab
   ground_beam_soffit: false
   min_deductible_opening_m2: 0.4
+  pcc_bed_sides: true
+  max_unformed_slope_deg: 30
 
 citations:
   rounding.quantity_decimals: "Observed in a state PWD measurement sheet: quantities to 3 decimals; IS 1200 general rules to be confirmed"
@@ -136,3 +138,5 @@ citations:
   formwork.beam_sides: "Observed in a state PWD measurement sheet: beam formwork measured as the soffit and two sides below the slab, L x (b + 2(D - slab thickness)). IS 1200 (Part 5):1982 cl. 6.1 measures formwork as the surfaces in contact with the concrete; the slab's soffit formwork covers the rest - confirm"
   formwork.ground_beam_soffit: "Observed in a state PWD measurement sheet: tie and plinth beams cast on the ground measured for their two sides only, 2 x L x D. IS 1200 (Part 5):1982 cl. 6.1: only surfaces in contact with formwork are measured - confirm"
   formwork.min_deductible_opening_m2: "IS 1200 (Part 5):1982 cl. 6.4 as amended (Amendment No. 1, February 1989): no deduction for openings up to 0.4 m2 each"
+  formwork.pcc_bed_sides: "Observed in a state PWD measurement sheet: the sides of the PCC bed under each footing measured with the foundation formwork, 2(L + B) x thickness. IS 1200 (Part 5):1982 cl. 6.1 measures the surfaces in contact with the formwork; a bed cast against the sides of the trench has none - confirm"
+  formwork.max_unformed_slope_deg: "IS 1200 (Part 5):1982 cl. 5.1(d): sloping surfaces inclined up to 30 degrees to the horizontal need shuttering on the underside only, so the sloped top of a footing up to 30 degrees is not formed; above 30 degrees shuttering may be needed on the upper side as well - confirm"

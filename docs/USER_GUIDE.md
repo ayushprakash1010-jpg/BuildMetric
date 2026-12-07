@@ -265,6 +265,25 @@ The banner at the top lists what is still missing.
     over 3 m², all of it, with the reveals (jambs, soffit and sill) added at half the wall
     thickness. A contract that deducts half of every opening over 0.5 m², with no reveals,
     needs an edited rule set (see Measurement rules).
+  - **Footings** are entered in the model file (`examples/sample_frame.yaml` is a worked
+    example): a footing schedule, `footing_types`, and the `footings` of each type with their
+    count and excavation depth (ground to the bottom of the PCC bed). A footing type is a pad
+    L × B, `depth_mm` deep, with optionally a sloped top (`slope_height_mm` up to
+    `top_length_mm` × `top_breadth_mm`) and a pedestal on it, and a PCC bed under it:
+    `pcc_thickness_mm` (0: no bed) and `pcc_projection_mm` beyond the footing on every side
+    (0: flush). A bed left blank is not assumed: what needs it says MISSING INFO. Four
+    calculators measure footings, each selecting footing types by **Tags** (empty: all):
+    - `excavation`: Nos × (L + 2 × side) × (B + 2 × side) × depth, side being the rule set's
+      working space, beyond the PCC bed when the rule set measures it from the bed;
+    - `footing_pcc`: the bed, Nos × (L + 2 × projection) × (B + 2 × projection) × thickness;
+    - `footing_concrete`: the pad, the sloped top as a frustum, and the pedestal. The column
+      measured with the columns starts on top of the pedestal;
+    - `footing_formwork`: the sides of the pad, the pedestal and (by the rule set) the PCC bed,
+      Nos × 2(L + B) × height. A sloped top is not formed up to the rule set's inclination
+      (30° in the supplied rule set); a steeper one says MISSING INFO, for an extra line.
+
+    The filling of the trenches is a derived item: the excavation, less the PCC bed, less the
+    footing concrete (group `Footings`). Enter the foundation as a level of its own.
   - **Also measures** lists the further calculators of an item that measures more than one
     thing, such as a floor and its skirting under one item number. Set them in the model
     file, under the item's `also:`.
@@ -464,8 +483,9 @@ committed.
 - Sloping or curved walls, and rooms that are not built from rectangles.
 - Sections and elevations: heights come from what you enter.
 - Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster (with
-  beam sides), external plaster, brickwork, and door and window shutters, frames and fittings.
-  Others are entered as manual items.
+  beam sides), external plaster, brickwork, door and window shutters, frames and fittings, and
+  footings (excavation, PCC bed, concrete, formwork; entered in the model file, not yet read
+  from drawings). Others are entered as manual items.
 - Spaces that walls do not close are found only where an edge layer or a boundary line you
   draw closes them (see Boundary lines in section 2).
 - Beams are not read from drawings: enter them from the structural drawings under **Beams

@@ -8,7 +8,10 @@ Built:
 - line forms beyond Nos x L x B x H (`LineForm`: perimeter, u_section, two_sides, frustum,
   circle_area, circumference), each with its own Excel formula; derived lines (L = another
   item's total, or one group's); line groups with subtotals; an item-wide `levels` selector;
-  `rounding.round_at: line | item_total`. Structural calculators (M5a-2 on) use them;
+  `rounding.round_at: line | item_total`;
+- footings (M5a-2): a footing schedule (`footing_types`: pad, optional sloped top and pedestal,
+  PCC bed) and `footings`, measured by `excavation`, `footing_pcc`, `footing_concrete` and
+  `footing_formwork`; filling is a derived item. Example: `examples/sample_frame.yaml`;
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
@@ -80,6 +83,7 @@ uv run pytest                             # tests, the Playwright browser test i
 uv run ruff check . && uv run ruff format --check .
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
 uv run buildmetric check examples/sample_hostel.yaml
+uv run buildmetric takeoff examples/sample_frame.yaml -o out/frame.xlsx   # footings (synthetic)
 uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # PDF or DXF
 uv run buildmetric extract plan.pdf --scale 1:100                        # scale given by hand
 uv run buildmetric compare out/sample.json reference.xlsx --sheet NAME   # benchmark
@@ -95,7 +99,8 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
 - `src/buildmetric/rules/`: rule-set schema and YAML presets.
 - `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
   and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
-  doors and windows), checks, schedules, and the engine.
+  doors and windows, footings for footing excavation, PCC bed, concrete and formwork), checks,
+  schedules, and the engine.
 - `src/buildmetric/excel/`: workbook writer (XlsxWriter).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;

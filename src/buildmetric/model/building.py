@@ -33,9 +33,21 @@ CalculatorName = Literal[
     "external_plaster",
     "brickwork",
     "openings",
+    "excavation",
+    "footing_pcc",
+    "footing_concrete",
+    "footing_formwork",
     "manual",
     "derived",
 ]
+
+#: Calculators that measure footings; they select footing types by ``tags`` (None: all).
+FOOTING_CALCULATORS: tuple[str, ...] = (
+    "excavation",
+    "footing_pcc",
+    "footing_concrete",
+    "footing_formwork",
+)
 
 #: Calculators that measure rooms. A room opts in through ``finishes[<calculator>] = <finish>``.
 ROOM_CALCULATORS: tuple[str, ...] = (
@@ -58,6 +70,10 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "brickwork": frozenset({Unit.CUM, Unit.SQM}),
     #: Sqm: width x height (of the shutter, with frame_mm); Nos: openings or leaves; Rmt: frame.
     "openings": frozenset({Unit.SQM, Unit.NOS, Unit.RMT}),
+    "excavation": frozenset({Unit.CUM}),
+    "footing_pcc": frozenset({Unit.CUM}),
+    "footing_concrete": frozenset({Unit.CUM}),
+    "footing_formwork": frozenset({Unit.SQM}),
     "manual": frozenset(Unit),
     #: Lines from other items' totals, in this item's unit (the same unit as theirs).
     "derived": frozenset(Unit),
@@ -301,6 +317,86 @@ class Beam(_Strict):
     provenance: Provenance = Provenance.USER_INPUT
 
 
+class FootingType(_Strict):
+    """One row of the footing schedule: a pad L x B, depth_mm deep, with optionally a sloped
+    top (a frustum from the pad's L x B up to top_length_mm x top_breadth_mm, slope_height_mm
+    high) and a pedestal on it; under it a PCC bed.
+
+    A pedestal is measured with the footing; the column above it (measured with the columns)
+    starts on top of the pedestal, so no volume is measured twice."""
+
+    tag: str
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    #: Depth of the pad (at its edge, for a sloped footing).
+    depth_mm: PositiveInt
+    slope_height_mm: PositiveInt | None = None
+    top_length_mm: PositiveInt | None = None
+    top_breadth_mm: PositiveInt | None = None
+    pedestal_length_mm: PositiveInt | None = None
+    pedestal_breadth_mm: PositiveInt | None = None
+    pedestal_height_mm: PositiveInt | None = None
+    #: PCC bed under the footing: its thickness (0: no bed) and how far it projects beyond the
+    #: footing on every side (0: flush). None: not known, so what needs it is MISSING_INFO.
+    pcc_thickness_mm: NonNegativeInt | None = None
+    pcc_projection_mm: NonNegativeInt | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _shape(self) -> FootingType:
+        slope = (self.slope_height_mm, self.top_length_mm, self.top_breadth_mm)
+        pedestal = (self.pedestal_length_mm, self.pedestal_breadth_mm, self.pedestal_height_mm)
+        for name, group in (("slope", slope), ("pedestal", pedestal)):
+            if any(v is None for v in group) and any(v is not None for v in group):
+                raise ValueError(
+                    f"footing type {self.tag}: give all three {name} dimensions or none"
+                )
+        if self.sloped and (
+            self.top_length_mm > self.length_mm or self.top_breadth_mm > self.breadth_mm
+        ):
+            raise ValueError(
+                f"footing type {self.tag}: the top of the slope is larger than the pad"
+            )
+        if self.has_pedestal:
+            under = (
+                (self.top_length_mm, self.top_breadth_mm)
+                if self.sloped
+                else (self.length_mm, self.breadth_mm)
+            )
+            if self.pedestal_length_mm > under[0] or self.pedestal_breadth_mm > under[1]:
+                raise ValueError(
+                    f"footing type {self.tag}: the pedestal is larger than what it stands on"
+                )
+        return self
+
+    @property
+    def sloped(self) -> bool:
+        return self.slope_height_mm is not None
+
+    @property
+    def has_pedestal(self) -> bool:
+        return self.pedestal_height_mm is not None
+
+
+class Footing(_Strict):
+    """``count`` footings of one type."""
+
+    id: str
+    level: str
+    type: str
+    count: PositiveInt = 1
+    #: Printed description; defaults to "Footing (<type>)", so entries of one type are one line.
+    label: str | None = None
+    #: Depth of the excavation, from the ground to the bottom of the PCC bed (of the footing,
+    #: without a bed). None: not known, so the excavation is MISSING_INFO.
+    excavation_depth_mm: PositiveInt | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @property
+    def description(self) -> str:
+        return self.label or f"Footing ({self.type})"
+
+
 class ExternalFace(_Strict):
     """The outside faces of walls along one outline: round the building, or round a courtyard,
     duct or light well inside it. Measured by external finish items through ``finish``."""
@@ -381,12 +477,11 @@ class BoqItem(_Strict):
             raise ValueError(
                 f"BOQ item {self.code}: 'material'/'thickness_mm' only apply to brickwork"
             )
-        if self.calculator != "openings" and (
-            self.tags or self.kinds or self.frame_mm or self.per_leaf
-        ):
+        if self.calculator not in ("openings", *FOOTING_CALCULATORS) and self.tags:
+            raise ValueError(f"BOQ item {self.code}: 'tags' only apply to openings and footings")
+        if self.calculator != "openings" and (self.kinds or self.frame_mm or self.per_leaf):
             raise ValueError(
-                f"BOQ item {self.code}: 'tags', 'kinds', 'frame_mm' and 'per_leaf' only apply "
-                "to openings"
+                f"BOQ item {self.code}: 'kinds', 'frame_mm' and 'per_leaf' only apply to openings"
             )
         if self.calculator == "openings":
             if not (self.tags or self.kinds):
@@ -434,6 +529,9 @@ class ProjectModel(_Strict):
     walls: list[Wall] = Field(default_factory=list)
     beams: list[Beam] = Field(default_factory=list)
     external_faces: list[ExternalFace] = Field(default_factory=list)
+    #: The footing schedule and the footings (structural).
+    footing_types: list[FootingType] = Field(default_factory=list)
+    footings: list[Footing] = Field(default_factory=list)
     boq_items: list[BoqItem] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -447,6 +545,8 @@ class ProjectModel(_Strict):
         _require_unique(problems, "external face id", [f.id for f in self.external_faces])
         _require_unique(problems, "opening type tag", [t.tag for t in self.opening_types])
         _require_unique(problems, "BOQ code", [i.code for i in self.boq_items])
+        _require_unique(problems, "footing type tag", [t.tag for t in self.footing_types])
+        _require_unique(problems, "footing id", [f.id for f in self.footings])
 
         level_ids = {lv.id for lv in self.levels}
         rooms = {r.id: r for r in self.rooms}
@@ -504,6 +604,9 @@ class ProjectModel(_Strict):
                         f"opening {op.id}: wall '{op.wall}' is on level {wall.level}, "
                         f"the opening is on {op.level}"
                     )
+        for footing in self.footings:
+            if footing.level not in level_ids:
+                problems.append(f"footing {footing.id}: unknown level '{footing.level}'")
         for beam in self.beams:
             if beam.room not in rooms:
                 problems.append(f"beam {beam.id}: unknown room '{beam.room}'")

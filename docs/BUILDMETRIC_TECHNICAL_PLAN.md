@@ -1254,7 +1254,8 @@ Some overlap is possible and sensible. For example, the viewer part of Phase 4 c
 - **Note:** footing and column quantities from *schedules* are largely text and table work. They may be faster to deliver than architectural geometry. **If the engineer says structural takeoff costs them the most time, swap Phase 7 ahead of parts of the architectural scope.**
 - **Delivered as milestone M5**, in steps:
   - **M5a-1 (built):** line forms besides Nos × L × B × H (perimeter, beam soffit and sides, two sides, frustum with exact Excel terms, circular sections); derived lines (another item's total, or one group of it, such as filling = excavation − PCC − concrete in footings); line groups with subtotals; a `levels` selector on items; `rounding.round_at: line | item_total`; rule-set sections for excavation, concrete junctions and formwork faces, cited to IS 1200 Part 1:1992, Part 2:1974 and Part 5:1982 (all marked confirm; the defaults follow the observed sheet where it differs from IS 1200).
-  - **M5a-2 to M5a-4:** footings, excavation, PCC and filling; columns, beams, slabs and lintels; staircases and edges, with a benchmark of the conventions.
+  - **M5a-2 (built):** footing schedule and footings; excavation (working space beyond the PCC bed or the footing), PCC bed (its projection is drawing data on the footing type, never a rule default), footing concrete (pad, sloped top as a frustum, pedestal), footing formwork (pad, pedestal and bed sides; a slope steeper than the rule set's angle is flagged), filling as a derived item; checks for footings measured twice or not at all; `examples/sample_frame.yaml`.
+  - **M5a-3 and M5a-4:** columns, beams, slabs and lintels; staircases and edges, with a benchmark of the conventions.
   - **M5b:** structural schedules and layouts read from drawings, and a review workspace, validated on public structural drawings.
 
 #### Phase 8: Reinforcement and BBS (6–10 weeks)

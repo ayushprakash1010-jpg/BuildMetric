@@ -576,6 +576,7 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
             *model.openings,
             *model.external_faces,
             *model.beams,
+            *model.footings,
         ]
     }
     columns = (

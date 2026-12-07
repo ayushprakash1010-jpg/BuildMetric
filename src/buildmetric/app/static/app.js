@@ -4,7 +4,7 @@
 // nodes, never as HTML.
 
 const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster"];
-const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "manual", "derived"];
+const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "manual", "derived"];
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "rooms", "openings", "walls", "boq", "takeoff", "history"];
@@ -1953,7 +1953,7 @@ function viewBoq() {
         { label: "Finish key", key: "finish", list: "dl-finishes", width: 100 },
         { label: "Material", key: "material", width: 70 },
         { label: "Thickness (mm)", key: "thickness_mm", type: "intlist", width: 80 },
-        { label: "Tags", key: "tags", parse: wordList, dropEmpty: true, width: 90, help: "Door/window items: opening type tags, e.g. D1, D2" },
+        { label: "Tags", key: "tags", parse: wordList, dropEmpty: true, width: 90, help: "Door/window items: opening type tags, e.g. D1, D2. Footing items: footing type tags, e.g. FA, FB (empty: every footing)" },
         { label: "Kinds", key: "kinds", parse: (v) => wordList(v.toLowerCase()), dropEmpty: true, width: 90, help: `Door/window items: kinds of opening (${KINDS.join(", ")})` },
         { label: "Frame (mm)", key: "frame_mm", type: "int", num: true, dropEmpty: true, width: 60, help: "Door/window items in Sqm: measure the shutter inside a frame this wide" },
         {

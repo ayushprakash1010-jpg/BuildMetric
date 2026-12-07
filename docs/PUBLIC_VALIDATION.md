@@ -48,8 +48,9 @@ Each issue exposed by the public plans was fixed generically in `src/buildmetric
 2. **Layer role classification (`layers.py`):**
    - `A-WALL-OPEN-WIND` (`pdf2skp_demo_flat.dxf`) was previously matched as `"wall"` instead of `"window"` (dropping windows and fragmenting walls from 9 into 26). Updated the `"window"` regex for bounded `WIN`/`WIND`/`WINDOW` tokens; verified `walls` drops cleanly to 9 and `openings` rises to 11.
    - `A-WALL-PATT` (`dxfdrafting_villa_plan.dxf`, `archdesign_model1.pdf`, `autocad_mcp_nhapho.pdf`) fell through to `"wall"` because `PATTERN` did not match `PATT`. Hatch patterns now match bounded `PATT` before `"wall"`.
-   - `A-OPEN` and `xref-...$0$A-OPENING` now match `"door"` (after `"edge"` rules keep `FP-X-OPEN-EDGE` / `OPEN TO SKY` as edges).
+   - `A-OPEN` and `xref-...$0$A-OPENING` now match `"door"` (after `"edge"` rules keep `FP-X-OPEN-EDGE` / `OPEN TO SKY` as edges, and floor or slab openings such as `A-FLOR-OPEN` / `SLAB-OPEN` as edges, not doors).
    - Added standard non-English/ISO architectural layer patterns (including Turkish `A-DUVAR`, `A-DUVAR-TARAMA`, `A-KAPI`, `A-PENCERE`, `A-OLCU`, `A-AKS`, `A-METIN` plus common European equivalents) and `A-AREA-IDEN` text layers.
+   - The full words `WINDOW` and `PATTERN` still match anywhere, as before M4, so `WINDOWFRAME` stays a window layer and `BRICKPATTERN` a hatch (not wall faces); only the short `WIN`/`WIND`/`PATT` need a word boundary. The public results are unchanged by this.
    - Synthetic test: `test_compound_hatch_open_and_multilingual_layers` in `tests/test_drawing.py`.
 
 3. **Imperial dimension parsing, chained ticks, inline-gapped lines & distractor resistance (`patterns.py`, `scale.py`, `extract.py`):**

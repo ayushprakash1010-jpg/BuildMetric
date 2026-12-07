@@ -284,6 +284,34 @@ The banner at the top lists what is still missing.
 
     The filling of the trenches is a derived item: the excavation, less the PCC bed, less the
     footing concrete (group `Footings`). Enter the foundation as a level of its own.
+  - **The frame** is entered in the model file too (see `examples/sample_frame.yaml`):
+    - a column schedule, `column_types` (width × depth, or a diameter), and `columns`: a count
+      of one type through one storey. A column's height is its `height_mm`, or the level's
+      `storey_height_mm`: from the top of the floor (or of the footing or its pedestal) to the
+      top of the floor above. A column on a footing with a pedestal starts on top of the
+      pedestal, which is measured with the footing;
+    - `frame_beams` (not the `beams` measured with the ceiling plaster): length clear between
+      the columns, width, overall depth, the thickness of the slab they carry, and
+      `on_ground` for tie and plinth beams cast on the ground;
+    - `slabs`: panels L × B × thickness, as measured (clear between beams where beams are
+      measured their full depth), with their `openings`; a chhajja or sunshade is a slab too;
+    - `lintels`: rules naming the openings that have lintels, by type (`tags`) or `kinds`, with
+      their depth and bearing on each side. The lintel is (width + 2 × bearing) × the wall's
+      thickness × depth; nothing is assumed, so a blank depth, bearing or wall says MISSING
+      INFO. Brickwork does not deduct lintels.
+
+    Eight calculators measure them, two per member: `column_concrete` and `column_formwork`
+    (2(b + d) × height, or π × d × height), `beam_concrete` and `beam_formwork` (soffit and two
+    sides; two sides only for a beam on the ground), `slab_concrete` and `slab_formwork` (the
+    soffit), `lintel_concrete` and `lintel_formwork` (soffit and two sides). Each member's lines
+    are a group (Columns, Beams, Slabs, Lintels), so one item can measure several members with
+    **Also measures** and still show each; split items by level with **Levels** (up to plinth,
+    above it). Which member a junction is measured with is a rule: columns their full storey
+    height or to the slab soffit, beams their full depth or below the slab, beam formwork's
+    sides below the slab or full depth, the soffit of a beam on the ground formed or not.
+    Openings in slabs are deducted above the rule set's thresholds (0.1 m² for concrete,
+    0.4 m² each for formwork, in the supplied rule set). A mix of junction rules that measures
+    the slab over a column twice, or not at all, is reported.
   - **Also measures** lists the further calculators of an item that measures more than one
     thing, such as a floor and its skirting under one item number. Set them in the model
     file, under the item's `also:`.
@@ -484,8 +512,10 @@ committed.
 - Sections and elevations: heights come from what you enter.
 - Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster (with
   beam sides), external plaster, brickwork, door and window shutters, frames and fittings, and
-  footings (excavation, PCC bed, concrete, formwork; entered in the model file, not yet read
-  from drawings). Others are entered as manual items.
+  footings (excavation, PCC bed, concrete, formwork), and the frame (columns, beams, slabs
+  and lintels, concrete and formwork); the structure is entered in the model file, not yet
+  read from drawings. Staircases are entered as extra lines for now. Others are entered as
+  manual items.
 - Spaces that walls do not close are found only where an edge layer or a boundary line you
   draw closes them (see Boundary lines in section 2).
 - Beams are not read from drawings: enter them from the structural drawings under **Beams

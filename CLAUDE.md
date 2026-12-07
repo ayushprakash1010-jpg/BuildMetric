@@ -12,6 +12,11 @@ Built:
 - footings (M5a-2): a footing schedule (`footing_types`: pad, optional sloped top and pedestal,
   PCC bed) and `footings`, measured by `excavation`, `footing_pcc`, `footing_concrete` and
   `footing_formwork`; filling is a derived item. Example: `examples/sample_frame.yaml`;
+- the frame (M5a-3): `column_types`/`columns`, `frame_beams` (distinct from the ceiling
+  `beams`), `slabs` with openings, `lintels` rules over openings; concrete and formwork
+  calculators per member (`takeoff/frame.py`), with the junction rules of the rule set
+  (`concrete.column_height`, `concrete.beam_depth`, `formwork.beam_sides`,
+  `formwork.ground_beam_soffit`) and the slab-opening thresholds;
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
@@ -99,8 +104,8 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
 - `src/buildmetric/rules/`: rule-set schema and YAML presets.
 - `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
   and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
-  doors and windows, footings for footing excavation, PCC bed, concrete and formwork), checks,
-  schedules, and the engine.
+  doors and windows, footings for footing excavation, PCC bed, concrete and formwork, frame
+  for columns, beams, slabs and lintels), checks, schedules, and the engine.
 - `src/buildmetric/excel/`: workbook writer (XlsxWriter).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;

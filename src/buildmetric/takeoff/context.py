@@ -8,10 +8,13 @@ from dataclasses import dataclass
 from buildmetric.model.building import (
     Beam,
     BoqItem,
+    Column,
+    ColumnType,
     ExternalFace,
     Footing,
     FootingType,
     Level,
+    LintelRule,
     Opening,
     OpeningType,
     ProjectModel,
@@ -35,6 +38,7 @@ class Context:
     openings: dict[str, Opening]
     beams_by_room: dict[str, list[Beam]]
     footing_types: dict[str, FootingType]
+    column_types: dict[str, ColumnType]
 
     @classmethod
     def build(cls, model: ProjectModel, rules: RuleSet) -> Context:
@@ -61,6 +65,7 @@ class Context:
             openings={o.id: o for o in model.openings},
             beams_by_room=dict(beams),
             footing_types={t.tag: t for t in model.footing_types},
+            column_types={t.tag: t for t in model.column_types},
         )
 
     @property
@@ -102,6 +107,21 @@ class Context:
         return [
             f for f in self.model.footings if f.level == level_id and self.footing_selected(item, f)
         ]
+
+    @staticmethod
+    def column_selected(item: BoqItem, column: Column) -> bool:
+        return item.tags is None or column.type in item.tags
+
+    def columns_for(self, item: BoqItem, level_id: str) -> list[Column]:
+        """Columns on a level whose type the item selects (by ``tags``; None: every type)."""
+        return [
+            c for c in self.model.columns if c.level == level_id and self.column_selected(item, c)
+        ]
+
+    def lintel_rule(self, op: Opening) -> LintelRule | None:
+        """The first lintel rule that selects this opening's type, if any."""
+        otype = self.types.get(op.type)
+        return next((r for r in self.model.lintels if r.selects(otype, op.type)), None)
 
     def walls_for(self, item: BoqItem, level_id: str) -> list[Wall]:
         return [w for w in self.model.walls if w.level == level_id and self.wall_selected(item, w)]

@@ -33,6 +33,18 @@ class FrustumTerms(BaseModel):
         )
 
 
+class SlantTerms(BaseModel):
+    """The run and rise (metres) a line's inclined L = sqrt(run^2 + rise^2) is computed from;
+    the workbook writes L as that formula."""
+
+    run_m: Decimal
+    rise_m: Decimal
+
+    @property
+    def terms(self) -> tuple[Decimal, Decimal]:
+        return self.run_m, self.rise_m
+
+
 class DerivedFrom(BaseModel):
     """Where a derived line's L comes from: the total of another BOQ item, or of one group of
     its lines (see ``DerivedLine``)."""
@@ -69,6 +81,8 @@ class MeasurementLine(BaseModel):
     form: LineForm = LineForm.PRODUCT
     #: Frustum lines only: the ends and height L, B and H were computed from.
     frustum: FrustumTerms | None = None
+    #: Inclined lines only: the run and rise L was computed from.
+    slant: SlantTerms | None = None
     #: Derived lines only: the item (or group) whose total is this line's L.
     derived_from: DerivedFrom | None = None
     #: A group of the item's lines (e.g. "Footings"); items with groups show a total for each.

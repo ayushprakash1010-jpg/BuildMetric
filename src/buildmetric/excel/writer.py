@@ -251,7 +251,12 @@ def _line_row(
     ws.write_blank(row, COL_BOQ, None, styles.get("text", fill))
     ws.write(row, COL_DESC, line.description or None, styles.get("text", fill))
     ws.write_number(row, COL_NOS, float(line.nos), styles.get("nos", fill))
-    formulas = _frustum_formulas(line.frustum) if line.frustum is not None else (None,) * 3
+    formulas: tuple[str | None, ...] = (None,) * 3
+    if line.frustum is not None:
+        formulas = _frustum_formulas(line.frustum)
+    elif line.slant is not None:
+        run, rise = (_number(v) for v in line.slant.terms)
+        formulas = (f"=SQRT({run}^2+{rise}^2)", None, None)
     for col, value, formula in zip(
         (COL_L, COL_B, COL_H), (line.length_m, line.breadth_m, line.height_m), formulas, strict=True
     ):
@@ -580,6 +585,8 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
             *model.columns,
             *model.frame_beams,
             *model.slabs,
+            *model.staircases,
+            *model.extra_height_areas,
         ]
     }
     columns = (

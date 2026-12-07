@@ -40,6 +40,8 @@ def fingerprint(line: MeasurementLine) -> str:
         content.append(line.form.value)
     if line.frustum is not None:
         content.append(line.frustum.model_dump(mode="json"))
+    if line.slant is not None:
+        content.append(line.slant.model_dump(mode="json"))
     if line.derived_from is not None:
         content.append(line.derived_from.model_dump(mode="json"))
     return hashlib.sha256(json.dumps(content).encode("utf-8")).hexdigest()[:24]

@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable
 
-from buildmetric.model.building import FOOTING_CALCULATORS, FRAME_ELEMENTS, BoqItem
+from buildmetric.model.building import (
+    FOOTING_CALCULATORS,
+    FRAME_ELEMENTS,
+    STAIR_CALCULATORS,
+    BoqItem,
+)
 from buildmetric.model.enums import Severity
 from buildmetric.model.results import Issue
 from buildmetric.takeoff.context import Context
@@ -418,37 +423,98 @@ def _frame_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
             if ctx.lintel_rule(op) is not None
         ],
     }
+    # Each entity, with the calculators that measure it: the first must measure it, the others
+    # only once the model has an item of theirs.
+    coverage = [
+        (entity, FRAME_ELEMENTS[element])
+        for element, entries in elements.items()
+        for entity in entries
+    ]
+    coverage += [
+        ((st.id, st.level, f"staircase {st.id} ({st.description})", every), STAIR_CALCULATORS)
+        for st in model.staircases
+    ]
+    coverage += [
+        ((s.id, s.level, f"the edge of slab {s.id}", every), ("", "edge_formwork"))
+        for s in model.slabs
+        if s.edge_mm
+    ]
+    coverage += [
+        ((a.id, a.level, f"extra-height area {a.id}", every), ("extra_height_formwork",))
+        for a in model.extra_height_areas
+    ]
     present = {p.calculator for p in parts}
-    for element, (concrete, formwork) in FRAME_ELEMENTS.items():
-        for entity_id, level_id, label, selected in elements[element]:
-            for calculator in (concrete, formwork):
-                covering = [
-                    p
-                    for p in parts
-                    if p.calculator == calculator and selected(p) and _covers(p, level_id)
-                ]
-                if len(covering) > 1:
-                    codes = list(dict.fromkeys(p.code for p in covering))
-                    issues.append(
-                        Issue(
-                            severity=Severity.WARNING,
-                            code="FRAME_MEASURED_TWICE",
-                            message=f"{label[0].upper()}{label[1:]} is selected {len(covering)} "
-                            f"times by {calculator} item(s) {', '.join(codes)}, so it is "
-                            "measured more than once.",
-                            entities=[entity_id, *(f"boq:{c}" for c in codes)],
-                        )
+    for (entity_id, level_id, label, selected), calculators in coverage:
+        for i, calculator in enumerate(calculators):
+            if not calculator:
+                continue
+            covering = [
+                p
+                for p in parts
+                if p.calculator == calculator and selected(p) and _covers(p, level_id)
+            ]
+            if len(covering) > 1:
+                codes = list(dict.fromkeys(p.code for p in covering))
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FRAME_MEASURED_TWICE",
+                        message=f"{label[0].upper()}{label[1:]} is selected {len(covering)} "
+                        f"times by {calculator} item(s) {', '.join(codes)}, so it is "
+                        "measured more than once.",
+                        entities=[entity_id, *(f"boq:{c}" for c in codes)],
                     )
-                if not covering and (calculator == concrete or calculator in present):
-                    issues.append(
-                        Issue(
-                            severity=Severity.WARNING,
-                            code="FRAME_NOT_MEASURED",
-                            message=f"{label[0].upper()}{label[1:]} is not selected by any "
-                            f"{calculator} item, so it is not measured for it.",
-                            entities=[entity_id],
-                        )
+                )
+            if not covering and (i == 0 or calculator in present):
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FRAME_NOT_MEASURED",
+                        message=f"{label[0].upper()}{label[1:]} is not selected by any "
+                        f"{calculator} item, so it is not measured for it.",
+                        entities=[entity_id],
                     )
+                )
+
+    formwork = rules.formwork
+    if formwork is not None:
+        for area in model.extra_height_areas:
+            if (
+                area.prop_height_mm is not None
+                and area.prop_height_mm <= formwork.extra_height_above_mm
+            ):
+                issues.append(
+                    Issue(
+                        severity=Severity.INFO,
+                        code="EXTRA_HEIGHT_NOT_EXCEEDED",
+                        message=f"Extra-height area {area.id} is propped {area.prop_height_mm} mm, "
+                        f"not above {formwork.extra_height_above_mm} mm: nothing extra is "
+                        "measured for it.",
+                        entities=[area.id],
+                    )
+                )
+
+    # Tags of column and lintel items that select nothing.
+    column_tags = {c.type for c in model.columns}
+    lintel_tags = {op.type for op in model.openings if ctx.lintel_rule(op) is not None}
+    for part in parts:
+        if part.calculator.startswith("column_"):
+            known, what = column_tags, "column type"
+        elif part.calculator.startswith("lintel_"):
+            known, what = lintel_tags, "opening type with a lintel"
+        else:
+            continue
+        for tag in part.tags or []:
+            if tag not in known:
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="TAG_SELECTS_NOTHING",
+                        message=f"BOQ item {part.code} selects {what} {tag}, but the model has "
+                        "none, so it measures nothing for it.",
+                        entities=[f"boq:{part.code}"],
+                    )
+                )
 
     for tag in sorted({op.type for op in model.openings}):
         otype = ctx.types.get(tag)

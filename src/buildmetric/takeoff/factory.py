@@ -7,8 +7,8 @@ from decimal import Decimal
 
 from buildmetric.model.building import BoqItem, DerivedLine, ExtraLine, Room
 from buildmetric.model.enums import NO_QUANTITY, LineForm, Status
-from buildmetric.model.results import DerivedFrom, FrustumTerms, MeasurementLine
-from buildmetric.units import frustum_dims, line_quantity, mm_to_m
+from buildmetric.model.results import DerivedFrom, FrustumTerms, MeasurementLine, SlantTerms
+from buildmetric.units import frustum_dims, line_quantity, mm_to_m, slant_length
 
 
 class LineFactory:
@@ -36,10 +36,14 @@ class LineFactory:
         form: LineForm = LineForm.PRODUCT,
         top_mm: tuple[int, int] | None = None,
         group: str | None = None,
+        slant_mm: tuple[int, int] | None = None,
+        half_height: bool = False,
     ) -> MeasurementLine:
         """A line of the given form (see ``LineForm``). A frustum is ``length_mm`` x
         ``breadth_mm`` at the bottom, ``top_mm`` (length, breadth) at the top and ``height_mm``
-        high; its L, B and H are A1 + A2, sqrt(A1 x A2) and h / 3."""
+        high; its L, B and H are A1 + A2, sqrt(A1 x A2) and h / 3. ``slant_mm`` (run, rise)
+        gives an inclined L = sqrt(run^2 + rise^2) in place of ``length_mm``; ``half_height``
+        halves H (a step's riser / 2)."""
         nos_d = Decimal(nos)
         dims: list[Decimal | None] = [
             None if v is None else mm_to_m(v) for v in (length_mm, breadth_mm, height_mm)
@@ -58,6 +62,14 @@ class LineFactory:
             dims = list(frustum_dims(*frustum.areas_and_height))
         elif top_mm is not None:
             raise ValueError("only a frustum line has a top")
+        slant: SlantTerms | None = None
+        if slant_mm is not None:
+            if length_mm is not None:
+                raise ValueError("an inclined line takes its L from its run and rise")
+            slant = SlantTerms(run_m=mm_to_m(slant_mm[0]), rise_m=mm_to_m(slant_mm[1]))
+            dims[0] = slant_length(*slant.terms)
+        if half_height and dims[2] is not None:
+            dims[2] = dims[2] / 2  # exact: a decimal halved terminates
         quantity = (
             None
             if status in NO_QUANTITY
@@ -67,6 +79,7 @@ class LineFactory:
                 self.places,
                 form,
                 frustum.areas_and_height if frustum else None,
+                slant.terms if slant else None,
             )
         )
         return MeasurementLine(
@@ -85,6 +98,7 @@ class LineFactory:
             notes=list(notes),
             form=form,
             frustum=frustum,
+            slant=slant,
             group=group,
         )
 

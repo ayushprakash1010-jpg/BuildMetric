@@ -17,6 +17,10 @@ Built:
   calculators per member (`takeoff/frame.py`), with the junction rules of the rule set
   (`concrete.column_height`, `concrete.beam_depth`, `formwork.beam_sides`,
   `formwork.ground_beam_soffit`) and the slab-opening thresholds;
+- staircases (M5a-4): `staircases` (flights with exact inclined lengths, steps, landings),
+  landing beams as frame beams with `landing`, edges in Rmt, `extra_height_areas`
+  (`takeoff/stairs.py`); thresholds in `formwork.edge_rmt_max_mm`,
+  `formwork.extra_height_above_mm` and `formwork.extra_height_stage_mm`;
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
@@ -105,7 +109,8 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
 - `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
   and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
   doors and windows, footings for footing excavation, PCC bed, concrete and formwork, frame
-  for columns, beams, slabs and lintels), checks, schedules, and the engine.
+  for columns, beams, slabs and lintels, stairs for staircases, edges and the extra for
+  height), checks, schedules, and the engine.
 - `src/buildmetric/excel/`: workbook writer (XlsxWriter).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;

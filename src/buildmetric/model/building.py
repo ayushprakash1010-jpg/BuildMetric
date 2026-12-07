@@ -45,6 +45,11 @@ CalculatorName = Literal[
     "slab_formwork",
     "lintel_concrete",
     "lintel_formwork",
+    "stair_concrete",
+    "stair_formwork",
+    "landing_formwork",
+    "edge_formwork",
+    "extra_height_formwork",
     "manual",
     "derived",
 ]
@@ -63,6 +68,13 @@ FRAME_ELEMENTS: dict[str, tuple[str, str]] = {
     "slab": ("slab_concrete", "slab_formwork"),
     "lintel": ("lintel_concrete", "lintel_formwork"),
 }
+#: Staircase calculators: their concrete, then their formwork (flights, landings, edges).
+STAIR_CALCULATORS: tuple[str, ...] = (
+    "stair_concrete",
+    "stair_formwork",
+    "landing_formwork",
+    "edge_formwork",
+)
 #: Calculators whose ``tags`` select by type: openings and lintels by opening type, footings by
 #: footing type, columns by column type.
 TAGGED_CALCULATORS: tuple[str, ...] = (
@@ -107,6 +119,11 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "slab_formwork": frozenset({Unit.SQM}),
     "lintel_concrete": frozenset({Unit.CUM}),
     "lintel_formwork": frozenset({Unit.SQM}),
+    "stair_concrete": frozenset({Unit.CUM}),
+    "stair_formwork": frozenset({Unit.SQM}),
+    "landing_formwork": frozenset({Unit.SQM}),
+    "edge_formwork": frozenset({Unit.RMT}),
+    "extra_height_formwork": frozenset({Unit.SQM}),
     "manual": frozenset(Unit),
     #: Lines from other items' totals, in this item's unit (the same unit as theirs).
     "derived": frozenset(Unit),
@@ -495,6 +512,9 @@ class FrameBeam(_Strict):
     depth_mm: PositiveInt
     count: PositiveInt = 1
     on_ground: bool = False
+    #: A stair landing beam: its depth follows concrete.landing_beam_depth, with
+    #: slab_thickness_mm the waist or landing slab it carries.
+    landing: bool = False
     #: Thickness of the slab the beam carries (0: none), needed where the rule set measures the
     #: beam, or its formed sides, below the slab.
     slab_thickness_mm: NonNegativeInt | None = None
@@ -502,6 +522,8 @@ class FrameBeam(_Strict):
 
     @model_validator(mode="after")
     def _slab_within_depth(self) -> FrameBeam:
+        if self.landing and self.on_ground:
+            raise ValueError(f"frame beam {self.id}: a landing beam is not cast on the ground")
         # A beam as deep as its slab (a band in the slab) has no sides below it: allowed.
         if self.slab_thickness_mm is not None and self.slab_thickness_mm > self.depth_mm:
             raise ValueError(f"frame beam {self.id}: the slab is deeper than the beam")
@@ -530,6 +552,8 @@ class Slab(_Strict):
     thickness_mm: PositiveInt
     count: PositiveInt = 1
     openings: list[SlabOpening] = Field(default_factory=list)
+    #: Length of the slab's free edges (formed, measured in running metres when thin enough).
+    edge_mm: PositiveInt | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -538,6 +562,84 @@ class Slab(_Strict):
         if area >= self.length_mm * self.breadth_mm:
             raise ValueError(f"slab {self.id}: the openings are as large as the slab")
         return self
+
+
+class StairFlight(_Strict):
+    """``count`` flights alike in each staircase: a waist slab ``width_mm`` wide along its
+    inclined length (given, or from its horizontal going and vertical rise), with ``steps``
+    steps on it."""
+
+    description: str = "Flight"
+    count: PositiveInt = 1
+    width_mm: PositiveInt
+    inclined_length_mm: PositiveInt | None = None
+    going_mm: PositiveInt | None = None
+    rise_mm: PositiveInt | None = None
+    steps: NonNegativeInt = 0
+    tread_mm: PositiveInt | None = None
+    riser_mm: PositiveInt | None = None
+    #: Risers whose edges are formed; None: one per step. Some sheets count the riser up to the
+    #: landing or floor too.
+    risers: NonNegativeInt | None = None
+    #: Sides of the flight not against a wall: formed edges (0, 1 or 2).
+    side_edges: Literal[0, 1, 2] = 0
+
+    @model_validator(mode="after")
+    def _length(self) -> StairFlight:
+        slope = (self.going_mm, self.rise_mm)
+        if any(v is None for v in slope) and any(v is not None for v in slope):
+            raise ValueError(f"flight '{self.description}': give both going_mm and rise_mm")
+        if self.inclined_length_mm is not None and self.going_mm is not None:
+            raise ValueError(
+                f"flight '{self.description}': give inclined_length_mm, or going_mm and "
+                "rise_mm, not both"
+            )
+        return self
+
+
+class StairLanding(_Strict):
+    """``count`` landings alike in each staircase. ``thickness_mm`` defaults to the staircase's
+    waist."""
+
+    description: str = "Landing"
+    count: PositiveInt = 1
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    thickness_mm: PositiveInt | None = None
+    #: Length of its free edge (formed), if any.
+    edge_mm: PositiveInt | None = None
+    #: Cast on the ground or filling (a landing at the foot of the stair): no soffit formwork.
+    on_ground: bool = False
+
+
+class Staircase(_Strict):
+    """``count`` staircases alike between two floors, measured on the level they start from.
+    Their landing beams are frame beams with ``landing``."""
+
+    id: str
+    level: str
+    description: str
+    count: PositiveInt = 1
+    #: Thickness of the waist slab of every flight (and of a landing that gives none).
+    waist_mm: PositiveInt | None = None
+    flights: list[StairFlight] = Field(default_factory=list)
+    landings: list[StairLanding] = Field(default_factory=list)
+    provenance: Provenance = Provenance.USER_INPUT
+
+
+class ExtraHeightArea(_Strict):
+    """A plan area whose formwork is propped higher than usual (a stair well, a double-height
+    hall): measured by the extra-for-height item where the rule set says."""
+
+    id: str
+    level: str
+    description: str
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    count: PositiveInt = 1
+    #: Height of the props: floor to the soffit of the formwork. None: MISSING_INFO.
+    prop_height_mm: PositiveInt | None = None
+    provenance: Provenance = Provenance.USER_INPUT
 
 
 class LintelRule(_Strict):
@@ -707,6 +809,8 @@ class ProjectModel(_Strict):
     frame_beams: list[FrameBeam] = Field(default_factory=list)
     slabs: list[Slab] = Field(default_factory=list)
     lintels: list[LintelRule] = Field(default_factory=list)
+    staircases: list[Staircase] = Field(default_factory=list)
+    extra_height_areas: list[ExtraHeightArea] = Field(default_factory=list)
     boq_items: list[BoqItem] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -726,7 +830,16 @@ class ProjectModel(_Strict):
         _require_unique(
             problems,
             "frame element id",
-            [e.id for e in [*self.columns, *self.frame_beams, *self.slabs]],
+            [
+                e.id
+                for e in [
+                    *self.columns,
+                    *self.frame_beams,
+                    *self.slabs,
+                    *self.staircases,
+                    *self.extra_height_areas,
+                ]
+            ],
         )
 
         level_ids = {lv.id for lv in self.levels}
@@ -790,6 +903,8 @@ class ProjectModel(_Strict):
             ("column", self.columns),
             ("frame beam", self.frame_beams),
             ("slab", self.slabs),
+            ("staircase", self.staircases),
+            ("extra-height area", self.extra_height_areas),
         ):
             for entry in entries:
                 if entry.level not in level_ids:

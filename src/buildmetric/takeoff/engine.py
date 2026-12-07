@@ -36,6 +36,13 @@ from buildmetric.takeoff.frame import (
 from buildmetric.takeoff.openings import openings
 from buildmetric.takeoff.schedules import opening_schedule, room_schedule
 from buildmetric.takeoff.skirting import skirting
+from buildmetric.takeoff.stairs import (
+    edge_formwork,
+    extra_height_formwork,
+    landing_formwork,
+    stair_concrete,
+    stair_formwork,
+)
 from buildmetric.takeoff.wall_finish import wall_finish
 from buildmetric.units import line_quantity, round_half_up
 
@@ -63,6 +70,11 @@ CALCULATORS: dict[str, Calculator] = {
     "slab_formwork": slab_formwork,
     "lintel_concrete": lintel_concrete,
     "lintel_formwork": lintel_formwork,
+    "stair_concrete": stair_concrete,
+    "stair_formwork": stair_formwork,
+    "landing_formwork": landing_formwork,
+    "edge_formwork": edge_formwork,
+    "extra_height_formwork": extra_height_formwork,
     "manual": lambda item, ctx: [],
     "derived": lambda item, ctx: [],
 }
@@ -238,6 +250,7 @@ def consolidate(lines: list[MeasurementLine], places: int | None) -> list[Measur
             line.form,
             line.group,
             None if line.frustum is None else line.frustum.areas_and_height,
+            None if line.slant is None else line.slant.terms,
             None if line.derived_from is None else tuple(line.derived_from.model_dump().values()),
         )
         if key not in index:
@@ -251,7 +264,8 @@ def consolidate(lines: list[MeasurementLine], places: int | None) -> list[Measur
         if target.status not in NO_QUANTITY:
             dims = (target.length_m, target.breadth_m, target.height_m)
             ends = None if target.frustum is None else target.frustum.areas_and_height
-            target.quantity = line_quantity(target.nos, dims, places, target.form, ends)
+            slant = None if target.slant is None else target.slant.terms
+            target.quantity = line_quantity(target.nos, dims, places, target.form, ends, slant)
     return merged
 
 

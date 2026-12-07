@@ -78,6 +78,8 @@ Supported items:
 - the frame: columns (rectangular or circular), beams (tie and plinth beams too), slabs with
   their openings, and lintels over openings, in concrete and formwork, with configurable
   junction rules
+- staircases (waist slabs with exact inclined lengths, steps, landings, landing beams), formed
+  edges in Rmt, and the extra for formwork propped higher than usual
 - manual items, and items derived from other items' totals (such as the filling of the
   foundation trenches: excavation less the PCC and the footing concrete)
 

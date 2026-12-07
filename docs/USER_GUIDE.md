@@ -312,6 +312,28 @@ The banner at the top lists what is still missing.
     Openings in slabs are deducted above the rule set's thresholds (0.1 m² for concrete,
     0.4 m² each for formwork, in the supplied rule set). A mix of junction rules that measures
     the slab over a column twice, or not at all, is reported.
+  - **Staircases** (`staircases`), each on the level it starts from, with its `waist_mm`:
+    - `flights`: width, and the inclined length (`inclined_length_mm`), or the horizontal
+      `going_mm` and vertical `rise_mm`, from which the length √(going² + rise²) is computed
+      exactly (the workbook writes it as `=SQRT(2.7^2+1.6^2)`); `steps` with their `tread_mm`
+      and `riser_mm`; `side_edges` (0, 1 or 2 sides not against a wall); `risers`, if the
+      edges count another number of risers than steps;
+    - `landings`: L × B, `thickness_mm` (blank: the waist), `edge_mm` (a free edge), and
+      `on_ground` for a landing cast on the ground (no soffit formwork);
+    - landing beams are frame beams with `landing: true` and the waist as `slab_thickness_mm`:
+      their depth below the waist, or overall, by the rule set (`concrete.landing_beam_depth`).
+
+    `stair_concrete` measures the waist slabs (Nos × inclined length × width × waist), the
+    steps (Nos × width × tread × riser / 2) and the landings; `stair_formwork` the flights'
+    soffits; `landing_formwork` the landings' soffits; `edge_formwork` (in Rmt) the open sides
+    of flights, the risers, and the free edges of landings and slabs (`edge_mm` on a slab), up
+    to the rule set's thickness (200 mm in the supplied rule set; a thicker edge says MISSING
+    INFO).
+  - **Extra for height** (`extra_height_areas`): plan areas whose formwork is propped higher
+    than usual (a stair well, a double-height hall), with their `prop_height_mm`.
+    `extra_height_formwork` measures each area once for every stage (1 m or part, in the
+    supplied rule set) above the rule set's height (3.5 m); an area at or below it gives
+    nothing, and is listed.
   - **Also measures** lists the further calculators of an item that measures more than one
     thing, such as a floor and its skirting under one item number. Set them in the model
     file, under the item's `also:`.
@@ -514,8 +536,8 @@ committed.
   beam sides), external plaster, brickwork, door and window shutters, frames and fittings, and
   footings (excavation, PCC bed, concrete, formwork), and the frame (columns, beams, slabs
   and lintels, concrete and formwork); the structure is entered in the model file, not yet
-  read from drawings. Staircases are entered as extra lines for now. Others are entered as
-  manual items.
+  read from drawings. Staircases, edges and the extra for height are entered in the model file
+  too. Others are entered as manual items.
 - Spaces that walls do not close are found only where an edge layer or a boundary line you
   draw closes them (see Boundary lines in section 2).
 - Beams are not read from drawings: enter them from the structural drawings under **Beams

@@ -27,7 +27,7 @@ from buildmetric.drawing.strokes import find_stroke_text
 from buildmetric.drawing.structural_schedule import find_structural_schedules
 from buildmetric.drawing.titleblock import read_title_block
 from buildmetric.drawing.unlayered import is_unlayered, sort_lines
-from buildmetric.geometry.edits import apply_edits
+from buildmetric.geometry.edits import apply_edits, apply_structure_edits
 from buildmetric.geometry.exterior import external_faces
 from buildmetric.geometry.floor import read_floor
 from buildmetric.geometry.models import AddWall, DrawingEdit, RemoveOpening, RemoveWall
@@ -224,6 +224,10 @@ def extract_drawing(
             )
         if edits:
             extraction.edits = list(edits)
+            if extraction.structure is not None:
+                extraction.edit_results = apply_structure_edits(
+                    extraction.structure, extraction.edits
+                )
     elif scale.mm_per_pt and layers_with(roles, "wall"):
         widths = {row.tag: row.width_mm for row in schedule_rows}
         extraction.geometry = read_floor(
@@ -263,9 +267,12 @@ def extract_drawing(
             "Only the cropped region of the page was read (tags, room labels, scale, walls); "
             "the door/window schedule and the title block were read from the whole page."
         )
-    if edits and extraction.geometry is None:
+    if edits and (
+        (kind == "architectural" and extraction.geometry is None)
+        or (kind == "structural" and extraction.structure is None)
+    ):
         notes.append(
-            f"{len(edits)} edit(s) made on the drawing were not applied: no walls were read "
+            f"{len(edits)} edit(s) made on the drawing were not applied: no geometry was read "
             "from this reading. They are kept with the drawing."
         )
     extraction.issues = notes + extraction.issues

@@ -107,6 +107,50 @@ class AddRoom(_Edit):
     name: _Name
 
 
+class TagStructure(_Edit):
+    """Give structural members (footings, columns, beams or slabs) at these points a mark."""
+
+    action: Literal["tag_structure"] = "tag_structure"
+    element: Literal["footing", "column", "beam", "slab"]
+    at: _Targets
+    tag: _Tag
+
+
+class RemoveStructure(_Edit):
+    """Remove structural members read by mistake at these points (e.g. a wall-layer symbol)."""
+
+    action: Literal["remove_structure"] = "remove_structure"
+    element: Literal["footing", "column", "beam", "slab"]
+    at: _Targets
+
+
+class AddFooting(_Edit):
+    """A rectangular footing outline drawn by hand on the structural drawing."""
+
+    action: Literal["add_footing"] = "add_footing"
+    box: _PageBox
+    tag: _Tag | None = None
+
+
+class AddColumn(_Edit):
+    """A rectangular or circular column outline drawn by hand on the structural drawing."""
+
+    action: Literal["add_column"] = "add_column"
+    box: _PageBox
+    tag: _Tag | None = None
+    circular: bool = False
+
+
+class AddBeam(_Edit):
+    """A beam drawn from ``a`` to ``b`` (taken horizontal or vertical), optional width in mm."""
+
+    action: Literal["add_beam"] = "add_beam"
+    a: _PagePoint
+    b: _PagePoint
+    width_mm: int | None = Field(default=None, ge=50, le=1200)
+    tag: _Tag | None = None
+
+
 DrawingEdit = Annotated[
     NameSpace
     | SpaceKind
@@ -115,7 +159,12 @@ DrawingEdit = Annotated[
     | AddOpening
     | RemoveWall
     | AddWall
-    | AddRoom,
+    | AddRoom
+    | TagStructure
+    | RemoveStructure
+    | AddFooting
+    | AddColumn
+    | AddBeam,
     Field(discriminator="action"),
 ]
 
@@ -255,6 +304,7 @@ class FootingGeom(BaseModel):
     #: The mark written at it (F1), None if none is near.
     tag: str | None = None
     layer: str = ""
+    notes: list[str] = Field(default_factory=list)
 
 
 class ColumnGeom(BaseModel):
@@ -269,6 +319,7 @@ class ColumnGeom(BaseModel):
     layer: str = ""
     #: Found as a small closed square on a wall layer (no column layer has any).
     on_wall_layer: bool = False
+    notes: list[str] = Field(default_factory=list)
 
 
 class SlabOpeningGeom(BaseModel):
@@ -297,6 +348,7 @@ class BeamGeom(BaseModel):
     layer: str = ""
     #: True when read from a single centre line rather than two parallel face lines.
     centreline: bool = False
+    notes: list[str] = Field(default_factory=list)
 
 
 class SlabGeom(BaseModel):
@@ -312,6 +364,7 @@ class SlabGeom(BaseModel):
     layer: str = ""
     rectangular: bool = True
     openings: list[SlabOpeningGeom] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
 
 
 class StructureGeometry(BaseModel):

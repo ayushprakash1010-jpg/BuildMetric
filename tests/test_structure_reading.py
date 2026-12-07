@@ -534,3 +534,111 @@ def test_framing_carry_over_and_plinth_beam_dxf_and_markup(tmp_path):
     assert mk.status_code == 200
     doc = pymupdf.open(stream=mk.content, filetype="pdf")
     assert "FF-FB1:" in doc[0].get_text()
+
+
+def test_structural_drawing_edits_persist_and_apply(tmp_path):
+    client = TestClient(create_app(tmp_path / "struct_edits"))
+    pid = client.post("/api/projects", json={"name": "Structural edits"}).json()["id"]
+    did = client.post(
+        f"/api/projects/{pid}/drawings",
+        files={
+            "file": (
+                "fdn.pdf",
+                io.BytesIO(build_foundation_plan(tmp_path / "fdn.pdf").read_bytes()),
+                "application/pdf",
+            )
+        },
+        data={"page": "1"},
+    ).json()["entry"]["id"]
+    st = client.post(
+        f"/api/projects/{pid}/drawings/{did}/read", json={"kind": "structural"}
+    ).json()["extraction"]["structure"]
+    f0 = st["footings"][0]
+    c0 = st["columns"][0]
+    fx, fy = (f0["bbox"][0] + f0["bbox"][2]) / 2, (f0["bbox"][1] + f0["bbox"][3]) / 2
+    cx, cy = (c0["bbox"][0] + c0["bbox"][2]) / 2, (c0["bbox"][1] + c0["bbox"][3]) / 2
+
+    # 1. Tag an existing footing and remove a column, checking edit_results and persistence.
+    res1 = client.post(
+        f"/api/projects/{pid}/drawings/{did}/edits",
+        json={"action": "tag_structure", "element": "footing", "at": [[fx, fy]], "tag": "F2"},
+    ).json()
+    e1 = res1["extraction"]["edit_results"][0]
+    assert e1["found"] == 1 and res1["extraction"]["structure"]["footings"][0]["tag"] == "F2"
+
+    res2 = client.post(
+        f"/api/projects/{pid}/drawings/{did}/edits",
+        json={"action": "remove_structure", "element": "column", "at": [[cx, cy]]},
+    ).json()
+    assert len(res2["extraction"]["structure"]["columns"]) == 5
+
+    # Deleting the removal edit restores the 6th column on re-read.
+    del_res = client.delete(f"/api/projects/{pid}/drawings/{did}/edits/E2").json()
+    assert len(del_res["extraction"]["structure"]["columns"]) == 6
+
+    # 2. Add footing, circular column, and single-line + band beams.
+    k = st["mm_per_pt"]
+    client.post(
+        f"/api/projects/{pid}/drawings/{did}/edits",
+        json={
+            "action": "add_footing",
+            "box": [400, 400, 400 + 1200 / k, 400 + 1200 / k],
+            "tag": "F3",
+        },
+    )
+    client.post(
+        f"/api/projects/{pid}/drawings/{did}/edits",
+        json={
+            "action": "add_column",
+            "box": [450, 450, 450 + 400 / k, 450 + 400 / k],
+            "tag": "C3",
+            "circular": True,
+        },
+    )
+    res_b1 = client.post(
+        f"/api/projects/{pid}/drawings/{did}/edits",
+        json={
+            "action": "add_beam",
+            "a": [100, 200],
+            "b": [100 + 3000 / k, 200],
+            "width_mm": 230,
+            "tag": "PB1",
+        },
+    ).json()
+    res_b2 = client.post(
+        f"/api/projects/{pid}/drawings/{did}/edits",
+        json={"action": "add_beam", "a": [100, 260], "b": [100 + 2000 / k, 260]},
+    ).json()
+    st_after = res_b2["extraction"]["structure"]
+    assert len(st_after["footings"]) == 7 and st_after["footings"][-1]["length_mm"] == 1200
+    assert len(st_after["columns"]) == 7 and st_after["columns"][-1]["diameter_mm"] == 400
+    assert len(st_after["beams"]) == 2
+    assert (
+        st_after["beams"][0]["length_mm"],
+        st_after["beams"][0]["width_mm"],
+        st_after["beams"][0]["centreline"],
+    ) == (3000, 230, False)
+    assert (
+        st_after["beams"][1]["length_mm"],
+        st_after["beams"][1]["width_mm"],
+        st_after["beams"][1]["centreline"],
+    ) == (2000, None, True)
+    assert res_b1["extraction"]["edit_results"][-1]["targets"][0] == "BG1"
+
+    # Switching to architectural skips structural edits cleanly; switching back replays them.
+    arch = client.post(
+        f"/api/projects/{pid}/drawings/{did}/read", json={"kind": "architectural"}
+    ).json()["extraction"]
+    assert arch["structure"] is None and any(
+        "not applied: no geometry was read" in issue for issue in arch["issues"]
+    )
+    back = client.post(
+        f"/api/projects/{pid}/drawings/{did}/read", json={"kind": "structural"}
+    ).json()["extraction"]
+    assert (len(back["structure"]["footings"]), len(back["structure"]["beams"])) == (7, 2)
+
+    applied = client.post(f"/api/projects/{pid}/drawings/{did}/apply", json={"level": "FDN"}).json()
+    assert any(b["length_mm"] == 3000 for b in applied["model"]["frame_beams"])
+    assert any(
+        t["tag"] == "C3" and t["diameter_mm"] == 400 for t in applied["model"]["column_types"]
+    )

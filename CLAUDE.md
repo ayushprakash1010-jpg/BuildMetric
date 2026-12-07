@@ -43,6 +43,10 @@ Built:
 - a local web app with:
   - review, verification and history;
   - two-way links between drawing shapes, model rows and takeoff lines;
+  - **Structure** tab (`footing_types`, `footings`, `column_types`, `columns`, `frame_beams`,
+    `slabs`, `staircases` + flights/landings, `extra_height_areas`, `lintels`) with explicit
+    **Repeat columns to levels…** and structural drawing overlays/tools (`TagStructure`,
+    `RemoveStructure`, `AddFooting`, `AddColumn`, `AddBeam`);
   - a scale set by hand;
   - BOQ import from every sheet, or the sheets chosen;
   - extra-line editors and bulk wall heights;
@@ -53,7 +57,7 @@ Built:
   (`--report out.md`).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
-elevations (face heights are entered), structural beams and slabs read from drawings.
+elevations (face heights are entered), reinforcement/BBS schedules and steel weights.
 
 ## Non-negotiable engineering rules
 

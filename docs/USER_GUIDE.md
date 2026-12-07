@@ -123,8 +123,12 @@ outside any closed space, or dimensions that disagree with the stated scale.
   - for a DXF whose units were set wrongly in CAD, press **Use the dimension text, not the DXF
     units**.
 - **Kind of drawing**: architectural plans read rooms, walls, openings and door/window schedules;
-  structural drawings (`structural`) read footing/column schedules and footing/column outlines
+  structural drawings (`structural`) read footing, column, beam and slab schedules and layouts
   (set **Kind of drawing** and press **Read as this kind**, or pass `--structural` in the CLI).
+  For structural drawings, pick footings, columns, beams or slabs on the overlay to set their
+  mark or remove false positives, or use **draw footing**, **draw column** and **draw beam**
+  under the plan. When applying a framing plan to an upper floor (e.g. `FF`), columns shown
+  there are skipped unless you select a lower storey under **Framing-plan columns**.
 
   The page is then read again. The dimension text is still checked against a scale you set,
   and the Findings say when the two disagree.
@@ -208,8 +212,14 @@ anything.
 
 The banner at the top lists what is still missing.
 
-- **Project**: for each level, set the plaster height and brick height, and the **external
-  height** (the height of the outside faces, for external plaster) if an item measures them.
+- **Project**: for each level, set the plaster height, brick height, **external height** (for
+  outside wall faces), and **storey height** (default height for columns).
+- **Structure**: review **Footing types (schedule)**, **Footings** (`excavation_depth_mm`),
+  **Column types (schedule)**, **Columns**, **Frame beams**, **Slabs**, **Staircases** (with
+  flights and landings), **Extra-height formwork areas** and **Lintels**. Clear a row's
+  **Review note** once you verify a schedule-vs-drawing conflict. Use **Repeat columns to levels…**
+  to copy columns from a lower storey explicitly onto upper storeys. Use ◎ on any row to jump
+  to the drawing overlay and schedule row.
 - **Rooms**: the finishes of each room. A finish is a short key, such as `vitrified` or `cp12`,
   that links the room to a BOQ item with the same calculator and key. Use **Set a finish for
   every room** to fill a whole group at once. An L-shaped room is entered as its bounding

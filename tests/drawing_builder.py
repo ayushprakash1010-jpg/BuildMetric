@@ -896,3 +896,148 @@ def build_foundation_dxf_imperial(path: Path) -> Path:
         msp.add_text(value, height=3, dxfattribs={"layer": "S-TEXT"}).set_placement((x, y))
     doc.saveas(path)
     return path
+
+
+def build_framing_plan(
+    path: Path,
+    *,
+    double_line: bool = True,
+    beam_conflict: bool = False,
+    slab_conflict: bool = False,
+    with_opening: bool = True,
+) -> Path:
+    """Two-bay structural framing plan (2 x 4000 x 5000 c/c, scale 1:100):
+    - 6 columns 300 x 300 on S-COLS (no footings)
+    - 4 horizontal FB1 spans (3700 clear) & 3 vertical FB2 spans (4700 clear, rotated labels)
+    - 2 slab bays S1 (when double_line: clear 4770 x 3770; with 1000 x 800 duct opening in bay 1)
+    - BEAM SCHEDULE (FB1 230 x 450 slab 125; FB2 230 x 500 slab 125) and SLAB SCHEDULE (S1 125)
+    ``beam_conflict`` draws beam bands 300 wide (schedule says 230); ``slab_conflict`` writes
+    "S1 150 THK" inside bay 2 (schedule says 125). All numbers invented."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=1190, height=842)
+    cols = doc.add_ocg("S-COLS")
+    beams = doc.add_ocg("S-BEAM")
+    slabs = doc.add_ocg("S-SLAB")
+    text = doc.add_ocg("S-TEXT")
+    dims = doc.add_ocg("S-DIMS")
+
+    def pt(x: float, y: float) -> tuple[float, float]:
+        return 80 + x / MM_PER_PT, 140 + y / MM_PER_PT
+
+    def rect(x0: float, y0: float, x1: float, y1: float, layer: int, **kw) -> None:
+        page.draw_rect(pymupdf.Rect(*pt(x0, y0), *pt(x1, y1)), oc=layer, **kw)
+
+    def line(x0: float, y0: float, x1: float, y1: float, layer: int) -> None:
+        page.draw_line(pt(x0, y0), pt(x1, y1), oc=layer)
+
+    xs = (0.0, 4000.0, 8000.0)
+    ys = (0.0, 5000.0)
+    for cx in xs:
+        for cy in ys:
+            rect(cx - 150, cy - 150, cx + 150, cy + 150, cols)
+            page.insert_text(pt(cx + 200, cy - 200), "C1", fontsize=6, oc=text)
+
+    if double_line:
+        bw = 300.0 if beam_conflict else 230.0
+        hw = bw / 2
+        # Beam face bands run continuously; columns trim clear spans & inner faces bound slabs.
+        for cy in ys:
+            line(-hw, cy - hw, 8000 + hw, cy - hw, beams)
+            line(-hw, cy + hw, 8000 + hw, cy + hw, beams)
+            for xmid in (2000.0, 6000.0):
+                page.insert_text(pt(xmid - 150, cy - hw - 180), "FB1", fontsize=6, oc=text)
+        for cx in xs:
+            line(cx - hw, -hw, cx - hw, 5000 + hw, beams)
+            line(cx + hw, -hw, cx + hw, 5000 + hw, beams)
+            page.insert_text(pt(cx - hw - 180, 2500), "FB2", fontsize=6, rotate=90, oc=text)
+    else:
+        for cy in ys:
+            for ax, bx in ((0.0, 4000.0), (4000.0, 8000.0)):
+                line(ax, cy, bx, cy, beams)
+                page.insert_text(pt((ax + bx) / 2 - 150, cy - 180), "FB1", fontsize=6, oc=text)
+        for cx in xs:
+            line(cx, 0.0, cx, 5000.0, beams)
+            page.insert_text(pt(cx - 180, 2500), "FB2", fontsize=6, rotate=90, oc=text)
+
+    # Bay 1 interior opening (1000 x 800 duct, crossed diagonally).
+    if with_opening:
+        ox0, oy0, ox1, oy1 = 1500.0, 1500.0, 2500.0, 2300.0
+        rect(ox0, oy0, ox1, oy1, slabs)
+        line(ox0, oy0, ox1, oy1, slabs)
+        line(ox0, oy1, ox1, oy0, slabs)
+        page.insert_text(pt(1750, 1950), "DUCT", fontsize=5, oc=text)
+    page.insert_text(pt(1800, 3500), "S1", fontsize=7, oc=text)
+    page.insert_text(pt(5800, 2500), "S1", fontsize=7, oc=text)
+    if slab_conflict:
+        page.insert_text(pt(5600, 2900), "150 THK", fontsize=6, oc=text)
+
+    for value, x, y in (
+        (4000, 0, 6200),
+        (4000, 4000, 6200),
+        (8000, 0, 6800),
+        (4000, 0, 7400),
+        (5000, 9000, 0),
+    ):
+        a = pt(x, y)
+        _dimension(page, dims, value, a[0], a[1], overshoot=0)
+
+    page.insert_text((80, 110), "FIRST FLOOR FRAMING PLAN", fontsize=10, oc=text)
+    page.insert_text((900, 800), "SCALE 1:100", fontsize=8, oc=text)
+
+    page.insert_text((760, 100), "BEAM SCHEDULE", fontsize=9, oc=text)
+    for x, head in (
+        (760, "MARK"),
+        (810, "SIZE (B X D)"),
+        (890, "SLAB"),
+        (940, "REINFORCEMENT"),
+    ):
+        page.insert_text((x, 120), head, fontsize=7, oc=text)
+    b_rows = [
+        ("FB1", "230 X 450", "125", "3-16 + 2-12"),
+        ("FB2", "230 X 500", "125", "4-16 + 2-12"),
+    ]
+    for i, row in enumerate(b_rows):
+        for x, cell in zip((760, 810, 890, 940), row, strict=True):
+            page.insert_text((x, 140 + 16 * i), cell, fontsize=7, oc=text)
+
+    page.insert_text((760, 220), "SLAB SCHEDULE", fontsize=9, oc=text)
+    for x, head in ((760, "MARK"), (820, "THICKNESS"), (890, "REINFORCEMENT")):
+        page.insert_text((x, 240), head, fontsize=7, oc=text)
+    for x, cell in zip((760, 820, 890), ("S1", "125 THK", "10 @ 150 C/C"), strict=True):
+        page.insert_text((x, 260), cell, fontsize=7, oc=text)
+
+    path.write_bytes(doc.tobytes())
+    doc.close()
+    return path
+
+
+def build_plinth_beam_dxf_imperial(path: Path) -> Path:
+    """Single-line plinth beams on S-BEAM with a PLINTH BEAM SCHEDULE in inches (PB1 9\" X 15\")
+    and a slab S1 5\" THK in feet-and-inch CAD units ($INSUNITS 1). All values invented."""
+    import ezdxf
+
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 1
+    for name in ("S-COLS", "S-BEAM", "S-TEXT"):
+        doc.layers.add(name)
+    msp = doc.modelspace()
+    # Two 12" x 12" columns at x=0 and x=156" (clear span = 144" = 3658 mm).
+    for cx in (0.0, 156.0):
+        msp.add_lwpolyline(
+            [(cx - 6, -6), (cx + 6, -6), (cx + 6, 6), (cx - 6, 6)],
+            close=True,
+            dxfattribs={"layer": "S-COLS"},
+        )
+    msp.add_line((0.0, 0.0), (156.0, 0.0), dxfattribs={"layer": "S-BEAM"})
+    msp.add_text("PB1", height=4, dxfattribs={"layer": "S-TEXT"}).set_placement((70, 12))
+    lines = [
+        ((300, 80), "PLINTH BEAM SCHEDULE"),
+        ((300, 70), "MARK"),
+        ((340, 70), "SIZE"),
+        ((300, 62), "PB1"),
+        ((340, 62), '9" X 15"'),
+    ]
+    for (x, y), val in lines:
+        msp.add_text(val, height=3, dxfattribs={"layer": "S-TEXT"}).set_placement((x, y))
+    doc.saveas(path)
+    return path

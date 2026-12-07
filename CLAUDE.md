@@ -33,12 +33,13 @@ Built:
   applying again keeps values set by hand on the entries read again. A PDF without layers is sorted by pen, dash pattern and shape
   (`unlayered.py`). Text drawn as lines (SHX) is found (`strokes.py`) and read only by a local
   OCR program, Tesseract, if installed (`ocr.py`); drawings never leave the computer.
-  Structural foundation/column drawings (`kind="structural"`, `--structural`, `M5b-1`) read
-  footing/column schedules (`structural_schedule.py`, including transposed floor-range column
-  schedules and feet-and-inches) and footing/column outlines (`geometry/structure.py`, with a
-  wall-layer square fallback), drafting `footing_types`, `footings`, `column_types`, and
-  `columns` via `draft_structure.apply_structure` with schedule-vs-drawing conflicts marked
-  `NEEDS_REVIEW` (`review_note`);
+  Structural drawings (`kind="structural"`, `--structural`, `M5b-1/M5b-2`) read
+  footing, column, beam and slab schedules (`structural_schedule.py`, including transposed
+  floor-range column schedules and feet-and-inches) and outlines/centrelines/panels
+  (`geometry/structure.py`, with a wall-layer column square fallback, clear beam spans between
+  columns, slab cut-outs and voids), drafting `footing_types`, `footings`, `column_types`,
+  `columns`, `frame_beams` and `slabs` via `draft_structure.apply_structure` with
+  schedule-vs-drawing conflicts marked `NEEDS_REVIEW` (`review_note`);
 - a local web app with:
   - review, verification and history;
   - two-way links between drawing shapes, model rows and takeoff lines;

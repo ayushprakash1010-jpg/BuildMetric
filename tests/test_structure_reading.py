@@ -14,14 +14,18 @@ import yaml
 from fastapi.testclient import TestClient
 
 from buildmetric.app import create_app
+from buildmetric.app.store import starter_model
 from buildmetric.cli import main
 from buildmetric.drawing.draft import DraftConflict
 from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.dxf import convert_dxf
 from buildmetric.drawing.extract import extract_drawing
 from buildmetric.drawing.layers import guess_role
+from buildmetric.inputs import validate_model_data
 from buildmetric.model.building import ProjectModel
 from buildmetric.model.enums import Status
+from buildmetric.rules import load_ruleset
+from buildmetric.takeoff import run_takeoff
 from tests.drawing_builder import (
     build_foundation_dxf_imperial,
     build_foundation_plan,
@@ -341,3 +345,192 @@ def test_app_reads_and_applies_a_structural_drawing(tmp_path):
     assert evidence["FDN-F1"]["drawing"] == did and evidence["F1"]["drawing"] == did
     audit = client.get(f"/api/projects/{pid}/audit").json()
     assert any(a.get("action") == "drawing kind set" for a in audit)
+
+
+def test_beam_and_slab_schedules_and_framing_geometry(tmp_path):
+    from buildmetric.model.enums import Provenance, Status
+    from tests.drawing_builder import build_framing_plan
+
+    pdf = build_framing_plan(tmp_path / "framing.pdf")
+    ex = extract_drawing(pdf, kind="structural")
+    assert ex.suggested_kind == "structural"
+    by_kind = {s.kind: s for s in ex.structural_schedules}
+    assert {
+        r.tag: (r.width_mm, r.depth_mm, r.slab_thickness_mm) for r in by_kind["beam"].beams
+    } == {
+        "FB1": (230, 450, 125),
+        "FB2": (230, 500, 125),
+    }
+    assert {r.tag: r.thickness_mm for r in by_kind["slab"].slabs} == {"S1": 125}
+
+    st = ex.structure
+    assert st is not None
+    # 4 horizontal FB1 beams (3700 clear) and 3 vertical FB2 beams with rotated labels (4700 clear).
+    assert len(st.beams) == 7
+    assert sorted((b.tag, b.length_mm, b.width_mm) for b in st.beams) == [
+        ("FB1", 3700, 230),
+        ("FB1", 3700, 230),
+        ("FB1", 3700, 230),
+        ("FB1", 3700, 230),
+        ("FB2", 4700, 230),
+        ("FB2", 4700, 230),
+        ("FB2", 4700, 230),
+    ]
+    # Two clear 4770 x 3770 slab panels; bay 1 has a 1000 x 800 duct opening.
+    assert len(st.slabs) == 2
+    assert sorted((s.tag, s.length_mm, s.breadth_mm, len(s.openings)) for s in st.slabs) == [
+        ("S1", 4770, 3770, 0),
+        ("S1", 4770, 3770, 1),
+    ]
+
+    # Hand-calculated concrete and formwork takeoff on FF (columns skipped on FF by default).
+    base = starter_model("Framing")
+    base["levels"] = [{"id": "GF", "name": "GF"}, {"id": "FF", "name": "FF"}]
+    base["columns"] = [
+        {"id": "GF-C1", "level": "GF", "type": "C1", "count": 6, "provenance": "USER_INPUT"}
+    ]
+    base["column_types"] = [{"tag": "C1", "width_mm": 300, "depth_mm": 300}]
+    draft = apply_structure(base, ex, "FF")
+    assert any("Skipped 6 column(s)" in n for n in draft.notes)
+    assert all(c["level"] == "GF" for c in draft.model["columns"])
+    assert {
+        (b["id"], b["count"], b["length_mm"], b["width_mm"], b["depth_mm"])
+        for b in draft.model["frame_beams"]
+    } == {
+        ("FF-FB1", 4, 3700, 230, 450),
+        ("FF-FB2", 3, 4700, 230, 500),
+    }
+    assert all(
+        b["slab_thickness_mm"] == 125 and b["provenance"] == Provenance.CAD_TEXT.value
+        for b in draft.model["frame_beams"]
+    )
+    # Bay with opening and bay without opening stay separate entries (4.496 - 0.100 = 4.396 Cum).
+    assert len(draft.model["slabs"]) == 2
+    draft.model["levels"][0]["storey_height_mm"] = 3000
+    draft.model["levels"][1]["storey_height_mm"] = 3000
+    draft.model["boq_items"] = [
+        {"code": "B1", "description": "RCC beams", "unit": "Cum", "calculator": "beam_concrete"},
+        {"code": "B2", "description": "Form beams", "unit": "Sqm", "calculator": "beam_formwork"},
+        {"code": "S1", "description": "RCC slabs", "unit": "Cum", "calculator": "slab_concrete"},
+        {"code": "S2", "description": "Form slabs", "unit": "Sqm", "calculator": "slab_formwork"},
+    ]
+    model, _ = validate_model_data(draft.model)
+    result = run_takeoff(model, load_ruleset(model.ruleset))
+    # FB1 concrete: 4 x 3.7 x 0.23 x 0.45 = 1.532; FB2: 3 x 4.7 x 0.23 x 0.5 = 1.622 -> 3.154 Cum.
+    assert result.items[0].total == D("3.154")
+    # Default rule set forms beam sides below the 125 mm slab (from schedule's SLAB column):
+    # FB1: 4 x 3.7 x (0.23 + 2 x 0.325) = 13.024; FB2: 3 x 4.7 x (0.23 + 2 x 0.375) = 13.818.
+    assert result.items[1].total == D("26.842")
+    # Slabs: 2 x (4.77 x 3.77 x 0.125 = 2.248) - (1.0 x 0.8 x 0.125 = 0.100) = 4.396 Cum.
+    assert result.items[2].total == D("4.396")
+    # Slab form: 2 x (4.77 x 3.77 = 17.983) - (1.0 x 0.8 = 0.800) = 35.166 Sqm.
+    assert result.items[3].total == D("35.166")
+    assert all(ln.status == Status.CALCULATED for it in result.items for ln in it.lines)
+
+
+def test_framing_disagreement_flags_needs_review_and_schedule_wins(tmp_path):
+    from buildmetric.model.enums import Status
+    from tests.drawing_builder import build_framing_plan
+
+    # Beam bands drawn 300 wide (schedule 230) and bay 2 says 150 THK (schedule 125).
+    pdf = build_framing_plan(
+        tmp_path / "framing_conflict.pdf", beam_conflict=True, slab_conflict=True
+    )
+    ex = extract_drawing(pdf, kind="structural")
+    base = starter_model("Framing doubt")
+    base["levels"] = [{"id": "GF", "name": "GF"}, {"id": "FF", "name": "FF"}]
+    # Explicit columns_level="GF" puts the 6 columns on GF while beams/slabs go to FF.
+    draft = apply_structure(base, ex, "FF", columns_level="GF")
+    assert len(draft.model["columns"]) == 1
+    assert draft.model["columns"][0]["level"] == "GF" and draft.model["columns"][0]["count"] == 6
+    assert any("Drawn" in b.get("review_note", "") for b in draft.model["frame_beams"])
+    assert any("Drawn" in s.get("review_note", "") for s in draft.model["slabs"])
+    for lv in draft.model["levels"]:
+        lv["storey_height_mm"] = 3000
+    draft.model["boq_items"] = [
+        {"code": "B1", "description": "RCC beams", "unit": "Cum", "calculator": "beam_concrete"},
+        {"code": "S1", "description": "RCC slabs", "unit": "Cum", "calculator": "slab_concrete"},
+    ]
+    model, _ = validate_model_data(draft.model)
+    result = run_takeoff(model, load_ruleset(model.ruleset))
+    # Schedule size wins (230 mm wide beams, 125 mm thick slabs), and lines are NEEDS_REVIEW.
+    fb1 = next(ln for ln in result.items[0].lines if "FB1" in ln.description)
+    assert fb1.breadth_m == D("0.23") and fb1.status == Status.NEEDS_REVIEW
+    conflict_slab = next(ln for ln in result.items[1].lines if ln.status == Status.NEEDS_REVIEW)
+    assert conflict_slab.height_m == D("0.125")
+
+
+def test_framing_carry_over_and_plinth_beam_dxf_and_markup(tmp_path):
+    import pymupdf
+
+    from buildmetric.drawing.dxf import convert_dxf
+    from buildmetric.model.enums import Status
+    from tests.drawing_builder import build_framing_plan, build_plinth_beam_dxf_imperial
+
+    # 1. Single-line beams (no band width) + custom carry-over on replace=True.
+    pdf = build_framing_plan(tmp_path / "framing_single.pdf", double_line=False, with_opening=False)
+    ex = extract_drawing(pdf, kind="structural")
+    base = starter_model("Single-line framing")
+    base["levels"] = [{"id": "GF", "name": "GF"}, {"id": "FF", "name": "FF"}]
+    first = apply_structure(base, ex, "FF")
+    fb1 = next(b for b in first.model["frame_beams"] if b["id"] == "FF-FB1")
+    fb1["description"] = "Grid A/1 to 3 (FB1)"
+    fb1["landing"] = True
+    slab = first.model["slabs"][0]
+    slab["edge_mm"] = 8000
+    second = apply_structure(first.model, ex, "FF", replace=True)
+    fb1_re = next(b for b in second.model["frame_beams"] if b["id"] == "FF-FB1")
+    assert fb1_re["description"] == "Grid A/1 to 3 (FB1)" and fb1_re["landing"] is True
+    assert second.model["slabs"][0]["edge_mm"] == 8000
+
+    # 2. Plinth beam schedule in inches from DXF sets on_ground=True and width=229, depth=381.
+    dxf_bytes = build_plinth_beam_dxf_imperial(tmp_path / "plinth.dxf").read_bytes()
+    dxf_pdf, info = convert_dxf(dxf_bytes)
+    pfile = tmp_path / "plinth.pdf"
+    pfile.write_bytes(dxf_pdf)
+    ex_dxf = extract_drawing(
+        pfile,
+        source="plinth.dxf",
+        known_ratio=info.ratio if info.exact else None,
+        kind="structural",
+    )
+    assert ex_dxf.structure is not None and len(ex_dxf.structure.beams) == 1
+    assert ex_dxf.structure.beams[0].length_mm == 3658  # 156" - 12" = 144" = 3657.6 -> 3658 mm
+    plinth = apply_structure(starter_model("Plinth"), ex_dxf, "GF")
+    pb1 = plinth.model["frame_beams"][0]
+    assert (pb1["width_mm"], pb1["depth_mm"], pb1["on_ground"]) == (229, 381, True)
+
+    # 3. Structural /markup.pdf and Trace work cleanly on framing beams and slabs via app API.
+    client = TestClient(create_app(tmp_path / "app_data"))
+    pid = client.post("/api/projects", json={"name": "Framing API"}).json()["id"]
+    did = client.post(
+        f"/api/projects/{pid}/drawings",
+        files={
+            "file": (
+                "framing.pdf",
+                io.BytesIO(build_framing_plan(tmp_path / "f2.pdf").read_bytes()),
+                "application/pdf",
+            )
+        },
+        data={"page": "1"},
+    ).json()["entry"]["id"]
+    read_res = client.post(f"/api/projects/{pid}/drawings/{did}/read", json={"kind": "structural"})
+    assert (read_res.json()["entry"]["beams"], read_res.json()["entry"]["slabs"]) == (7, 2)
+    applied = client.post(
+        f"/api/projects/{pid}/drawings/{did}/apply",
+        json={"level": "FF", "columns_level": "GF"},
+    ).json()
+    m = applied["model"]
+    for lv in m["levels"]:
+        lv["storey_height_mm"] = 3000
+    m["boq_items"] = [
+        {"code": "B1", "description": "RCC beams", "unit": "Cum", "calculator": "beam_concrete"},
+        {"code": "S1", "description": "RCC slabs", "unit": "Cum", "calculator": "slab_concrete"},
+    ]
+    client.put(f"/api/projects/{pid}/model", json=m)
+    tk = client.post(f"/api/projects/{pid}/takeoff").json()
+    assert tk["items"][0]["status"] == Status.CALCULATED.value
+    mk = client.get(f"/api/projects/{pid}/markup.pdf")
+    assert mk.status_code == 200
+    doc = pymupdf.open(stream=mk.content, filetype="pdf")
+    assert "FF-FB1:" in doc[0].get_text()

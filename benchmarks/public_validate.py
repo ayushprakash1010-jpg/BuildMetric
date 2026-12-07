@@ -255,6 +255,13 @@ def _complete_structural(model: dict[str, Any], ex: dict[str, Any]) -> dict[str,
                     entry |= {"width_mm": shape["width_mm"], "depth_mm": shape["depth_mm"]}
                 model["column_types"].append(entry)
             c["type"] = tag
+    for b in model.get("frame_beams", []):
+        b["width_mm"] = b.get("width_mm") or 230
+        b["depth_mm"] = b.get("depth_mm") or 450
+        if b.get("slab_thickness_mm") is None and not b.get("on_ground"):
+            b["slab_thickness_mm"] = 125
+    for s in model.get("slabs", []):
+        s["thickness_mm"] = s.get("thickness_mm") or 125
     items = []
     for item_code_idx, item_dict in enumerate(
         [
@@ -302,6 +309,36 @@ def _complete_structural(model: dict[str, Any], ex: dict[str, Any]) -> dict[str,
                 "calculator": "column_formwork",
             },
         ]
+    if model.get("frame_beams"):
+        items += [
+            {
+                "code": "S7",
+                "description": "RCC beams",
+                "unit": "Cum",
+                "calculator": "beam_concrete",
+            },
+            {
+                "code": "S8",
+                "description": "Formwork beams",
+                "unit": "Sqm",
+                "calculator": "beam_formwork",
+            },
+        ]
+    if model.get("slabs"):
+        items += [
+            {
+                "code": "S9",
+                "description": "RCC slabs",
+                "unit": "Cum",
+                "calculator": "slab_concrete",
+            },
+            {
+                "code": "S10",
+                "description": "Formwork slabs",
+                "unit": "Sqm",
+                "calculator": "slab_formwork",
+            },
+        ]
     model["boq_items"] = items
     return model
 
@@ -311,11 +348,20 @@ def _assert_structure(pid: str, want: dict[str, Any], ex: dict[str, Any]) -> Non
     if st is None:
         raise AssertionError(f"{pid}: no structure read")
     footings, columns = st["footings"], st["columns"]
+    beams, slabs = st.get("beams", []), st.get("slabs", [])
     if len(footings) != want["footings"]:
         raise AssertionError(f"{pid}: footings={len(footings)} != {want['footings']}")
     if len(columns) != want["columns"]:
         raise AssertionError(f"{pid}: columns={len(columns)} != {want['columns']}")
-    for key, found in (("footing_size", footings), ("column_size", columns)):
+    if "beams" in want and len(beams) != want["beams"]:
+        raise AssertionError(f"{pid}: beams={len(beams)} != {want['beams']}")
+    if "slabs" in want and len(slabs) != want["slabs"]:
+        raise AssertionError(f"{pid}: slabs={len(slabs)} != {want['slabs']}")
+    if "beam_lengths" in want:
+        got_lengths = sorted({b["length_mm"] for b in beams})
+        if got_lengths != sorted(want["beam_lengths"]):
+            raise AssertionError(f"{pid}: beam_lengths={got_lengths} != {want['beam_lengths']}")
+    for key, found in (("footing_size", footings), ("column_size", columns), ("slab_size", slabs)):
         if key in want:
             sizes = Counter(
                 (e["diameter_mm"],)
@@ -482,6 +528,8 @@ def validate_one(plan: dict[str, Any]) -> dict[str, Any]:
             "external_loops": len(geom.get("external", [])),
             "footings": len((ex.get("structure") or {}).get("footings", [])),
             "columns": len((ex.get("structure") or {}).get("columns", [])),
+            "beams": len((ex.get("structure") or {}).get("beams", [])),
+            "slabs": len((ex.get("structure") or {}).get("slabs", [])),
             "takeoff_items": len(tk["items"]),
             "takeoff_lines": sum(len(item["lines"]) for item in tk["items"]),
             "xlsx_formulas": wb_info["formulas_cached_ok"],
@@ -510,8 +558,11 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(results, indent=2))
     else:
         for r in results:
-            if r["footings"] or r["columns"]:
-                geom_summary = f"footings={r['footings']} columns={r['columns']}"
+            if r["footings"] or r["columns"] or r["beams"] or r["slabs"]:
+                geom_summary = (
+                    f"footings={r['footings']} columns={r['columns']} "
+                    f"beams={r['beams']} slabs={r['slabs']}"
+                )
             else:
                 geom_summary = f"spaces={r['spaces']} walls={r['walls']} openings={r['openings']}"
             print(

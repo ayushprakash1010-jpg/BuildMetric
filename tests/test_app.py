@@ -389,6 +389,61 @@ def test_layer_roles_can_be_changed(client, tmp_path):
     assert client.post(url, json={"profile": {"A-WALL": "roof"}}).status_code == 400
 
 
+def test_boundary_lines_close_an_open_side(client, tmp_path):
+    from tests.drawing_builder import MM_PER_PT
+
+    def pt(x, y):  # build_floor_plan puts the plan origin at (150, 260) pt, drawn at 1:100
+        return [150 + x / MM_PER_PT, 260 + y / MM_PER_PT]
+
+    pid = _create(client)
+    did = _upload(client, pid, _floor(tmp_path)).json()["entry"]["id"]
+    url = f"/api/projects/{pid}/drawings/{did}/read"
+    # A line across the corridor (x = 10500), clicked 140 mm short of both of its walls: it is
+    # taken to the walls, and the corridor is read as two spaces, each open on that side.
+    line = pt(10500, 3800) + pt(10500, 5300)
+    read = client.post(url, json={"boundaries": [line]}).json()
+    assert read["entry"]["boundaries"] == [line]
+    spaces = read["extraction"]["geometry"]["spaces"]
+    assert len(spaces) == 8  # 7 rooms, the corridor now in two
+    opened = sorted(
+        (sp["length_mm"], sp["breadth_mm"], sp["open_mm"]) for sp in spaces if sp["open_mm"]
+    )
+    # The corridor is 5460 - 3660 = 1800 wide; its pieces are 10500 - 230 = 10270 and
+    # 11560 - 10500 = 1060 long.
+    assert opened == [(1800, 1060, [1800]), (10270, 1800, [1800])]
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    assert "boundary lines set" in actions
+    assert len(client.post(url).json()["extraction"]["geometry"]["spaces"]) == 8  # kept
+
+    # A line too short to tell its direction is left out, and the reading says so.
+    dot = client.post(url, json={"boundaries": [pt(10500, 4000) * 2]}).json()
+    assert len(dot["extraction"]["geometry"]["spaces"]) == 7
+    assert any("1 boundary line(s) shorter than 20 mm" in i for i in dot["extraction"]["issues"])
+    cleared = client.post(url, json={"boundaries": []}).json()
+    assert (cleared["entry"]["boundaries"], cleared["entry"]["spaces"]) == ([], 7)
+
+    for bad in ([[1, 2, 3]], [line] * 501):
+        assert client.post(url, json={"boundaries": bad}).status_code == 422
+    nan = '{"boundaries": [[NaN, 1, 2, 3]]}'  # Python's JSON reader takes NaN; we do not
+    response = client.post(url, content=nan, headers={"content-type": "application/json"})
+    assert response.status_code == 422
+
+
+def test_boundary_lines_stay_with_their_page(client, tmp_path):
+    pid = _create(client)
+    response = client.post(
+        f"/api/projects/{pid}/drawings",
+        files={"file": ("set.pdf", io.BytesIO(_floor(tmp_path, pages=2)), "application/pdf")},
+        data={"pages": "all"},
+    )
+    url = f"/api/projects/{pid}/drawings/{response.json()['added'][0]['id']}/read"
+    assert client.post(url, json={"boundaries": [[400, 360, 400, 420]]}).status_code == 200
+    moved = client.post(url, json={"page": 2}).json()
+    assert (moved["entry"]["page"], moved["entry"]["boundaries"]) == (1, [])
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    assert "boundary lines removed" in actions
+
+
 def _complete_floor(model):
     model["levels"] = [
         {"id": "GF", "name": "Ground", "plaster_height_mm": 3000, "brick_height_mm": 2800}

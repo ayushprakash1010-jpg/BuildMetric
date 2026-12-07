@@ -9,7 +9,11 @@ from __future__ import annotations
 import re
 from typing import Literal, get_args
 
-LayerRole = Literal["wall", "column", "door", "window", "tag", "dimension", "text", "grid", "other"]
+#: ``edge``: lines that close a space without being a wall (a railing, the outline of a cut-out
+#: or courtyard); the sides of a space along them are open and get no wall finish.
+LayerRole = Literal[
+    "wall", "column", "edge", "door", "window", "tag", "dimension", "text", "grid", "other"
+]
 ROLES: tuple[str, ...] = get_args(LayerRole)
 
 # First match wins: "DOOR WINDOW TAGS" is a tag layer, "AR - Col-Grid" a grid layer.
@@ -18,6 +22,11 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("tag", re.compile(r"TAG", re.I)),
     ("grid", re.compile(r"GRID", re.I)),
     ("column", re.compile(r"\bCOL\b|COLUMN|COLOUMN|COL[-_ ]", re.I)),
+    # Railings are not guessed as edges: a stair railing would split a stair hall.
+    (
+        "edge",
+        re.compile(r"CUT[- ]?OUT|\bO\.?T\.?S\b|COURT ?YARD|\bVOID\b|OPEN TO SKY|\bEDGE\b", re.I),
+    ),
     ("window", re.compile(r"WINDOW|GLAZ|GLASS|\bWIN\b|VENT", re.I)),
     ("door", re.compile(r"DOOR", re.I)),
     # A hatch pattern fills walls ("brick hatch"); its lines are not wall faces.

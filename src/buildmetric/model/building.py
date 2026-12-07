@@ -155,7 +155,8 @@ class Room(_Strict):
     count: PositiveInt = 1
     #: Printed description; defaults to "<name> (<L> X <B>)" as in measurement sheets.
     label: str | None = None
-    #: Individual wall lengths for non-rectangular rooms; replaces 2 x (L + B) for wall faces.
+    #: Individual wall lengths for non-rectangular rooms, or rooms open on a side (an open side
+    #: has no wall and is left out); replaces 2 x (L + B) for wall faces.
     wall_lengths_mm: list[PositiveInt] | None = None
     #: Parts of L x B that are not floor (non-rectangular rooms); deducted from floor and ceiling.
     cutouts: list[Cutout] = Field(default_factory=list)

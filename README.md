@@ -18,7 +18,9 @@ corrects; nothing uncertain is silently marked as verified.
     grid-relative description (e.g. "Grid no. - A/1 to 4"); each junction square is counted
     once, also where walls are drafted as overlapping rectangles;
   - the **rooms**, as the closed spaces between walls, with their area and any L-shaped
-    cut-outs;
+    cut-outs; a space open on one side (a corridor along a courtyard) is closed by the lines
+    of an edge layer (a cut-out outline) or by a boundary line you draw on the plan, and no
+    wall finish is measured along its open side;
   - each **opening**, with its host wall and the rooms on either side (also from the door and
     window layers, where the two jambs do not line up);
   - the scale, title block and grid.

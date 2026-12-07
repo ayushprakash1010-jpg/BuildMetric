@@ -105,18 +105,27 @@ def _columns(item: BoqItem, ctx: Context, *, formwork: bool) -> list[Measurement
 
 
 def beam_concrete(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
-    """Nos x L x b x depth: the overall depth, or below the slab, as the rule set says. A beam
-    cast on the ground carries no slab: its overall depth."""
+    """Nos x L x b x depth: the overall depth, or below the slab, as the rule set says (for a
+    stair landing beam, below the waist by concrete.landing_beam_depth). A beam cast on the
+    ground carries no slab: its overall depth."""
     factory = LineFactory(item, ctx.line_places)
     rules = ctx.rules.concrete
     lines: list[MeasurementLine] = []
     for level in ctx.model.levels:
         for beam in _beams(ctx, level.id):
-            refs = [] if beam.on_ground else ["concrete.beam_depth"]
+            if beam.on_ground:
+                refs: list[str] = []
+            elif beam.landing:
+                refs = ["concrete.landing_beam_depth"]
+            else:
+                refs = ["concrete.beam_depth"]
             if rules is None:
                 lines.append(_beam_missing(factory, beam, [_no_rules(ctx, "concrete")], refs))
                 continue
-            below = not beam.on_ground and rules.beam_depth == "below_slab"
+            if beam.landing:
+                below = rules.landing_beam_depth == "below_waist"
+            else:
+                below = not beam.on_ground and rules.beam_depth == "below_slab"
             depth = _beam_depth(beam, below)
             if depth is None:
                 lines.append(_beam_missing(factory, beam, [_slab_unknown(beam, "concrete")], refs))
@@ -194,8 +203,9 @@ def _beam_depth(beam: FrameBeam, below_slab: bool) -> int | None:
 
 
 def _slab_unknown(beam: FrameBeam, what: str) -> str:
+    slab = "the waist" if beam.landing else "the slab"
     return (
-        f"The rule set measures the beam's {what} below the slab: set slab_thickness_mm on "
+        f"The rule set measures the beam's {what} below {slab}: set slab_thickness_mm on "
         f"beam {beam.id} (0 if it carries no slab)."
     )
 

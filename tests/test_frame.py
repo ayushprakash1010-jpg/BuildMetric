@@ -68,6 +68,8 @@ def test_rcc_above_plinth():
     assert lines_of(result, "RCC-2") == [
         ("GF", "Column (CA) 300 X 450", D(4), D("1.728")),  # 4 x 0.3 x 0.45 x 3.2
         ("GF", "Column (CR) 450 dia", D(2), D("1.018")),  # 0.324 pi = 1.01788
+        # The stair's landing beam (M5a-4), below the waist: 2.6 x 0.23 x (0.45 - 0.15) = 0.1794
+        ("GF", "Landing beam (LB1)", D(1), D("0.179")),
         ("GF", "Lintel Door (D1)", D(3), D("0.067")),  # 3 x 1.3 x 0.115 x 0.15 = 0.067275
         ("GF", "Lintel Window (W1)", D(4), D("0.207")),  # 4 x 1.5 x 0.23 x 0.15
         ("FF", "Floor beam (FB1)", D(4), D("1.739")),  # 4 x 4.2 x 0.23 x 0.45 = 1.7388
@@ -79,8 +81,8 @@ def test_rcc_above_plinth():
         ("FF", "Chhajja over W1", D(4), D("0.384")),  # 4 x 1.6 x 0.6 x 0.1
     ]
     rcc = item_result(result, "RCC-2")
-    # 2.746 + 0.274 + 2.368 + 3.956 = 9.344
-    assert rcc.total == D("9.344")
+    # 2.746 + 0.179 + 0.274 + 2.368 + 3.956 = 9.523
+    assert rcc.total == D("9.523")
     slab = next(ln for ln in rcc.lines if ln.description.startswith("Slab S1"))
     assert slab.notes == [
         "Duct (300 X 300, 0.09 m2) not deducted (at or below the rule set's threshold)."
@@ -103,21 +105,23 @@ def test_formwork_to_columns_beams_lintels_and_slabs():
         (ln.description, ln.form.value, ln.quantity) for ln in item_result(result, "FW-3").lines
     ] == [
         ("Tie beam (TB1)", "two_sides", D("7.560")),  # 2 x 2 x 4.2 x 0.45, no soffit
+        ("Landing beam (LB1)", "u_section", D("2.158")),  # 2.6 x (0.23 + 2 x 0.3), below waist
         ("Lintel Door (D1)", "u_section", D("1.619")),  # 3 x 1.3 x (0.115 + 0.3) = 1.6185
         ("Lintel Window (W1)", "u_section", D("3.180")),  # 4 x 1.5 x (0.23 + 0.3)
         ("Floor beam (FB1)", "u_section", D("14.784")),  # 4 x 4.2 x (0.23 + 2 x 0.325)
         ("Floor beam (FB2)", "u_section", D("5.328")),  # 2 x 3.6 x (0.23 + 2 x 0.255)
     ]
-    assert item_result(result, "FW-3").total == D("32.471")
+    assert item_result(result, "FW-3").total == D("34.629")  # 32.471 + 2.158
     assert lines_of(result, "FW-4") == [
+        ("GF", "Mid landing", D(1), D("3.120")),  # the stair's landing soffit, 2.6 x 1.2
         ("FF", "Slab S1 (4200 X 3600)", D(2), D("30.240")),  # 2 x 4.2 x 3.6
         ("FF", "Deduct Shaft (600 X 800)", D(-2), D("-0.960")),  # 0.48 m2 > 0.4
         ("FF", "Chhajja over W1", D(4), D("3.840")),  # 4 x 1.6 x 0.6
     ]
-    soffit = item_result(result, "FW-4").lines[0]
+    soffit = item_result(result, "FW-4").lines[1]
     # Both the duct (0.09 m2) and the opening (0.35 m2) are within 0.4 m2 each.
     assert len(soffit.notes) == 2 and soffit.rule_refs == ["formwork.min_deductible_opening_m2"]
-    assert item_result(result, "FW-4").total == D("33.120")
+    assert item_result(result, "FW-4").total == D("36.240")  # 33.120 + 3.120
 
 
 def test_the_example_has_no_doubts_but_the_unconfirmed_rules():
@@ -153,6 +157,7 @@ def test_columns_to_the_slab_soffit():
 def test_beams_below_the_slab():
     result = frame({"concrete.beam_depth": "below_slab"})
     assert lines_of(result, "RCC-2", "Beams") == [
+        ("GF", "Landing beam (LB1)", D(1), D("0.179")),  # its own rule: below the waist
         ("FF", "Floor beam (FB1)", D(4), D("1.256")),  # 4 x 4.2 x 0.23 x 0.325 = 1.2558
         ("FF", "Floor beam (FB2)", D(2), D("0.422")),  # 2 x 3.6 x 0.23 x 0.255 = 0.42228
     ]
@@ -174,6 +179,7 @@ def test_beam_sides_formed_their_full_depth():
     beams = [ln for ln in item_result(result, "FW-3").lines if ln.group == "Beams"]
     assert [(ln.description, ln.quantity) for ln in beams] == [
         ("Tie beam (TB1)", D("7.560")),  # on the ground: unchanged
+        ("Landing beam (LB1)", D("2.938")),  # 2.6 x (0.23 + 2 x 0.45) = 2.6 x 1.13
         ("Floor beam (FB1)", D("18.984")),  # 4 x 4.2 x (0.23 + 2 x 0.45) = 4 x 4.2 x 1.13
         ("Floor beam (FB2)", D("7.128")),  # 2 x 3.6 x (0.23 + 2 x 0.38) = 2 x 3.6 x 0.99
     ]
@@ -484,8 +490,9 @@ def test_round_at_item_total():
     rcc = item_result(result, "RCC-2")
     # Columns 1.728 + 0.324 pi (1.0178760...) ; beams 1.7388 + 0.62928;
     # slabs 3.78 - 0.0875 - 0.12 + 0.384; lintels 0.067275 + 0.207
-    # = 2.7458760... + 2.36808 + 3.9565 + 0.274275 = 9.3447310... -> 9.345 (9.344 by lines)
-    assert rcc.total == D("9.345")
+    # = 2.7458760... + 2.36808 + 3.9565 + 0.274275 = 9.3447310...; with the landing beam
+    # 0.1794: 9.5241310... -> 9.524 (9.523 by lines)
+    assert rcc.total == D("9.524")
     assert rcc.group_totals["Lintels"] == D("0.274275")
     assert rcc.group_totals["Slabs"] == D("3.9565")
 

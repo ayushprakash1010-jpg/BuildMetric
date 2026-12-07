@@ -48,6 +48,7 @@ def line_quantity(
     places: int | None,
     form: str = "product",
     frustum: tuple[Decimal, Decimal, Decimal] | None = None,
+    slant: tuple[Decimal, Decimal] | None = None,
 ) -> Decimal:
     """A line's quantity from Nos and its dimensions (L, B, H) in the line's form (see
     ``LineForm``), rounded to ``places`` (None: not rounded, the rule set rounds the item total).
@@ -55,10 +56,14 @@ def line_quantity(
     ``product`` mirrors =ROUND(PRODUCT(D:G), places) in Excel, where PRODUCT ignores blank cells;
     every other form has its own formula in the workbook. A frustum is computed from its exact
     end areas and height, ``frustum = (A1, A2, h)``, dividing by 3 last, so a quantity that ends
-    exactly on a rounding tie (0.0875 to 3 places) is not taken below it by a recurring h/3."""
+    exactly on a rounding tie (0.0875 to 3 places) is not taken below it by a recurring h/3.
+    ``slant = (run, rise)`` replaces L by the inclined length sqrt(run^2 + rise^2), taken at the
+    working precision (a stair flight's waist)."""
     length, breadth, height = _three(dims_m)
     with localcontext() as ctx:
         ctx.prec = _PRECISION
+        if slant is not None:
+            length = (slant[0] * slant[0] + slant[1] * slant[1]).sqrt()
         if form == "product":
             quantity = nos
             for dim in (length, breadth, height):
@@ -93,6 +98,12 @@ def frustum_dims(a1: Decimal, a2: Decimal, height: Decimal) -> tuple[Decimal, De
     """L, B and H of a frustum line as measurement sheets write them: A1 + A2, sqrt(A1 x A2) and
     h / 3 (the quantity is computed from the end areas, see ``line_quantity``)."""
     return a1 + a2, (a1 * a2).sqrt(), height / 3
+
+
+def slant_length(run: Decimal, rise: Decimal) -> Decimal:
+    """The inclined length sqrt(run^2 + rise^2), as a line shows it (its quantity is computed
+    from run and rise, see ``line_quantity``)."""
+    return (run * run + rise * rise).sqrt()
 
 
 #: Working precision for line quantities: far beyond any rounding the rule sets ask for.

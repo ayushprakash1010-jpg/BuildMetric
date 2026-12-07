@@ -51,6 +51,23 @@
 #        = 1.6185 -> 1.619, W1 4 x 1.5 x (0.23 + 0.3) = 3.180          total 32.471
 #   FW-4 slabs: S-1 2 x 4.2 x 3.6 = 30.240 less the shaft 2 x 0.48 = 0.960 (the 0.35 m2 opening
 #        is not deducted: up to 0.4 m2 each); chhajjas 4 x 1.6 x 0.6 = 3.840  total 33.120
+#
+# The staircase (M5a-4; landing beams below the waist, edges up to 200 mm in running metres,
+# extra for height over 3.5 m for each 1 m or part):
+#   Flight 1 inclined length sqrt(2.700^2 + 1.600^2) = sqrt(9.85) = 3.1384710
+#   RCC-3  Flight 1 1 x 3.1384710 x 1.200 x 0.150 = 0.5649248 -> 0.565
+#          steps    10 x 1.200 x 0.270 x 0.160 / 2 = 0.2592 -> 0.259
+#          Flight 2 1 x 3.140 x 1.200 x 0.150 = 0.5652 -> 0.565; steps 0.259
+#          Mid landing 1 x 2.600 x 1.200 x 0.150 (the waist) = 0.468      total 2.116
+#   Landing beam LB-1 (with RCC-2): 2.600 x 0.230 x (0.450 - 0.150) = 0.1794 -> 0.179
+#        RCC-2 9.344 + 0.179 = 9.523; its formwork (with FW-3) 2.6 x (0.23 + 2 x 0.3) = 2.158,
+#        FW-3 32.471 + 2.158 = 34.629
+#   FW-4 + the landing's soffit 2.6 x 1.2 = 3.120: 33.120 + 3.120 = 36.240
+#   FW-5 flight soffits: 3.1384710 x 1.2 = 3.766; 3.140 x 1.2 = 3.768       total 7.534
+#   FW-6 edges (Rmt): Flight 1 side 3.138, risers 10 x 1.2 = 12.000; Flight 2 side 3.140,
+#        risers 12.000; landing edge 2.600; chhajja edges 4 x 2.800 = 11.200  total 44.078
+#   FW-7 stair well propped 6400: 6400 - 3500 = 2900, 3 stages of 1 m or part:
+#        3 x 2.600 x 2.800 = 21.840
 schema_version: "0.1"
 
 project:
@@ -102,6 +119,8 @@ frame_beams:
      depth_mm: 450, count: 4, slab_thickness_mm: 125}
   - {id: FB-2, level: FF, description: "Floor beam (FB2)", length_mm: 3600, width_mm: 230,
      depth_mm: 380, count: 2, slab_thickness_mm: 125}
+  - {id: LB-1, level: GF, description: "Landing beam (LB1)", length_mm: 2600, width_mm: 230,
+     depth_mm: 450, landing: true, slab_thickness_mm: 150}
 
 slabs:
   - id: S-1
@@ -116,7 +135,24 @@ slabs:
       - {description: Opening, length_mm: 500, breadth_mm: 700}
       - {description: Shaft, length_mm: 600, breadth_mm: 800}
   - {id: S-2, level: FF, description: "Chhajja over W1", length_mm: 1600, breadth_mm: 600,
-     thickness_mm: 100, count: 4}
+     thickness_mm: 100, count: 4, edge_mm: 2800}
+
+staircases:
+  - id: ST-1
+    level: GF
+    description: "Staircase ST1 (ground to first floor)"
+    waist_mm: 150
+    flights:
+      - {description: Flight 1, width_mm: 1200, going_mm: 2700, rise_mm: 1600, steps: 10,
+         tread_mm: 270, riser_mm: 160, side_edges: 1}
+      - {description: Flight 2, width_mm: 1200, inclined_length_mm: 3140, steps: 10,
+         tread_mm: 270, riser_mm: 160, side_edges: 1}
+    landings:
+      - {description: Mid landing, length_mm: 2600, breadth_mm: 1200, edge_mm: 2600}
+
+extra_height_areas:
+  - {id: XH-1, level: GF, description: "Stair well", length_mm: 2600, breadth_mm: 2800,
+     prop_height_mm: 6400}
 
 # Openings in the ground-floor walls, for their lintels.
 opening_types:
@@ -186,6 +222,26 @@ boq_items:
     also:
       - {calculator: lintel_formwork}
   - code: "FW-4"
-    description: Formwork to suspended floors and chhajjas (demonstration)
+    description: Formwork to suspended floors, landings and chhajjas (demonstration)
     unit: Sqm
     calculator: slab_formwork
+    also:
+      - {calculator: landing_formwork}
+  - code: "RCC-3"
+    description: Reinforced cement concrete in staircases - waist slabs, steps, landings
+      (demonstration)
+    unit: Cum
+    calculator: stair_concrete
+  - code: "FW-5"
+    description: Formwork to stairs, excluding landings (demonstration)
+    unit: Sqm
+    calculator: stair_formwork
+  - code: "FW-6"
+    description: Formwork to edges of slabs and breaks under 200 mm (demonstration)
+    unit: Rmt
+    calculator: edge_formwork
+  - code: "FW-7"
+    description: Extra for formwork propped over 3.5 m, for each 1 m or part, plan area
+      (demonstration)
+    unit: Sqm
+    calculator: extra_height_formwork

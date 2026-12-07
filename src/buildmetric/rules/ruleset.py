@@ -187,6 +187,14 @@ class FormworkRules(_Strict):
     #: horizontal); a steeper slope needs its top faces formed, which are not computed: its
     #: line says so (MISSING_INFO).
     max_unformed_slope_deg: Dec = Field(ge=0, le=90)
+    #: Edges of slabs, landings, flights and risers up to this thickness are measured in
+    #: running metres; a thicker edge is formwork by area (its line says MISSING_INFO).
+    edge_rmt_max_mm: int = Field(ge=0)
+    #: Formwork propped higher than this (mm) is measured again, by plan area, by the
+    #: extra-for-height item ...
+    extra_height_above_mm: int = Field(ge=0)
+    #: ... once for each stage of this height, or part of it, above that (Nos x stages).
+    extra_height_stage_mm: int = Field(gt=0)
 
 
 class RuleSet(_Strict):

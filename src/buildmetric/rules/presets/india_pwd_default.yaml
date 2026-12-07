@@ -95,6 +95,9 @@ formwork:
   min_deductible_opening_m2: 0.4
   pcc_bed_sides: true
   max_unformed_slope_deg: 30
+  edge_rmt_max_mm: 200
+  extra_height_above_mm: 3500
+  extra_height_stage_mm: 1000
 
 citations:
   rounding.quantity_decimals: "Observed in a state PWD measurement sheet: quantities to 3 decimals; IS 1200 general rules to be confirmed"
@@ -140,3 +143,6 @@ citations:
   formwork.min_deductible_opening_m2: "IS 1200 (Part 5):1982 cl. 6.4 as amended (Amendment No. 1, February 1989): no deduction for openings up to 0.4 m2 each"
   formwork.pcc_bed_sides: "Observed in a state PWD measurement sheet: the sides of the PCC bed under each footing measured with the foundation formwork, 2(L + B) x thickness. IS 1200 (Part 5):1982 cl. 6.1 measures the surfaces in contact with the formwork; a bed cast against the sides of the trench has none - confirm"
   formwork.max_unformed_slope_deg: "IS 1200 (Part 5):1982 cl. 5.1(d): sloping surfaces inclined up to 30 degrees to the horizontal need shuttering on the underside only, so the sloped top of a footing up to 30 degrees is not formed; above 30 degrees shuttering may be needed on the upper side as well - confirm"
+  formwork.edge_rmt_max_mm: "IS 1200 (Part 5):1982 cl. 5.1(m): edges of slabs and breaks in floors and walls are measured in running metres where under 200 mm in width or thickness; observed in a state PWD measurement sheet for the sides of stair flights, landing edges and risers - confirm"
+  formwork.extra_height_above_mm: "Observed in a state PWD measurement sheet, in the wording of the item: extra for additional height in centering and shuttering over a height of 3.5 m, the plan area measured - confirm against the item the contract names"
+  formwork.extra_height_stage_mm: "Observed in a state PWD measurement sheet, in the wording of the item: for every additional height of 1 metre or part thereof - confirm"

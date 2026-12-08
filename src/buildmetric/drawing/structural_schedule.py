@@ -5,18 +5,24 @@ depth; a sloped footing has an overall depth D and an edge depth d. A column sch
 mark b x d or a diameter, either one row per mark or, as many Indian sheets do, the marks across
 the top and the floor ranges down the side (one size per mark and range). Beam schedules give mark
 b x d (and slab thickness or ground-beam status where noted); slab schedules give mark and
-thickness. Sizes may be in millimetres, metres or feet and inches. A value the schedule does
+thickness. Sizes may be in millimetres, metres or feet and inches. Cells under a reinforcement
+header (REINFORCEMENT, MAIN BARS, TIES, TOP, BOTTOM, ALONG L, ...), and the reinforcement rows
+of a schedule with the marks across, are read as bars (``rebar.py``). A value the schedule does
 not give stays None: nothing is assumed here, and nothing is computed.
 """
 
 from __future__ import annotations
 
 import itertools
+import math
 import re
 import statistics
+from collections import defaultdict
 
 from buildmetric.drawing.models import (
+    BarCallout,
     BeamScheduleRow,
+    Box,
     ColumnScheduleRow,
     FootingScheduleRow,
     SlabScheduleRow,
@@ -24,6 +30,7 @@ from buildmetric.drawing.models import (
 )
 from buildmetric.drawing.patterns import parse_imperial_mm, parse_size, plain_text
 from buildmetric.drawing.pdf import Span
+from buildmetric.drawing.rebar import is_imperial, is_reinforcement_header, parse_reinforcement
 
 #: Structural marks: F1, CF2, C1A, C-3, PF4, FB1, PB1, S1, SL2.
 MARK_RE = re.compile(r"[A-Z]{1,3}-?\d{1,3}[A-Z]?")
@@ -193,41 +200,79 @@ def _read_rows(
     ]
     fields = {id(h): _field(h.text, kind, headers) for h in headers}
     columns = [h for h in headers if fields[id(h)] is not None]
+    # A header of bars under a wider one ("ALONG L" under "BOTTOM MESH") says both.
+    contexts = {
+        id(h): _header_context(h, headers, unit) for h in headers if fields[id(h)] == "rebar"
+    }
+    # Cells go to the lowest header of bars: not to "REINFORCEMENT" over "ALONG L" / "ALONG B".
+    spanning = {
+        id(h)
+        for h in headers
+        if fields[id(h)] == "rebar"
+        and any(
+            fields[id(o)] == "rebar" and h is not o and id(h) in _spanned_by(o, headers, unit)
+            for o in headers
+        )
+    }
+    leaves = [h for h in headers if id(h) not in spanning]
     used = [heading, *headers, *kept]
     footings: list[FootingScheduleRow] = []
     column_rows: list[ColumnScheduleRow] = []
     beams: list[BeamScheduleRow] = []
     slabs: list[SlabScheduleRow] = []
     on_ground_heading = bool(re.search(r"PLINTH|TIE|GRADE|GROUND", plain_text(heading.text), re.I))
-    for mark in kept:
-        band = [
+    # A cell starts before the last header ends (text further right is a table beside this one).
+    right = max((h.x1 for h in headers), default=math.inf) + unit
+    bands = {
+        id(mark): [
             s
             for s in region
-            if abs(s.cy - mark.cy) <= pitch / 2 and s is not mark and s.cx > mark.x1
+            if abs(s.cy - mark.cy) <= pitch / 2
+            and s is not mark
+            and s.cx > mark.x1
+            and s.x0 <= right
         ]
+        for mark in kept
+    }
+    imperial = any(is_imperial(s.text) for s in [*headers, *itertools.chain(*bands.values())])
+    for mark in kept:
         cells: dict[str, Span] = {}
-        for s in band:
+        bars: dict[int, list[Span]] = defaultdict(list)
+        for s in bands[id(mark)]:
             if columns:
                 # The nearest header of any kind: a cell under REINFORCEMENT is not a size.
-                header = min(headers, key=lambda h: abs(h.cx - s.cx))
+                header = min(leaves, key=lambda h: abs(h.cx - s.cx))
                 field = fields[id(header)]
-                if field is not None and field not in cells:
+                if field == "rebar":
+                    bars[id(header)].append(s)
+                elif field is not None and field not in cells:
                     cells[field] = s
             elif kind == "slab" and "thickness" not in cells and _length(s) is not None:
                 cells["thickness"] = s
             elif "size" not in cells and _looks_like_size(s.text):
                 cells["size"] = s
-        used += list(cells.values())
-        box = _box([mark, *cells.values()])
+        bar_spans = list(itertools.chain(*bars.values()))
+        used += [*cells.values(), *bar_spans]
+        box = _box([mark, *cells.values(), *bar_spans])
         tag = normal_mark(mark.text)
+        row: FootingScheduleRow | ColumnScheduleRow | BeamScheduleRow | SlabScheduleRow
         if kind == "footing":
-            footings.append(_footing_row(tag, cells, box))
+            row = _footing_row(tag, cells, box)
+            footings.append(row)
         elif kind == "column":
-            column_rows.append(_column_row(tag, cells, box, None))
+            row = _column_row(tag, cells, box, None)
+            column_rows.append(row)
         elif kind == "beam":
-            beams.append(_beam_row(tag, cells, box, on_ground=on_ground_heading))
+            row = _beam_row(tag, cells, box, on_ground=on_ground_heading)
+            beams.append(row)
         else:
-            slabs.append(_slab_row(tag, cells, box))
+            row = _slab_row(tag, cells, box)
+            slabs.append(row)
+        by_header = {id(h): h for h in headers}
+        for key in sorted(bars, key=lambda k: by_header[k].cx):
+            callouts, findings = _read_bars(bars[key], contexts[key], imperial)
+            row.reinforcement += callouts
+            row.notes += findings
     return StructuralSchedule(
         kind=kind,  # type: ignore[arg-type]
         heading=heading.text,
@@ -243,7 +288,8 @@ def _read_transposed(
     heading: Span, region: list[Span], marks: list[Span], unit: float
 ) -> StructuralSchedule | None:
     """Marks across the top; each row below: a floor range at the left, a size under each
-    mark."""
+    mark. A row labelled with bars (MAIN BARS, TIES, REINF) gives the bars of each mark in the
+    floor range above it (of every range, when it comes before them)."""
     top = max(m.y1 for m in marks)
     spacing = statistics.median(b.cx - a.cx for a, b in itertools.pairwise(marks))
     below = sorted((s for s in region if s.y0 >= top - 0.5), key=lambda s: s.cy)
@@ -253,29 +299,54 @@ def _read_transposed(
             bands[-1].append(s)
         else:
             bands.append([s])
+    imperial = any(is_imperial(s.text) for s in below)
     rows: list[ColumnScheduleRow] = []
+    latest: dict[str, ColumnScheduleRow] = {}  # mark -> its row of the range above
+    before_ranges: dict[str, list[tuple[list[BarCallout], list[str], Box]]] = defaultdict(list)
     used = [heading, *marks]
     last_cy = top
     for band in bands:
         if band[0].cy - last_cy > 12 * unit:
             break
-        label = " ".join(
-            s.text for s in sorted(band, key=lambda s: s.x0) if s.x1 <= marks[0].x0 + 0.5 * unit
-        ).strip()
+        left = _row_label(band, marks, spacing)
+        label = " ".join(s.text for s in left).strip()
         found = False
-        for mark in marks:
-            cell = min(band, key=lambda s: abs(s.cx - mark.cx))
-            if abs(cell.cx - mark.cx) > spacing / 2 or not _looks_like_size(cell.text):
-                continue
-            row = _column_row(
-                normal_mark(mark.text), {"size": cell}, _box([mark, cell]), label or None
-            )
-            if row.width_mm or row.diameter_mm:
-                rows.append(row)
-                used.append(cell)
+        if label and is_reinforcement_header(label):
+            for mark in marks:
+                cells = [s for s in band if s not in left and abs(s.cx - mark.cx) <= spacing / 2]
+                if not cells:
+                    continue
+                tag = normal_mark(mark.text)
+                callouts, findings = _read_bars(cells, label, imperial)
+                if tag in latest:
+                    row = latest[tag]
+                    row.reinforcement += callouts
+                    row.notes += findings
+                    row.bbox = _box_union(row.bbox, _box(cells))
+                else:
+                    before_ranges[tag].append((callouts, findings, _box(cells)))
+                used += cells
                 found = True
+        else:
+            for mark in marks:
+                cell = min(band, key=lambda s: abs(s.cx - mark.cx))
+                if abs(cell.cx - mark.cx) > spacing / 2 or not _looks_like_size(cell.text):
+                    continue
+                row = _column_row(
+                    normal_mark(mark.text), {"size": cell}, _box([mark, cell]), label or None
+                )
+                if row.width_mm or row.diameter_mm:
+                    rows.append(row)
+                    latest[row.tag] = row
+                    used.append(cell)
+                    found = True
         if found:
             last_cy = band[0].cy
+    for row in rows:
+        for callouts, findings, box in before_ranges.get(row.tag, []):
+            row.reinforcement = [*callouts, *row.reinforcement]
+            row.notes += findings
+            row.bbox = _box_union(row.bbox, box)
     if not rows:
         return None
     return StructuralSchedule(
@@ -289,6 +360,27 @@ def _read_transposed(
 
 # ------------------------------------------------------------------------------------------
 # Headers and cells
+
+
+def _row_label(band: list[Span], marks: list[Span], spacing: float) -> list[Span]:
+    """The label of a row of a schedule with the marks across: the text just left of the first
+    mark's column and under none of them, not the text of a table beside it on the same line."""
+    candidates = sorted(
+        (
+            s
+            for s in band
+            if s.cx < marks[0].cx and min(abs(s.cx - m.cx) for m in marks) > spacing / 2
+        ),
+        key=lambda s: -s.x1,
+    )
+    edge = marks[0].cx - spacing / 2
+    left: list[Span] = []
+    for s in candidates:
+        if edge - s.x1 > spacing:
+            break
+        left.append(s)
+        edge = min(edge, s.x0)
+    return sorted(left, key=lambda s: s.x0)
 
 
 def _matches_schedule_kind(mark: str, kind: str) -> bool:
@@ -311,9 +403,38 @@ def _strip_header_unit(text: str) -> str:
     return _HEADER_UNIT.sub("", plain_text(text).strip()).strip()
 
 
+def _spanned_by(header: Span, headers: list[Span], unit: float) -> set[int]:
+    """The headers above ``header`` that span it (ids)."""
+    return {
+        id(h)
+        for h in headers
+        if h is not header
+        and h.cy < header.cy - 0.5 * unit
+        and h.x0 - unit <= header.cx <= h.x1 + unit
+    }
+
+
+def _header_context(header: Span, headers: list[Span], unit: float) -> str:
+    """A header with the wider headers above it that span it ("BOTTOM MESH" over "ALONG L")."""
+    ids = _spanned_by(header, headers, unit)
+    above = [h for h in headers if id(h) in ids]
+    return " ".join(h.text for h in [*sorted(above, key=lambda h: h.cy), header])
+
+
+def _read_bars(
+    spans: list[Span], context: str, imperial: bool
+) -> tuple[list[BarCallout], list[str]]:
+    """The bars of one cell (its text pieces in reading order)."""
+    ordered = sorted(spans, key=lambda s: (round(s.cy / max(s.height, 1.0)), s.x0))
+    text = " ".join(s.text for s in ordered)
+    return parse_reinforcement(text, context=context, imperial=imperial, bbox=_box(ordered))
+
+
 def _field(text: str, kind: str, headers: list[Span]) -> str | None:
     raw = _strip_header_unit(text)
     t = raw.upper()
+    if is_reinforcement_header(raw):
+        return "rebar"
     if kind == "footing":
         if "SIZE" in t or re.fullmatch(r"L\s*[X×]\s*B", t):
             return "size"
@@ -465,3 +586,7 @@ def _box(spans: list[Span]):
         max(s.x1 for s in spans),
         max(s.y1 for s in spans),
     )
+
+
+def _box_union(a: Box, b: Box) -> Box:
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))

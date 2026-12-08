@@ -13,8 +13,10 @@ deductions at its bends, all as the rule set says (``bbs``):
 The number of bars is the members alike times the bars in each (given, or from a spacing:
 (span - 2 x end) / spacing + 1, rounded by the rule set). Lengths add up by diameter; the
 kilograms are metres x the nominal mass, rounded; tonnes are kilograms / 1000. Every value is a
-Decimal. A missing input makes its line MISSING_INFO; a diameter with no nominal mass leaves its
-bars unweighed, MISSING_INFO, never weighed as nothing.
+Decimal. A missing input makes its line MISSING_INFO (laps, or the bearing of bars along a
+member, left empty when a group was drafted from a schedule, too); a diameter with no nominal
+mass leaves its bars unweighed, MISSING_INFO, never weighed as nothing. A group with a review
+note (a doubt recorded when it was drafted from a drawing) is NEEDS_REVIEW until it is cleared.
 """
 
 from __future__ import annotations
@@ -45,6 +47,8 @@ _MEMBER_KINDS = {
     "slabs": "slab",
     "staircases": "staircase",
 }
+#: Shapes whose bars run along the member, so its bearing (from_member.bearing_mm) adds to them.
+_ALONG_MEMBER = ("straight", "straight_hooked", "l_bar", "u_bar")
 
 
 def bar_schedule(ctx: Context) -> tuple[BarSchedule, list[Issue]]:
@@ -54,7 +58,14 @@ def bar_schedule(ctx: Context) -> tuple[BarSchedule, list[Issue]]:
     members: dict[str, tuple[str, Any]] = {
         e.id: (_MEMBER_KINDS[key], e) for key in BAR_MEMBER_KEYS for e in getattr(ctx.model, key)
     }
-    lines = [_line(group, rules, members, ctx) for group in _ordered(ctx)]
+    lines = []
+    for group in _ordered(ctx):
+        line = _line(group, rules, members, ctx)
+        if group.review_note:
+            line.notes.append(group.review_note)
+            if line.status == Status.CALCULATED:
+                line.status = Status.NEEDS_REVIEW
+        lines.append(line)
     for number, line in enumerate(lines, start=1):
         line.id = f"BB-{number:05d}"
     issues: list[Issue] = []
@@ -146,6 +157,10 @@ def _line(
             )
     if group.dia_mm is None:
         missing.append(f"Bar group {group.id}: bar diameter not given (dia_mm).")
+    if group.laps is None:
+        missing.append(
+            f"Bar group {group.id}: laps not given (enter 0 if the bars are not lapped)."
+        )
     line.segments_m = {k: Decimal(given[k]) / MM_PER_M for k in names if k in given}
 
     per_member: int | None = None
@@ -178,6 +193,7 @@ def _line(
         return line
 
     assert group.dia_mm is not None and per_member is not None and members is not None
+    assert line.laps is not None
     cutting = (
         sum(line.segments_m.values(), Decimal(0))
         + line.hooks_m
@@ -215,6 +231,17 @@ def _segments_from_member(
         return {}, None, None, [f"Bar group {group.id}: unknown member '{group.member}'."]
     kind, entry = info
     spec = group.from_member
+    if spec.bearing_mm is None and group.shape in _ALONG_MEMBER:
+        return (
+            {},
+            None,
+            None,
+            [
+                f"Bar group {group.id}: how far the bars run beyond the {kind} at each end "
+                "(from_member.bearing_mm: bearing, anchorage or lap into the next member) is not "
+                "given; enter 0 if they stop at the cover."
+            ],
+        )
     if spec.cover_mm is not None:
         cover = spec.cover_mm
     elif kind in rules.cover_mm:
@@ -321,6 +348,7 @@ def _panel_segments(
                 f"{kind} {shape}."
             ],
         )
+    assert spec.bearing_mm is not None  # guarded in _segments_from_member
     along_len = length_mm if spec.along == "length" else breadth_mm
     dist_span = breadth_mm if spec.along == "length" else length_mm
     main = along_len + 2 * spec.bearing_mm - 2 * cover
@@ -392,6 +420,7 @@ def _column_segments(
                     f"storey_height_mm on level {column.level}."
                 ],
             )
+        assert spec.bearing_mm is not None  # guarded in _segments_from_member
         run = height + 2 * spec.bearing_mm
         if shape in ("straight", "straight_hooked"):
             return {"a": run}, None, []
@@ -458,6 +487,7 @@ def _beam_segments(
 ) -> tuple[dict[str, int], int | None, list[str]]:
     shape = group.shape
     if shape in ("straight", "straight_hooked", "l_bar", "u_bar"):
+        assert spec.bearing_mm is not None  # guarded in _segments_from_member
         main = beam.length_mm + 2 * spec.bearing_mm - 2 * cover
         if shape in ("straight", "straight_hooked"):
             return {"a": main}, None, []

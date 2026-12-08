@@ -5,6 +5,7 @@ buildmetric check MODEL.yaml [--rules RULES]
 buildmetric rules
 buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draft OUT.yaml]
                     [--level GF] [--scale 1:100] [--dimension-scale] [--structural]
+                    [--no-bars]
 buildmetric compare MODEL.yaml|RESULT.json REFERENCE.xlsx|.csv [--sheet NAME] [--tolerance 0.5]
                     [--csv OUT.csv] [--report OUT.md] [--rules RULES] [--floor GF [--level ID]]
 buildmetric serve [--data DIR] [--port 8765]
@@ -79,6 +80,11 @@ def main(argv: list[str] | None = None) -> int:
         "--structural",
         action="store_true",
         help="read a structural drawing: footing and column schedules, footings and columns",
+    )
+    extract.add_argument(
+        "--no-bars",
+        action="store_true",
+        help="structural: do not draft bar groups from the schedules' reinforcement",
     )
 
     compare = sub.add_parser(
@@ -258,6 +264,9 @@ def _structural_extract(
             print(f"  {row.tag:<6}{row.width_mm} x {row.depth_mm}{slab}{ground}")
         for row in schedule.slabs:
             print(f"  {row.tag:<6}{row.thickness_mm} mm")
+        for row in (*schedule.footings, *schedule.columns, *schedule.beams, *schedule.slabs):
+            for bar in row.reinforcement:
+                print(f"  {row.tag:<6}  bars: {bar.text}")
     if ex.structure is not None:
         st = ex.structure
         print(
@@ -273,7 +282,13 @@ def _structural_extract(
         print(f"Wrote {args.json}")
     if args.draft:
         try:
-            draft = apply_structure(starter_model(args.drawing.stem), ex, args.level, replace=True)
+            draft = apply_structure(
+                starter_model(args.drawing.stem),
+                ex,
+                args.level,
+                replace=True,
+                bars=not args.no_bars,
+            )
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_INPUT_ERROR

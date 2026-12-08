@@ -66,6 +66,14 @@ Built:
   columns, slab cut-outs and voids), drafting `footing_types`, `footings`, `column_types`,
   `columns`, `frame_beams` and `slabs` via `draft_structure.apply_structure` with
   schedule-vs-drawing conflicts marked `NEEDS_REVIEW` (`review_note`);
+- reinforcement read from structural schedules (M6c-1): `drawing/rebar.py` parses bar notation
+  (`4-16Ø`, `8Ø @ 150 C/C`, `2L-`, `%%c`, `#n` as n mm with a note on metric drawings only,
+  zones and unread words as findings) into `BarCallout`s on schedule rows (split and two-tier
+  bar headers, MAIN BARS / TIES rows by floor range); `drawing/draft_bars.py` drafts
+  `bar_groups` for the members applied (by type, or the `mark` of frame beams and slabs), with
+  unknowns None (`along`; laps and `from_member.bearing_mm` of column, beam and slab main bars)
+  and a `review_note` on each; applied again, a person's values and cleared notes are kept and
+  `USER_INPUT` groups untouched (`apply_structure(..., bars=True)`, CLI `--no-bars`);
 - a local web app with:
   - review, verification and history;
   - two-way links between drawing shapes, model rows and takeoff lines;
@@ -83,8 +91,8 @@ Built:
   (`--report out.md`).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
-elevations (face heights are entered); reinforcement read from drawings and a Reinforcement
-tab (M6c).
+elevations (face heights are entered); reinforcement read from sections or plans (only
+schedules are read), and a Reinforcement tab (M6c-2).
 
 ## Non-negotiable engineering rules
 
@@ -164,7 +172,11 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
   - `strokes.py` and `ocr.py`: text drawn as lines, and reading it with Tesseract run locally
     (never the AI helper, never a network call; `tests/test_guardrails.py` checks the imports);
   - `draft.py`: extraction → draft model entries. Unknowns stay `None`, so validation fails until
-    a human fills them in.
+    a human fills them in;
+  - `structural_schedule.py` and `draft_structure.py`: structural schedules, and the members
+    drafted from them and the layout;
+  - `rebar.py` (bar notation in schedule cells) and `draft_bars.py` (bar groups drafted from it;
+    no arithmetic: lengths and counts are computed only by `takeoff/bbs.py`).
 - `src/buildmetric/geometry/`: walls from parallel face pairs, rooms as closed spaces,
   openings, cut-outs and grid-relative wall descriptions; `exterior.py` (outlines of the
   outside faces) and `edits.py` (edits made on the drawing; they change the reading only).

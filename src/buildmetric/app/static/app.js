@@ -2246,6 +2246,7 @@ async function viewStructure() {
         { label: "Landing", key: "landing", type: "checkbox" },
         { label: "Slab thk (mm)", key: "slab_thickness_mm", type: "int", num: true, dropEmpty: true, width: 80 },
         { label: "Review note", key: "review_note", dropEmpty: true, width: 150 },
+        { label: "Mark", key: "mark", dropEmpty: true, width: 60, help: "The beam's mark in the schedule (FB1): its bars are drafted from that row" },
         provCol,
       ], {
         newRow: () => ({ id: `FB${m.frame_beams.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, count: 1, on_ground: false, landing: false }),
@@ -2269,6 +2270,7 @@ async function viewStructure() {
         slabOpeningsCol,
         { label: "Free edge (mm)", key: "edge_mm", type: "int", num: true, dropEmpty: true, width: 80 },
         { label: "Review note", key: "review_note", dropEmpty: true, width: 150 },
+        { label: "Mark", key: "mark", dropEmpty: true, width: 60, help: "The slab's mark in the schedule (S1): its bars are drafted from that row" },
         provCol,
       ], {
         newRow: () => ({ id: `S${m.slabs.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, breadth_mm: null, count: 1, openings: [] }),

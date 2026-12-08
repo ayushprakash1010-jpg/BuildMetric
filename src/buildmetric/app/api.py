@@ -57,6 +57,8 @@ class ApplyDrawing(BaseModel):
     replace: bool = False
     #: Optional level id for columns shown on a framing plan ("" skips columns).
     columns_level: str | None = None
+    #: Structural drawings: draft bar groups from the schedules' reinforcement.
+    bars: bool = True
 
 
 class ScaleChoice(BaseModel):
@@ -513,7 +515,11 @@ def create_app(data_dir: str | Path) -> FastAPI:
             if isinstance(v, dict) and v.get("drawing") == did
         }
         apply = apply_structure if extraction.kind == "structural" else apply_extraction
-        extra = {"columns_level": body.columns_level} if extraction.kind == "structural" else {}
+        extra = (
+            {"columns_level": body.columns_level, "bars": body.bars}
+            if extraction.kind == "structural"
+            else {}
+        )
         try:
             draft = apply(
                 store.model(pid),
@@ -933,6 +939,7 @@ _ENTITY_KEYS = (
     "columns",
     "frame_beams",
     "slabs",
+    "bar_groups",
 )
 _TYPE_KEYS = ("opening_types", "footing_types", "column_types")
 

@@ -10,8 +10,9 @@ drawing, its depth left empty.
 
 The footings and columns read before on the level are replaced; what a person set on them
 (excavation depth, column heights, slab thicknesses, labels) is kept where the same entry is
-read again, by id or by its place on the drawing. Nothing is assumed: values the drawing does
-not give stay None, and no quantity is computed here.
+read again, by id or by its place on the drawing. With ``bars``, the reinforcement the schedules
+give is drafted as bar groups of the members (``draft_bars.py``). Nothing is assumed: values the
+drawing does not give stay None, and no quantity is computed here.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from collections import defaultdict
 from typing import Any
 
 from buildmetric.drawing.draft import DRAWING_PROVENANCE, Draft, DraftConflict
+from buildmetric.drawing.draft_bars import draft_bar_groups, earlier_groups, starts_with_level
 from buildmetric.drawing.models import (
     BeamScheduleRow,
     Box,
@@ -38,8 +40,8 @@ SIZE_TOLERANCE_MM = 25
 _KEPT = {
     "footings": ("excavation_depth_mm", "label"),
     "columns": ("height_mm", "slab_thickness_mm", "label"),
-    "frame_beams": ("width_mm", "depth_mm", "slab_thickness_mm", "on_ground", "landing"),
-    "slabs": ("thickness_mm", "edge_mm", "openings"),
+    "frame_beams": ("width_mm", "depth_mm", "slab_thickness_mm", "on_ground", "landing", "mark"),
+    "slabs": ("thickness_mm", "edge_mm", "openings", "mark"),
 }
 _LEVEL_ONLY_KEYS = ("footings", "frame_beams", "slabs")
 _INSTANCE_KEYS = ("footings", "columns", "frame_beams", "slabs")
@@ -53,13 +55,15 @@ def apply_structure(
     replace: bool = False,
     previous_evidence: dict[str, list[Box]] | None = None,
     columns_level: str | None = None,
+    bars: bool = True,
 ) -> Draft:
     """Returns the updated model (a copy), notes for the reviewer and the evidence boxes (entry
-    id or type mark -> where it is on the page).
+    id, type mark or bar group id -> where it is on the page).
 
     When ``columns_level`` is passed, columns shown on the drawing go onto that level ("" skips
     drafting columns). Without ``columns_level``, columns shown on an upper-floor framing plan
-    are skipped with a note because columns sit on the storey below."""
+    are skipped with a note because columns sit on the storey below. ``bars``: draft bar groups
+    from the reinforcement in the schedules (False leaves the bar groups as they are)."""
     if ex.kind != "structural":
         raise ValueError("this drawing was read as architectural: read it as structural first")
     if not level or not re.fullmatch(r"[A-Za-z0-9_.-]+", level):
@@ -81,10 +85,18 @@ def apply_structure(
     beam_sched = _beam_schedule(ex, notes, evidence)
     slab_sched = _slab_schedule(ex, notes, evidence)
 
+    earlier_bars = earlier_groups(out, ex, level, col_level, previous_evidence) if bars else []
     if ex.structure is None:
         notes.append(
             "Structural members were not read from this drawing (no scale): schedules only."
         )
+        if bars:
+            if earlier_bars and not replace:
+                raise DraftConflict(
+                    f"Level {level} already has {len(earlier_bars)} bar group(s) drafted from a "
+                    "schedule. Applying again replaces them; values set by hand are kept."
+                )
+            draft_bar_groups(out, ex, level, col_level, notes, evidence, previous_evidence)
         return Draft(out, notes, evidence)
 
     earlier: dict[str, list[dict[str, Any]]] = {
@@ -105,14 +117,17 @@ def apply_structure(
         else []
     )
     count = sum(len(v) for v in earlier.values())
-    if count and not replace:
+    if (count or earlier_bars) and not replace:
         where = f"{level}" + (
             f" (or columns on {col_level})" if col_level and col_level != level else ""
         )
+        bar_text = (
+            f" and {len(earlier_bars)} bar group(s) drafted from a schedule" if earlier_bars else ""
+        )
         raise DraftConflict(
-            f"Level {where} already has {count} structural member(s) read from a drawing. "
-            "Applying again replaces them; depths, heights and other values set by hand are "
-            "kept where the same entry is read again."
+            f"Level {where} already has {count} structural member(s) read from a drawing"
+            f"{bar_text}. Applying again replaces them; depths, heights and other values set by "
+            "hand are kept where the same entry is read again."
         )
     for key in _INSTANCE_KEYS:
         out[key] = [e for e in out[key] if not any(e is x for x in earlier[key])]
@@ -142,6 +157,8 @@ def apply_structure(
     notes += _carry_over(earlier, new, previous_evidence or {}, evidence, auto_desc)
     for key in _INSTANCE_KEYS:
         out[key] += new[key]
+    if bars:
+        draft_bar_groups(out, ex, level, col_level, notes, evidence, previous_evidence)
     return Draft(out, notes, evidence)
 
 
@@ -259,7 +276,7 @@ def _column_types(
         row = found[0]
         if len(sizes) > 1:
             # One size per floor range: the range that starts at this level.
-            matching = [r for r in found if r.levels and _starts_with_level(r.levels, names)]
+            matching = [r for r in found if r.levels and starts_with_level(r.levels, names)]
             if len(matching) != 1:
                 ranges = "; ".join(f"{r.levels}: {_size_text(r)}" for r in found)
                 notes.append(
@@ -294,10 +311,6 @@ def _column_types(
             entry.pop("diameter_mm", None)
         evidence[target_tag] = [row.bbox]
     return tag_map
-
-
-def _starts_with_level(text: str, names: list[str]) -> bool:
-    return any(re.match(rf"\s*{re.escape(n)}\b", text, re.I) for n in names if n)
 
 
 def _size_text(row: ColumnScheduleRow) -> str:
@@ -559,6 +572,8 @@ def _frame_beams(
             "slab_thickness_mm": sched.slab_thickness_mm if sched else None,
             "provenance": provenance,
         }
+        if tag:
+            entry["mark"] = tag
         if tag and sched is None and schedule:
             notes.append(
                 f"Beam {tag} is not in a schedule: size left empty for you to set."
@@ -650,6 +665,8 @@ def _slabs(
             "openings": openings,
             "provenance": provenance,
         }
+        if tag:
+            entry["mark"] = tag
         if sched is not None and sched.thickness_mm is not None and drawn_t is not None:
             _record_doubt(
                 entry, tag, [drawn_t], [sched.thickness_mm], members, ex.source, notes, "mm", tol=5

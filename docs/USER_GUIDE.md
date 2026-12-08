@@ -232,7 +232,8 @@ What a schedule does not say is left empty, so those bars are `MISSING_INFO` unt
 it: the laps and how far the main bars of columns, beams and slabs run on into other members
 (`laps`, `from_member.bearing_mm`; footing bars and ties are drafted with 0), a direction not
 written, a zoned spacing, a diameter not read. Every drafted group has a **review note**, so
-its bars are `NEEDS_REVIEW` until you check them against the drawings and clear it. Applied
+its bars are `NEEDS_REVIEW` until you check them against the drawings and clear it (in the
+**Reinforcement** tab, section 4, where you also complete what is missing). Applied
 again, the schedule's values come from it again (with a note where they changed, and the
 review note back), and what you entered on the groups is kept; bar groups you added yourself
 are never touched. Applying with bars turned off (`"bars": false`, or `--no-bars` in the CLI)
@@ -250,6 +251,38 @@ The banner at the top lists what is still missing.
   **Review note** once you verify a schedule-vs-drawing conflict. Use **Repeat columns to levels…**
   to copy columns from a lower storey explicitly onto upper storeys. Use ◎ on any row to jump
   to the drawing overlay and schedule row.
+- **Reinforcement**: the bar groups of each member, as the bar bending schedule measures them.
+  Nothing on this tab is worked out in the browser: the statuses, lengths, counts and weights
+  come from the takeoff engine, for the model as saved, and update after each save. Until the
+  model is complete (the problems in the banner), nothing is computed and the tab lists what
+  is missing.
+  - **Members** lists the footings, columns, frame beams, slabs and staircases with their size
+    and their bar groups. Click one to list only its bars, or press **Add bars** to start a
+    group for it; **Add bars of no member** is for bars no member holds (give **Members
+    alike**). The **Bars (n)** link at the end of each row of the Structure tab opens the same
+    list. The bars can also be listed by level and diameter.
+  - **Bar groups** has a row for each group: its mark, diameter, shape, count and laps, and the
+    engine's status, cutting length, number of bars and total length. **Clear** removes a
+    review note once the bars are checked against the drawings. **Other direction** adds the
+    same bars running the other way: a new group, entered by you, along B for bars along L (or
+    along L for bars along B), with `along L` and `along B` swapped in its mark. **Duplicate**
+    copies a group. **Lines** opens the takeoff lines that weigh it.
+  - Click a group's id to edit it: its level, member, mark, diameter and layer; its shape,
+    chosen from ten pictures, with a large sketch lettered a to f; its segments, typed in mm or
+    taken **From the member's size** (the way the bars run, the cover, a leg, and how far they
+    run on beyond each end); the bars in each member, or a spacing (the span and end distance
+    are the member's and the cover when left empty); the laps, lap length and hook allowance
+    (the rule set's when empty). A value left empty that the bars need is shown red, and they
+    are MISSING INFO until it is given. **Computed by the engine** shows the segments, hooks,
+    bend deductions, laps, cutting length, bars and total length, with the engine's notes.
+  - **Totals by diameter**, for the whole schedule and for each level, the **Steel abstract**
+    (what the schedule weighs against what the steel items bill) and the **Bar issues** are
+    the engine's too. Bars missing information are not counted; their diameter says MISSING
+    INFO.
+  - ◎ shows on the drawing the schedule cell a group was read from. On the drawing, the
+    **Bars** column of a structural schedule and a selected member list their bar groups. In
+    the takeoff, **Bars** on a steel line lists the groups it weighs, and the **Bar bending
+    schedule** panel gives the totals by diameter.
 - **Rooms**: the finishes of each room. A finish is a short key, such as `vitrified` or `cp12`,
   that links the room to a BOQ item with the same calculator and key. Use **Set a finish for
   every room** to fill a whole group at once. An L-shaped room is entered as its bounding
@@ -308,8 +341,9 @@ The banner at the top lists what is still missing.
     over 3 m², all of it, with the reveals (jambs, soffit and sill) added at half the wall
     thickness. A contract that deducts half of every opening over 0.5 m², with no reveals,
     needs an edited rule set (see Measurement rules).
-  - **Footings** are entered in the model file (`examples/sample_frame.yaml` is a worked
-    example): a footing schedule, `footing_types`, and the `footings` of each type with their
+  - **Footings** are read from a structural drawing (sections 2 and 3), or entered in the
+    **Structure** tab or the model file (`examples/sample_frame.yaml` is a worked example): a
+    footing schedule, `footing_types`, and the `footings` of each type with their
     count and excavation depth (ground to the bottom of the PCC bed). A footing type is a pad
     L × B, `depth_mm` deep, with optionally a sloped top (`slope_height_mm` up to
     `top_length_mm` × `top_breadth_mm`) and a pedestal on it, and a PCC bed under it:
@@ -327,7 +361,8 @@ The banner at the top lists what is still missing.
 
     The filling of the trenches is a derived item: the excavation, less the PCC bed, less the
     footing concrete (group `Footings`). Enter the foundation as a level of its own.
-  - **The frame** is entered in the model file too (see `examples/sample_frame.yaml`):
+  - **The frame** (columns, frame beams and slabs) is read from structural drawings too, or
+    entered in the **Structure** tab or the model file (see `examples/sample_frame.yaml`):
     - a column schedule, `column_types` (width × depth, or a diameter), and `columns`: a count
       of one type through one storey. A column's height is its `height_mm`, or the level's
       `storey_height_mm`: from the top of the floor (or of the footing or its pedestal) to the
@@ -378,9 +413,8 @@ The banner at the top lists what is still missing.
     supplied rule set) above the rule set's height (3.5 m); an area at or below it gives
     nothing, and is listed.
   - **Reinforcement** (`bar_groups`, drafted from the schedules of a structural drawing (see
-    section 3) or entered in the model file; a Reinforcement tab is to come): each group is
-    bars of one mark
-    in a member (a footing, column, frame beam, slab or staircase entry, whose count it
+    section 3), or entered in the **Reinforcement** tab or the model file): each group is bars
+    of one mark in a member (a footing, column, frame beam, slab or staircase entry, whose count it
     takes) or in no member (give `members`): a diameter, a shape (`straight`,
     `straight_hooked`, `l_bar`, `u_bar`, `crank`, `stirrup`, `ring`, `link`, `chair`, or
     `custom` with its own bends and hooks), its segments a to f in mm or `from_member` (to
@@ -618,10 +652,11 @@ committed.
 - Sections and elevations: heights come from what you enter.
 - Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster (with
   beam sides), external plaster, brickwork, door and window shutters, frames and fittings, and
-  footings (excavation, PCC bed, concrete, formwork), and the frame (columns, beams, slabs
-  and lintels, concrete and formwork); the structure is entered in the model file, not yet
-  read from drawings. Staircases, edges and the extra for height are entered in the model file
-  too. Others are entered as manual items.
+  footings (excavation, PCC bed, concrete, formwork), the frame (columns, beams, slabs and
+  lintels, concrete and formwork), and reinforcement (bar bending schedule and steel items).
+  Footings, columns, frame beams and slabs, and the reinforcement written in their schedules,
+  are read from structural drawings; lintels, staircases, edges and the extra for height are
+  entered in the Structure tab or the model file. Others are entered as manual items.
 - Spaces that walls do not close are found only where an edge layer or a boundary line you
   draw closes them (see Boundary lines in section 2).
 - Beams are not read from drawings: enter them from the structural drawings under **Beams

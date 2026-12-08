@@ -3,20 +3,25 @@
 Synthetic bars only; every expected value is worked out by hand in the comment beside it.
 """
 
+import re
 from decimal import Decimal as D
 from pathlib import Path
 
 import openpyxl
 import pytest
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from buildmetric.app import create_app
 from buildmetric.excel import BBS, SHEETS, STEEL, sheet_names, write_workbook
 from buildmetric.inputs import load_model
+from buildmetric.model.building import BAR_SHAPES
 from buildmetric.model.enums import Severity, Status
 from tests.helpers import item, item_result, level, make_model, rules, takeoff
 from tests.workbook_check import C_L, C_QTY, excel_eval, rows_by_ref
 
 FRAME = Path(__file__).resolve().parents[1] / "examples" / "sample_frame.yaml"
+STATIC = Path(__file__).resolve().parents[1] / "src" / "buildmetric" / "app" / "static"
 MANUAL = item("M", "manual", "Cum", extra_lines=[{"description": "x", "nos": 1, "level": "FDN"}])
 
 
@@ -610,3 +615,96 @@ def test_an_unweighed_diameter_in_the_steel_abstract(tmp_path):
 )
 def test_excel_functions(formula, expected):
     assert excel_eval(formula, None) == pytest.approx(expected)
+
+
+# ------------------------------------------------------------------------------------------
+# The app: the Reinforcement tab shows what the engine computed
+
+
+def _model_data(*items, bars=BARS):
+    return {
+        "project": {"name_of_work": "Synthetic test building", "building": "Block T"},
+        "levels": [level("FDN", "Foundation"), level("GF", "Ground Floor")],
+        "bar_groups": bars,
+        "boq_items": [MANUAL, *items],
+    }
+
+
+def test_the_app_serves_the_schedule_and_the_steel_abstract(tmp_path):
+    client = TestClient(create_app(tmp_path / "data"))
+    pid = client.post("/api/projects", json={"name": "Synthetic steel"}).json()["id"]
+    assert client.put(f"/api/projects/{pid}/model", json=_model_data(STEEL_12)).status_code == 200
+    got = client.post(f"/api/projects/{pid}/bbs").json()
+    assert set(got) == {"bbs", "steel", "issues", "message", "problems"}
+    assert (got["message"], got["problems"]) == (None, [])
+    lines = {ln["group"]: ln for ln in got["bbs"]["lines"]}
+    # G1: 4 members x 9 = 36 bars x 1.500 = 54.000 m; G4 links 0.300 + 2 x 0.080 = 0.460 m
+    assert (D(lines["G1"]["cutting_m"]), lines["G1"]["bars"], D(lines["G1"]["total_m"])) == (
+        D("1.5"),
+        36,
+        D("54"),
+    )
+    assert D(lines["G4"]["cutting_m"]) == D("0.46")
+    # 8 mm 20.000 + 9.200 = 29.200 m x 0.395 = 11.534 kg; 12 mm 54 + 36 = 90 m x 0.888
+    totals = {t["dia_mm"]: (D(t["total_m"]), D(t["kg"])) for t in got["bbs"]["totals"]}
+    assert totals == {8: (D("29.2"), D("11.534")), 12: (D("90"), D("79.92"))}
+    assert {(t["level"], t["dia_mm"]) for t in got["bbs"]["level_totals"]} == {
+        ("FDN", 8),
+        ("FDN", 12),
+        ("GF", 8),
+        ("GF", 12),
+    }
+    # Only S1 bills 12 mm: the 8 mm of 11.534 kg is billed by nothing
+    rows = {d["dia_mm"]: (D(d["billed_kg"]), d["items"]) for d in got["steel"]["diameters"]}
+    assert rows == {8: (D(0), []), 12: (D("79.92"), ["S1"])}
+    # Only the issues about bars and steel (not RULESET_UNCONFIRMED)
+    codes = {i["code"] for i in got["issues"]}
+    assert codes == {"BAR_DIAMETER_NOT_BILLED", "STEEL_NOT_RECONCILED"}
+    # The takeoff gives the same schedule and abstract
+    summary = client.post(f"/api/projects/{pid}/takeoff").json()
+    assert summary["bbs"] == got["bbs"] and summary["steel"] == got["steel"]
+    assert "RULESET_UNCONFIRMED" in {i["code"] for i in summary["issues"]}
+
+
+def test_the_app_schedule_needs_a_complete_model(tmp_path):
+    client = TestClient(create_app(tmp_path / "data"))
+    pid = client.post("/api/projects", json={"name": "Synthetic steel"}).json()["id"]
+    data = _model_data(STEEL_12)
+    data["bar_groups"] = [{**BARS[0], "colour": "red"}]  # a key the model does not know
+    client.put(f"/api/projects/{pid}/model", json=data)
+    # Not an error (the tab asks after every save): nothing computed, and what is missing
+    incomplete = client.post(f"/api/projects/{pid}/bbs")
+    assert incomplete.status_code == 200
+    got = incomplete.json()
+    assert (got["bbs"], got["steel"], got["message"]) == (None, None, "the model is not complete")
+    assert any("colour" in p for p in got["problems"])
+    # The takeoff still refuses it
+    assert client.post(f"/api/projects/{pid}/takeoff").status_code == 422
+    # Without bar groups there is no schedule: None, not an empty one
+    client.put(f"/api/projects/{pid}/model", json=_model_data(bars=[]))
+    assert client.post(f"/api/projects/{pid}/bbs").json() == {
+        "bbs": None,
+        "steel": None,
+        "issues": [],
+        "message": None,
+        "problems": [],
+    }
+    # An unknown project is still an error
+    assert client.post("/api/projects/nope/bbs").status_code == 404
+
+
+def test_the_app_names_the_segments_of_every_shape():
+    """The Reinforcement tab's shape picker and sketches (app.js) letter each shape's segments
+    as model/building.py BAR_SHAPES names them."""
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    block = re.search(r"const BAR_SHAPES = \{(.*?)\n\};", js, re.S)
+    assert block is not None
+    shapes = dict(re.findall(r'(\w+): "([a-f]+)"', block.group(1)))
+    assert shapes == {name: "".join(segs) for name, (segs, _, _) in BAR_SHAPES.items()}
+    sketch = re.search(r"const BAR_SKETCH = \{(.*?)\n\};", js, re.S)
+    assert sketch is not None
+    for name, segs in shapes.items():
+        # a letter position for each segment: [[x, y], ...] after "labels:"
+        row = re.search(rf"\n  {name}: \{{.*labels: \[(.*)\] \}},", sketch.group(1))
+        assert row is not None, name
+        assert len(re.findall(r"\[-?\d+, -?\d+\]", row.group(1))) == len(segs), name

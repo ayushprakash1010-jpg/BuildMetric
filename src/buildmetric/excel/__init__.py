@@ -1,5 +1,5 @@
 """Excel workbook generation."""
 
-from buildmetric.excel.writer import SHEETS, write_workbook
+from buildmetric.excel.writer import BBS, SHEETS, sheet_names, write_workbook
 
-__all__ = ["SHEETS", "write_workbook"]
+__all__ = ["BBS", "SHEETS", "sheet_names", "write_workbook"]

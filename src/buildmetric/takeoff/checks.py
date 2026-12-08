@@ -607,6 +607,58 @@ def check_bbs(ctx: Context, schedule: BarSchedule | None) -> list[Issue]:
             )
 
     issues += _steel_ratio_checks(ctx, schedule, rules)
+    issues += _billing_checks(ctx, schedule)
+    return issues
+
+
+def _billing_checks(ctx: Context, schedule: BarSchedule) -> list[Issue]:
+    """Once the model has reinforcement items, the bars of each diameter at each level are
+    weighed by exactly one of them: none leaves steel out of the BOQ, two count it twice."""
+    parts = [
+        (item.code, part)
+        for item in ctx.model.boq_items
+        for part in item.parts()
+        if part.calculator == "reinforcement"
+    ]
+    if not parts:
+        return []
+    issues: list[Issue] = []
+    for total in schedule.level_totals:
+        assert total.level is not None
+        codes = list(
+            dict.fromkeys(
+                code
+                for code, part in parts
+                if (part.diameters is None or total.dia_mm in part.diameters)
+                and (part.levels is None or total.level in part.levels)
+            )
+        )
+        groups = [
+            ln.group
+            for ln in schedule.lines
+            if ln.level == total.level and ln.dia_mm == total.dia_mm
+        ]
+        where = f"{total.dia_mm} mm bars at level {total.level} ({total.total_m:.3f} m)"
+        if not codes:
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="BAR_DIAMETER_NOT_BILLED",
+                    message=f"{where} are weighed by no reinforcement BOQ item: add the "
+                    "diameter to an item's 'diameters' (or its level to the item's 'levels').",
+                    entities=groups,
+                )
+            )
+        elif len(codes) > 1:
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="BAR_DIAMETER_BILLED_TWICE",
+                    message=f"{where} are weighed by BOQ items {', '.join(codes)}: they are "
+                    "counted in each.",
+                    entities=[f"boq:{code}" for code in codes],
+                )
+            )
     return issues
 
 

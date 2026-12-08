@@ -81,6 +81,19 @@
 #             = 242.15 kg / 3.956 m3 = 61.2 kg/m3 (band 50..120)
 #   Diameter totals: 8mm 815.880m (322.273kg), 10mm 299.28m (184.656kg), 12mm 301.60m (267.821kg),
 #                    16mm 326.00m (515.080kg), 20mm 205.20m (506.844kg); total 1796.674 kg (1.797 MT).
+#
+# Steel items (M6b-1, `reinforcement` in MT; one line per diameter and level, L = that level's
+# tonnes on the BBS sheet, each line rounded to 3 decimals as the rule set rounds lines):
+#   STL-1  8 mm  FDN 140.592 x 0.395 = 55.534 kg 0.056; GF 199.848 x 0.395 = 78.940 kg 0.079;
+#                FF 475.440 x 0.395 = 187.799 kg 0.188                         total 0.323 MT
+#   STL-2 10 mm  FDN 75.40 x 0.617 = 46.522 kg 0.047; FF 223.88 x 0.617 = 138.134 kg 0.138
+#         12 mm  FDN 301.60 x 0.888 = 267.821 kg 0.268                         total 0.453 MT
+#   STL-3 16 mm  FDN 171.28 x 1.58 = 270.622 kg 0.271; GF 14.44 x 1.58 = 22.815 kg 0.023;
+#                FF 140.28 x 1.58 = 221.642 kg 0.222
+#         20 mm  FDN 54.00 x 2.47 = 133.380 kg 0.133; GF 151.20 x 2.47 = 373.464 kg 0.373
+#                                                                              total 1.022 MT
+#   The items add up to 1.798 MT against the schedule's 1.797 MT: each line is rounded to the
+#   tonne's third decimal (1 kg); with rounding.round_at item_total they add up to 1.797.
 schema_version: "0.1"
 
 project:
@@ -258,6 +271,22 @@ boq_items:
       (demonstration)
     unit: Sqm
     calculator: extra_height_formwork
+  - code: "STL-1"
+    description: Steel reinforcement for RCC work, 8 mm dia bars, cut, bent and placed
+      (demonstration)
+    unit: MT
+    calculator: reinforcement
+    diameters: [8]
+  - code: "STL-2"
+    description: Steel reinforcement for RCC work, 10 and 12 mm dia bars (demonstration)
+    unit: MT
+    calculator: reinforcement
+    diameters: [10, 12]
+  - code: "STL-3"
+    description: Steel reinforcement for RCC work, 16 and 20 mm dia bars (demonstration)
+    unit: MT
+    calculator: reinforcement
+    diameters: [16, 20]
 
 bar_groups:
   # Footings (FA 1500x1500x300, FB 2000x1800x450 double-mat + chairs, FC 1200x1200x300)

@@ -1271,7 +1271,8 @@ Some overlap is possible and sensible. For example, the viewer part of Phase 4 c
 - **Delivered as milestone M6**, in steps:
   - **M6a-1 (built):** rule-set section `bbs` (bend deductions none or IS 2502, the steel and its bend radius k, IS 2502 Table II hook allowances, stirrup hooks per IS 13920, laps, stock length, rounding of kilograms or of cutting lengths per IS 2502 cl. 5.1.1 / IS 1200 Pt 8 cl. 3.5.1, IS 1786 nominal masses, count rounding, indicative steel ratios), `Unit.MT`, bar shapes and `bar_groups`, and the schedule engine `takeoff/bbs.py` (Decimal; unweighed diameters MISSING_INFO).
   - **M6a-2 (built):** `bbs.cover_mm` (IS 456:2000 cl. 26.4.2 & Table 16, confirm), circular `ring` shape, parametric `from_member` generators (footings, rectangular/circular columns, beams, slabs), post-takeoff checks (`BAR_EXCEEDS_STOCK_LENGTH`, `MAT_NO_CHAIRS`, indicative `STEEL_RATIO_OUT_OF_BAND` reusing member concrete calculators), and parametric reinforcement in `examples/sample_frame.yaml`.
-  - **M6b:** the BBS sheet, the steel abstract and BOQ items in MT; a private BBS benchmark.
+  - **M6b-1 (built):** the workbook's `BBS` sheet (rows per bar group with a..f, hooks, bend deductions, laps, cutting and total lengths as formulas; a column per diameter by `IF`; metres, `ROUND(m x kg/m, 3)` kg and MT per level and in all), the `reinforcement` calculator (`MT`/`Kg`, `diameters` selector) with L linked to the sheet's per-level totals, billing checks (`BAR_DIAMETER_NOT_BILLED`, `BAR_DIAMETER_BILLED_TWICE`), `MT` read as the metric tonne in BOQ import, Trace rows for bars, and `IF`/`ROUNDUP`/`MROUND` in the test recalculation.
+  - **M6b-2:** the steel abstract; a private BBS benchmark.
   - **M6c:** reinforcement read from schedules on drawings; a Reinforcement tab in the app.
 
 #### Phase 9: Project lifecycle (5–7 weeks)

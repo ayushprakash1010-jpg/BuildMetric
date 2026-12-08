@@ -151,6 +151,39 @@ class LineFactory:
             group=derived.group,
         )
 
+    def weight(
+        self,
+        *,
+        level: str,
+        description: str,
+        dia_mm: int,
+        value: Decimal | None,
+        status: Status = Status.CALCULATED,
+        sources: Iterable[str] = (),
+        rule_refs: Iterable[str] = (),
+        notes: Iterable[str] = (),
+    ) -> MeasurementLine:
+        """A reinforcement line: 1 x L, L the weight (kg or tonnes, the item's unit) of the
+        bars of one diameter at one level on the bar bending schedule; None: not weighed."""
+        if value is None and status not in NO_QUANTITY:
+            raise ValueError("a weight line without a value must say why (MISSING_INFO)")
+        nos = Decimal(1)
+        quantity = None if status in NO_QUANTITY else line_quantity(nos, [value], self.places)
+        return MeasurementLine(
+            item_code=self.item.code,
+            level=level,
+            location=description,
+            description=description,
+            nos=nos,
+            length_m=value,
+            quantity=quantity,
+            status=status,
+            sources=list(sources),
+            rule_refs=list(rule_refs),
+            notes=list(notes),
+            bar_dia_mm=dia_mm,
+        )
+
 
 def overlap_mm(a_low: int, a_high: int, b_low: int, b_high: int) -> int:
     """Length of the overlap of two vertical ranges (e.g. an opening and a finish zone)."""

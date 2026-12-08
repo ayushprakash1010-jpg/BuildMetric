@@ -70,6 +70,11 @@ def bar_schedule(ctx: Context) -> tuple[BarSchedule, list[Issue]]:
         return BarSchedule(lines=lines), issues
     assert rules is not None
     totals = _totals(lines, rules)
+    level_totals = [
+        total
+        for level in dict.fromkeys(line.level for line in lines)
+        for total in _totals([ln for ln in lines if ln.level == level], rules, level)
+    ]
     for total in totals:
         if total.unit_kg_m is None:
             issues.append(
@@ -82,7 +87,7 @@ def bar_schedule(ctx: Context) -> tuple[BarSchedule, list[Issue]]:
                     entities=[ln.group for ln in lines if ln.dia_mm == total.dia_mm],
                 )
             )
-    return BarSchedule(lines=lines, totals=totals), issues
+    return BarSchedule(lines=lines, totals=totals, level_totals=level_totals), issues
 
 
 def _ordered(ctx: Context) -> list[BarGroup]:
@@ -568,7 +573,8 @@ def _deductions(
     return total, ["bbs.bend_deduction", "bbs.bend_deduction_d"], notes
 
 
-def _totals(lines: list[BbsLine], rules: BbsRules) -> list[DiameterTotal]:
+def _totals(lines: list[BbsLine], rules: BbsRules, level: str | None = None) -> list[DiameterTotal]:
+    """Metres, kilograms and tonnes of each diameter of these lines (of one level, or all)."""
     by_dia: dict[int, list[BbsLine]] = defaultdict(list)
     for line in lines:
         if line.dia_mm is not None:
@@ -581,7 +587,10 @@ def _totals(lines: list[BbsLine], rules: BbsRules) -> list[DiameterTotal]:
         metres = sum((ln.total_m for ln in group if ln.total_m is not None), Decimal(0))
         weight = rules.unit_weights_kg_m.get(dia)
         total = DiameterTotal(
-            dia_mm=dia, total_m=metres, status=worst_status(ln.status for ln in group)
+            dia_mm=dia,
+            level=level,
+            total_m=metres,
+            status=worst_status(ln.status for ln in group),
         )
         if weight is None:
             total.status = Status.MISSING_INFO

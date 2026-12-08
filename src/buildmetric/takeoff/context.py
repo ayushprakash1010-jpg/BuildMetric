@@ -21,6 +21,7 @@ from buildmetric.model.building import (
     Room,
     Wall,
 )
+from buildmetric.model.results import BarSchedule
 from buildmetric.rules.ruleset import RuleSet
 
 
@@ -39,6 +40,8 @@ class Context:
     beams_by_room: dict[str, list[Beam]]
     footing_types: dict[str, FootingType]
     column_types: dict[str, ColumnType]
+    #: The bar bending schedule, worked out before the BOQ items (reinforcement items weigh it).
+    bbs: BarSchedule | None = None
 
     @classmethod
     def build(cls, model: ProjectModel, rules: RuleSet) -> Context:

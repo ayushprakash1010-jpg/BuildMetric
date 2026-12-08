@@ -498,13 +498,13 @@ def test_structural_journey(server, browser, tmp_path):
     assert panel("Columns").locator("table.edit tbody tr").count() == 4
     saved()
 
-    # Add typical structural BOQ items and number them 1..10.
+    # Add typical structural BOQ items (concrete, formwork, steel) and number them 1..11.
     page.locator("#tabs a[data-tab=boq]").click()
     boq = panel("BOQ items")
     boq.get_by_role("button", name="Add typical structural items").click()
     rows = boq.locator("table.edit tbody tr")
-    assert rows.count() == 10
-    for idx in range(10):
+    assert rows.count() == 11
+    for idx in range(11):
         inp = rows.nth(idx).locator("td").first.locator("input")
         inp.fill(str(idx + 1))
         inp.press("Tab")
@@ -618,7 +618,8 @@ def test_framing_journey(server, browser, tmp_path):
     boq = panel("BOQ items")
     boq.get_by_role("button", name="Add typical structural items").click()
     rows = boq.locator("table.edit tbody tr")
-    for idx in range(10):
+    assert rows.count() == 11
+    for idx in range(11):
         inp = rows.nth(idx).locator("td").first.locator("input")
         inp.fill(str(idx + 1))
         inp.press("Tab")

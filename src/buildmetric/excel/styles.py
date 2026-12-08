@@ -61,6 +61,15 @@ class Styles:
             "key": {"bold": True, "valign": "top"},
             "value": {"text_wrap": True, "valign": "top"},
             "section": {"bold": True, "font_size": 11, "bottom": 1},
+            #: A bar diameter heading the BBS sheet's column of that diameter (a number).
+            "dia_header": {
+                "bold": True,
+                "border": 1,
+                "bg_color": "#D9E1F2",
+                "align": "center",
+                "valign": "vcenter",
+                "num_format": '0" mm"',
+            },
         }
 
     def get(self, kind: str, fill: str | None = None) -> Format:

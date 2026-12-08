@@ -2,45 +2,98 @@
 
 import math
 import re
+from decimal import ROUND_UP
 from decimal import Decimal as D
+
+from openpyxl.utils import column_index_from_string
 
 from buildmetric.units import round_half_up
 
 # 1-based columns of the Measurement sheet.
 C_NOS, C_L, C_B, C_H, C_QTY, C_REF = 4, 5, 6, 7, 8, 10
 
+_SHEET_REF = re.compile(r"\b([A-Za-z]+)!\$?([A-Z]{1,3})\$?(\d+)\b")
+_RANGE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)")
+_CELL = re.compile(r"(?<![A-Za-z_.])\$?([A-Z]{1,3})\$?(\d+)\b")
 
-def excel_eval(formula: str, ws, row: int) -> float:
-    """Evaluate one of our formulas the way Excel does (doubles), from the cached cells."""
 
-    def value(ref: str) -> float:
-        cell = ws[ref].value
+def excel_eval(formula: str, ws, row: int | None = None, wb=None) -> float:
+    """Evaluate one of our formulas the way Excel does (doubles), from the cached cells of
+    ``ws`` (and of the other sheets of ``wb`` it refers to). Blank cells count as 0; text cells
+    are left out of SUM and PRODUCT, as Excel leaves them."""
+
+    def number(sheet, col: str, r: str) -> float:
+        cell = sheet[f"{col}{r}"].value
         return 0.0 if cell is None else float(cell)
 
+    def cells(sheet, c1: str, r1: str, c2: str, r2: str) -> list[float]:
+        found = []
+        for r in range(int(r1), int(r2) + 1):
+            for c in range(column_index_from_string(c1), column_index_from_string(c2) + 1):
+                value = sheet.cell(r, c).value
+                if isinstance(value, int | float) and not isinstance(value, bool):
+                    found.append(float(value))
+        return found
+
     expr = formula.lstrip("=")
-    expr = re.sub(
-        r"PRODUCT\(D(\d+):G\1\)",
-        lambda m: "*".join(
-            str(ws.cell(int(m.group(1)), c).value)
-            for c in (C_NOS, C_L, C_B, C_H)
-            if ws.cell(int(m.group(1)), c).value is not None
-        ),
+    expr = _SHEET_REF.sub(lambda m: repr(number(wb[m.group(1)], m.group(2), m.group(3))), expr)
+
+    def aggregate(m: re.Match) -> str:
+        name, args = m.group(1), m.group(2)
+        values: list[float] = []
+        for part in args.split(","):
+            found = _RANGE.fullmatch(part.strip())
+            if found:
+                values += cells(ws, *found.groups())
+            else:
+                values.append(eval(_plain(part, ws, number)))  # a single cell
+        result = math.prod(values) if name == "PRODUCT" else math.fsum(values)
+        return repr(float(result))
+
+    expr = re.sub(r"\b(SUM|PRODUCT)\(([^()]*)\)", aggregate, expr)
+    expr = _plain(expr, ws, number)
+    return eval(  # our own formulas, from our workbook
         expr,
+        {
+            "math": math,
+            "_round": _excel_round,
+            "_roundup": _excel_roundup,
+            "_mround": _excel_mround,
+            "_if": lambda cond, a, b: a if cond else b,
+        },
     )
-    expr = re.sub(r"\b([D-G])(\d+)\b", lambda m: repr(value(m.group(0))), expr)
-    expr = expr.replace("PI()", repr(math.pi)).replace("SQRT", "math.sqrt").replace("^", "**")
-    expr = re.sub(r"ROUND\((.*),(\d+)\)$", r"_round(\1,\2)", expr)
-    return eval(expr, {"math": math, "_round": _excel_round})  # our own formulas, from our workbook
+
+
+def _plain(expr: str, ws, number) -> str:
+    """Functions as Python, cell references as their values, Excel's '=' as '=='."""
+    expr = re.sub(r"\bMROUND\(", "_mround(", expr)
+    expr = re.sub(r"\bROUNDUP\(", "_roundup(", expr)
+    expr = re.sub(r"\bROUND\(", "_round(", expr)
+    expr = re.sub(r"\bIF\(", "_if(", expr)
+    expr = expr.replace("PI()", repr(math.pi)).replace("SQRT(", "math.sqrt(").replace("^", "**")
+    expr = _CELL.sub(lambda m: repr(number(ws, m.group(1), m.group(2))), expr)
+    return re.sub(r"(?<![<>=!])=(?!=)", "==", expr)
 
 
 def _excel_round(value: float, places: int) -> float:
     # Excel rounds the value as it shows it, to 15 significant digits.
-    return float(round_half_up(D(f"{value:.15g}"), places))
+    return float(round_half_up(D(f"{value:.15g}"), int(places)))
 
 
-def rows_by_ref(ws):
+def _excel_roundup(value: float, places: int) -> float:
+    """ROUNDUP: away from zero, of the value to 15 significant digits."""
+    return float(D(f"{value:.15g}").quantize(D(1).scaleb(-int(places)), rounding=ROUND_UP))
+
+
+def _excel_mround(value: float, multiple: float) -> float:
+    """MROUND: the nearest multiple, halves away from zero."""
+    times = round_half_up(D(f"{value / multiple:.15g}"), 0)
+    return float(times) * multiple
+
+
+def rows_by_ref(ws, prefix: str = "ML-", col: int = C_REF):
     return {
-        ws.cell(r, C_REF).value: r
+        ws.cell(r, col).value: r
         for r in range(1, ws.max_row + 1)
-        if str(ws.cell(r, C_REF).value or "").startswith("ML-")
+        if str(ws.cell(r, col).value or "").startswith(prefix)
     }

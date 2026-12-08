@@ -19,23 +19,42 @@ bars unweighed, MISSING_INFO, never weighed as nothing.
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from decimal import Decimal
+from typing import Any
 
-from buildmetric.model.building import BAR_MEMBER_KEYS, BAR_SHAPES, BarGroup
+from buildmetric.model.building import (
+    BAR_MEMBER_KEYS,
+    BAR_SHAPES,
+    BarFromMember,
+    BarGroup,
+    Column,
+    FrameBeam,
+)
 from buildmetric.model.enums import Severity, Status, worst_status
 from buildmetric.model.results import BarSchedule, BbsLine, DiameterTotal, Issue
 from buildmetric.rules.ruleset import BbsRules
 from buildmetric.takeoff.context import Context
 from buildmetric.units import MM_PER_M, round_count, round_half_up, round_step
 
+_MEMBER_KINDS = {
+    "footings": "footing",
+    "columns": "column",
+    "frame_beams": "beam",
+    "slabs": "slab",
+    "staircases": "staircase",
+}
+
 
 def bar_schedule(ctx: Context) -> tuple[BarSchedule, list[Issue]]:
     """The schedule of the model's bar groups, and issues (diameters with no nominal mass, a
     rule set without bbs rules)."""
     rules = ctx.rules.bbs
-    counts = {e.id: e.count for key in BAR_MEMBER_KEYS for e in getattr(ctx.model, key)}
-    lines = [_line(group, rules, counts, ctx) for group in _ordered(ctx)]
+    members: dict[str, tuple[str, Any]] = {
+        e.id: (_MEMBER_KINDS[key], e) for key in BAR_MEMBER_KEYS for e in getattr(ctx.model, key)
+    }
+    lines = [_line(group, rules, members, ctx) for group in _ordered(ctx)]
     for number, line in enumerate(lines, start=1):
         line.id = f"BB-{number:05d}"
     issues: list[Issue] = []
@@ -71,7 +90,12 @@ def _ordered(ctx: Context) -> list[BarGroup]:
     return sorted(ctx.model.bar_groups, key=lambda g: order[g.level])
 
 
-def _line(group: BarGroup, rules: BbsRules | None, counts: dict[str, int], ctx: Context) -> BbsLine:
+def _line(
+    group: BarGroup,
+    rules: BbsRules | None,
+    members_map: dict[str, tuple[str, Any]],
+    ctx: Context,
+) -> BbsLine:
     line = BbsLine(
         group=group.id,
         level=group.level,
@@ -93,27 +117,39 @@ def _line(group: BarGroup, rules: BbsRules | None, counts: dict[str, int], ctx: 
 
     missing: list[str] = []
     names, bends, hooks = BAR_SHAPES[group.shape]
-    given = {k: v for k, v in group.segments.model_dump().items() if v is not None}
-    if group.shape == "custom":
-        names = tuple(k for k in names if k in given)
-        bends = tuple(group.bends_deg or ())
-        hooks = tuple(group.hooks_deg or ())
-        if not names:
-            missing.append(f"Bar group {group.id}: a custom bar needs its segments.")
-    absent = [k for k in names if k not in given]
-    if absent:
-        missing.append(
-            f"Bar group {group.id}: segment(s) {', '.join(absent)} of the {group.shape} bar "
-            "not given."
+    gen_notes: list[str] = []
+    if group.from_member is not None:
+        given, span_mm, end_mm, gen_notes = _segments_from_member(
+            group, rules, members_map, ctx, line
         )
+        missing += gen_notes
+    else:
+        given = {k: v for k, v in group.segments.model_dump().items() if v is not None}
+        span_mm, end_mm = group.span_mm, group.end_mm
+        if group.shape == "custom":
+            names = tuple(k for k in names if k in given)
+            bends = tuple(group.bends_deg or ())
+            hooks = tuple(group.hooks_deg or ())
+            if not names:
+                missing.append(f"Bar group {group.id}: a custom bar needs its segments.")
+    if group.from_member is None or not missing:
+        absent = [k for k in names if k not in given]
+        if absent:
+            missing.append(
+                f"Bar group {group.id}: segment(s) {', '.join(absent)} of the {group.shape} bar "
+                "not given."
+            )
     if group.dia_mm is None:
         missing.append(f"Bar group {group.id}: bar diameter not given (dia_mm).")
     line.segments_m = {k: Decimal(given[k]) / MM_PER_M for k in names if k in given}
 
-    per_member, count_note = _per_member(group, rules, line)
-    if count_note:
-        missing.append(count_note)
-    members = group.members or (counts.get(group.member) if group.member else None)
+    per_member: int | None = None
+    if not (gen_notes and group.spacing_mm is not None and span_mm is None):
+        per_member, count_note = _per_member(group, rules, line, span_mm=span_mm, end_mm=end_mm)
+        if count_note:
+            missing.append(count_note)
+    info = members_map.get(group.member) if group.member else None
+    members = group.members or (info[1].count if info else None)
     if members is None:
         missing.append(f"Bar group {group.id}: how many members alike is unknown.")
     line.members, line.per_member = members, per_member
@@ -159,7 +195,313 @@ def _line(group: BarGroup, rules: BbsRules | None, counts: dict[str, int], ctx: 
     return line
 
 
-def _per_member(group: BarGroup, rules: BbsRules, line: BbsLine) -> tuple[int | None, str | None]:
+def _segments_from_member(
+    group: BarGroup,
+    rules: BbsRules,
+    members_map: dict[str, tuple[str, Any]],
+    ctx: Context,
+    line: BbsLine,
+) -> tuple[dict[str, int], int | None, int | None, list[str]]:
+    assert group.member is not None and group.from_member is not None
+    if group.shape == "custom":
+        return {}, None, None, [f"Bar group {group.id}: a custom bar needs explicit segments."]
+    info = members_map.get(group.member)
+    if info is None:
+        return {}, None, None, [f"Bar group {group.id}: unknown member '{group.member}'."]
+    kind, entry = info
+    spec = group.from_member
+    if spec.cover_mm is not None:
+        cover = spec.cover_mm
+    elif kind in rules.cover_mm:
+        cover = rules.cover_mm[kind]
+        line.rule_refs.append("bbs.cover_mm")
+    else:
+        return (
+            {},
+            None,
+            None,
+            [
+                f"Rule set {ctx.rules.ref} has no cover for {kind} in bbs.cover_mm: "
+                "set bbs.cover_mm or from_member.cover_mm."
+            ],
+        )
+
+    dist_span: int | None = None
+    notes: list[str] = []
+    segs: dict[str, int] = {}
+    if kind == "footing":
+        ftype = ctx.footing_types.get(entry.type)
+        if ftype is None:
+            notes.append(
+                f"Footing type {entry.type} (footing {entry.id}) is not in the footing schedule: "
+                "its size is unknown."
+            )
+        else:
+            segs, dist_span, notes = _panel_segments(
+                group, spec, ftype.length_mm, ftype.breadth_mm, ftype.depth_mm, cover, kind
+            )
+    elif kind == "slab":
+        segs, dist_span, notes = _panel_segments(
+            group, spec, entry.length_mm, entry.breadth_mm, entry.thickness_mm, cover, kind
+        )
+    elif kind == "column":
+        segs, dist_span, notes = _column_segments(group, spec, entry, cover, ctx)
+    elif kind == "beam":
+        segs, dist_span, notes = _beam_segments(group, spec, entry, cover)
+    else:
+        notes.append(
+            f"Bar group {group.id}: parametric segments are not supported for {kind} "
+            "(give explicit segments)."
+        )
+
+    bad = [k for k, v in segs.items() if v <= 0]
+    if bad:
+        notes.append(
+            f"Bar group {group.id}: cover {cover} mm leaves no positive length for "
+            f"segment(s) {', '.join(bad)}."
+        )
+        segs = {}
+    span_mm = group.span_mm if group.span_mm is not None else dist_span
+    end_mm = group.end_mm if group.end_mm is not None else cover
+    return segs, span_mm, end_mm, notes
+
+
+def _panel_segments(
+    group: BarGroup,
+    spec: BarFromMember,
+    length_mm: int,
+    breadth_mm: int,
+    thickness_mm: int | None,
+    cover: int,
+    kind: str,
+) -> tuple[dict[str, int], int | None, list[str]]:
+    shape = group.shape
+    if shape == "chair":
+        leg = (
+            spec.leg_mm
+            if spec.leg_mm is not None
+            else (None if thickness_mm is None else thickness_mm - 2 * cover)
+        )
+        notes: list[str] = []
+        if leg is None:
+            notes.append(
+                f"Bar group {group.id}: {kind} thickness is unknown; set from_member.leg_mm "
+                "or member thickness."
+            )
+        if spec.foot_mm is None or spec.top_mm is None:
+            notes.append(f"Bar group {group.id}: a parametric chair bar needs foot_mm and top_mm.")
+        if notes or leg is None or spec.foot_mm is None or spec.top_mm is None:
+            return {}, None, notes
+        return (
+            {"a": spec.foot_mm, "b": leg, "c": spec.top_mm, "d": leg, "e": spec.foot_mm},
+            None,
+            [],
+        )
+
+    if shape not in ("straight", "straight_hooked", "l_bar", "u_bar"):
+        return (
+            {},
+            None,
+            [
+                f"Bar group {group.id}: shape '{shape}' is not generated from a {kind} "
+                "(give explicit segments)."
+            ],
+        )
+    if spec.along not in ("length", "breadth"):
+        return (
+            {},
+            None,
+            [
+                f"Bar group {group.id}: set from_member.along ('length' or 'breadth') for "
+                f"{kind} {shape}."
+            ],
+        )
+    along_len = length_mm if spec.along == "length" else breadth_mm
+    dist_span = breadth_mm if spec.along == "length" else length_mm
+    main = along_len + 2 * spec.bearing_mm - 2 * cover
+    if shape in ("straight", "straight_hooked"):
+        return {"a": main}, dist_span, []
+    leg = (
+        spec.leg_mm
+        if spec.leg_mm is not None
+        else (None if thickness_mm is None else thickness_mm - 2 * cover)
+    )
+    if leg is None:
+        return (
+            {},
+            dist_span,
+            [
+                f"Bar group {group.id}: {kind} thickness is unknown; set from_member.leg_mm "
+                "or member thickness."
+            ],
+        )
+    if shape == "l_bar":
+        return {"a": leg, "b": main}, dist_span, []
+    return {"a": leg, "b": main, "c": leg}, dist_span, []
+
+
+def _tie_segments(
+    group: BarGroup,
+    spec: BarFromMember,
+    width_mm: int,
+    depth_mm: int,
+    cover: int,
+    label: str,
+) -> tuple[dict[str, int], list[str]]:
+    w, d = width_mm - 2 * cover, depth_mm - 2 * cover
+    if group.shape == "stirrup":
+        return {"a": w, "b": d, "c": w, "d": d}, []
+    if spec.along not in ("width", "depth"):
+        return (
+            {},
+            [
+                f"Bar group {group.id}: set from_member.along ('width' or 'depth') for a "
+                f"{label} link."
+            ],
+        )
+    return {"a": w if spec.along == "width" else d}, []
+
+
+def _column_segments(
+    group: BarGroup, spec: BarFromMember, column: Column, cover: int, ctx: Context
+) -> tuple[dict[str, int], int | None, list[str]]:
+    ctype = ctx.column_types.get(column.type)
+    if ctype is None:
+        return (
+            {},
+            None,
+            [
+                f"Column type {column.type} (column {column.id}) is not in the column schedule: "
+                "its size is unknown."
+            ],
+        )
+    height = column.height_mm or ctx.levels[column.level].storey_height_mm
+    shape = group.shape
+    if shape in ("straight", "straight_hooked", "l_bar"):
+        if height is None:
+            return (
+                {},
+                None,
+                [
+                    f"Column height unknown: set height_mm on column {column.id} or "
+                    f"storey_height_mm on level {column.level}."
+                ],
+            )
+        run = height + 2 * spec.bearing_mm
+        if shape in ("straight", "straight_hooked"):
+            return {"a": run}, None, []
+        if spec.leg_mm is None:
+            return (
+                {},
+                None,
+                [f"Bar group {group.id}: set from_member.leg_mm for a column l_bar."],
+            )
+        return {"a": spec.leg_mm, "b": run}, None, []
+
+    if shape == "ring":
+        if not ctype.circular:
+            return (
+                {},
+                height,
+                [
+                    f"Column {column.id} ({ctype.tag}) is rectangular: use shape 'stirrup' "
+                    "instead of 'ring'."
+                ],
+            )
+        assert ctype.diameter_mm is not None
+        core = ctype.diameter_mm - 2 * cover
+        if core <= 0:
+            return (
+                {},
+                height,
+                [f"Bar group {group.id}: cover {cover} mm leaves no positive ring diameter."],
+            )
+        circ = int(round_half_up(Decimal(str(math.pi)) * Decimal(core), 0))
+        return {"a": circ}, height, []
+
+    if shape in ("stirrup", "link"):
+        if ctype.circular:
+            return (
+                {},
+                height,
+                [
+                    f"Column {column.id} ({ctype.tag}) is circular: use shape 'ring' instead of "
+                    f"'{shape}'."
+                ],
+            )
+        assert ctype.width_mm is not None and ctype.depth_mm is not None
+        segs, notes = _tie_segments(group, spec, ctype.width_mm, ctype.depth_mm, cover, "column")
+        if group.spacing_mm is not None and group.span_mm is None and height is None:
+            notes.append(
+                f"Column height unknown: set height_mm on column {column.id} or "
+                f"storey_height_mm on level {column.level}."
+            )
+        return segs, height, notes
+
+    return (
+        {},
+        None,
+        [
+            f"Bar group {group.id}: shape '{shape}' is not generated from a column "
+            "(give explicit segments)."
+        ],
+    )
+
+
+def _beam_segments(
+    group: BarGroup, spec: BarFromMember, beam: FrameBeam, cover: int
+) -> tuple[dict[str, int], int | None, list[str]]:
+    shape = group.shape
+    if shape in ("straight", "straight_hooked", "l_bar", "u_bar"):
+        main = beam.length_mm + 2 * spec.bearing_mm - 2 * cover
+        if shape in ("straight", "straight_hooked"):
+            return {"a": main}, None, []
+        leg = (
+            spec.leg_mm
+            if spec.leg_mm is not None
+            else (None if beam.depth_mm is None else beam.depth_mm - 2 * cover)
+        )
+        if leg is None:
+            return (
+                {},
+                None,
+                [
+                    f"Beam size unknown: set depth_mm on beam {beam.id} or "
+                    f"from_member.leg_mm on {group.id}."
+                ],
+            )
+        if shape == "l_bar":
+            return {"a": leg, "b": main}, None, []
+        return {"a": leg, "b": main, "c": leg}, None, []
+
+    if shape in ("stirrup", "link"):
+        if beam.width_mm is None or beam.depth_mm is None:
+            return (
+                {},
+                beam.length_mm,
+                [f"Beam size unknown: set width_mm and depth_mm on beam {beam.id}."],
+            )
+        segs, notes = _tie_segments(group, spec, beam.width_mm, beam.depth_mm, cover, "beam")
+        return segs, beam.length_mm, notes
+
+    return (
+        {},
+        None,
+        [
+            f"Bar group {group.id}: shape '{shape}' is not generated from a beam "
+            "(give explicit segments)."
+        ],
+    )
+
+
+def _per_member(
+    group: BarGroup,
+    rules: BbsRules,
+    line: BbsLine,
+    *,
+    span_mm: int | None = None,
+    end_mm: int | None = None,
+) -> tuple[int | None, str | None]:
     if group.per_member is not None:
         return group.per_member, None
     if group.spacing_mm is None:
@@ -167,9 +509,9 @@ def _per_member(group: BarGroup, rules: BbsRules, line: BbsLine) -> tuple[int | 
             None,
             f"Bar group {group.id}: give per_member, or spacing_mm with span_mm and end_mm.",
         )
-    if group.span_mm is None or group.end_mm is None:
+    if span_mm is None or end_mm is None:
         return None, f"Bar group {group.id}: a spacing needs span_mm and end_mm (the end distance)."
-    clear = group.span_mm - 2 * group.end_mm
+    clear = span_mm - 2 * end_mm
     if clear <= 0:
         return None, f"Bar group {group.id}: the end distances leave no span for bars."
     line.rule_refs.append("bbs.count_rounding")

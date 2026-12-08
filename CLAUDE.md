@@ -21,11 +21,13 @@ Built:
   landing beams as frame beams with `landing`, edges in Rmt, `extra_height_areas`
   (`takeoff/stairs.py`); thresholds in `formwork.edge_rmt_max_mm`,
   `formwork.extra_height_above_mm` and `formwork.extra_height_stage_mm`;
-- the bar bending schedule core (M6a-1): `bar_groups` (a shape from `BAR_SHAPES` with segments
-  a..f, a member or `members`, bars per member or a spacing, laps, hooks), computed in
-  `takeoff/bbs.py` into `TakeoffResult.bbs` (cutting and total lengths, metres, kg and MT by
-  diameter) under the rule set's `bbs` section (`bend_deduction` none | is2502, hooks, laps,
-  rounding, IS 1786 nominal masses, count rounding); an unweighed diameter is MISSING_INFO;
+- the bar bending schedule core (M6a-1, M6a-2): `bar_groups` (a shape from `BAR_SHAPES`,
+  including `ring`, with explicit segments a..f or `from_member` dimensions derived from
+  footings, columns, beams and slabs using `bbs.cover_mm`; a member or `members`; bars per
+  member or spacing, laps, hooks), computed in `takeoff/bbs.py` into `TakeoffResult.bbs`
+  (cutting and total lengths, metres, kg and MT by diameter) under `bbs`; `takeoff/checks.py`
+  (`check_bbs`) flags stock-length exceedance, double-layer mats without chairs, unweighed
+  diameters (`MISSING_INFO`) and indicative `kg/m3` steel ratios (`INFO`);
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
@@ -62,8 +64,8 @@ Built:
   (`--report out.md`).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
-elevations (face heights are entered); the BBS Excel sheet, steel BOQ items in MT, bars from
-member sizes and reinforcement read from drawings (M6a-2 to M6c).
+elevations (face heights are entered); the BBS Excel sheet, steel BOQ items in MT and
+reinforcement read from drawings (M6b to M6c).
 
 ## Non-negotiable engineering rules
 

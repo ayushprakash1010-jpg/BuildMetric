@@ -4,16 +4,23 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable
+from decimal import Decimal
 
 from buildmetric.model.building import (
     FOOTING_CALCULATORS,
     FRAME_ELEMENTS,
     STAIR_CALCULATORS,
+    BarGroup,
     BoqItem,
 )
-from buildmetric.model.enums import Severity
-from buildmetric.model.results import Issue
+from buildmetric.model.enums import Severity, Unit
+from buildmetric.model.results import BarSchedule, BbsLine, Issue
+from buildmetric.rules.ruleset import BbsRules
 from buildmetric.takeoff.context import Context
+from buildmetric.takeoff.footings import footing_concrete
+from buildmetric.takeoff.frame import beam_concrete, column_concrete, slab_concrete
+from buildmetric.takeoff.stairs import stair_concrete
+from buildmetric.units import MM_PER_M, round_half_up
 
 
 def _covers(part: BoqItem, level_id: str) -> bool:
@@ -547,6 +554,118 @@ def _frame_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
                     "(slabs clear between beams), or to_slab_soffit with below_slab (slabs "
                     "measured through).",
                     entities=["concrete.column_height", "concrete.beam_depth"],
+                )
+            )
+    return issues
+
+
+def check_bbs(ctx: Context, schedule: BarSchedule | None) -> list[Issue]:
+    """Post-takeoff checks for bar groups: stock length without laps, double-layer mats
+    without chairs, and indicative kg/m3 ratios against the member's concrete volume."""
+    rules = ctx.rules.bbs
+    if schedule is None or rules is None:
+        return []
+    issues: list[Issue] = []
+    stock_m = Decimal(rules.stock_length_mm) / MM_PER_M
+    for line in schedule.lines:
+        if line.cutting_m is None:
+            continue
+        pieces = line.laps + 1
+        piece_m = line.cutting_m / pieces
+        if piece_m > stock_m:
+            tail = (
+                "with no laps"
+                if line.laps == 0
+                else f"with {line.laps} lap(s) ({round_half_up(piece_m, 3)} m per bar)"
+            )
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="BAR_EXCEEDS_STOCK_LENGTH",
+                    message=f"Bar group {line.group} ({line.mark}): cutting length "
+                    f"{line.cutting_m} m exceeds stock length {stock_m} m {tail}.",
+                    entities=[line.group, *([line.member] if line.member else [])],
+                )
+            )
+
+    by_member: dict[str, list[BarGroup]] = defaultdict(list)
+    for group in ctx.model.bar_groups:
+        if group.member is not None:
+            by_member[group.member].append(group)
+    for mat_id in [f.id for f in ctx.model.footings] + [s.id for s in ctx.model.slabs]:
+        groups = by_member.get(mat_id, [])
+        layers = {g.layer for g in groups}
+        if "bottom" in layers and "top" in layers and not any(g.shape == "chair" for g in groups):
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="MAT_NO_CHAIRS",
+                    message=f"Member {mat_id} has top and bottom reinforcement layers with no "
+                    "chair bars.",
+                    entities=[mat_id],
+                )
+            )
+
+    issues += _steel_ratio_checks(ctx, schedule, rules)
+    return issues
+
+
+def _steel_ratio_checks(ctx: Context, schedule: BarSchedule, rules: BbsRules) -> list[Issue]:
+    model = ctx.model
+    lines_by_member: dict[str, list[BbsLine]] = defaultdict(list)
+    for line in schedule.lines:
+        if line.member is not None:
+            lines_by_member[line.member].append(line)
+
+    concrete_by_kind = (
+        ("footing", [f.id for f in model.footings], "footing_concrete", footing_concrete),
+        ("column", [c.id for c in model.columns], "column_concrete", column_concrete),
+        ("beam", [b.id for b in model.frame_beams], "beam_concrete", beam_concrete),
+        ("slab", [s.id for s in model.slabs], "slab_concrete", slab_concrete),
+        ("staircase", [st.id for st in model.staircases], "stair_concrete", stair_concrete),
+    )
+    issues: list[Issue] = []
+    for kind, member_ids, calc_name, concrete_fn in concrete_by_kind:
+        band = rules.ratio_bands_kg_m3.get(kind)
+        if band is None:
+            continue
+        active_ids = [mid for mid in member_ids if mid in lines_by_member]
+        if not active_ids:
+            continue
+        bar_lines = [ln for mid in active_ids for ln in lines_by_member[mid]]
+        if any(
+            ln.total_m is None or ln.dia_mm is None or ln.dia_mm not in rules.unit_weights_kg_m
+            for ln in bar_lines
+        ):
+            continue
+        active_set = set(active_ids)
+        conc_lines = [
+            cln
+            for cln in concrete_fn(
+                BoqItem(code="_RATIO", description="_", unit=Unit.CUM, calculator=calc_name),
+                ctx,
+            )
+            if any(src in active_set for src in cln.sources)
+        ]
+        if not conc_lines or any(cln.quantity is None for cln in conc_lines):
+            continue
+        vol_m3 = sum((cln.quantity for cln in conc_lines if cln.quantity is not None), Decimal(0))
+        if vol_m3 <= 0:
+            continue
+        steel_kg = sum(
+            (ln.total_m * rules.unit_weights_kg_m[ln.dia_mm] for ln in bar_lines), Decimal(0)
+        )
+        ratio = round_half_up(steel_kg / vol_m3, 1)
+        low, high = band
+        if ratio < low or ratio > high:
+            issues.append(
+                Issue(
+                    severity=Severity.INFO,
+                    code="STEEL_RATIO_OUT_OF_BAND",
+                    message=f"{kind.capitalize()} reinforcement is {ratio} kg/m3 "
+                    f"({round_half_up(steel_kg, 1)} kg across {round_half_up(vol_m3, 3)} m3 "
+                    f"of concrete), outside the indicative band {low} to {high} kg/m3 (confirm).",
+                    entities=active_ids,
                 )
             )
     return issues

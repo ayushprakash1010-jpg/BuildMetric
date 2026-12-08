@@ -659,7 +659,16 @@ class ExtraHeightArea(_Strict):
 #: hooks (degrees: 180 a standard hook, 135 a stirrup or tie hook). "custom" takes any
 #: segments, with the bends and hooks given on the bar group.
 BarShape = Literal[
-    "straight", "straight_hooked", "l_bar", "u_bar", "crank", "stirrup", "link", "chair", "custom"
+    "straight",
+    "straight_hooked",
+    "l_bar",
+    "u_bar",
+    "crank",
+    "stirrup",
+    "ring",
+    "link",
+    "chair",
+    "custom",
 ]
 BAR_SHAPES: dict[str, tuple[tuple[str, ...], tuple[int, ...], tuple[int, ...]]] = {
     "straight": (("a",), (), ()),
@@ -672,6 +681,8 @@ BAR_SHAPES: dict[str, tuple[tuple[str, ...], tuple[int, ...], tuple[int, ...]]] 
     #: A closed stirrup or column tie: its four sides, three corners and two 135 degree hooks
     #: (the fourth corner is where the hooks overlap).
     "stirrup": (("a", "b", "c", "d"), (90, 90, 90), (135, 135)),
+    #: A circular hoop around a round column: its circumference with two 135 degree hooks.
+    "ring": (("a",), (), (135, 135)),
     #: A single-leg link with a hook at each end.
     "link": (("a",), (), (135, 135)),
     #: A chair: foot, leg, top, leg, foot.
@@ -694,6 +705,28 @@ class BarSegments(_Strict):
     f: PositiveInt | None = None
 
 
+class BarFromMember(_Strict):
+    """Compute a bar group's segments (and spacing span, when spaced) from the member's
+    dimensions rather than typing segments a..f by hand. Missing member dims make it
+    MISSING_INFO."""
+
+    #: Direction the bar runs along: length or breadth for a footing or slab (the perpendicular
+    #: side gives the spacing span); width or depth for a link across a column or beam; height
+    #: or length for longitudinal column or beam bars.
+    along: Literal["length", "breadth", "width", "depth", "height"] | None = None
+    #: Nominal cover (mm) on each face; None takes the rule set's bbs.cover_mm[kind].
+    cover_mm: NonNegativeInt | None = None
+    #: Leg height/length (mm) for l_bar / u_bar / chair; None derives thickness - 2 x cover on
+    #: footings, beams and slabs.
+    leg_mm: PositiveInt | None = None
+    #: Support bearing or end extension (mm) added at each end for spanning members (footing,
+    #: beam, slab; 0 for clear inside cover).
+    bearing_mm: NonNegativeInt = 0
+    #: Foot (a, e) and top (c) lengths (mm) of a chair.
+    foot_mm: PositiveInt | None = None
+    top_mm: PositiveInt | None = None
+
+
 class BarGroup(_Strict):
     """Bars of one mark in a member: ``per_member`` bars (or as many as fit at ``spacing_mm``
     along ``span_mm``) in each of ``members`` members, each cut to its shape's segments plus
@@ -708,6 +741,7 @@ class BarGroup(_Strict):
     dia_mm: PositiveInt | None = None
     shape: BarShape
     segments: BarSegments = Field(default_factory=BarSegments)
+    from_member: BarFromMember | None = None
     #: Custom shapes: the bends inside the bar and its hooks (degrees).
     bends_deg: list[Literal[45, 90, 135]] | None = None
     hooks_deg: list[Literal[135, 180]] | None = None
@@ -737,6 +771,11 @@ class BarGroup(_Strict):
             raise ValueError(
                 f"bar group {self.id}: a {self.shape} bar has no segment(s) {', '.join(extra)}"
             )
+        if self.from_member is not None:
+            if given:
+                raise ValueError(f"bar group {self.id}: give segments or from_member, not both")
+            if self.member is None:
+                raise ValueError(f"bar group {self.id}: from_member requires a member id")
         if self.shape != "custom" and (self.bends_deg is not None or self.hooks_deg is not None):
             raise ValueError(
                 f"bar group {self.id}: bends_deg and hooks_deg are for custom shapes only"

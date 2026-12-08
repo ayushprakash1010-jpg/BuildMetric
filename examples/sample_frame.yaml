@@ -68,6 +68,19 @@
 #        risers 12.000; landing edge 2.600; chhajja edges 4 x 2.800 = 11.200  total 44.078
 #   FW-7 stair well propped 6400: 6400 - 3500 = 2900, 3 stages of 1 m or part:
 #        3 x 2.600 x 2.800 = 21.840
+#
+# Reinforcement (M6a-2, parametric bar_groups, cover footing 50 / col 40 / beam 25 / slab 20):
+#   Footings  F-1, F-2 (FA U 12mm @ 150) 216.00 m; F-3 (FB bottom U 16mm @ 150 129.60 m,
+#             top 10mm @ 200 75.40 m, chairs 12mm 13.60 m); F-4 (FC U 12mm @ 150 72.00 m)
+#             = 518.90 kg / 10.576 m3 = 49.1 kg/m3 (band 40..120)
+#   Columns   CA & CR 6-20mm vertical (L=1.5 m FDN, 4.2 m incl. 1.0 m lap GF: 205.20 m = 506.844 kg)
+#             + ties/rings 8mm @ 150 c/c (240.12 m = 94.847 kg) = 601.69 kg / 3.776 m3 = 159.3 kg/m3
+#   Beams     TB-1, FB-1, FB-2, LB-1 main 16mm U-bars (196.40 m) + stirrups 8mm @ 150 (312.44 m)
+#             = 433.73 kg / 3.416 m3 = 127.0 kg/m3 (band 100..250)
+#   Slabs     S-1 & S-2 bottom mats 10mm (223.88 m) & 8mm (263.32 m)
+#             = 242.15 kg / 3.956 m3 = 61.2 kg/m3 (band 50..120)
+#   Diameter totals: 8mm 815.880m (322.273kg), 10mm 299.28m (184.656kg), 12mm 301.60m (267.821kg),
+#                    16mm 326.00m (515.080kg), 20mm 205.20m (506.844kg); total 1796.674 kg (1.797 MT).
 schema_version: "0.1"
 
 project:
@@ -245,3 +258,74 @@ boq_items:
       (demonstration)
     unit: Sqm
     calculator: extra_height_formwork
+
+bar_groups:
+  # Footings (FA 1500x1500x300, FB 2000x1800x450 double-mat + chairs, FC 1200x1200x300)
+  - {id: B-F1-X, level: FDN, member: F-1, mark: "FA main X", dia_mm: 12, shape: u_bar,
+     from_member: {along: length}, spacing_mm: 150, layer: bottom}
+  - {id: B-F1-Y, level: FDN, member: F-1, mark: "FA dist Y", dia_mm: 12, shape: u_bar,
+     from_member: {along: breadth}, spacing_mm: 150, layer: bottom}
+  - {id: B-F2-X, level: FDN, member: F-2, mark: "FA main X", dia_mm: 12, shape: u_bar,
+     from_member: {along: length}, spacing_mm: 150, layer: bottom}
+  - {id: B-F2-Y, level: FDN, member: F-2, mark: "FA dist Y", dia_mm: 12, shape: u_bar,
+     from_member: {along: breadth}, spacing_mm: 150, layer: bottom}
+  - {id: B-F3-BX, level: FDN, member: F-3, mark: "FB main bottom X", dia_mm: 16, shape: u_bar,
+     from_member: {along: length}, spacing_mm: 150, layer: bottom}
+  - {id: B-F3-BY, level: FDN, member: F-3, mark: "FB dist bottom Y", dia_mm: 16, shape: u_bar,
+     from_member: {along: breadth}, spacing_mm: 150, layer: bottom}
+  - {id: B-F3-TX, level: FDN, member: F-3, mark: "FB top X", dia_mm: 10, shape: straight,
+     from_member: {along: length}, spacing_mm: 200, layer: top}
+  - {id: B-F3-TY, level: FDN, member: F-3, mark: "FB top Y", dia_mm: 10, shape: straight,
+     from_member: {along: breadth}, spacing_mm: 200, layer: top}
+  - {id: B-F3-CH, level: FDN, member: F-3, mark: "FB chair", dia_mm: 12, shape: chair,
+     from_member: {foot_mm: 300, top_mm: 400}, per_member: 4}
+  - {id: B-F4-X, level: FDN, member: F-4, mark: "FC main X", dia_mm: 12, shape: u_bar,
+     from_member: {along: length}, spacing_mm: 150, layer: bottom}
+  - {id: B-F4-Y, level: FDN, member: F-4, mark: "FC dist Y", dia_mm: 12, shape: u_bar,
+     from_member: {along: breadth}, spacing_mm: 150, layer: bottom}
+
+  # Columns (FDN starters + GF spliced verticals, rectangular stirrups & circular rings)
+  - {id: B-C1-M, level: FDN, member: C-1, mark: "CA vertical (FDN)", dia_mm: 20, shape: l_bar,
+     from_member: {leg_mm: 300}, per_member: 6}
+  - {id: B-C1-S, level: FDN, member: C-1, mark: "CA ties (FDN)", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-C2-M, level: FDN, member: C-2, mark: "CR vertical (FDN)", dia_mm: 20, shape: l_bar,
+     from_member: {leg_mm: 300}, per_member: 6}
+  - {id: B-C2-S, level: FDN, member: C-2, mark: "CR rings (FDN)", dia_mm: 8, shape: ring,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-C3-M, level: GF, member: C-3, mark: "CA vertical (GF)", dia_mm: 20, shape: straight,
+     from_member: {}, per_member: 6, laps: 1}
+  - {id: B-C3-S, level: GF, member: C-3, mark: "CA ties (GF)", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-C4-M, level: GF, member: C-4, mark: "CR vertical (GF)", dia_mm: 20, shape: straight,
+     from_member: {}, per_member: 6, laps: 1}
+  - {id: B-C4-S, level: GF, member: C-4, mark: "CR rings (GF)", dia_mm: 8, shape: ring,
+     from_member: {}, spacing_mm: 150}
+
+  # Beams (tie beam, floor beams, stair landing beam)
+  - {id: B-TB1-M, level: FDN, member: TB-1, mark: "TB1 main", dia_mm: 16, shape: u_bar,
+     from_member: {bearing_mm: 230, leg_mm: 300}, per_member: 4}
+  - {id: B-TB1-S, level: FDN, member: TB-1, mark: "TB1 stirrups", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-FB1-M, level: FF, member: FB-1, mark: "FB1 main", dia_mm: 16, shape: u_bar,
+     from_member: {bearing_mm: 230, leg_mm: 300}, per_member: 5}
+  - {id: B-FB1-S, level: FF, member: FB-1, mark: "FB1 stirrups", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-FB2-M, level: FF, member: FB-2, mark: "FB2 main", dia_mm: 16, shape: u_bar,
+     from_member: {bearing_mm: 230, leg_mm: 250}, per_member: 4}
+  - {id: B-FB2-S, level: FF, member: FB-2, mark: "FB2 stirrups", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-LB1-M, level: GF, member: LB-1, mark: "LB1 main", dia_mm: 16, shape: u_bar,
+     from_member: {bearing_mm: 230, leg_mm: 300}, per_member: 4}
+  - {id: B-LB1-S, level: GF, member: LB-1, mark: "LB1 stirrups", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+
+  # Slabs and chhajjas
+  - {id: B-S1-M, level: FF, member: S-1, mark: "S1 main", dia_mm: 10, shape: straight,
+     from_member: {along: breadth, bearing_mm: 150}, spacing_mm: 150, layer: bottom}
+  - {id: B-S1-D, level: FF, member: S-1, mark: "S1 dist", dia_mm: 8, shape: straight,
+     from_member: {along: length, bearing_mm: 150}, spacing_mm: 180, layer: bottom}
+  - {id: B-S2-M, level: FF, member: S-2, mark: "Chhajja main", dia_mm: 8, shape: straight,
+     from_member: {along: breadth, bearing_mm: 300}, spacing_mm: 150, layer: bottom}
+  - {id: B-S2-D, level: FF, member: S-2, mark: "Chhajja dist", dia_mm: 8, shape: straight,
+     from_member: {along: length}, per_member: 4, layer: bottom}

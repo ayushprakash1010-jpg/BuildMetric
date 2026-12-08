@@ -1270,7 +1270,7 @@ Some overlap is possible and sensible. For example, the viewer part of Phase 4 c
 - **Requires** confirmed conventions (Q11).
 - **Delivered as milestone M6**, in steps:
   - **M6a-1 (built):** rule-set section `bbs` (bend deductions none or IS 2502, the steel and its bend radius k, IS 2502 Table II hook allowances, stirrup hooks per IS 13920, laps, stock length, rounding of kilograms or of cutting lengths per IS 2502 cl. 5.1.1 / IS 1200 Pt 8 cl. 3.5.1, IS 1786 nominal masses, count rounding, indicative steel ratios), `Unit.MT`, bar shapes and `bar_groups`, and the schedule engine `takeoff/bbs.py` (Decimal; unweighed diameters MISSING_INFO).
-  - **M6a-2:** bar groups from member sizes (footings, columns, beams first) and the checks (stock length, chairs, ratios).
+  - **M6a-2 (built):** `bbs.cover_mm` (IS 456:2000 cl. 26.4.2 & Table 16, confirm), circular `ring` shape, parametric `from_member` generators (footings, rectangular/circular columns, beams, slabs), post-takeoff checks (`BAR_EXCEEDS_STOCK_LENGTH`, `MAT_NO_CHAIRS`, indicative `STEEL_RATIO_OUT_OF_BAND` reusing member concrete calculators), and parametric reinforcement in `examples/sample_frame.yaml`.
   - **M6b:** the BBS sheet, the steel abstract and BOQ items in MT; a private BBS benchmark.
   - **M6c:** reinforcement read from schedules on drawings; a Reinforcement tab in the app.
 

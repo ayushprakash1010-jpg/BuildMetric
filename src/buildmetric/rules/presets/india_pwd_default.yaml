@@ -117,6 +117,7 @@ bbs:
   unit_weights_kg_m: {4: 0.099, 5: 0.154, 6: 0.222, 8: 0.395, 10: 0.617, 12: 0.888,
                       16: 1.58, 20: 2.47, 25: 3.85, 28: 4.83, 32: 6.31, 36: 7.99, 40: 9.86}
   count_rounding: round
+  cover_mm: {footing: 50, column: 40, beam: 25, slab: 20, staircase: 20}
   ratio_bands_kg_m3: {footing: [40, 120], column: [100, 300], beam: [100, 250],
                       slab: [50, 120], staircase: [60, 150]}
 
@@ -183,4 +184,5 @@ citations:
   bbs.kg_decimals: "Observed in a state PWD measurement sheet: the kilograms of each diameter rounded to 3 decimals - confirm"
   bbs.unit_weights_kg_m: "IS 1786:2008 cl. 6.2 and Table 1: nominal mass per metre of 4 to 40 mm bars (the masses the observed sheet uses for 8 to 32 mm)"
   bbs.count_rounding: "Observed in a state PWD measurement sheet: bars at a spacing counted as ROUND((span - 2 x end) / spacing + 1, 0), half up - confirm (or round up)"
+  bbs.cover_mm: "IS 456:2000 cl. 26.4.2.1 (columns at least 40 mm), cl. 26.4.2.2 (footings at least 50 mm) and Table 16 (mild exposure at least 20 mm; beams commonly 25 mm) - confirm per project exposure condition"
   bbs.ratio_bands_kg_m3: "Indicative steel per m3 of concrete by member, for review only (reported as information, never changes a quantity) - confirm with the engineer"

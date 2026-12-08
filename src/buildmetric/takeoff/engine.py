@@ -13,7 +13,7 @@ from buildmetric.rules.ruleset import RuleSet
 from buildmetric.takeoff.bbs import bar_schedule
 from buildmetric.takeoff.brickwork import brickwork
 from buildmetric.takeoff.ceiling import ceiling_plaster
-from buildmetric.takeoff.checks import check_model
+from buildmetric.takeoff.checks import check_bbs, check_model
 from buildmetric.takeoff.context import Context
 from buildmetric.takeoff.external import external_plaster
 from buildmetric.takeoff.factory import LineFactory
@@ -94,7 +94,7 @@ def run_takeoff(
     schedule = None
     if model.bar_groups:
         schedule, bbs_issues = bar_schedule(ctx)
-        issues += bbs_issues
+        issues += bbs_issues + check_bbs(ctx, schedule)
 
     number = 0
     for result in items:

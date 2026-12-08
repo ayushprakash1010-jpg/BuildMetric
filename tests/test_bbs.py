@@ -4,11 +4,14 @@ Synthetic bars only; every expected value is worked out by hand in the comment b
 """
 
 from decimal import Decimal as D
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
+from buildmetric.inputs import load_model
 from buildmetric.model.enums import Severity, Status, Unit
+from buildmetric.rules import RuleSet
 from buildmetric.units import round_count, round_step
 from tests.helpers import item, level, make_model, rules, takeoff
 
@@ -365,3 +368,416 @@ def test_custom_shapes_take_their_own_bends_and_hooks():
 
 def test_the_unit_for_steel():
     assert Unit("MT") == Unit.MT
+
+
+# ------------------------------------------------------------------------------------------
+# M6a-2: parametric bar groups from member sizes, and BBS checks
+
+
+def test_from_member_footing_mats_and_chairs():
+    s = schedule(
+        bar(
+            "FX",
+            dia_mm=12,
+            shape="u_bar",
+            from_member={"along": "length"},
+            spacing_mm=150,
+            layer="bottom",
+        ),
+        bar(
+            "CH",
+            dia_mm=12,
+            shape="chair",
+            from_member={"foot_mm": 300, "top_mm": 400},
+            per_member=4,
+        ),
+        bar(
+            "OV",
+            dia_mm=12,
+            shape="u_bar",
+            from_member={"along": "breadth", "cover_mm": 60},
+            per_member=5,
+        ),
+    )
+    by_id = {ln.group: ln for ln in s.lines}
+    # FA 1500 x 1500 x 300, footing cover 50: leg 300 - 100 = 200, main 1500 - 100 = 1400 -> 1.8
+    # Span across B = 1500, end = 50: round((1500 - 100) / 150 + 1) = round(10.333) = 10/footing
+    fx = by_id["FX"]
+    assert (fx.cutting_m, fx.per_member, fx.bars, fx.total_m) == (D("1.8"), 10, 40, D("72.0"))
+    assert "bbs.cover_mm" in fx.rule_refs and "bbs.count_rounding" in fx.rule_refs
+    # Chair: 0.3 + 0.2 + 0.4 + 0.2 + 0.3 = 1.4; 4 footings x 4 = 16 -> 22.4 m
+    assert (by_id["CH"].cutting_m, by_id["CH"].total_m) == (D("1.4"), D("22.4"))
+    # Explicit cover 60 mm: leg 180, main 1380 -> 1.74; cover rule ref not used
+    assert by_id["OV"].cutting_m == D("1.74")
+    assert "bbs.cover_mm" not in by_id["OV"].rule_refs
+
+
+def test_from_member_columns_rectangular_and_circular():
+    s = schedule(
+        bar(
+            "CM",
+            member="C1",
+            level="GF",
+            mark="CA starter",
+            dia_mm=20,
+            shape="l_bar",
+            from_member={"leg_mm": 300},
+            per_member=6,
+        ),
+        bar(
+            "CS",
+            member="C1",
+            level="GF",
+            mark="CA stirrup",
+            dia_mm=8,
+            shape="stirrup",
+            from_member={},
+            spacing_mm=150,
+        ),
+        bar(
+            "CL",
+            member="C1",
+            level="GF",
+            mark="CA link",
+            dia_mm=8,
+            shape="link",
+            from_member={"along": "depth"},
+            spacing_mm=150,
+        ),
+        bar(
+            "CR",
+            member="C2",
+            level="GF",
+            mark="CR ring",
+            dia_mm=8,
+            shape="ring",
+            from_member={},
+            spacing_mm=150,
+        ),
+        levels=[level("FDN", "Foundation"), level("GF", "Ground Floor", storey_height_mm=3200)],
+        column_types=[
+            {"tag": "CA", "width_mm": 300, "depth_mm": 450},
+            {"tag": "CR", "diameter_mm": 450},
+        ],
+        columns=[
+            {"id": "C1", "level": "GF", "type": "CA", "count": 2},
+            {"id": "C2", "level": "GF", "type": "CR", "count": 2},
+        ],
+    )
+    by_id = {ln.group: ln for ln in s.lines}
+    # Starter: 0.300 + 3.200 = 3.500 m
+    assert by_id["CM"].cutting_m == D("3.5")
+    # CA stirrup (cover 40): 220 + 370 + 220 + 370 = 1.18 + two 10d hooks (0.16) = 1.340 m
+    # Count: round((3200 - 80) / 150 + 1) = round(21.8) = 22/column
+    assert (by_id["CS"].cutting_m, by_id["CS"].per_member, by_id["CS"].bars) == (D("1.34"), 22, 44)
+    # CA link along depth: 450 - 80 = 0.370 + 0.160 = 0.530 m
+    assert by_id["CL"].cutting_m == D("0.53")
+    # CR ring: core 450 - 80 = 370; round(370 * pi) = 1162 mm = 1.162 + 0.160 = 1.322 m
+    assert (by_id["CR"].cutting_m, by_id["CR"].per_member) == (D("1.322"), 22)
+
+
+def test_from_member_beams_and_slabs():
+    s = schedule(
+        bar(
+            "BM",
+            member="B1",
+            mark="Beam main",
+            dia_mm=16,
+            shape="u_bar",
+            from_member={"bearing_mm": 230, "leg_mm": 300},
+            per_member=4,
+        ),
+        bar(
+            "BS",
+            member="B1",
+            mark="Beam stirrup",
+            dia_mm=8,
+            shape="stirrup",
+            from_member={},
+            spacing_mm=150,
+        ),
+        bar(
+            "SM",
+            member="S1",
+            mark="Slab main",
+            dia_mm=10,
+            shape="straight",
+            from_member={"along": "breadth", "bearing_mm": 150},
+            spacing_mm=150,
+            layer="bottom",
+        ),
+        frame_beams=[
+            {
+                "id": "B1",
+                "level": "FDN",
+                "description": "Beam 1",
+                "length_mm": 4200,
+                "width_mm": 230,
+                "depth_mm": 450,
+                "count": 2,
+                "on_ground": True,
+            }
+        ],
+        slabs=[
+            {
+                "id": "S1",
+                "level": "FDN",
+                "description": "Slab 1",
+                "length_mm": 4200,
+                "breadth_mm": 3600,
+                "thickness_mm": 125,
+                "count": 1,
+            }
+        ],
+    )
+    by_id = {ln.group: ln for ln in s.lines}
+    # Beam main (cover 25): 0.3 + (4.2 + 0.46 - 0.05) + 0.3 = 5.210 m
+    assert by_id["BM"].cutting_m == D("5.21")
+    # Beam stirrup: 180 + 400 + 180 + 400 = 1.16 + 0.16 = 1.320 m; round((4200 - 50)/150 + 1) = 29
+    assert (by_id["BS"].cutting_m, by_id["BS"].per_member) == (D("1.32"), 29)
+    # Slab main along breadth (cover 20): 3600 + 300 - 40 = 3.860 m; round((4200-40)/150+1) = 29
+    assert (by_id["SM"].cutting_m, by_id["SM"].per_member) == (D("3.86"), 29)
+
+
+@pytest.mark.parametrize(
+    ("group", "extra", "note"),
+    [
+        (
+            bar(
+                member="B1", mark="Ties", dia_mm=8, shape="stirrup", from_member={}, spacing_mm=150
+            ),
+            {"frame_beams": [{"id": "B1", "level": "FDN", "description": "B1", "length_mm": 3000}]},
+            "Beam size unknown",
+        ),
+        (
+            bar(
+                member="C1", mark="Vert", dia_mm=16, shape="straight", from_member={}, per_member=4
+            ),
+            {
+                "column_types": [{"tag": "CA", "width_mm": 300, "depth_mm": 400}],
+                "columns": [{"id": "C1", "level": "FDN", "type": "CA"}],
+            },
+            "Column height unknown",
+        ),
+        (
+            bar(
+                member="C2", mark="Stirrup", dia_mm=8, shape="stirrup", from_member={}, per_member=8
+            ),
+            {
+                "column_types": [{"tag": "CR", "diameter_mm": 400}],
+                "columns": [{"id": "C2", "level": "FDN", "type": "CR"}],
+            },
+            "is circular",
+        ),
+        (
+            bar(
+                member="S1",
+                mark="Slab U",
+                dia_mm=8,
+                shape="u_bar",
+                from_member={"along": "length"},
+                per_member=5,
+            ),
+            {
+                "slabs": [
+                    {
+                        "id": "S1",
+                        "level": "FDN",
+                        "description": "S1",
+                        "length_mm": 3000,
+                        "breadth_mm": 2500,
+                    }
+                ]
+            },
+            "slab thickness is unknown",
+        ),
+        (
+            bar(
+                member="F1",
+                mark="Excess cover",
+                dia_mm=12,
+                shape="u_bar",
+                from_member={"along": "length", "cover_mm": 200},
+                per_member=4,
+            ),
+            {},
+            "no positive length",
+        ),
+        (
+            bar(
+                member="ST1",
+                mark="Stair",
+                dia_mm=12,
+                shape="straight",
+                from_member={"along": "length"},
+                per_member=4,
+            ),
+            {
+                "staircases": [
+                    {
+                        "id": "ST1",
+                        "level": "FDN",
+                        "description": "Stair",
+                        "waist_mm": 150,
+                        "flights": [],
+                        "landings": [],
+                    }
+                ]
+            },
+            "not supported for staircase",
+        ),
+    ],
+)
+def test_from_member_missing_info_paths(group, extra, note):
+    (line,) = schedule(group, **extra).lines
+    assert line.status == Status.MISSING_INFO and line.total_m is None
+    assert any(note in n for n in line.notes)
+
+
+def test_from_member_model_and_cover_validation():
+    with pytest.raises(ValidationError, match="not both"):
+        model(
+            bar(
+                dia_mm=12,
+                shape="straight",
+                segments={"a": 500},
+                from_member={"along": "length"},
+                per_member=1,
+            )
+        )
+    with pytest.raises(ValidationError, match="requires a member"):
+        model(
+            bar(
+                dia_mm=12,
+                shape="straight",
+                member=None,
+                members=1,
+                from_member={"along": "length"},
+                per_member=1,
+            )
+        )
+    data = rules().model_dump(mode="json")
+    data["bbs"]["cover_mm"]["beam"] = -5
+    with pytest.raises(ValidationError, match="cannot be negative"):
+        RuleSet.model_validate(data)
+
+
+def test_stock_length_and_chair_checks():
+    too_long = takeoff(
+        model(
+            bar("L0", dia_mm=16, shape="straight", segments={"a": 13000}, per_member=2),
+            bar("L1", dia_mm=16, shape="straight", segments={"a": 26000}, per_member=2, laps=1),
+            bar("OK", dia_mm=16, shape="straight", segments={"a": 22000}, per_member=2, laps=1),
+            bar(
+                "BM",
+                dia_mm=12,
+                shape="straight",
+                segments={"a": 1400},
+                per_member=5,
+                layer="bottom",
+            ),
+            bar("TM", dia_mm=10, shape="straight", segments={"a": 1400}, per_member=5, layer="top"),
+        ),
+        rules(),
+    )
+    codes = [(i.code, i.severity, tuple(i.entities)) for i in too_long.issues]
+    assert ("BAR_EXCEEDS_STOCK_LENGTH", Severity.WARNING, ("L0", "F1")) in codes
+    assert ("BAR_EXCEEDS_STOCK_LENGTH", Severity.WARNING, ("L1", "F1")) in codes
+    assert all(e != ("OK", "F1") for _, _, e in codes)
+    assert ("MAT_NO_CHAIRS", Severity.WARNING, ("F1",)) in codes
+
+    # Adding a chair clears MAT_NO_CHAIRS.
+    with_chair = takeoff(
+        model(
+            bar(
+                "BM",
+                dia_mm=12,
+                shape="straight",
+                segments={"a": 1400},
+                per_member=5,
+                layer="bottom",
+            ),
+            bar("TM", dia_mm=10, shape="straight", segments={"a": 1400}, per_member=5, layer="top"),
+            bar(
+                "CH",
+                dia_mm=12,
+                shape="chair",
+                segments={"a": 300, "b": 200, "c": 400, "d": 200, "e": 300},
+                per_member=2,
+            ),
+        ),
+        rules(),
+    )
+    assert "MAT_NO_CHAIRS" not in [i.code for i in with_chair.issues]
+
+
+def test_steel_ratio_band_checks():
+    # Single FA footing: 1.5 x 1.5 x 0.3 = 0.675 m3 (slope not on FB: use 1 block 1.5x1.5x0.3)
+    # 10 bars x 1.4 m x 0.395 (8mm) = 5.53 kg -> 5.53 / 0.675 = 8.2 kg/m3 < 40 (low)
+    low = takeoff(
+        model(
+            footings=[{"id": "F1", "level": "FDN", "type": "FA", "count": 1}],
+            bar_groups=[
+                bar("B1", dia_mm=8, shape="straight", segments={"a": 1400}, per_member=10),
+            ],
+        ),
+        rules(),
+    )
+    (info,) = [i for i in low.issues if i.code == "STEEL_RATIO_OUT_OF_BAND"]
+    assert info.severity == Severity.INFO and "8.2 kg/m3" in info.message
+
+    # In band: 40 bars x 1.5 m x 0.888 (12mm) = 53.28 kg -> 53.28 / 0.675 = 78.9 kg/m3 (in 40..120)
+    ok = takeoff(
+        model(
+            footings=[{"id": "F1", "level": "FDN", "type": "FA", "count": 1}],
+            bar_groups=[
+                bar("B1", dia_mm=12, shape="straight", segments={"a": 1500}, per_member=40),
+            ],
+        ),
+        rules(),
+    )
+    assert "STEEL_RATIO_OUT_OF_BAND" not in [i.code for i in ok.issues]
+
+    # Missing beam concrete rule does not fail ratio checks.
+    no_conc = rules().model_copy(update={"concrete": None})
+    skipped = takeoff(
+        model(
+            frame_beams=[
+                {
+                    "id": "B1",
+                    "level": "FDN",
+                    "description": "B1",
+                    "length_mm": 3000,
+                    "width_mm": 230,
+                    "depth_mm": 400,
+                }
+            ],
+            bar_groups=[
+                bar(
+                    "BM",
+                    member="B1",
+                    dia_mm=16,
+                    shape="straight",
+                    segments={"a": 3000},
+                    per_member=4,
+                ),
+            ],
+        ),
+        no_conc,
+    )
+    assert "STEEL_RATIO_OUT_OF_BAND" not in [i.code for i in skipped.issues]
+
+
+def test_sample_frame_bbs():
+    frame_path = Path(__file__).resolve().parents[1] / "examples" / "sample_frame.yaml"
+    m, _ = load_model(frame_path)
+    res = takeoff(m)
+    assert [i.code for i in res.issues] == ["RULESET_UNCONFIRMED"]
+    assert res.bbs is not None
+    assert [(t.dia_mm, t.total_m, t.kg, t.mt) for t in res.bbs.totals] == [
+        (8, D("815.880"), D("322.273"), D("0.322273")),
+        (10, D("299.28"), D("184.656"), D("0.184656")),
+        (12, D("301.60"), D("267.821"), D("0.267821")),
+        (16, D("326.00"), D("515.080"), D("0.51508")),
+        (20, D("205.20"), D("506.844"), D("0.506844")),
+    ]

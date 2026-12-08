@@ -174,6 +174,8 @@ class BbsRules(_Strict):
     unit_weights_kg_m: dict[int, Dec]
     #: Bars at a spacing: (span - 2 x end) / spacing + 1, rounded (half up) or up.
     count_rounding: Literal["round", "ceil"]
+    #: Nominal concrete cover (mm) per member kind (footing, column, beam, slab, staircase).
+    cover_mm: dict[str, int]
     #: Indicative kg of steel per m3 of concrete, [low, high], by member: outside it is noted.
     ratio_bands_kg_m3: dict[str, list[Dec]]
 
@@ -186,6 +188,8 @@ class BbsRules(_Strict):
         missing = {k for v in self.bend_radius_k.values() for k in v} - set(self.hook180_d_by_k)
         if missing:
             raise ValueError(f"bbs.hook180_d_by_k has no allowance for k {sorted(missing)}")
+        if any(v < 0 for v in self.cover_mm.values()):
+            raise ValueError("bbs.cover_mm: cover cannot be negative")
         if any(len(v) != 2 or v[0] > v[1] for v in self.ratio_bands_kg_m3.values()):
             raise ValueError("bbs.ratio_bands_kg_m3: give [low, high] for each member")
         return self

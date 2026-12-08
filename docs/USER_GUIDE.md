@@ -350,16 +350,19 @@ The banner at the top lists what is still missing.
   - **Reinforcement** (`bar_groups`, in the model file for now): each group is bars of one mark
     in a member (a footing, column, frame beam, slab or staircase entry, whose count it
     takes) or in no member (give `members`): a diameter, a shape (`straight`,
-    `straight_hooked`, `l_bar`, `u_bar`, `crank`, `stirrup`, `link`, `chair`, or `custom`
-    with its own bends and hooks), its segments a to f in mm, the bars in each member
-    (`per_member`, or `spacing_mm` along `span_mm` with `end_mm` at each end), and laps. The
-    cutting length is the segments, plus the hooks and laps, less the bends, as the rule set
-    says: in the supplied rule set nothing is deducted at bends and each stirrup or tie hook
-    adds 10 diameters (at least 75 mm), laps are 50 diameters, cutting lengths are not
-    rounded, and the kilograms of each diameter are its metres times the IS 1786 nominal mass,
-    rounded to 3 decimals. A diameter with no mass in the rule set is not weighed (MISSING
-    INFO). The schedule is in the takeoff's JSON (`bbs`); the workbook's BBS sheet and steel
-    items in MT follow.
+    `straight_hooked`, `l_bar`, `u_bar`, `crank`, `stirrup`, `ring`, `link`, `chair`, or
+    `custom` with its own bends and hooks), its segments a to f in mm or `from_member` (to
+    derive segments and spacing spans from footing, column, beam or slab dimensions and the
+    rule set's `bbs.cover_mm`), the bars in each member (`per_member`, or `spacing_mm` along
+    `span_mm` with `end_mm` at each end), and laps. The cutting length is the segments, plus
+    the hooks and laps, less the bends, as the rule set says: in the supplied rule set nothing
+    is deducted at bends, each stirrup or tie hook adds 10 diameters (at least 75 mm), laps
+    are 50 diameters, cutting lengths are not rounded, and the kilograms of each diameter are
+    its metres times the IS 1786 nominal mass, rounded to 3 decimals. A diameter with no mass
+    in the rule set is not weighed (`MISSING_INFO`); bars over the stock length without laps,
+    double mats without chairs and steel ratios (`kg/m³`) outside the indicative bands are
+    flagged. The schedule is in the takeoff's JSON (`bbs`); the workbook's BBS sheet and
+    steel items in MT follow.
   - **Also measures** lists the further calculators of an item that measures more than one
     thing, such as a floor and its skirting under one item number. Set them in the model
     file, under the item's `also:`.

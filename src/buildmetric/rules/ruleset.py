@@ -137,6 +137,65 @@ class OpeningsRules(_Strict):
     frame_sill_kinds: list[OpeningKind]
 
 
+class BbsRules(_Strict):
+    """Bar bending schedules: how a bar's cutting length follows from its shape, and how
+    lengths become kilograms."""
+
+    #: none: segments + hooks + laps, nothing deducted at bends; is2502: standard 180 degree
+    #: hooks take IS 2502's hook allowance, and bends inside the bar are deducted.
+    bend_deduction: Literal["none", "is2502"]
+    #: The steel, for the bend radius k (R = k x d) and the hook allowance by k.
+    steel: Literal["mild", "medium_tensile", "is1786"]
+    #: k for each steel: [up to 25 mm, above 25 mm].
+    bend_radius_k: dict[str, list[int]]
+    #: is2502 mode: a standard 180 degree hook's allowance, in bar diameters, by k ...
+    hook180_d_by_k: dict[int, Dec]
+    #: ... rounded to the nearest this many mm, and not less than hook_min_mm.
+    hook180_round_mm: int = Field(gt=0)
+    #: Deduction at a bend inside the bar, in bar diameters, by its angle (is2502 mode).
+    bend_deduction_d: dict[int, Dec]
+    #: A stirrup or tie hook (and, in mode none, every hook): this many diameters added per
+    #: hook, but not less than hook_min_mm. A bar group may give its own.
+    hook_allowance_d: Dec
+    hook_min_mm: int = Field(ge=0)
+    #: A lap: this many diameters (a bar group may give its own lap length).
+    lap_length_d: Dec
+    #: Bars longer than this need laps (checked: a longer bar with none is reported).
+    stock_length_mm: int = Field(gt=0)
+    #: kg_total: cutting lengths unrounded, the kilograms of each diameter rounded;
+    #: cutting_length: each cutting length rounded (cutting_mode, cutting_step_mm) too.
+    round_at: Literal["kg_total", "cutting_length"]
+    cutting_mode: Literal["up", "nearest"]
+    cutting_step_mm: int = Field(gt=0)
+    #: Decimal places of the kilograms of each diameter.
+    kg_decimals: int = Field(ge=0, le=6)
+    #: Nominal mass, kg per metre, by bar diameter (mm). A diameter not listed has no weight:
+    #: its bars are MISSING_INFO, never weighed as nothing.
+    unit_weights_kg_m: dict[int, Dec]
+    #: Bars at a spacing: (span - 2 x end) / spacing + 1, rounded (half up) or up.
+    count_rounding: Literal["round", "ceil"]
+    #: Indicative kg of steel per m3 of concrete, [low, high], by member: outside it is noted.
+    ratio_bands_kg_m3: dict[str, list[Dec]]
+
+    @model_validator(mode="after")
+    def _complete(self) -> BbsRules:
+        if self.steel not in self.bend_radius_k:
+            raise ValueError(f"bbs.bend_radius_k has no k for steel '{self.steel}'")
+        if any(len(v) != 2 for v in self.bend_radius_k.values()):
+            raise ValueError("bbs.bend_radius_k: give [up to 25 mm, above 25 mm] for each steel")
+        missing = {k for v in self.bend_radius_k.values() for k in v} - set(self.hook180_d_by_k)
+        if missing:
+            raise ValueError(f"bbs.hook180_d_by_k has no allowance for k {sorted(missing)}")
+        if any(len(v) != 2 or v[0] > v[1] for v in self.ratio_bands_kg_m3.values()):
+            raise ValueError("bbs.ratio_bands_kg_m3: give [low, high] for each member")
+        return self
+
+    def k(self, dia_mm: int) -> int:
+        """The bend radius factor for a bar of this diameter."""
+        small, large = self.bend_radius_k[self.steel]
+        return small if dia_mm <= 25 else large
+
+
 class RoundingRules(_Strict):
     quantity_decimals: int = Field(3, ge=0, le=6)
     #: line: each line's quantity is rounded and the item total adds up the rounded lines;
@@ -231,6 +290,8 @@ class RuleSet(_Strict):
     excavation: ExcavationRules | None = None
     concrete: ConcreteRules | None = None
     formwork: FormworkRules | None = None
+    #: Bar bending schedules; None in rule sets written before them: bars are UNSUPPORTED.
+    bbs: BbsRules | None = None
     #: rule reference (e.g. "wall_plaster.shared_split") -> source / justification.
     citations: dict[str, str] = Field(default_factory=dict)
 

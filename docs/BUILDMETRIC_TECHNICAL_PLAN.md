@@ -1268,6 +1268,11 @@ Some overlap is possible and sensible. For example, the viewer part of Phase 4 c
 - Output in the reference BBS layout: dimensions a–f, cutting length, length distributed by diameter, totals × unit weight → kg and MT.
 - Validation by steel ratio bands per member type.
 - **Requires** confirmed conventions (Q11).
+- **Delivered as milestone M6**, in steps:
+  - **M6a-1 (built):** rule-set section `bbs` (bend deductions none or IS 2502, the steel and its bend radius k, IS 2502 Table II hook allowances, stirrup hooks per IS 13920, laps, stock length, rounding of kilograms or of cutting lengths per IS 2502 cl. 5.1.1 / IS 1200 Pt 8 cl. 3.5.1, IS 1786 nominal masses, count rounding, indicative steel ratios), `Unit.MT`, bar shapes and `bar_groups`, and the schedule engine `takeoff/bbs.py` (Decimal; unweighed diameters MISSING_INFO).
+  - **M6a-2:** bar groups from member sizes (footings, columns, beams first) and the checks (stock length, chairs, ratios).
+  - **M6b:** the BBS sheet, the steel abstract and BOQ items in MT; a private BBS benchmark.
+  - **M6c:** reinforcement read from schedules on drawings; a Reinforcement tab in the app.
 
 #### Phase 9: Project lifecycle (5–7 weeks)
 

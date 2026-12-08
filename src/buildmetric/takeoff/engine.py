@@ -10,6 +10,7 @@ from buildmetric.model.building import BoqItem, DerivedLine, ProjectModel
 from buildmetric.model.enums import NO_QUANTITY, Severity, Status, worst_status
 from buildmetric.model.results import Issue, ItemResult, MeasurementLine, TakeoffResult
 from buildmetric.rules.ruleset import RuleSet
+from buildmetric.takeoff.bbs import bar_schedule
 from buildmetric.takeoff.brickwork import brickwork
 from buildmetric.takeoff.ceiling import ceiling_plaster
 from buildmetric.takeoff.checks import check_model
@@ -90,6 +91,10 @@ def run_takeoff(
     for item in _in_dependency_order(model.boq_items):
         results[item.code] = _measure(item, ctx, results, issues)
     items = [results[item.code] for item in model.boq_items]
+    schedule = None
+    if model.bar_groups:
+        schedule, bbs_issues = bar_schedule(ctx)
+        issues += bbs_issues
 
     number = 0
     for result in items:
@@ -105,6 +110,7 @@ def run_takeoff(
         issues=issues,
         opening_schedule=opening_schedule(ctx),
         room_schedule=room_schedule(ctx),
+        bbs=schedule,
         input_sha256=input_sha256,
     )
 

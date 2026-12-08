@@ -8,7 +8,7 @@ the workbook formulas and the engine always agree.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from decimal import ROUND_HALF_UP, Decimal, localcontext
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, localcontext
 from typing import Annotated
 
 from pydantic import BeforeValidator
@@ -92,6 +92,19 @@ def line_quantity(
     if places is None:
         return +quantity  # to the default 28 significant digits; exact for products
     return round_half_up(quantity, places)
+
+
+def round_step(value: Decimal, step: Decimal, mode: str) -> Decimal:
+    """``value`` to a whole number of ``step``: "up" to the next greater (IS 2502 cuts bars to
+    the next greater 25 mm), "nearest" half up (IS 1200 measures to the nearest 5 mm)."""
+    rounding = ROUND_CEILING if mode == "up" else ROUND_HALF_UP
+    return (value / step).quantize(Decimal(1), rounding=rounding) * step
+
+
+def round_count(value: Decimal, mode: str) -> int:
+    """A number of bars: "round" half up (Excel's ROUND(x, 0)) or "ceil" up."""
+    rounding = ROUND_CEILING if mode == "ceil" else ROUND_HALF_UP
+    return int(value.quantize(Decimal(1), rounding=rounding))
 
 
 def frustum_dims(a1: Decimal, a2: Decimal, height: Decimal) -> tuple[Decimal, Decimal, Decimal]:

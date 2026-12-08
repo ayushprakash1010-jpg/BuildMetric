@@ -8,7 +8,7 @@
 # NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
 # against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.4.0
+version: 0.5.0
 status: DRAFT_UNCONFIRMED
 description: >
   Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling, external
@@ -99,6 +99,27 @@ formwork:
   extra_height_above_mm: 3500
   extra_height_stage_mm: 1000
 
+bbs:
+  bend_deduction: none
+  steel: is1786
+  bend_radius_k: {mild: [2, 3], medium_tensile: [3, 4], is1786: [4, 6]}
+  hook180_d_by_k: {2: 9, 3: 11, 4: 13, 6: 17}
+  hook180_round_mm: 5
+  bend_deduction_d: {45: 1, 90: 2, 135: 3}
+  hook_allowance_d: 10
+  hook_min_mm: 75
+  lap_length_d: 50
+  stock_length_mm: 12000
+  round_at: kg_total
+  cutting_mode: up
+  cutting_step_mm: 25
+  kg_decimals: 3
+  unit_weights_kg_m: {4: 0.099, 5: 0.154, 6: 0.222, 8: 0.395, 10: 0.617, 12: 0.888,
+                      16: 1.58, 20: 2.47, 25: 3.85, 28: 4.83, 32: 6.31, 36: 7.99, 40: 9.86}
+  count_rounding: round
+  ratio_bands_kg_m3: {footing: [40, 120], column: [100, 300], beam: [100, 250],
+                      slab: [50, 120], staircase: [60, 150]}
+
 citations:
   rounding.quantity_decimals: "Observed in a state PWD measurement sheet: quantities to 3 decimals; IS 1200 general rules to be confirmed"
   rounding.round_at: "Observed in a state PWD measurement sheet: finishes rounded line by line to 3 decimals, structural lines (excavation, concrete, formwork) left unrounded; for those use item_total. IS 1200 (Part 2):1974 cl. 2.4.3 works out cubic contents to the nearest 0.01 m3 and IS 1200 (Part 5):1982 cl. 2.4.2 areas to the nearest 0.01 m2 - confirm which the contract follows"
@@ -146,3 +167,20 @@ citations:
   formwork.edge_rmt_max_mm: "IS 1200 (Part 5):1982 cl. 5.1(m): edges of slabs and breaks in floors and walls are measured in running metres where under 200 mm in width or thickness; observed in a state PWD measurement sheet for the sides of stair flights, landing edges and risers - confirm"
   formwork.extra_height_above_mm: "Observed in a state PWD measurement sheet, in the wording of the item: extra for additional height in centering and shuttering over a height of 3.5 m, the plan area measured - confirm against the item the contract names"
   formwork.extra_height_stage_mm: "Observed in a state PWD measurement sheet, in the wording of the item: for every additional height of 1 metre or part thereof - confirm"
+  bbs.bend_deduction: "Observed in a state PWD measurement sheet: every cutting length is the sum of its segments, hooks and laps, with nothing deducted at bends (its heading names a deduction no row applies). is2502: IS 2502:1963 cl. 3.2.1 and Table II give the hook allowances; bends inside the bar are deducted by bbs.bend_deduction_d - confirm"
+  bbs.steel: "IS 2502:1963 cl. 3.2.1 Note 1: k by steel - mild steel, medium tensile steel, or cold worked steel to IS 1786 (today's high-strength deformed bars are to IS 1786) - confirm the steel the contract specifies"
+  bbs.bend_radius_k: "IS 2502:1963 cl. 3.2.1 Note 1: k = 2 for mild steel, 3 for medium tensile steel, 4 for IS 1786 bars; for bars above 25 mm desirably 3, 4 and 6"
+  bbs.hook180_d_by_k: "IS 2502:1963 Table II note: hook allowance H taken as 9d, 11d, 13d and 17d for k values 2, 3, 4 and 6"
+  bbs.hook180_round_mm: "IS 2502:1963 Table II note: H rounded off to the nearest 5 mm, but not less than 75 mm (the minimum is bbs.hook_min_mm)"
+  bbs.bend_deduction_d: "Common detailing practice: 1d at a 45 degree bend, 2d at 90, 3d at 135. IS 2502:1963 Table II gives hook and bend allowances for anchorages, not deductions at bends inside a bar - confirm"
+  bbs.hook_allowance_d: "IS 13920:1993 cl. 6.3.1 (beam hoops) and cl. 7.3.1 (column hoops): a 135 degree hook with a 10 diameter extension but not less than 75 mm (IS 13920:2016: 6d, not less than 65 mm). Observed in a state PWD measurement sheet: hooks added as straight lengths of 10d, and of 5d in places - confirm"
+  bbs.hook_min_mm: "IS 13920:1993 cl. 6.3.1 and 7.3.1: the hook extension not less than 75 mm; IS 2502:1963 Table II: H not less than 75 mm"
+  bbs.lap_length_d: "Observed in a state PWD measurement sheet: laps of 50 diameters, counted on each bar. IS 456:2000 cl. 26.2.5.1 sets laps from the development length Ld (not less than 30d in tension, 24d in compression) - confirm against the drawings"
+  bbs.stock_length_mm: "Bars are commonly supplied 12 m long: a bar longer than this needs a lap - confirm the stock length"
+  bbs.round_at: "Observed in a state PWD measurement sheet: cutting lengths unrounded, the kilograms of each diameter rounded to 3 decimals. IS 2502:1963 cl. 5.1.1 specifies cutting lengths to the next greater whole 25 mm; IS 1200 (Part 8):1993 cl. 3.5.1 measures reinforcement to the nearest 0.005 m - confirm"
+  bbs.cutting_mode: "With round_at cutting_length: up (IS 2502:1963 cl. 5.1.1, the next greater whole 25 mm) or nearest (IS 1200 (Part 8):1993 cl. 3.5.1, the nearest 0.005 m) - confirm"
+  bbs.cutting_step_mm: "IS 2502:1963 cl. 5.1.1: 25 mm; IS 1200 (Part 8):1993 cl. 3.5.1: 5 mm - confirm"
+  bbs.kg_decimals: "Observed in a state PWD measurement sheet: the kilograms of each diameter rounded to 3 decimals - confirm"
+  bbs.unit_weights_kg_m: "IS 1786:2008 cl. 6.2 and Table 1: nominal mass per metre of 4 to 40 mm bars (the masses the observed sheet uses for 8 to 32 mm)"
+  bbs.count_rounding: "Observed in a state PWD measurement sheet: bars at a spacing counted as ROUND((span - 2 x end) / spacing + 1, 0), half up - confirm (or round up)"
+  bbs.ratio_bands_kg_m3: "Indicative steel per m3 of concrete by member, for review only (reported as information, never changes a quantity) - confirm with the engineer"

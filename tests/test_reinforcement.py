@@ -84,13 +84,14 @@ def test_a_reinforcement_item_in_tonnes():
     r = result(STEEL_12, STEEL_8)
     steel = item_result(r, "S1")
     assert [(ln.level, ln.nos, ln.length_m, ln.quantity, ln.bar_dia_mm) for ln in steel.lines] == [
-        # 1 x 0.047952 MT -> 0.048 (round_at line, 3 decimals)
-        ("FDN", D(1), D("0.047952"), D("0.048"), 12),
-        # 1 x 0.031968 MT -> 0.032
-        ("GF", D(1), D("0.031968"), D("0.032"), 12),
+        # 1 x 0.047952 MT, not rounded (bbs.item_round_at item_total)
+        ("FDN", D(1), D("0.047952"), D("0.047952"), 12),
+        # 1 x 0.031968 MT
+        ("GF", D(1), D("0.031968"), D("0.031968"), 12),
     ]
-    assert steel.total == D("0.080")  # 0.048 + 0.032
-    assert steel.level_totals == {"FDN": D("0.048"), "GF": D("0.032")}
+    # 0.047952 + 0.031968 = 0.079920 -> 0.080 (the total alone, to 3 decimals)
+    assert steel.total == D("0.080")
+    assert steel.level_totals == {"FDN": D("0.047952"), "GF": D("0.031968")}
     line = steel.lines[0]
     assert line.description == "12 mm dia bars (bar bending schedule)"
     assert line.sources == ["G1"]
@@ -101,12 +102,42 @@ def test_a_reinforcement_item_in_tonnes():
 
 def test_a_reinforcement_item_in_kilograms():
     steel = item_result(result(STEEL_12, STEEL_8), "S2")
-    # FDN 7.900 kg, GF 3.634 kg; 7.900 + 3.634 = 11.534
+    # FDN 7.900 kg, GF 3.634 kg (unrounded: already 3 decimals); 7.900 + 3.634 = 11.534
     assert [(ln.level, ln.quantity) for ln in steel.lines] == [
         ("FDN", D("7.900")),
         ("GF", D("3.634")),
     ]
     assert steel.total == D("11.534")
+
+
+def test_steel_rounds_its_total_and_finishes_their_lines():
+    # A finish line 1.234 x 1.234 = 1.522756 m2 stays rounded line by line (rounding.round_at
+    # line): 1.523; the steel lines stay as the schedule gives them.
+    finish = item(
+        "F",
+        "manual",
+        "Sqm",
+        extra_lines=[
+            {"description": "a", "nos": 1, "level": "FDN", "length_mm": 1234, "breadth_mm": 1234}
+        ],
+    )
+    r = result(finish, STEEL_12)
+    assert item_result(r, "F").lines[0].quantity == D("1.523")
+    assert [ln.quantity for ln in item_result(r, "S1").lines] == [D("0.047952"), D("0.031968")]
+    assert r.ruleset.line_places("reinforcement") is None
+    assert r.ruleset.line_places("flooring") == 3
+
+
+def test_steel_rounded_line_by_line_when_the_rule_set_says():
+    r = result(STEEL_12, overrides={"bbs.item_round_at": "line"})
+    steel = item_result(r, "S1")
+    # 0.047952 -> 0.048; 0.031968 -> 0.032; 0.048 + 0.032 = 0.080
+    assert [ln.quantity for ln in steel.lines] == [D("0.048"), D("0.032")]
+    assert steel.level_totals == {"FDN": D("0.048"), "GF": D("0.032")}
+    assert steel.total == D("0.080")
+    # Left out (rule sets written before it): as rounding.round_at, here line.
+    unset = result(STEEL_12, overrides={"bbs.item_round_at": None})
+    assert [ln.quantity for ln in item_result(unset, "S1").lines] == [D("0.048"), D("0.032")]
 
 
 def test_every_diameter_without_a_selector_and_levels_select():
@@ -173,28 +204,29 @@ def test_the_sample_frame_steel_items():
     }
     assert got == {
         "STL-1": [
-            ("FDN", 8, D("0.055534"), D("0.056")),  # 140.592 x 0.395 = 55.53384 -> 55.534 kg
-            ("GF", 8, D("0.07894"), D("0.079")),  # 199.848 x 0.395 = 78.93996 -> 78.940 kg
-            ("FF", 8, D("0.187799"), D("0.188")),  # 475.440 x 0.395 = 187.7988 -> 187.799 kg
+            ("FDN", 8, D("0.055534"), D("0.055534")),  # 140.592 x 0.395 = 55.53384 -> 55.534 kg
+            ("GF", 8, D("0.07894"), D("0.07894")),  # 199.848 x 0.395 = 78.93996 -> 78.940 kg
+            ("FF", 8, D("0.187799"), D("0.187799")),  # 475.440 x 0.395 = 187.7988 -> 187.799
         ],
         "STL-2": [
-            ("FDN", 10, D("0.046522"), D("0.047")),  # 75.40 x 0.617 = 46.5218 -> 46.522 kg
-            ("FDN", 12, D("0.267821"), D("0.268")),  # 301.60 x 0.888 = 267.8208 -> 267.821 kg
-            ("FF", 10, D("0.138134"), D("0.138")),  # 223.88 x 0.617 = 138.13396 -> 138.134 kg
+            ("FDN", 10, D("0.046522"), D("0.046522")),  # 75.40 x 0.617 = 46.5218 -> 46.522 kg
+            ("FDN", 12, D("0.267821"), D("0.267821")),  # 301.60 x 0.888 = 267.8208 -> 267.821
+            ("FF", 10, D("0.138134"), D("0.138134")),  # 223.88 x 0.617 = 138.13396 -> 138.134
         ],
         "STL-3": [
-            ("FDN", 16, D("0.270622"), D("0.271")),  # 171.28 x 1.58 = 270.6224 -> 270.622 kg
-            ("FDN", 20, D("0.13338"), D("0.133")),  # 54.00 x 2.47 = 133.380 kg
-            ("GF", 16, D("0.022815"), D("0.023")),  # 14.44 x 1.58 = 22.8152 -> 22.815 kg
-            ("GF", 20, D("0.373464"), D("0.373")),  # 151.20 x 2.47 = 373.464 kg
-            ("FF", 16, D("0.221642"), D("0.222")),  # 140.28 x 1.58 = 221.6424 -> 221.642 kg
+            ("FDN", 16, D("0.270622"), D("0.270622")),  # 171.28 x 1.58 = 270.6224 -> 270.622
+            ("FDN", 20, D("0.13338"), D("0.13338")),  # 54.00 x 2.47 = 133.380 kg
+            ("GF", 16, D("0.022815"), D("0.022815")),  # 14.44 x 1.58 = 22.8152 -> 22.815 kg
+            ("GF", 20, D("0.373464"), D("0.373464")),  # 151.20 x 2.47 = 373.464 kg
+            ("FF", 16, D("0.221642"), D("0.221642")),  # 140.28 x 1.58 = 221.6424 -> 221.642
         ],
     }
-    # 0.056 + 0.079 + 0.188 = 0.323; 0.047 + 0.268 + 0.138 = 0.453;
-    # 0.271 + 0.133 + 0.023 + 0.373 + 0.222 = 1.022
+    # Only the totals are rounded: 0.055534 + 0.07894 + 0.187799 = 0.322273 -> 0.322;
+    # 0.046522 + 0.267821 + 0.138134 = 0.452477 -> 0.452;
+    # 0.270622 + 0.13338 + 0.022815 + 0.373464 + 0.221642 = 1.021923 -> 1.022
     assert [item_result(r, c).total for c in ("STL-1", "STL-2", "STL-3")] == [
-        D("0.323"),
-        D("0.453"),
+        D("0.322"),
+        D("0.452"),
         D("1.022"),
     ]
 
@@ -250,14 +282,14 @@ def _workbook(r, tmp_path):
     return openpyxl.load_workbook(out), openpyxl.load_workbook(out, data_only=True)
 
 
-def _recalculated(wf, wv, sheet):
+def _recalculated(wf, wv, sheet, sumifs=False):
     """Every formula of the sheet, recalculated from the cached cells, against its cache."""
     checked = 0
     for row in wf[sheet].iter_rows():
         for cell in row:
             if isinstance(cell.value, str) and cell.value.startswith("="):
-                if "SUMIFS" in cell.value:
-                    continue  # the Abstract's level columns (checked in test_excel)
+                if "SUMIFS" in cell.value and not sumifs:
+                    continue
                 got = excel_eval(cell.value, wv[sheet], cell.row, wv)
                 assert got == pytest.approx(wv[sheet][cell.coordinate].value, abs=1e-9), (
                     sheet,
@@ -331,8 +363,21 @@ def test_reinforcement_lines_take_l_from_the_bbs_sheet(tmp_path):
     assert ws.cell(at[s1[1].id], C_L).value == f"=BBS!$W${gf_kg + 1}"
     assert ws.cell(at[s2[0].id], C_L).value == f"=BBS!$V${fdn_kg}"
     assert wsv.cell(at[s1[0].id], C_L).value == 0.047952
-    assert wsv.cell(at[s1[0].id], C_QTY).value == 0.048
+    # Steel lines are not rounded (bbs.item_round_at item_total); the item total is
+    row = at[s1[0].id]
+    assert ws.cell(row, C_QTY).value == f"=PRODUCT(D{row}:G{row})"
+    assert wsv.cell(row, C_QTY).value == 0.047952
+    total = row + 3  # FDN line, GF level label, GF line, then the total
+    assert ws.cell(total, 3).value == "Total Qty."
+    assert ws.cell(total, C_QTY).value.startswith("=ROUND(SUM(")
+    assert wsv.cell(total, C_QTY).value == 0.08  # 0.047952 + 0.031968 = 0.07992 -> 0.080
     assert _recalculated(wf, wv, "Measurement") > 0
+    # The Abstract's level columns (SUMIFS of the unrounded lines) and its check (0)
+    assert _recalculated(wf, wv, "Abstract", sumifs=True) > 0
+    summary = [c.value for row in wv["Summary"].iter_rows() for c in row]
+    assert (
+        "each line's quantity to 3 decimals; steel items: totals only, lines not rounded" in summary
+    )
 
 
 def test_one_level_links_to_the_totals(tmp_path):

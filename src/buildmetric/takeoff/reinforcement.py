@@ -23,7 +23,8 @@ def reinforcement(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
     schedule = ctx.bbs
     if schedule is None:
         return []
-    factory = LineFactory(item, ctx.line_places)
+    # Rounded as bbs.item_round_at says (the supplied rule set: only the item total).
+    factory = LineFactory(item, ctx.item_line_places(item))
     wanted = None if item.diameters is None else set(item.diameters)
     lines: list[MeasurementLine] = []
     for total in schedule.level_totals:

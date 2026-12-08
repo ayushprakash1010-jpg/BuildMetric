@@ -169,6 +169,10 @@ class BbsRules(_Strict):
     cutting_step_mm: int = Field(gt=0)
     #: Decimal places of the kilograms of each diameter.
     kg_decimals: int = Field(ge=0, le=6)
+    #: How reinforcement BOQ items are rounded: line (each diameter's line at each level) or
+    #: item_total (lines, level and group totals unrounded; only the item total rounded, to
+    #: rounding.quantity_decimals). None: as rounding.round_at.
+    item_round_at: Literal["line", "item_total"] | None = None
     #: Nominal mass, kg per metre, by bar diameter (mm). A diameter not listed has no weight:
     #: its bars are MISSING_INFO, never weighed as nothing.
     unit_weights_kg_m: dict[int, Dec]
@@ -310,6 +314,16 @@ class RuleSet(_Strict):
     @property
     def ref(self) -> str:
         return f"{self.id}@{self.version}"
+
+    def line_places(self, calculator: str | None = None) -> int | None:
+        """Decimal places of the line quantities of an item measured by ``calculator``: None
+        when its lines are left unrounded (only its total is rounded). Reinforcement items
+        follow bbs.item_round_at when the rule set gives it, every other item
+        rounding.round_at."""
+        round_at = self.rounding.round_at
+        if calculator == "reinforcement" and self.bbs is not None and self.bbs.item_round_at:
+            round_at = self.bbs.item_round_at
+        return self.rounding.quantity_decimals if round_at == "line" else None
 
     def rule_refs(self) -> list[str]:
         """Every convention in the rule set as a dotted reference ("wall_plaster.bands"; the

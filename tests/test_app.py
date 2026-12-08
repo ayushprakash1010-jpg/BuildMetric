@@ -166,7 +166,7 @@ def test_rule_set_is_confirmed_by_name_and_date(client):
     url = f"/api/projects/{pid}/ruleset"
     shown = client.get(url).json()
     assert (shown["ref"], shown["status"], shown["own"]) == (
-        "india_pwd_default@0.5.0",
+        "india_pwd_default@0.6.0",
         "DRAFT_UNCONFIRMED",
         False,
     )
@@ -218,8 +218,8 @@ def test_an_uploaded_rule_set_starts_unconfirmed(client):
     uploaded = client.post(f"{url}.yaml", files={"file": ("r.yaml", yaml.safe_dump(data))}).json()
     assert (uploaded["status"], uploaded["own"]) == ("DRAFT_UNCONFIRMED", True)
     assert (uploaded["ref"], uploaded["based_on"]) == (
-        "block_c_rules@0.5.0",
-        "india_pwd_default@0.5.0",
+        "block_c_rules@0.6.0",
+        "india_pwd_default@0.6.0",
     )
     sill = next(r for r in uploaded["rules"] if r["ref"] == "skirting.rmt_max_sill_mm")
     assert sill == {
@@ -238,7 +238,7 @@ def test_an_uploaded_rule_set_starts_unconfirmed(client):
     # The takeoff uses the edited rule set under its own name.
     _manual_model(client, pid)
     used = client.post(f"/api/projects/{pid}/takeoff").json()["ruleset"]
-    assert (used["ref"], used["based_on"]) == ("block_c_rules@0.5.0", "india_pwd_default@0.5.0")
+    assert (used["ref"], used["based_on"]) == ("block_c_rules@0.6.0", "india_pwd_default@0.6.0")
     broken = client.post(f"{url}.yaml", files={"file": ("r.yaml", "rounding: [")})
     assert broken.status_code == 400
 

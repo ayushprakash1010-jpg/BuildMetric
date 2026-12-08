@@ -19,6 +19,7 @@ import socket
 import threading
 import time
 import urllib.request
+from decimal import Decimal as D
 from pathlib import Path
 
 import openpyxl
@@ -638,4 +639,223 @@ def test_framing_journey(server, browser, tmp_path):
     mk_res = _api(server, f"/api/projects/{pid}/takeoff", "POST")
     beams_item = next(i for i in mk_res["items"] if i["calculator"] == "beam_concrete")
     assert {ln["status"] for ln in beams_item["lines"]} == {"CALCULATED"}
+    assert errors == []
+
+
+def test_reinforcement_journey(server, browser, tmp_path):
+    """Bars read from a foundation plan's schedules, completed and checked in the Reinforcement
+    tab: a direction set, the other direction added, review notes cleared, ties added to a
+    column and typed segments; every length, count and weight is the engine's. Links lead to
+    and from the Structure, Drawings and Takeoff tabs."""
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+
+    def labelled(scope, text):
+        return scope.locator("label.field", has_text=text)
+
+    def cells(row):
+        return [t.strip() for t in row.locator("td").all_inner_texts()]
+
+    page.goto(server + "/")
+    page.locator("input[placeholder^='e.g.']").fill("E2E reinforcement")
+    page.get_by_role("button", name="Create").click()
+    page.get_by_text("Upload a vector PDF").wait_for()
+
+    # A foundation plan whose schedules give the bars of footings F1, F2 and columns C1, C2.
+    plan = build_foundation_plan(tmp_path / "fdn.pdf")
+    page.locator("input[type=file]").first.set_input_files(str(plan))
+    page.get_by_role("button", name="Upload and read").click()
+    page.get_by_text("This looks like a structural drawing").wait_for(timeout=60000)
+    kind = panel("Kind of drawing")
+    kind.locator("select").select_option("structural")
+    kind.get_by_role("button", name="Read as this kind").click()
+    page.get_by_role("heading", name="Footings found (6)").wait_for(timeout=60000)
+    use = panel("Use in the model")
+    use.locator("input").first.fill("FDN")
+    use.get_by_role("button", name="Apply to model").click()
+    use.get_by_text("Footing F1 is sloped").wait_for(timeout=30000)
+
+    # FDN's storey height (the columns' height) and F1's sloped top complete the members.
+    page.locator("#tabs a[data-tab=project]").click()
+    fdn = panel("Levels").locator("table.edit tbody tr").first
+    fdn.locator("td").nth(5).locator("input").fill("1200")
+    fdn.locator("td").nth(5).locator("input").press("Tab")
+    saved()
+    page.locator("#tabs a[data-tab=structure]").click()
+    f1_type = panel("Footing types (schedule)").locator("table.edit tbody tr").nth(0)
+    f1_type.locator("td").nth(5).locator("input").fill("500")
+    f1_type.locator("td").nth(6).locator("input").fill("500")
+    f1_type.locator("td").nth(6).locator("input").press("Tab")
+    saved()
+
+    # Structure -> Reinforcement: F1's bars. With no BOQ item the model is not complete: the
+    # schedule is not computed, and the tab says why.
+    panel("Footings").locator("table.edit tbody tr").first.get_by_text("Bars (1)").click()
+    panel("Reinforcement").get_by_text("The schedule cannot be computed yet").wait_for()
+    assert page.evaluate("state.tab") == "reinforcement"
+    bars = panel("Bar groups")
+    assert bars.locator("tr[data-group]").count() == 1
+
+    page.locator("#tabs a[data-tab=boq]").click()
+    boq = panel("BOQ items")
+    boq.get_by_role("button", name="Add typical structural items").click()
+    rows = boq.locator("table.edit tbody tr")
+    for idx in range(11):  # item 11 is the steel: MT, every diameter
+        rows.nth(idx).locator("td").first.locator("input").fill(str(idx + 1))
+        rows.nth(idx).locator("td").first.locator("input").press("Tab")
+    saved()
+
+    # The schedule gives F1's bars no direction: missing information until one is set.
+    page.locator("#tabs a[data-tab=reinforcement]").click()
+    r1 = bars.locator("tr[data-group='FDN-F1-R1']")
+    r1.locator("td").nth(9).get_by_text("MISSING INFO").wait_for()
+    r1.locator("td").nth(1).locator("a").click()
+    editor = panel("Bar group FDN-F1-R1")
+    editor.locator(".review-note", has_text="The schedule gives no direction").wait_for()
+    # Ten shapes, each with its thumbnail; the large sketch letters the straight bar's segment.
+    assert editor.locator(".shape-picker button").count() == 10
+    assert editor.locator(".shape-picker svg.bar-thumb").count() == 10
+    assert editor.locator("svg.bar-sketch text").all_text_contents() == ["a"]
+    labelled(editor, "Runs").locator("select").select_option("length")
+    saved()
+    r1.locator("td").nth(9).get_by_text("NEEDS REVIEW").wait_for()  # the note is still there
+    # F1 1500 x 1500, cover 50, nothing beyond the ends: 1500 - 2 x 50 = 1.4 m;
+    # round((1500 - 2 x 50) / 150 + 1) = round(10.33) = 10 a footing x 4 footings = 40 bars;
+    # 40 x 1.4 = 56 m
+    got = cells(r1)
+    assert (D(got[10]), got[11], D(got[12])) == (D("1.4"), "40", D("56"))
+
+    # The same bars the other way: a copy along B, entered by a person, still to review.
+    editor.get_by_role("button", name="Other direction").click()
+    other = panel("Bar group FDN-F1-R2")
+    assert labelled(other, "Mark").locator("input").input_value() == "F1 along B 12Ø"
+    assert labelled(other, "Runs").locator("select").input_value() == "breadth"
+    saved()
+    r2 = bars.locator("tr[data-group='FDN-F1-R2']")
+    r2.locator("td").nth(9).get_by_text("NEEDS REVIEW").wait_for()
+    assert cells(r2)[15] == "USER_INPUT"
+    # Checked against the drawing: the review notes are cleared.
+    for row in (r1, r2):
+        row.get_by_role("button", name="Clear", exact=True).click()
+        saved()
+        row.locator("td").nth(9).get_by_text("CALCULATED").wait_for()
+    # Square footing: along B the same 1.4 m x 40 bars = 56 m
+    got = cells(r2)
+    assert (D(got[10]), got[11], D(got[12])) == (D("1.4"), "40", D("56"))
+
+    # Ties added to column C1: a stirrup at 150 mm, its sizes from the column's.
+    page.locator(".bar-filters").get_by_role("button", name="Show all bars").click()
+    panel("Members").locator("tr", has_text="FDN-C1").get_by_role("button", name="Add bars").click()
+    ties = panel("Bar group FDN-C1-R3")
+    ties.locator("button[data-shape=stirrup]").click()
+    assert ties.locator("svg.bar-sketch text").all_text_contents() == ["a", "b", "c", "d"]
+    labelled(ties, "Mark").locator("input").fill("C1 ties 8Ø")
+    labelled(ties, "Dia (mm)").locator("input").fill("8")
+    labelled(ties, "Dia (mm)").locator("input").press("Tab")
+    ties.locator("select", has=page.locator("option[value=spacing]")).select_option("spacing")
+    labelled(ties, "Spacing (mm)").locator("input").fill("150")
+    labelled(ties, "Spacing (mm)").locator("input").press("Tab")
+    saved()
+    bars.locator("tr[data-group='FDN-C1-R3']").locator("td").nth(9).get_by_text(
+        "CALCULATED"
+    ).wait_for()
+    # C1 300 x 450, cover 40: 220 + 370 + 220 + 370 = 1.18 m + two hooks of
+    # max(10 x 8, 75) = 80 mm: 1.34 m; round((1200 - 2 x 40) / 150 + 1) = round(8.47) = 8 a
+    # column x 4 columns = 32 bars; 32 x 1.34 = 42.88 m
+    assert D(ties.locator("[data-value=cutting]").inner_text()) == D("1.34")
+    assert ties.locator("[data-value=bars]").inner_text().startswith("32")
+    assert D(ties.locator("[data-value=total]").inner_text()) == D("42.88")
+
+    # C2's main bars typed as a segment, their laps entered in the table.
+    c2 = bars.locator("tr[data-group='FDN-C2-R1']")
+    c2.locator("td").nth(1).locator("a").click()
+    main = panel("Bar group FDN-C2-R1")
+    main.locator("select", has=page.locator("option[value=member]")).select_option("segments")
+    labelled(main, re.compile(r"^a \(mm\)$")).locator("input").fill("1500")
+    labelled(main, re.compile(r"^a \(mm\)$")).locator("input").press("Tab")
+    c2.locator("td").nth(8).locator("input").fill("0")
+    c2.locator("td").nth(8).locator("input").press("Tab")
+    saved()
+    c2.locator("td").nth(9).get_by_text("NEEDS REVIEW").wait_for()
+    c2.get_by_role("button", name="Clear", exact=True).click()
+    saved()
+    c2.locator("td").nth(9).get_by_text("CALCULATED").wait_for()
+    # 1500 mm: 1.5 m; 6 bars in each of 2 columns = 12 bars; 12 x 1.5 = 18 m
+    got = cells(c2)
+    assert (D(got[10]), got[11], D(got[12])) == (D("1.5"), "12", D("18"))
+
+    # Totals by diameter (bars still missing information are not counted: C1's main bars and
+    # F2's, which have no direction yet).
+    totals = {
+        cells(r)[0]: cells(r)
+        for r in panel("Totals by diameter").locator("table.bbs-totals tbody tr").all()
+    }
+    # 8 mm: 42.88 m x 0.395 = 16.9376 -> 16.938 kg
+    assert (D(totals["8"][1]), D(totals["8"][3])) == (D("42.88"), D("16.938"))
+    # 12 mm: F1 56 + 56 = 112 m x 0.888 = 99.456 kg
+    assert (D(totals["12"][1]), D(totals["12"][3])) == (D("112"), D("99.456"))
+    assert "MISSING INFO" in totals["12"][5]  # C1's 12 mm main bars
+    # 16 mm: C2 18 m x 1.58 = 28.44 kg
+    assert (D(totals["16"][1]), D(totals["16"][3])) == (D("18"), D("28.44"))
+    # Steel abstract: item 11 bills every diameter as the schedule weighs it.
+    steel = {
+        cells(r)[0]: cells(r)
+        for r in panel("Steel abstract").locator("table.steel-diameters tbody tr").all()
+    }
+    assert (D(steel["12"][3]), D(steel["12"][5]), D(steel["12"][6]), steel["12"][7]) == (
+        D("99.456"),
+        D("99.456"),
+        D(0),
+        "11",
+    )
+    # 16.938 + 99.456 + 28.440 = 144.834 kg
+    assert D(steel["All"][3]) == D("144.834")
+
+    # The API gives the same schedule.
+    pid = page.evaluate("state.pid")
+    schedule = _api(server, f"/api/projects/{pid}/bbs", "POST")
+    lines = {ln["group"]: ln for ln in schedule["bbs"]["lines"]}
+    assert lines["FDN-F1-R2"]["mark"] == "F1 along B 12Ø" and D(lines["FDN-F1-R2"]["total_m"]) == 56
+    assert lines["FDN-F2-R1"]["status"] == "MISSING_INFO"
+
+    # Reinforcement -> Drawings: the schedule cell F1's bars were read from ...
+    r1.locator("button[title='Show on the drawing']").click()
+    page.locator(".viewer svg .ov-highlight").first.wait_for(timeout=30000)
+    assert page.evaluate("state.tab") == "drawings"
+    # ... and back from the schedule's Bars column to the bar group.
+    page.locator("section.panel a", has_text=re.compile(r"^FDN-F1-R1$")).first.click()
+    page.locator("tr.focus[data-group='FDN-F1-R1']").wait_for()
+    assert page.evaluate("state.tab") == "reinforcement"
+    panel("Bar group FDN-F1-R1").wait_for()
+
+    # Reinforcement -> Takeoff: the line that weighs these bars (12 mm at FDN) ...
+    r1.get_by_role("button", name="Lines").click()
+    page.wait_for_function("state.tab === 'takeoff'", timeout=60000)
+    panel("Bar bending schedule").wait_for(timeout=60000)
+    focused = page.locator("#main tr.focus")
+    assert focused.count() == 1
+    # The 12 mm line at FDN: the schedule's 112.000 m x 0.888 = 99.456 kg = 0.099456 MT
+    assert "FDN" in cells(focused)[1] and "0.099456" in cells(focused)[7]
+    # ... and back: the bars of that line, every 12 mm group at FDN.
+    focused.get_by_role("button", name="Bars", exact=True).click()
+    page.wait_for_function("state.tab === 'reinforcement'")
+    page.locator("tr[data-group='FDN-F1-R1']").wait_for()
+    shown = page.locator("tr[data-group]").evaluate_all("rows => rows.map((r) => r.dataset.group)")
+    assert sorted(shown) == ["FDN-C1-R2", "FDN-F1-R1", "FDN-F1-R2"]
+
+    # Reinforcement -> Structure: the member's row.
+    bars.locator("tr[data-group='FDN-C1-R2']").locator("td").nth(3).locator("a").click()
+    page.wait_for_function("state.tab === 'structure'")
+    panel("Columns").locator("tr.focus").wait_for()
     assert errors == []

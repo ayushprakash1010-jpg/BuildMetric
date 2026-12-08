@@ -80,7 +80,18 @@ Built:
   - **Structure** tab (`footing_types`, `footings`, `column_types`, `columns`, `frame_beams`,
     `slabs`, `staircases` + flights/landings, `extra_height_areas`, `lintels`) with explicit
     **Repeat columns to levels…** and structural drawing overlays/tools (`TagStructure`,
-    `RemoveStructure`, `AddFooting`, `AddColumn`, `AddBeam`);
+    `RemoveStructure`, `AddFooting`, `AddColumn`, `AddBeam`), a **Bars (n)** link last on
+    each member row;
+  - **Reinforcement** tab (M6c-2): members and their bar groups, a shape picker (10 SVG
+    thumbnails) and a large sketch lettered a..f, `segments` or `from_member` editing,
+    **Other direction** (a `USER_INPUT` copy along the other side), review-note clearing,
+    totals by diameter and level, the steel abstract and bar issues, all as the server
+    computes them (`POST /api/projects/{pid}/bbs`: `bbs`, `steel`, bar issues, and `problems`
+    with a 200 while the model is incomplete; the takeoff summary has `bbs` and `steel` too),
+    refreshed after each save (`state.afterSave`); two-way links with the Structure, Drawings
+    (schedule **Bars** column, selected members) and Takeoff (**Bars** on steel lines, the
+    **Bar bending schedule** panel) tabs; `BAR_SHAPES` in `app.js` is checked against the
+    model's;
   - a scale set by hand;
   - BOQ import from every sheet, or the sheets chosen;
   - extra-line editors and bulk wall heights;
@@ -92,7 +103,7 @@ Built:
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read), and a Reinforcement tab (M6c-2).
+schedules are read).
 
 ## Non-negotiable engineering rules
 

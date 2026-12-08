@@ -150,3 +150,25 @@ tr.focus td input, tr.focus td select { background: #fff3c4; }
 .ov-slab-opening { fill: rgba(179, 38, 30, .12); stroke: #b3261e; stroke-width: 1.2; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
 .ov-footing.untagged, .ov-column.untagged, .ov-beam.untagged, .ov-slab.untagged { fill: rgba(179, 38, 30, .18); stroke: #b3261e; }
 .ov-beam-line.untagged { stroke: #b3261e; }
+
+/* Reinforcement: bar shapes (thumbnails and the large sketch lettered a..f) and the editor. */
+svg.bar-thumb { width: 60px; height: 34px; display: block; }
+td.thumb svg.bar-thumb { width: 42px; height: 24px; display: inline-block; vertical-align: middle; }
+svg.bar-thumb .bar, svg.bar-sketch .bar { fill: none; stroke: var(--ink); stroke-width: 3.5; stroke-linejoin: round; stroke-linecap: round; }
+svg.bar-thumb .bar { stroke-width: 5; }
+svg.bar-thumb .bar.hook, svg.bar-sketch .bar.hook { stroke: var(--accent); }
+svg.bar-thumb .bar.dash, svg.bar-sketch .bar.dash { stroke-dasharray: 6 4; }
+svg.bar-sketch { width: 100%; max-width: 420px; height: auto; display: block; background: #fafbfc; border: 1px solid var(--line); border-radius: 4px; }
+svg.bar-sketch text { font-size: 10px; font-weight: 700; fill: var(--accent); text-anchor: middle; dominant-baseline: middle; }
+.shape-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+.shape-picker button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 6px; font-size: 11px; min-width: 76px; }
+.shape-picker button.active { border-color: var(--accent); background: #eef4fa; box-shadow: 0 0 0 2px rgba(31, 95, 153, .25); }
+.bar-layout { display: grid; grid-template-columns: minmax(260px, 420px) 1fr; gap: 16px; align-items: start; margin-top: 8px; }
+.bar-fields { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 6px; }
+.bar-fields label.field input, .bar-fields label.field select { min-width: 0; width: 140px; }
+.bar-fields label.field select { width: 180px; }
+.bar-filters label.field select { min-width: 160px; }
+.review-note { background: #fff4e5; border: 1px solid #f0d7b0; border-radius: 4px; padding: 6px 8px; margin: 6px 0 10px; font-size: 13px; }
+table.kv { width: auto; }
+table.kv th { position: static; background: none; width: 190px; }
+table.bar-groups td.notes { font-size: 12px; }

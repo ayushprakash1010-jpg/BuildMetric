@@ -594,6 +594,25 @@ def create_app(data_dir: str | Path) -> FastAPI:
         result, lapsed = apply_review(_run(store, pid), store.review(pid))
         return _summary(result, lapsed)
 
+    @app.post("/api/projects/{pid}/bbs")
+    def bbs(pid: str) -> dict[str, Any]:
+        """The bar bending schedule and steel abstract of the saved model, computed by the
+        engine. The Reinforcement tab asks after every save, so a model not complete yet is
+        not an error here: the answer says what it still needs (``problems``)."""
+        try:
+            result = _run(store, pid)
+        except HTTPException as e:
+            if e.status_code != 422 or not isinstance(e.detail, dict):
+                raise
+            return {
+                "bbs": None,
+                "steel": None,
+                "issues": [],
+                "message": e.detail["message"],
+                "problems": e.detail["problems"],
+            }
+        return {**_bbs_summary(result), "message": None, "problems": []}
+
     @app.get("/api/projects/{pid}/export.xlsx")
     def export(pid: str) -> FileResponse:
         result, _ = apply_review(_run(store, pid), store.review(pid))
@@ -1069,7 +1088,24 @@ def _summary(result: TakeoffResult, lapsed: int = 0) -> dict[str, Any]:
         "issues": dumped["issues"],
         "opening_schedule": dumped["opening_schedule"],
         "room_schedule": dumped["room_schedule"],
+        "bbs": dumped["bbs"],
+        "steel": dumped["steel"],
         "verifications_lapsed": lapsed,
+    }
+
+
+#: The issues the bar bending schedule and the steel abstract raise (takeoff/checks.py).
+_BBS_ISSUE_PREFIXES = ("BAR_", "MAT_", "STEEL_", "BBS_")
+
+
+def _bbs_summary(result: TakeoffResult) -> dict[str, Any]:
+    """The bar bending schedule as the engine computed it, for the Reinforcement tab: its
+    lines and totals, the steel abstract and the issues about bars. Nothing is computed here."""
+    dumped = result.model_dump(mode="json", include={"bbs", "steel", "issues"})
+    return {
+        "bbs": dumped["bbs"],
+        "steel": dumped["steel"],
+        "issues": [i for i in dumped["issues"] if i["code"].startswith(_BBS_ISSUE_PREFIXES)],
     }
 
 

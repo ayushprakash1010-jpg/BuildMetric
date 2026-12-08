@@ -1281,6 +1281,49 @@ Some overlap is possible and sensible. For example, the viewer part of Phase 4 c
 
 Multiple blocks; revision diff and patch re-application; deviation / comparative statement (original vs revised vs executed, with progress entered by the user); materials consumption (coefficient tables); extra items; department template profiles; external plaster and painting from elevations.
 
+- **Delivered as milestone M7**, in steps, in this order:
+  - M7a-1 and M7a-2: estimates of several blocks (engine, CLI and workbook; then the app);
+  - M7b-1 and M7b-2: the agreement BOQ with rates, amounts, charges and extra items;
+  - M7c-1 and M7c-2: baselines, the takeoff diff and drawing revisions;
+  - M7d: progress and the deviation statement;
+  - M7e: materials consumption;
+  - M7f: template profiles;
+  - M7g-1 and M7g-2: elevations.
+- **Decisions** (2026-12-09):
+  - an estimate groups blocks, and each block is an ordinary building model (in the app, one project);
+  - every block is measured by the same rules (`RuleSet.same_rules`), and an unconfirmed rule set in any block is shown on the estimate's sheets;
+  - an item's estimate quantity is the sum of the blocks' rounded item totals;
+  - contract data (rates, progress, charges, original TS) belongs to the estimate only, so a single building is a one-block estimate;
+  - block sheets are named `<prefix> Measurement` etc.
+- **Guidance for later steps:**
+  - item amounts `ROUND(qty × rate, 2)` and the grand total to the rupee;
+  - separate ordered charge chains for agreement and extra items;
+  - `Unit.QUINTAL`;
+  - an Extra Items sheet with rate and rate source;
+  - saving and excess both against the agreement quantity;
+  - work done cumulative per item;
+  - original TS typed or imported;
+  - the overlap tolerance for moved entities is a reading tolerance in `drawing/`;
+  - consumption coefficients, painting deductions and department formats stay open until their step (no unverified defaults).
+  - **M7a-1 (built):** estimates of several blocks, from the command line.
+    - **Model:** `Estimate` (`model/estimate.py`: `info`; `blocks` with an id, a name and a `model` file or an app `project`). Block ids are checked as sheet-name prefixes (no `[ ] : * ? / \`, no leading quote, at most 31 characters) and must be unique ignoring case.
+    - **Engine:** `run_estimate` (`takeoff/estimate.py`) runs each block's takeoff and adds up each BOQ code's rounded block totals in Decimal (`EstimateResult`: blocks, items with block totals and total, issues). Blocks whose rule sets differ give `BLOCK_RULESETS_DIFFER` (ERROR; every total NEEDS_REVIEW). An item in two units gives `BLOCK_ITEM_UNIT_DIFFERS` (ERROR; no total). Another description gives `BLOCK_ITEM_DESCRIPTION_DIFFERS` (WARNING).
+    - **Workbook:** `write_estimate_workbook` writes:
+      - a Summary (rule set and rounding of each block, a table of the blocks, the levels of each block);
+      - an Abstract of all blocks (each block's figure links to its item-total cell; the total is `ROUND(SUM(...))`; an item in two units shows UNITS DIFFER);
+      - each block's sheets (`<prefix> Measurement`, `Abstract`, `BBS`, `Steel Abstract`, `Schedules`);
+      - a Review and a Trace with a Block column.
+    - **Sheet names:** `excel/names.py` cuts prefixes to 16 characters (31 − " Steel Abstract") and tells clashes apart by "~n", ignoring case and in block order. `sheet_ref` quotes names in formulas and doubles quotes.
+    - **Unchanged single-project workbook:** the writer's sheet functions take the resolved names, so a single project keeps bare `Measurement!` references; its workbook is unchanged cell by cell.
+    - **CLI:** `buildmetric estimate` and `check` of an estimate file. Block models are read relative to the estimate, and a block's rule-set file relative to its model; `--rules` sets one rule set for all blocks.
+    - **Example:** `examples/sample_estimate.yaml` (three synthetic blocks, with the new `sample_annexe.yaml`).
+    - **Tests:**
+      - hand-calculated sums, units, rules and descriptions;
+      - sheet names and quoting;
+      - every formula of the three-block workbook recalculated, with quoted sheet names parsed by `tests/workbook_check.py`;
+      - a LibreOffice headless recalculation of the three-block workbook, which runs when `soffice` is installed.
+    - **Private check** (git-ignored): the GF model as an estimate's only block gives the single-project takeoff and sheets exactly.
+
 #### Phase 10: Production readiness and broader inputs (6–10+ weeks)
 
 Hosting (VPS), authentication, backups, PostgreSQL, installers, licence decisions (PyMuPDF, ODA), DWG robustness, assisted raster measuring, OCR, monitoring.

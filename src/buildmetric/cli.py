@@ -1,7 +1,8 @@
 """Command line interface.
 
 buildmetric takeoff MODEL.yaml -o OUT.xlsx [--rules RULES] [--json OUT.json] [--strict]
-buildmetric check MODEL.yaml [--rules RULES]
+buildmetric check MODEL.yaml|ESTIMATE.yaml [--rules RULES]
+buildmetric estimate ESTIMATE.yaml -o OUT.xlsx [--rules RULES] [--json OUT.json] [--strict]
 buildmetric rules
 buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draft OUT.yaml]
                     [--level GF] [--scale 1:100] [--dimension-scale] [--structural]
@@ -22,12 +23,12 @@ import yaml
 from pydantic import ValidationError
 
 from buildmetric import __version__
-from buildmetric.excel import write_workbook
-from buildmetric.inputs import load_model
+from buildmetric.excel import write_estimate_workbook, write_workbook
+from buildmetric.inputs import is_estimate_file, load_estimate, load_model
 from buildmetric.model.enums import Severity, Status
-from buildmetric.model.results import TakeoffResult
+from buildmetric.model.results import EstimateResult, TakeoffResult
 from buildmetric.rules import list_presets, load_ruleset
-from buildmetric.takeoff import run_takeoff
+from buildmetric.takeoff import run_estimate, run_takeoff
 
 if TYPE_CHECKING:  # the drawing package loads the PDF library: only when reading
     from buildmetric.drawing.models import DrawingExtraction
@@ -54,9 +55,29 @@ def main(argv: list[str] | None = None) -> int:
         help="exit with code 2 if any line has missing information or any ERROR issue exists",
     )
 
-    check = sub.add_parser("check", help="validate a model and print totals and issues")
+    check = sub.add_parser(
+        "check", help="validate a model (or an estimate) and print totals and issues"
+    )
     check.add_argument("model", type=Path)
     check.add_argument("--rules")
+
+    estimate = sub.add_parser(
+        "estimate",
+        help="measure every block of an estimate and write one workbook of all blocks",
+    )
+    estimate.add_argument(
+        "estimate", type=Path, help="estimate YAML: its blocks and their building model files"
+    )
+    estimate.add_argument("-o", "--output", type=Path, required=True, help="output .xlsx path")
+    estimate.add_argument(
+        "--rules", help="rule-set preset name or YAML path for every block (overrides the models)"
+    )
+    estimate.add_argument("--json", type=Path, help="also write the full result as JSON")
+    estimate.add_argument(
+        "--strict",
+        action="store_true",
+        help="exit with code 2 if any line has missing information or any ERROR issue exists",
+    )
 
     sub.add_parser("rules", help="list packaged rule-set presets")
 
@@ -134,6 +155,10 @@ def main(argv: list[str] | None = None) -> int:
         return _serve(args)
     if args.command == "compare":
         return _compare(args)
+    if args.command == "estimate":
+        return _estimate(args.estimate, args, write=True)
+    if args.command == "check" and args.model.is_file() and is_estimate_file(args.model):
+        return _estimate(args.model, args, write=False)
 
     try:
         model, sha256 = load_model(args.model)
@@ -158,6 +183,35 @@ def main(argv: list[str] | None = None) -> int:
         if args.strict and _has_blocking_problems(result):
             print("strict: missing information or errors present", file=sys.stderr)
             return EXIT_STRICT
+    return EXIT_OK
+
+
+def _estimate(path: Path, args: argparse.Namespace, *, write: bool) -> int:
+    try:
+        estimate, sha256, blocks = load_estimate(path, args.rules)
+    except FileNotFoundError as exc:
+        print(f"error: file not found: {exc.filename}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+
+    result = run_estimate(estimate, blocks, input_sha256=sha256)
+    _print_estimate_report(result)
+    if not write:
+        return EXIT_OK
+    write_estimate_workbook(result, args.output)
+    print(f"\nWrote {args.output}")
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(result.model_dump_json(indent=2), encoding="utf-8")
+        print(f"Wrote {args.json}")
+    blocking = any(_has_blocking_problems(b.result) for b in result.blocks) or any(
+        issue.severity == Severity.ERROR for issue in result.issues
+    )
+    if args.strict and blocking:
+        print("strict: missing information or errors present", file=sys.stderr)
+        return EXIT_STRICT
     return EXIT_OK
 
 
@@ -474,6 +528,36 @@ def _print_report(result: TakeoffResult) -> None:
     print(
         f"\nIssues: {counts[Severity.ERROR]} error(s), {counts[Severity.WARNING]} warning(s), "
         f"{counts[Severity.INFO]} info"
+    )
+    for issue in result.issues:
+        if issue.severity != Severity.INFO:
+            print(f"  {issue.severity.value:<8}{issue.code}: {issue.message}")
+
+
+def _print_estimate_report(result: EstimateResult) -> None:
+    print(f"BuildMetric {result.engine_version} - {result.estimate.info.name_of_work}")
+    for block in result.blocks:
+        r = block.result
+        counts = {s: sum(1 for i in r.issues if i.severity == s) for s in Severity}
+        print(
+            f"Block {block.id} ({block.name}): rule set {r.ruleset.ref} ({r.ruleset.status}), "
+            f"{len(r.items)} items, {sum(1 for _ in r.all_lines())} lines, "
+            f"{counts[Severity.ERROR]} error(s), {counts[Severity.WARNING]} warning(s)"
+        )
+    ids = "".join(f"{block.id[:12]:>14}" for block in result.blocks)
+    print(f"\n{'BOQ':<8}{'Unit':<6}{ids}{'Total':>14}  Status")
+    for item in result.items:
+        cells = "".join(
+            f"{str(item.block_totals[b.id]) if b.id in item.block_totals else '-':>14}"
+            for b in result.blocks
+        )
+        total = "UNITS DIFFER" if item.total is None else str(item.total)
+        print(f"{item.code:<8}{item.unit.value:<6}{cells}{total:>14}  {item.status.value}")
+    counts = {s: sum(1 for i in result.issues if i.severity == s) for s in Severity}
+    print(
+        f"\nEstimate issues: {counts[Severity.ERROR]} error(s), "
+        f"{counts[Severity.WARNING]} warning(s), {counts[Severity.INFO]} info "
+        "(each block's own are in its Review rows)"
     )
     for issue in result.issues:
         if issue.severity != Severity.INFO:

@@ -7,6 +7,7 @@ This module performs no quantity arithmetic: all numbers come from the TakeoffRe
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -15,16 +16,19 @@ import xlsxwriter
 from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
+from buildmetric.excel.names import SheetNames, block_prefixes
 from buildmetric.excel.styles import FILL_FOR_SEVERITY, FILL_FOR_STATUS, Styles
 from buildmetric.model.enums import LineForm, Provenance, Severity, Status, Unit
 from buildmetric.model.results import (
     BarSchedule,
     BbsLine,
+    EstimateResult,
     FrustumTerms,
+    Issue,
     MeasurementLine,
     TakeoffResult,
 )
-from buildmetric.rules.ruleset import BbsRules
+from buildmetric.rules.ruleset import BbsRules, RuleSet
 
 MEASUREMENT = "Measurement"
 SHEETS = ("Summary", MEASUREMENT, "Abstract", "Schedules", "Review", "Trace")
@@ -32,15 +36,49 @@ SHEETS = ("Summary", MEASUREMENT, "Abstract", "Schedules", "Review", "Trace")
 BBS = "BBS"
 #: The steel abstract: after the BBS sheet, when steel items weigh the schedule.
 STEEL = "Steel Abstract"
+#: A single project's sheets keep these plain names (formulas use them bare).
+PROJECT_SHEETS = SheetNames()
+assert (PROJECT_SHEETS.measurement, PROJECT_SHEETS.bbs, PROJECT_SHEETS.steel) == (
+    MEASUREMENT,
+    BBS,
+    STEEL,
+)
 
 
 def sheet_names(result: TakeoffResult) -> tuple[str, ...]:
     """The workbook's sheets, in order: the BBS sheet only with a bar bending schedule, the
     Steel Abstract only with steel items weighing it."""
-    extra = (BBS,) if result.bbs is not None else ()
-    extra += (STEEL,) if result.steel is not None else ()
-    at = SHEETS.index("Abstract") + 1
-    return (*SHEETS[:at], *extra, *SHEETS[at:])
+    return ("Summary", *_building_sheets(result, PROJECT_SHEETS), "Review", "Trace")
+
+
+def _building_sheets(result: TakeoffResult, names: SheetNames) -> tuple[str, ...]:
+    """One building's sheets, in order: Measurement, Abstract, the BBS and the Steel Abstract
+    when it has them, Schedules."""
+    extra = (names.bbs,) if result.bbs is not None else ()
+    extra += (names.steel,) if result.steel is not None else ()
+    return (names.measurement, names.abstract, *extra, names.schedules)
+
+
+#: An estimate's own sheets; each block's come between its Abstract and its Review.
+ESTIMATE_SHEETS = ("Summary", "Abstract", "Review", "Trace")
+
+
+def estimate_sheet_names(result: EstimateResult) -> tuple[str, ...]:
+    """The estimate workbook's sheets, in order: the Summary and the Abstract of all blocks,
+    each block's sheets (a project's, their names begun by the block's prefix: "A Measurement"),
+    then the Review and the Trace of all blocks."""
+    blocks = (name for block in result.blocks for name in _block_sheets(result)[block.id][1])
+    return ("Summary", "Abstract", *blocks, "Review", "Trace")
+
+
+def _block_sheets(result: EstimateResult) -> dict[str, tuple[SheetNames, tuple[str, ...]]]:
+    """Block id -> the names of its sheets, and those it has, in order."""
+    prefixes = block_prefixes((b.id for b in result.blocks), reserved=ESTIMATE_SHEETS)
+    out: dict[str, tuple[SheetNames, tuple[str, ...]]] = {}
+    for block in result.blocks:
+        names = SheetNames.for_prefix(prefixes[block.id])
+        out[block.id] = (names, _building_sheets(block.result, names))
+    return out
 
 
 # Measurement sheet columns (0-based). M and N are hidden helper columns used by the Abstract;
@@ -93,17 +131,14 @@ def write_workbook(
         )
         styles = Styles(workbook, places)
         sheets = {name: workbook.add_worksheet(name) for name in sheet_names(result)}
-        weight_cells: dict[tuple[str, int], tuple[str, str]] = {}
-        dia_cells: dict[int, tuple[str, str, str, str]] = {}
-        if result.bbs is not None:
-            weight_cells, dia_cells = _bbs(sheets[BBS], styles, result, result.bbs)
-        total_cells = _measurement(sheets[MEASUREMENT], styles, result, places, weight_cells)
-        _abstract(sheets["Abstract"], styles, result, total_cells, places)
-        if result.steel is not None:
-            _steel(sheets[STEEL], styles, result, total_cells, dia_cells)
-        _schedules(sheets["Schedules"], styles, result)
-        _review(sheets["Review"], styles, result)
-        _trace(sheets["Trace"], styles, result, where or {})
+        part = _Part(result, PROJECT_SHEETS, None, where or {})
+        _building(sheets, styles, part)
+        review = sheets["Review"]
+        _review(review, styles, _title(review, styles, result, "Review & Assumptions", 6), [part])
+        trace = sheets["Trace"]
+        _trace(
+            trace, styles, _title(trace, styles, result, TRACE_TITLE, len(TRACE_COLUMNS)), [part]
+        )
         _summary(sheets["Summary"], styles, result, when)
         sheets["Summary"].activate()
     finally:
@@ -111,21 +146,317 @@ def write_workbook(
     return path
 
 
+def write_estimate_workbook(
+    result: EstimateResult,
+    path: str | Path,
+    *,
+    generated_at: datetime | None = None,
+    where: dict[str, dict[str, str]] | None = None,
+) -> Path:
+    """The workbook of an estimate: its Summary; the Abstract of all blocks (each block's item
+    total linked from its own measurement sheet, and their sum); each block's sheets, as a
+    project's; then the Review and the Trace of all blocks. ``where``: block id -> model
+    entity id -> where on the drawings it was read."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    when = generated_at or datetime.now().replace(microsecond=0)
+    places = max(block.result.ruleset.rounding.quantity_decimals for block in result.blocks)
+    workbook = xlsxwriter.Workbook(
+        str(path), {"strings_to_formulas": False, "strings_to_urls": False}
+    )
+    try:
+        refs = sorted({block.result.ruleset.ref for block in result.blocks})
+        workbook.set_properties(
+            {
+                "title": result.estimate.info.name_of_work,
+                "subject": f"Estimate - {len(result.blocks)} block(s)",
+                "author": "BuildMetric",
+                "comments": f"BuildMetric {result.engine_version}; rule set {', '.join(refs)}",
+                "created": when,
+            }
+        )
+        styles = Styles(workbook, places)
+        sheets = {name: workbook.add_worksheet(name) for name in estimate_sheet_names(result)}
+        named = _block_sheets(result)
+        parts = [
+            _Part(block.result, named[block.id][0], block.id, (where or {}).get(block.id, {}))
+            for block in result.blocks
+        ]
+        totals = {part.block: _building(sheets, styles, part) for part in parts}
+        _estimate_abstract(sheets["Abstract"], styles, result, parts, totals, places)
+        review = sheets["Review"]
+        subtitle = "Review & Assumptions - all blocks"
+        _review(
+            review,
+            styles,
+            _estimate_heading(review, styles, result, subtitle, 7),
+            parts,
+            result.issues,
+        )
+        trace = sheets["Trace"]
+        subtitle = f"{TRACE_TITLE} - all blocks"
+        width = len(TRACE_COLUMNS) + 1
+        _trace(trace, styles, _estimate_heading(trace, styles, result, subtitle, width), parts)
+        _estimate_summary(sheets["Summary"], styles, result, parts, when)
+        sheets["Summary"].activate()
+    finally:
+        workbook.close()
+    return path
+
+
+def _estimate_heading(
+    ws: Worksheet, styles: Styles, result: EstimateResult, subtitle: str, width: int
+) -> int:
+    """The estimate's title rows, warning while any block's rule set is not confirmed."""
+    pending: dict[str, list[str]] = {}
+    for block in result.blocks:
+        rules = block.result.ruleset
+        if rules.status != "CONFIRMED":
+            pending.setdefault(f"{rules.ref} is {rules.status}", []).append(block.id)
+    warning = None
+    if pending:
+        which = "; ".join(
+            f"rule set {text} in block(s) {', '.join(ids)}" for text, ids in pending.items()
+        )
+        warning = (
+            f"Not confirmed: {which}. Measurement conventions must be confirmed by the "
+            "engineer-in-charge. See the Review sheet."
+        )
+    name = result.estimate.info.name_of_work
+    return _heading(ws, styles, name, subtitle, width, warning)
+
+
+def _estimate_abstract(
+    ws: Worksheet,
+    styles: Styles,
+    result: EstimateResult,
+    parts: list[_Part],
+    totals: dict[str | None, dict[str, str]],
+    places: int,
+) -> None:
+    """For each BOQ item, each block's total as its measurement sheet gives it (a link to that
+    cell; blank where the block does not measure the item) and their sum, with the item's
+    status (the worst of its blocks', NEEDS_REVIEW where they cannot be added up)."""
+    total_col = 4 + len(parts)
+    row = _estimate_heading(
+        ws, styles, result, "Abstract of Quantities - all blocks", total_col + 2
+    )
+    blocks = {block.id: block for block in result.blocks}
+    headers = ["SL No.", "BOQ No.", "Description of work", "Unit"]
+    for part in parts:
+        block = blocks[part.block or ""]
+        headers.append(block.name if block.name == block.id else f"{block.name} ({block.id})")
+    headers += ["Total", "Status"]
+    for col, text in enumerate(headers):
+        ws.write_string(row, col, text, styles.get("header"))
+    ws.set_column(0, 1, 8)
+    ws.set_column(2, 2, 50)
+    ws.set_column(3, 3, 7)
+    ws.set_column(4, total_col, 14)
+    ws.set_column(total_col + 1, total_col + 1, 14)
+    ws.freeze_panes(row + 1, 0)
+    first, last = xl_col_to_name(4), xl_col_to_name(total_col - 1)
+    row += 1
+    for sl, item in enumerate(result.items, start=1):
+        excel_row = row + 1
+        fill = FILL_FOR_STATUS.get(item.status)
+        ws.write_number(row, 0, sl, styles.get("center"))
+        ws.write_string(row, 1, item.code, styles.get("center"))
+        ws.write_string(row, 2, item.description, styles.get("text"))
+        ws.write_string(row, 3, item.unit.value, styles.get("center"))
+        for j, part in enumerate(parts):
+            value = item.block_totals.get(part.block or "")
+            if value is None:
+                ws.write_blank(row, 4 + j, None, styles.get("qty"))
+                continue
+            cell = totals[part.block][item.code]
+            ws.write_formula(row, 4 + j, f"={cell}", styles.get("qty"), float(value))
+        if item.total is None:
+            ws.write_string(row, total_col, "UNITS DIFFER", styles.get("text", fill))
+        else:
+            ws.write_formula(
+                row,
+                total_col,
+                f"=ROUND(SUM({first}{excel_row}:{last}{excel_row}),{places})",
+                styles.get("total"),
+                float(item.total),
+            )
+        ws.write_string(row, total_col + 1, item.status.value, styles.get("text", fill))
+        row += 1
+    ws.write_string(
+        row + 1,
+        2,
+        "Each block's figure is its item total on its own measurement sheet, rounded as its "
+        "rule set says; the total adds them up.",
+        styles.get("value"),
+    )
+    _print_setup(ws, landscape=True)
+
+
+def _per_block(result: EstimateResult, describe) -> str:
+    """A fact of each block's takeoff, said once where the blocks agree."""
+    found: dict[str, list[str]] = {}
+    for block in result.blocks:
+        found.setdefault(describe(block.result), []).append(block.id)
+    if len(found) == 1:
+        return f"{next(iter(found))} (all blocks)"
+    return "; ".join(f"{', '.join(ids)}: {text}" for text, ids in found.items())
+
+
+def _estimate_summary(
+    ws: Worksheet, styles: Styles, result: EstimateResult, parts: list[_Part], when: datetime
+) -> None:
+    info = result.estimate.info
+    row = _estimate_heading(ws, styles, result, "Estimate Summary", 4)
+    for col, width in enumerate((26, 60, 18, 18, 14, 14, 44, 50, 66)):
+        ws.set_column(col, col, width)
+
+    lines = [line for block in result.blocks for line in block.result.all_lines()]
+    count = {status: sum(1 for ln in lines if ln.status == status) for status in Status}
+    issues = [issue for _, issue in result.all_issues()]
+    severity = {s: sum(1 for i in issues if i.severity == s) for s in Severity}
+    facts = [
+        ("Name of work", info.name_of_work),
+        ("Client", info.client or ""),
+        ("Agency", info.agency or ""),
+        ("Agreement no.", info.agreement_no or ""),
+        ("Blocks", ", ".join(f"{block.id} ({block.name})" for block in result.blocks)),
+        ("Rule set", _per_block(result, _ruleset_status)),
+        ("Rounding", _per_block(result, _rounding)),
+        ("Engine", f"BuildMetric {result.engine_version}"),
+        ("Estimate file SHA-256", result.input_sha256 or "(not recorded)"),
+        ("Generated", when.isoformat(sep=" ")),
+        ("BOQ items", str(len(result.items))),
+        ("Measurement lines", str(len(lines))),
+        ("Lines needing review", str(count[Status.NEEDS_REVIEW])),
+        ("Lines with missing info", str(count[Status.MISSING_INFO] + count[Status.UNSUPPORTED])),
+        (
+            "Issues",
+            f"{severity[Severity.ERROR]} error(s), {severity[Severity.WARNING]} warning(s), "
+            f"{severity[Severity.INFO]} info",
+        ),
+    ]
+    for key, value in facts:
+        ws.write_string(row, 0, key, styles.get("key"))
+        ws.write_string(row, 1, value, styles.get("value"))
+        row += 1
+
+    row += 1
+    ws.write_string(row, 0, "Blocks", styles.get("section"))
+    row += 1
+    headers = (
+        "Block",
+        "Name / building",
+        "BOQ items",
+        "Lines",
+        "Needs review",
+        "Missing info",
+        "Sheets",
+        "Rule set",
+        "Model SHA-256",
+    )
+    for col, text in enumerate(headers):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    names = {block.id: block.name for block in result.blocks}
+    for part in parts:
+        block_result = part.result
+        block_lines = list(block_result.all_lines())
+        unconfirmed = block_result.ruleset.status != "CONFIRMED"
+        fill = FILL_FOR_STATUS[Status.NEEDS_REVIEW] if unconfirmed else None
+        statuses = [ln.status for ln in block_lines]
+        cells: tuple[str | int, ...] = (
+            part.block or "",
+            f"{names[part.block or '']} / {block_result.model.project.building}",
+            len(block_result.items),
+            len(block_lines),
+            statuses.count(Status.NEEDS_REVIEW),
+            statuses.count(Status.MISSING_INFO) + statuses.count(Status.UNSUPPORTED),
+            ", ".join(_building_sheets(block_result, part.names)),
+            _ruleset_status(block_result),
+            block_result.input_sha256 or "(not recorded)",
+        )
+        for col, value in enumerate(cells):
+            if isinstance(value, int):
+                ws.write_number(row, col, value, styles.get("int"))
+            else:
+                ws.write_string(row, col, value, styles.get("text", fill if col == 7 else None))
+        row += 1
+
+    row += 1
+    ws.write_string(row, 0, "Level parameters", styles.get("section"))
+    row += 1
+    level_headers = ("Block", "Level", "Name", "Plaster height (mm)", "Brick height (mm)")
+    for col, text in enumerate(level_headers):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    for part in parts:
+        for level in part.result.model.levels:
+            ws.write_string(row, 0, part.block or "", styles.get("text"))
+            ws.write_string(row, 1, level.id, styles.get("text"))
+            ws.write_string(row, 2, level.name, styles.get("text"))
+            for col, value in ((3, level.plaster_height_mm), (4, level.brick_height_mm)):
+                if value is None:
+                    ws.write_string(row, col, "not given", styles.get("text"))
+                else:
+                    ws.write_number(row, col, value, styles.get("int"))
+            row += 1
+    _print_setup(ws, landscape=True)
+
+
+@dataclass
+class _Part:
+    """One building in a workbook: a project's takeoff, or one block's of an estimate, with the
+    names of its sheets."""
+
+    result: TakeoffResult
+    names: SheetNames
+    #: The block's id (None: a single project; its Review and Trace have no Block column).
+    block: str | None = None
+    #: Model entity id -> where on the drawings it was read (the Trace sheet).
+    where: dict[str, str] = field(default_factory=dict)
+
+
+def _building(sheets: dict[str, Worksheet], styles: Styles, part: _Part) -> dict[str, str]:
+    """The sheets of one building: Measurement, Abstract, the BBS and the Steel Abstract when it
+    has them, Schedules. Returns BOQ code -> the absolute cell of its total."""
+    result, names = part.result, part.names
+    places = result.ruleset.rounding.quantity_decimals
+    weight_cells: dict[tuple[str, int], tuple[str, str]] = {}
+    dia_cells: dict[int, tuple[str, str, str, str]] = {}
+    if result.bbs is not None:
+        weight_cells, dia_cells = _bbs(sheets[names.bbs], styles, result, result.bbs, names)
+    total_cells = _measurement(
+        sheets[names.measurement], styles, result, places, weight_cells, names
+    )
+    _abstract(sheets[names.abstract], styles, result, total_cells, places, names)
+    if result.steel is not None:
+        _steel(sheets[names.steel], styles, result, total_cells, dia_cells, names)
+    _schedules(sheets[names.schedules], styles, result)
+    return total_cells
+
+
 def _title(ws: Worksheet, styles: Styles, result: TakeoffResult, subtitle: str, width: int) -> int:
     """Writes title rows; returns the next free row."""
-    ws.merge_range(0, 0, 0, width - 1, result.model.project.name_of_work, styles.get("title"))
+    warning = None
+    if result.ruleset.status != "CONFIRMED":
+        warning = (
+            f"Rule set {result.ruleset.ref} is {result.ruleset.status}: measurement conventions "
+            "must be confirmed by the engineer-in-charge. See the Review sheet."
+        )
+    return _heading(ws, styles, result.model.project.name_of_work, subtitle, width, warning)
+
+
+def _heading(
+    ws: Worksheet, styles: Styles, title: str, subtitle: str, width: int, warning: str | None
+) -> int:
+    """The title, the subtitle and a warning (an unconfirmed rule set) across ``width``
+    columns; returns the next free row."""
+    ws.merge_range(0, 0, 0, width - 1, title, styles.get("title"))
     ws.merge_range(1, 0, 1, width - 1, subtitle, styles.get("subtitle"))
     row = 2
-    if result.ruleset.status != "CONFIRMED":
-        ws.merge_range(
-            row,
-            0,
-            row,
-            width - 1,
-            f"Rule set {result.ruleset.ref} is {result.ruleset.status}: measurement conventions "
-            "must be confirmed by the engineer-in-charge. See the Review sheet.",
-            styles.get("warn"),
-        )
+    if warning is not None:
+        ws.merge_range(row, 0, row, width - 1, warning, styles.get("warn"))
         ws.set_row(row, 30)
         row += 1
     return row + 1
@@ -137,6 +468,7 @@ def _measurement(
     result: TakeoffResult,
     places: int,
     weight_cells: dict[tuple[str, int], tuple[str, str]],
+    names: SheetNames,
 ) -> dict[str, str]:
     """Writes the detailed measurement sheet; returns BOQ code -> absolute total cell reference.
     ``weight_cells``: (level, diameter) -> the BBS sheet's (kg, MT) cells reinforcement lines
@@ -227,7 +559,7 @@ def _measurement(
                     styles.get("subtotal"),
                     float(item_result.group_totals[line.group]),
                 )
-                group_cells[(item.code, line.group)] = f"{MEASUREMENT}!$H${row + 1}"
+                group_cells[(item.code, line.group)] = f"{names.measurement_ref}!$H${row + 1}"
                 row += 1
 
         last_row = row - 1
@@ -248,7 +580,7 @@ def _measurement(
             ws.write_number(row, COL_QTY, 0, styles.get("total"))
         ws.write_string(row, COL_UNIT, item.unit.value, styles.get("total_label"))
         ws.write_string(row, COL_STATUS, item_result.status.value, styles.get("text"))
-        totals[item.code] = f"{MEASUREMENT}!$H${row + 1}"
+        totals[item.code] = f"{names.measurement_ref}!$H${row + 1}"
         row += 2
 
     for at, line, fill in pending:
@@ -293,7 +625,7 @@ BBS_HEADERS = (
 
 
 def _bbs(
-    ws: Worksheet, styles: Styles, result: TakeoffResult, schedule: BarSchedule
+    ws: Worksheet, styles: Styles, result: TakeoffResult, schedule: BarSchedule, names: SheetNames
 ) -> tuple[dict[tuple[str, int], tuple[str, str]], dict[int, tuple[str, str, str, str]]]:
     """Writes the bar bending schedule: one row per bar group, then by diameter the metres,
     the nominal mass, the kilograms (ROUND(metres x kg/m, bbs.kg_decimals)) and the tonnes, of
@@ -331,7 +663,7 @@ def _bbs(
     body += 3 * len(levels) if several else 0
     m_row = header_row + 1 + body  # 0-based rows of the totals of all levels
     unit_row, kg_row, mt_row = m_row + 1, m_row + 2, m_row + 3
-    names = {lv.id: lv.name for lv in result.model.levels}
+    level_names = {lv.id: lv.name for lv in result.model.levels}
     order = {lv.id: i for i, lv in enumerate(result.model.levels)}
 
     def letter(dia: int) -> str:
@@ -377,7 +709,8 @@ def _bbs(
             ws.write_formula(
                 mt_at, col, f"={name}{kg_at + 1}/1000", styles.get("total"), float(total.mt)
             )
-            cells[dia] = (f"{BBS}!${name}${kg_at + 1}", f"{BBS}!${name}${mt_at + 1}")
+            bbs = names.bbs_ref
+            cells[dia] = (f"{bbs}!${name}${kg_at + 1}", f"{bbs}!${name}${mt_at + 1}")
         return cells
 
     out: dict[tuple[str, int], tuple[str, str]] = {}
@@ -387,7 +720,7 @@ def _bbs(
         for col in range(width):
             ws.write_blank(row, col, None, styles.get("text"))
         label = f"{chr(ord('A') + order[level]) if order[level] < 26 else order[level] + 1}"
-        ws.write_string(row, B_MEMBER, f"{label} > {names[level]}", styles.get("level"))
+        ws.write_string(row, B_MEMBER, f"{label} > {level_names[level]}", styles.get("level"))
         row += 1
         level_rows: list[int] = []
         for line in schedule.lines:
@@ -398,7 +731,7 @@ def _bbs(
             row += 1
         all_rows += level_rows
         if several:
-            cells = weights((row, row + 1, row + 2), f", {names[level]}", level_rows, level)
+            cells = weights((row, row + 1, row + 2), f", {level_names[level]}", level_rows, level)
             out.update({(level, dia): refs for dia, refs in cells.items()})
             row += 3
     assert row == m_row
@@ -423,10 +756,10 @@ def _bbs(
         out.update({(levels[0], dia): refs for dia, refs in every.items()})
     whole = {
         dia: (
-            f"{BBS}!${letter(dia)}${m_row + 1}",
-            f"{BBS}!${letter(dia)}${unit_row + 1}",
-            f"{BBS}!${letter(dia)}${kg_row + 1}",
-            f"{BBS}!${letter(dia)}${mt_row + 1}",
+            f"{names.bbs_ref}!${letter(dia)}${m_row + 1}",
+            f"{names.bbs_ref}!${letter(dia)}${unit_row + 1}",
+            f"{names.bbs_ref}!${letter(dia)}${kg_row + 1}",
+            f"{names.bbs_ref}!${letter(dia)}${mt_row + 1}",
         )
         for dia in dias
     }
@@ -441,6 +774,7 @@ def _steel(
     result: TakeoffResult,
     totals: dict[str, str],
     dia_cells: dict[int, tuple[str, str, str, str]],
+    names: SheetNames,
 ) -> None:
     """The steel abstract: by diameter, the BBS sheet's metres, unit weight, kg and MT against
     what the steel items' lines bill (from the Measurement sheet, by SUMIFS of its hidden
@@ -476,7 +810,7 @@ def _steel(
         ws.write_string(row, col, text, styles.get("header"))
     row += 1
     first = row + 1
-    meas = MEASUREMENT
+    meas = names.measurement_ref
     missing = FILL_FOR_STATUS[Status.MISSING_INFO]
     for dia_row in steel.diameters:
         r = row + 1
@@ -755,8 +1089,10 @@ def _abstract(
     result: TakeoffResult,
     totals: dict[str, str],
     places: int,
+    names: SheetNames,
 ) -> None:
     levels = result.model.levels
+    meas = names.measurement_ref
     n_cols = 4 + len(levels) + 2
     header_row = _title(
         ws, styles, result, f"Abstract of Quantities - {result.model.project.building}", n_cols
@@ -784,10 +1120,7 @@ def _abstract(
         ws.write_string(row, 2, item.description, styles.get("text"))
         ws.write_string(row, 3, item.unit.value, styles.get("center"))
         for j, level in enumerate(levels):
-            formula = (
-                f"=SUMIFS({MEASUREMENT}!$H:$H,{MEASUREMENT}!$M:$M,$B{excel_row},"
-                f'{MEASUREMENT}!$N:$N,"{level.id}")'
-            )
+            formula = f'=SUMIFS({meas}!$H:$H,{meas}!$M:$M,$B{excel_row},{meas}!$N:$N,"{level.id}")'
             cached = item_result.level_totals.get(level.id, 0)
             ws.write_formula(row, 4 + j, formula, styles.get("qty"), float(cached))
         ws.write_formula(
@@ -864,84 +1197,112 @@ def _schedules(ws: Worksheet, styles: Styles, result: TakeoffResult) -> None:
     _print_setup(ws, landscape=True)
 
 
-def _review(ws: Worksheet, styles: Styles, result: TakeoffResult) -> None:
-    row = _title(ws, styles, result, "Review & Assumptions", 6)
-    ws.set_column(0, 0, 12)
-    ws.set_column(1, 1, 26)
-    ws.set_column(2, 2, 80)
-    ws.set_column(3, 5, 22)
+def _review(
+    ws: Worksheet,
+    styles: Styles,
+    row: int,
+    parts: list[_Part],
+    own_issues: list[Issue] | None = None,
+) -> None:
+    """Issues, the lines needing attention and the measurement rules used, below the title rows
+    (``row``: the first free row). In an estimate (parts with a block) a first column names the
+    block of each row ("Estimate" for the estimate's own issues)."""
+    shift = 1 if parts[0].block is not None else 0
+    if shift:
+        ws.set_column(0, 0, 10)
+    ws.set_column(shift, shift, 12)
+    ws.set_column(shift + 1, shift + 1, 26)
+    ws.set_column(shift + 2, shift + 2, 80)
+    ws.set_column(shift + 3, shift + 5, 22)
+
+    def headers(r: int, texts: tuple[str, ...]) -> None:
+        for col, text in enumerate((("Block",) if shift else ()) + texts):
+            ws.write_string(r, col, text, styles.get("header"))
+
+    def put(r: int, block: str | None, cells: tuple[str | None, ...], fill: str | None) -> None:
+        if shift:
+            ws.write_string(r, 0, block or "Estimate", styles.get("text", fill))
+        for col, value in enumerate(cells, start=shift):
+            if value is None:
+                ws.write(r, col, None, styles.get("text", fill))
+            else:
+                ws.write_string(r, col, value, styles.get("text", fill))
 
     ws.write_string(row, 0, "1. Issues", styles.get("section"))
     row += 1
-    for col, text in enumerate(("Severity", "Code", "Message", "Entities")):
-        ws.write_string(row, col, text, styles.get("header"))
+    headers(row, ("Severity", "Code", "Message", "Entities"))
     row += 1
+    issues: list[tuple[str | None, Issue]] = [(None, i) for i in own_issues or []]
+    issues += [(part.block, issue) for part in parts for issue in part.result.issues]
     order = {Severity.ERROR: 0, Severity.WARNING: 1, Severity.INFO: 2}
-    for issue in sorted(result.issues, key=lambda i: order[i.severity]):
+    for block, issue in sorted(issues, key=lambda found: order[found[1].severity]):
         fill = FILL_FOR_SEVERITY.get(issue.severity)
-        ws.write_string(row, 0, issue.severity.value, styles.get("text", fill))
-        ws.write_string(row, 1, issue.code, styles.get("text", fill))
-        ws.write_string(row, 2, issue.message, styles.get("text", fill))
-        ws.write(row, 3, ", ".join(issue.entities) or None, styles.get("text", fill))
+        entities = ", ".join(issue.entities) or None
+        put(row, block, (issue.severity.value, issue.code, issue.message, entities), fill)
         row += 1
-    if not result.issues:
+    if not issues:
         ws.write_string(row, 0, "No issues.", styles.get("value"))
         row += 1
 
     row += 1
     ws.write_string(row, 0, "2. Lines needing attention", styles.get("section"))
     row += 1
-    for col, text in enumerate(("Ref", "BOQ / Level", "Description and notes", "Status")):
-        ws.write_string(row, col, text, styles.get("header"))
+    headers(row, ("Ref", "BOQ / Level", "Description and notes", "Status"))
     row += 1
-    flagged = [
-        ln for ln in result.all_lines() if ln.status not in (Status.CALCULATED, Status.VERIFIED)
-    ]
-    for line in flagged:
-        fill = FILL_FOR_STATUS.get(line.status)
-        text = line.description or line.location
-        if line.notes:
-            text += " - " + "; ".join(line.notes)
-        ws.write_string(row, 0, line.id, styles.get("text", fill))
-        ws.write_string(row, 1, f"{line.item_code} / {line.level}", styles.get("text", fill))
-        ws.write_string(row, 2, text, styles.get("text", fill))
-        ws.write_string(row, 3, line.status.value, styles.get("text", fill))
-        row += 1
-    bars = [
-        bar
-        for bar in (result.bbs.lines if result.bbs is not None else [])
-        if bar.status not in (Status.CALCULATED, Status.VERIFIED)
-    ]
-    for bar in bars:
-        fill = FILL_FOR_STATUS.get(bar.status)
-        text = f"{bar.member or '-'} {bar.mark}"
-        if bar.notes:
-            text += " - " + "; ".join(bar.notes)
-        ws.write_string(row, 0, bar.id, styles.get("text", fill))
-        ws.write_string(row, 1, f"{BBS} / {bar.level}", styles.get("text", fill))
-        ws.write_string(row, 2, text, styles.get("text", fill))
-        ws.write_string(row, 3, bar.status.value, styles.get("text", fill))
-        row += 1
-    if not flagged and not bars:
+    attention = False
+    for part in parts:
+        result = part.result
+        flagged = [
+            ln for ln in result.all_lines() if ln.status not in (Status.CALCULATED, Status.VERIFIED)
+        ]
+        for line in flagged:
+            text = line.description or line.location
+            if line.notes:
+                text += " - " + "; ".join(line.notes)
+            cells = (line.id, f"{line.item_code} / {line.level}", text, line.status.value)
+            put(row, part.block, cells, FILL_FOR_STATUS.get(line.status))
+            row += 1
+        bars = [
+            bar
+            for bar in (result.bbs.lines if result.bbs is not None else [])
+            if bar.status not in (Status.CALCULATED, Status.VERIFIED)
+        ]
+        for bar in bars:
+            text = f"{bar.member or '-'} {bar.mark}"
+            if bar.notes:
+                text += " - " + "; ".join(bar.notes)
+            cells = (bar.id, f"{part.names.bbs} / {bar.level}", text, bar.status.value)
+            put(row, part.block, cells, FILL_FOR_STATUS.get(bar.status))
+            row += 1
+        attention = attention or bool(flagged or bars)
+    if not attention:
         ws.write_string(row, 0, "All lines calculated from complete inputs.", styles.get("value"))
         row += 1
 
     row += 1
     ws.write_string(row, 0, "3. Measurement rules used", styles.get("section"))
     row += 1
-    for col, text in enumerate(("Status", "Rule", "Value", "Source / justification")):
-        ws.write_string(row, col, text, styles.get("header"))
+    headers(row, ("Status", "Rule", "Value", "Source / justification"))
     row += 1
-    unconfirmed = result.ruleset.status != "CONFIRMED"
-    for ref in result.rules_used():
-        fill = FILL_FOR_STATUS[Status.NEEDS_REVIEW] if unconfirmed else None
-        ws.write_string(row, 0, result.ruleset.status, styles.get("text", fill))
-        ws.write_string(row, 1, ref, styles.get("text", fill))
-        ws.write_string(row, 2, result.ruleset.describe(ref), styles.get("text", fill))
-        ws.write_string(
-            row, 3, result.ruleset.citations.get(ref, "(no citation)"), styles.get("text", fill)
-        )
-        row += 1
+    # Blocks with the very same rule set (name, status and confirmation too) are listed once.
+    groups: list[tuple[RuleSet, list[_Part]]] = []
+    for part in parts:
+        for rules, members in groups:
+            if rules == part.result.ruleset:
+                members.append(part)
+                break
+        else:
+            groups.append((part.result.ruleset, [part]))
+    for rules, members in groups:
+        fill = FILL_FOR_STATUS[Status.NEEDS_REVIEW] if rules.status != "CONFIRMED" else None
+        label = ", ".join(p.block or "" for p in members)
+        if shift:
+            ws.write_string(row, 0, f"{label}: {_describe_rules(rules)}", styles.get("key"))
+            row += 1
+        for ref in sorted({ref for p in members for ref in p.result.rules_used()}):
+            citation = rules.citations.get(ref, "(no citation)")
+            put(row, label, (rules.status, ref, rules.describe(ref), citation), fill)
+            row += 1
     _print_setup(ws, landscape=True)
 
 
@@ -954,7 +1315,10 @@ def _bbs_summary(schedule: BarSchedule) -> str:
 
 
 def _ruleset_status(result: TakeoffResult) -> str:
-    rules = result.ruleset
+    return _describe_rules(result.ruleset)
+
+
+def _describe_rules(rules: RuleSet) -> str:
     if rules.status == "CONFIRMED":
         text = f"{rules.ref} (CONFIRMED by {rules.confirmed_by} on {rules.confirmed_on})"
     else:
@@ -1034,88 +1398,97 @@ def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetim
     _print_setup(ws, landscape=False)
 
 
-def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str, str]) -> None:
+TRACE_TITLE = "Trace of every measurement line"
+TRACE_COLUMNS = (
+    ("Ref", 11),
+    ("BOQ No.", 9),
+    ("Level", 7),
+    ("Description", 34),
+    ("Status", 14),
+    ("Measured from", 26),
+    ("How obtained", 24),
+    ("Where read", 30),
+    ("Rules", 34),
+)
+
+
+def _trace(ws: Worksheet, styles: Styles, row: int, parts: list[_Part]) -> None:
     """Each measurement line (by its Ref) and what it was measured from: the model entities,
     how each was obtained (read from the drawing text or geometry, or entered by a person) and
-    where on the drawings it was read, and the measurement rules applied."""
-    model = result.model
-    provenance = {
-        entity.id: entity.provenance.value
-        for entity in [
-            *model.rooms,
-            *model.walls,
-            *model.openings,
-            *model.external_faces,
-            *model.beams,
-            *model.footings,
-            *model.columns,
-            *model.frame_beams,
-            *model.slabs,
-            *model.staircases,
-            *model.extra_height_areas,
-            *model.bar_groups,
-        ]
-    }
-    columns = (
-        ("Ref", 11),
-        ("BOQ No.", 9),
-        ("Level", 7),
-        ("Description", 34),
-        ("Status", 14),
-        ("Measured from", 26),
-        ("How obtained", 24),
-        ("Where read", 30),
-        ("Rules", 34),
-    )
-    row = _title(ws, styles, result, "Trace of every measurement line", len(columns))
+    where on the drawings it was read, and the measurement rules applied. In an estimate a
+    first column names the block (each block numbers its lines from ML-00001)."""
+    shift = 1 if parts[0].block is not None else 0
+    columns = ((("Block", 10),) if shift else ()) + TRACE_COLUMNS
     for col, (text, width) in enumerate(columns):
         ws.write_string(row, col, text, styles.get("header"))
         ws.set_column(col, col, width)
-    ws.freeze_panes(row + 1, 1)
+    ws.freeze_panes(row + 1, 1 + shift)
     row += 1
-    for line in result.all_lines():
-        fill = FILL_FOR_STATUS.get(line.status)
-        if line.manual:
-            # An extra line typed in by a person: its numbers come from nobody's drawing.
-            obtained = f"{Provenance.USER_INPUT.value} (extra line)"
-        elif line.derived_from is not None:
-            source = line.derived_from
-            group = f" ({source.group})" if source.group else ""
-            obtained = f"total of BOQ item {source.item}{group}"
-        else:
-            obtained = ", ".join(provenance.get(s, "-") for s in line.sources)
-        cells = (
-            line.id,
-            line.item_code,
-            line.level,
-            line.description or line.location,
-            line.status.value,
-            ", ".join(_source_name(s) for s in line.sources),
-            obtained,
-            "; ".join(where.get(s, "-") for s in line.sources),
-            ", ".join(line.rule_refs),
-        )
-        for col, text in enumerate(cells):
-            ws.write_string(row, col, text, styles.get("text", fill))
-        row += 1
-    # The bars of the bar bending schedule (BBS sheet), by their Ref.
-    for bar in result.bbs.lines if result.bbs is not None else []:
-        fill = FILL_FOR_STATUS.get(bar.status)
-        dia = f"{bar.dia_mm} mm" if bar.dia_mm is not None else "dia not given"
-        cells = (
-            bar.id,
-            BBS,
-            bar.level,
-            f"{bar.member or '-'} {bar.mark}: {dia} {bar.shape}",
-            bar.status.value,
-            ", ".join(bar.sources),
-            ", ".join(provenance.get(s, "-") for s in bar.sources),
-            "; ".join(where.get(s, "-") for s in bar.sources),
-            ", ".join(bar.rule_refs),
-        )
-        for col, text in enumerate(cells):
-            ws.write_string(row, col, text, styles.get("text", fill))
-        row += 1
+    for part in parts:
+        model, where = part.result.model, part.where
+        provenance = {
+            entity.id: entity.provenance.value
+            for entity in [
+                *model.rooms,
+                *model.walls,
+                *model.openings,
+                *model.external_faces,
+                *model.beams,
+                *model.footings,
+                *model.columns,
+                *model.frame_beams,
+                *model.slabs,
+                *model.staircases,
+                *model.extra_height_areas,
+                *model.bar_groups,
+            ]
+        }
+        block = (part.block or "",) if shift else ()
+        for line in part.result.all_lines():
+            fill = FILL_FOR_STATUS.get(line.status)
+            if line.manual:
+                # An extra line typed in by a person: its numbers come from nobody's drawing.
+                obtained = f"{Provenance.USER_INPUT.value} (extra line)"
+            elif line.derived_from is not None:
+                source = line.derived_from
+                group = f" ({source.group})" if source.group else ""
+                obtained = f"total of BOQ item {source.item}{group}"
+            else:
+                obtained = ", ".join(provenance.get(s, "-") for s in line.sources)
+            cells = (
+                *block,
+                line.id,
+                line.item_code,
+                line.level,
+                line.description or line.location,
+                line.status.value,
+                ", ".join(_source_name(s) for s in line.sources),
+                obtained,
+                "; ".join(where.get(s, "-") for s in line.sources),
+                ", ".join(line.rule_refs),
+            )
+            for col, text in enumerate(cells):
+                ws.write_string(row, col, text, styles.get("text", fill))
+            row += 1
+        # The bars of the bar bending schedule (BBS sheet), by their Ref.
+        for bar in part.result.bbs.lines if part.result.bbs is not None else []:
+            fill = FILL_FOR_STATUS.get(bar.status)
+            dia = f"{bar.dia_mm} mm" if bar.dia_mm is not None else "dia not given"
+            cells = (
+                *block,
+                bar.id,
+                part.names.bbs,
+                bar.level,
+                f"{bar.member or '-'} {bar.mark}: {dia} {bar.shape}",
+                bar.status.value,
+                ", ".join(bar.sources),
+                ", ".join(provenance.get(s, "-") for s in bar.sources),
+                "; ".join(where.get(s, "-") for s in bar.sources),
+                ", ".join(bar.rule_refs),
+            )
+            for col, text in enumerate(cells):
+                ws.write_string(row, col, text, styles.get("text", fill))
+            row += 1
     _print_setup(ws, landscape=True)
 
 

@@ -1,4 +1,4 @@
-"""Loading and validating building models."""
+"""Loading and validating building models and estimates."""
 
 from __future__ import annotations
 
@@ -10,6 +10,8 @@ import yaml
 from pydantic import ValidationError
 
 from buildmetric.model.building import ProjectModel
+from buildmetric.model.estimate import Estimate
+from buildmetric.rules import RuleSet, load_ruleset
 
 _MODEL_ERROR_PREFIX = "invalid building model:"
 _ENTRY_KEYS = ("id", "tag", "code")
@@ -22,6 +24,53 @@ def load_model(path: str | Path) -> tuple[ProjectModel, str]:
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected a YAML mapping at the top level")
     return ProjectModel.model_validate(raw), hashlib.sha256(data).hexdigest()
+
+
+def is_estimate_file(path: str | Path) -> bool:
+    """An estimate file lists blocks; a building model lists levels."""
+    raw = yaml.safe_load(Path(path).read_bytes())
+    return isinstance(raw, dict) and "blocks" in raw and "levels" not in raw
+
+
+def load_estimate(
+    path: str | Path, rules: str | None = None
+) -> tuple[Estimate, str, dict[str, tuple[ProjectModel, RuleSet, str]]]:
+    """The estimate, the SHA-256 of its file, and block id -> the block's building model, rule
+    set and the model file's SHA-256. A block's model file is read relative to the estimate
+    file. Its rule set is ``rules`` when given (a preset name, or a file relative to the working
+    folder), else the one its model names (a preset, or a file relative to the model)."""
+    path = Path(path)
+    data = path.read_bytes()
+    raw = yaml.safe_load(data)
+    if not isinstance(raw, dict):
+        raise ValueError(f"{path}: expected a YAML mapping at the top level")
+    estimate = Estimate.model_validate(raw)
+    every = load_ruleset(rules) if rules else None
+    blocks: dict[str, tuple[ProjectModel, RuleSet, str]] = {}
+    for block in estimate.blocks:
+        if block.model is None:
+            raise ValueError(
+                f"block {block.id} is the app project '{block.project}': the command line reads "
+                "each block from a building model file (model: path)"
+            )
+        model_path = path.parent / block.model
+        try:
+            model, sha256 = load_model(model_path)
+        except ValidationError as exc:
+            problems = describe_errors(exc, yaml.safe_load(model_path.read_bytes()))
+            raise ValueError(
+                f"block {block.id} ({model_path}): invalid building model: " + "; ".join(problems)
+            ) from exc
+        ruleset = every
+        if ruleset is None:
+            named = Path(model.ruleset)
+            if named.suffix.lower() in {".yaml", ".yml"} and not named.is_absolute():
+                named = model_path.parent / named
+                ruleset = load_ruleset(named)
+            else:
+                ruleset = load_ruleset(model.ruleset)
+        blocks[block.id] = (model, ruleset, sha256)
+    return estimate, hashlib.sha256(data).hexdigest(), blocks
 
 
 def validate_model_data(raw: Any) -> tuple[ProjectModel | None, list[str]]:

@@ -588,6 +588,44 @@ On the **Project** tab, **Measurement rules** lists every rule with its value an
 
 Each of these steps is recorded in the activity list.
 
+## Estimates of several blocks
+
+An estimate often covers several buildings under one agreement (a college block and a hostel
+block, say). Each block is measured as its own building model; the estimate adds up the blocks'
+quantities of each BOQ item. For now this is done on the command line:
+
+```
+uv run buildmetric estimate examples/sample_estimate.yaml -o out/estimate.xlsx --json out/estimate.json
+uv run buildmetric check examples/sample_estimate.yaml
+```
+
+The estimate file names the work and lists the blocks, each with an id, a name and its model
+file (read relative to the estimate file):
+
+```yaml
+info:
+  name_of_work: Construction of a college and hostel
+blocks:
+  - {id: COLLEGE, name: College block, model: college.yaml}
+  - {id: HOSTEL, name: Hostel block, model: hostel.yaml}
+```
+
+- **Item codes.** An item with the same BOQ code in two blocks is the same item: its estimate
+  quantity is the sum of the blocks' totals, each rounded as on that block's measurement sheet.
+  It must be in the same unit in every block; otherwise it gets no estimate total and the
+  Review lists an error. A different description is a warning, and the first block's is used.
+- **Rule set.** Every block must be measured by the same rule set (`--rules` sets one for all).
+  Blocks measured by different rules are an error, and every estimate total needs review until
+  they agree. While any block's rule set is unconfirmed, the estimate's sheets say which.
+- **The workbook.** It starts with a Summary and an Abstract of all blocks: each block's figure
+  links to its item total on that block's own measurement sheet, and the total adds them up.
+  Then come each block's sheets, named after its id ("HOSTEL Measurement", "HOSTEL Abstract",
+  "HOSTEL BBS"...), and last the Review and Trace of all blocks, with a Block column.
+  - Excel allows 31 characters in a sheet name, so a long block id is shortened to 16
+    characters.
+  - Block ids that would give the same sheet names are told apart by "~2", "~3".
+  - Block ids cannot contain `[ ] : * ? / \` or differ only in capitals.
+
 ## Benchmark against a past estimate
 
 To see how BuildMetric compares with a measurement already made by hand:
@@ -665,3 +703,6 @@ committed.
   bars in zones, cranked and extra bars, and helical bars are left for you to enter.
 - External faces are read from the plan only: the height of each face (a parapet, a plinth, a
   stepped roof) comes from what you enter.
+- Estimates of several blocks are made on the command line only, not yet in the app. Rates and
+  amounts, work done, deviation statements, materials consumption and extra items are not
+  worked out yet.

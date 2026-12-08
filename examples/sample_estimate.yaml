@@ -1,0 +1,18 @@
+# SYNTHETIC SAMPLE: invented demonstration data, not taken from any real project.
+#
+# An estimate of three blocks under one agreement. Each block is an ordinary building model,
+# measured on its own; the estimate adds up the blocks' totals of each BOQ item (the hostel and
+# the annexe share several items; the frame block's structural items are its own).
+#   uv run buildmetric estimate examples/sample_estimate.yaml -o out/estimate.xlsx
+# Block models are read relative to this file. A block's id begins the names of its sheets
+# ("HOSTEL Measurement"); every block must be measured by the same rule set.
+schema_version: "0.1"
+
+info:
+  name_of_work: Construction of Sample Campus - hostel, annexe and frame blocks (demonstration data)
+  client: Demo Client
+
+blocks:
+  - {id: HOSTEL, name: Hostel block, model: sample_hostel.yaml}
+  - {id: ANNEXE, name: Annexe block, model: sample_annexe.yaml}
+  - {id: FRAME, name: Frame block, model: sample_frame.yaml}

@@ -99,11 +99,28 @@ Built:
   - a marked-up drawing PDF and a Trace sheet;
 - an optional Gemini AI helper that only suggests;
 - a benchmark comparison, whole items or one floor (`--floor GF`), and line by line
-  (`--report out.md`).
+  (`--report out.md`);
+- estimates of several blocks (M7a-1, command line):
+  - `Estimate` (`model/estimate.py`: `info`, `blocks`, each with a `model` file or an app
+    `project`; block ids make sheet names, unique ignoring case);
+  - `run_estimate` (`takeoff/estimate.py`): each block's own takeoff, then each BOQ code's
+    rounded block totals added up (`EstimateResult`). Blocks whose rule sets are not
+    `RuleSet.same_rules` give `BLOCK_RULESETS_DIFFER` (ERROR, every total NEEDS_REVIEW); an
+    item in two units gives `BLOCK_ITEM_UNIT_DIFFERS` (ERROR, no total); another description
+    gives `BLOCK_ITEM_DESCRIPTION_DIFFERS`;
+  - `write_estimate_workbook`: Summary and Abstract of all blocks (links to each block's total
+    cell), each block's sheets as `<prefix> Measurement`, `<prefix> Abstract`, `<prefix> BBS`,
+    `<prefix> Steel Abstract`, `<prefix> Schedules`, then Review and Trace with a Block column.
+    `excel/names.py` keeps names within 31 characters (prefix 16, "~n" for clashes) and quotes
+    them in formulas (`sheet_ref`); a single project's workbook keeps its bare names;
+  - `buildmetric estimate` and `buildmetric check` of an estimate file;
+    `examples/sample_estimate.yaml`.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read).
+schedules are read); estimates in the app (M7a-2), and contract data: rates and amounts,
+progress, deviation statements, materials consumption, extra items (M7b-M7e); department
+template profiles (M7f).
 
 ## Non-negotiable engineering rules
 
@@ -150,6 +167,7 @@ uv run ruff check . && uv run ruff format --check .
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
 uv run buildmetric check examples/sample_hostel.yaml
 uv run buildmetric takeoff examples/sample_frame.yaml -o out/frame.xlsx   # footings (synthetic)
+uv run buildmetric estimate examples/sample_estimate.yaml -o out/estimate.xlsx   # three blocks
 uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # PDF or DXF
 uv run buildmetric extract fdn.pdf --structural --draft out/fdn.yaml --level FDN
 uv run buildmetric extract plan.pdf --scale 1:100                        # scale given by hand
@@ -162,7 +180,8 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
 
 ## Layout
 
-- `src/buildmetric/model/`: building input (`building.py`), enums, takeoff results.
+- `src/buildmetric/model/`: building input (`building.py`), estimates of several blocks
+  (`estimate.py`), enums, takeoff and estimate results.
 - `src/buildmetric/rules/`: rule-set schema and YAML presets.
 - `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
   and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
@@ -170,9 +189,10 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
   for columns, beams, slabs and lintels, stairs for staircases, edges and the extra for
   height, bbs for the bar bending schedule, reinforcement for steel items by weight, steel
   for the steel abstract), checks,
-  schedules, and the engine.
+  schedules, the engine, and estimate for estimates of several blocks.
 - `src/buildmetric/excel/`: workbook writer (XlsxWriter); the BBS sheet only with bar groups,
-  the Steel Abstract only with steel items too (`sheet_names`).
+  the Steel Abstract only with steel items too (`sheet_names`); the estimate workbook
+  (`estimate_sheet_names`) and sheet names and quoting (`names.py`).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;
   - schedule; tags and room labels (`labels.py`);

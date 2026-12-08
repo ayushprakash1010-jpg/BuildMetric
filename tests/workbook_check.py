@@ -13,8 +13,19 @@ from buildmetric.units import round_half_up
 C_NOS, C_L, C_B, C_H, C_QTY, C_REF = 4, 5, 6, 7, 8, 10
 
 _SUMIFS = re.compile(r"\bSUMIFS\(([^()]*)\)")
-_COLUMN = re.compile(r"(?:([A-Za-z]+)!)?\$?([A-Z]{1,3}):\$?\2")
-_SHEET_REF = re.compile(r"\b([A-Za-z]+)!\$?([A-Z]{1,3})\$?(\d+)\b")
+#: A sheet as a formula names it: bare (Measurement) or in single quotes with any quote in it
+#: doubled ('A Measurement', 'O''Hara BBS'). Groups: the quoted name, the bare name.
+_SHEET = r"(?:'((?:[^']|'')+)'|(?<![\w.'])([A-Za-z_][\w.]*))"
+_COLUMN = re.compile(rf"(?:{_SHEET}!)?\$?([A-Z]{{1,3}}):\$?\3")
+_SHEET_REF = re.compile(rf"{_SHEET}!\$?([A-Z]{{1,3}})\$?(\d+)\b")
+
+
+def sheet_of(match: re.Match) -> str | None:
+    """The sheet a _COLUMN or _SHEET_REF match names (quotes undone), None for none."""
+    quoted, bare = match.group(1), match.group(2)
+    return quoted.replace("''", "'") if quoted is not None else bare
+
+
 _RANGE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)")
 _CELL = re.compile(r"(?<![A-Za-z_.])\$?([A-Z]{1,3})\$?(\d+)\b")
 
@@ -39,7 +50,7 @@ def excel_eval(formula: str, ws, row: int | None = None, wb=None) -> float:
 
     expr = formula.lstrip("=")
     expr = _SUMIFS.sub(lambda m: repr(_sumifs(m.group(1), ws, wb)), expr)
-    expr = _SHEET_REF.sub(lambda m: repr(number(wb[m.group(1)], m.group(2), m.group(3))), expr)
+    expr = _SHEET_REF.sub(lambda m: repr(number(wb[sheet_of(m)], m.group(3), m.group(4))), expr)
 
     def aggregate(m: re.Match) -> str:
         name, args = m.group(1), m.group(2)
@@ -76,8 +87,9 @@ def _sumifs(args: str, ws, wb) -> float:
     def column(text: str):
         found = _COLUMN.fullmatch(text)
         assert found, text
-        sheet = wb[found.group(1)] if found.group(1) else ws
-        return sheet, column_index_from_string(found.group(2))
+        name = sheet_of(found)
+        sheet = wb[name] if name else ws
+        return sheet, column_index_from_string(found.group(3))
 
     def criterion(text: str):
         if text.startswith('"'):

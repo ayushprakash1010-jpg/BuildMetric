@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from buildmetric.model.building import BoqItem, ProjectModel
 from buildmetric.model.enums import LineForm, OpeningKind, Severity, Status, Unit
+from buildmetric.model.estimate import Estimate
 from buildmetric.rules.ruleset import RuleSet
 
 
@@ -262,3 +263,48 @@ class TakeoffResult(BaseModel):
         if self.bbs is not None:
             refs |= {ref for line in self.bbs.lines for ref in line.rule_refs}
         return sorted(refs)
+
+
+class BlockResult(BaseModel):
+    """One block of an estimate and its own takeoff."""
+
+    id: str
+    name: str
+    result: TakeoffResult
+
+
+class EstimateItem(BaseModel):
+    """A BOQ item of an estimate: each block's total of it (its rounded item total, as the
+    block's measurement sheet gives it) and their sum."""
+
+    code: str
+    description: str
+    #: The first block's unit (the blocks' units differ when an issue says so).
+    unit: Unit
+    #: Block id -> the block's item total; blocks without the item are left out.
+    block_totals: dict[str, Decimal]
+    #: The blocks' totals added up; None when the blocks measure the item in different units.
+    total: Decimal | None
+    status: Status
+
+
+class EstimateResult(BaseModel):
+    engine_version: str
+    estimate: Estimate
+    blocks: list[BlockResult]
+    items: list[EstimateItem]
+    #: The estimate's own issues (each block's are in its result).
+    issues: list[Issue]
+    input_sha256: str | None = None
+
+    def all_issues(self) -> Iterator[tuple[str | None, Issue]]:
+        """(block id, issue): the estimate's own (block None), then each block's."""
+        for issue in self.issues:
+            yield None, issue
+        for block in self.blocks:
+            for issue in block.result.issues:
+                yield block.id, issue
+
+    @property
+    def rules_confirmed(self) -> bool:
+        return all(b.result.ruleset.status == "CONFIRMED" for b in self.blocks)

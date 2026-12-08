@@ -252,8 +252,8 @@ The banner at the top lists what is still missing.
     (for example a measurement sheet whose lines would otherwise be listed).
   - Rows without an item number usually belong to measurement lines, so they start unticked.
   - The agreement or BOQ number is taken as the item number, not the serial number.
-  - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`) are recognised. `MT` is left for
-    you to choose, because in estimates it means metric tonne.
+  - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`) are recognised. `MT` (and
+    `M.T.`, `tonne`) is read as the metric tonne, as estimates use it, never as metres.
 
   For each item, choose the calculator that measures it and the finish key it applies to. An
   item that BuildMetric does not measure can be removed or entered as a manual item.
@@ -361,8 +361,21 @@ The banner at the top lists what is still missing.
     its metres times the IS 1786 nominal mass, rounded to 3 decimals. A diameter with no mass
     in the rule set is not weighed (`MISSING_INFO`); bars over the stock length without laps,
     double mats without chairs and steel ratios (`kg/m³`) outside the indicative bands are
-    flagged. The schedule is in the takeoff's JSON (`bbs`); the workbook's BBS sheet and
-    steel items in MT follow.
+    flagged. The schedule is in the takeoff's JSON (`bbs`) and on the workbook's **BBS**
+    sheet: a row per bar group (its segments a to f, hooks, bend deductions, laps, cutting
+    length and total length, each a formula of the row), a column of metres for each diameter,
+    and below them, for each level and for all levels, the metres, the unit weight, the
+    kilograms (`ROUND(metres x kg/m, 3)`) and the tonnes of each diameter.
+  - **Steel items** (calculator `reinforcement`, unit `MT` or `Kg`): the weight of the bars on
+    the bar bending schedule, one line for each diameter at each level, whose L is that
+    level's tonnes (or kilograms) on the BBS sheet. `Diameters` chooses the diameters an item
+    weighs (for example `8` in one item and `10, 12` in another); empty weighs every
+    diameter, and `Levels` splits the steel by level. A diameter weighed by no steel item, or
+    by two, is flagged on the Review sheet. A diameter with no mass in the rule set gives a
+    `MISSING_INFO` line, and bars missing information make their diameter's line
+    `NEEDS_REVIEW`. Lines are rounded as the rule set rounds lines (3 decimals of a tonne in
+    the supplied one), so the items can differ from the BBS sheet's total by a kilogram or
+    so per line.
   - **Also measures** lists the further calculators of an item that measures more than one
     thing, such as a floor and its skirting under one item number. Set them in the model
     file, under the item's `also:`.

@@ -26,8 +26,10 @@ _UNITS = {
     "mtr": "Rmt", "mtrs": "Rmt", "m": "Rmt",
     "nos": "Nos", "no": "Nos", "no's": "Nos", "each": "Nos", "number": "Nos", "numbers": "Nos",
     "kg": "Kg", "kgs": "Kg", "kilogram": "Kg", "kilograms": "Kg",
+    # In Indian estimates "MT" is the metric tonne (reinforcement), never the metre.
+    "mt": "MT", "m.t": "MT", "mts": "MT", "tonne": "MT", "tonnes": "MT", "metric tonne": "MT",
+    "metric tonnes": "MT", "metric ton": "MT", "metric tons": "MT",
 }  # fmt: skip
-# "MT" is left out on purpose: in Indian estimates it is the metric tonne, not the metre.
 
 _DESCRIPTION = re.compile(r"description|particulars|item of work|name of item", re.I)
 _UNIT = re.compile(r"^\s*units?\.?\s*$", re.I)

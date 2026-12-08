@@ -50,6 +50,7 @@ CalculatorName = Literal[
     "landing_formwork",
     "edge_formwork",
     "extra_height_formwork",
+    "reinforcement",
     "manual",
     "derived",
 ]
@@ -124,6 +125,8 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "landing_formwork": frozenset({Unit.SQM}),
     "edge_formwork": frozenset({Unit.RMT}),
     "extra_height_formwork": frozenset({Unit.SQM}),
+    #: The weight of bars on the bar bending schedule, by diameter.
+    "reinforcement": frozenset({Unit.MT, Unit.KG}),
     "manual": frozenset(Unit),
     #: Lines from other items' totals, in this item's unit (the same unit as theirs).
     "derived": frozenset(Unit),
@@ -845,6 +848,7 @@ class ItemPart(_Strict):
     kinds: list[OpeningKind] | None = None
     frame_mm: PositiveInt | None = None
     per_leaf: bool = False
+    diameters: list[PositiveInt] | None = None
 
 
 #: The fields of an item that say what it measures (an ItemPart replaces them).
@@ -869,6 +873,8 @@ class BoqItem(_Strict):
     frame_mm: PositiveInt | None = None
     #: Openings by number: count leaves (OpeningType.leaves), not openings.
     per_leaf: bool = False
+    #: Reinforcement: the bar diameters (mm) this item weighs; None weighs every diameter.
+    diameters: list[PositiveInt] | None = Field(None, min_length=1)
     #: Further measurements under this item (see ItemPart).
     also: list[ItemPart] = Field(default_factory=list)
     #: Only these levels are measured (e.g. the work up to plinth level in one item, above it in
@@ -911,6 +917,10 @@ class BoqItem(_Strict):
                 raise ValueError(f"BOQ item {self.code}: 'frame_mm' applies to areas (Sqm)")
             if self.per_leaf and self.unit != Unit.NOS:
                 raise ValueError(f"BOQ item {self.code}: 'per_leaf' applies to numbers (Nos)")
+        if self.calculator != "reinforcement" and self.diameters is not None:
+            raise ValueError(f"BOQ item {self.code}: 'diameters' only apply to reinforcement")
+        if self.diameters is not None and len(set(self.diameters)) != len(self.diameters):
+            raise ValueError(f"BOQ item {self.code}: a diameter is listed twice in 'diameters'")
         if self.calculator == "manual" and not self.extra_lines:
             raise ValueError(f"BOQ item {self.code}: a manual item needs 'extra_lines'")
         if self.calculator == "derived" and not self.derived:

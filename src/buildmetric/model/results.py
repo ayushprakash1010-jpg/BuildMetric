@@ -87,6 +87,9 @@ class MeasurementLine(BaseModel):
     derived_from: DerivedFrom | None = None
     #: A group of the item's lines (e.g. "Footings"); items with groups show a total for each.
     group: str | None = None
+    #: Reinforcement lines only: the bar diameter whose weight at the line's level (on the bar
+    #: bending schedule) is this line's L.
+    bar_dia_mm: int | None = None
 
 
 class Issue(BaseModel):
@@ -164,6 +167,8 @@ class DiameterTotal(BaseModel):
     """All the bars of one diameter: metres, the nominal mass and the kilograms and tonnes."""
 
     dia_mm: int
+    #: The level these bars are at; None for the whole schedule.
+    level: str | None = None
     total_m: Decimal
     unit_kg_m: Decimal | None = None
     kg: Decimal | None = None
@@ -174,7 +179,10 @@ class DiameterTotal(BaseModel):
 
 class BarSchedule(BaseModel):
     lines: list[BbsLine] = Field(default_factory=list)
+    #: By diameter, for the whole schedule.
     totals: list[DiameterTotal] = Field(default_factory=list)
+    #: By level (in the model's level order), then diameter: what reinforcement items measure.
+    level_totals: list[DiameterTotal] = Field(default_factory=list)
 
 
 class TakeoffResult(BaseModel):
@@ -194,4 +202,7 @@ class TakeoffResult(BaseModel):
             yield from item.lines
 
     def rules_used(self) -> list[str]:
-        return sorted({ref for line in self.all_lines() for ref in line.rule_refs})
+        refs = {ref for line in self.all_lines() for ref in line.rule_refs}
+        if self.bbs is not None:
+            refs |= {ref for line in self.bbs.lines for ref in line.rule_refs}
+        return sorted(refs)

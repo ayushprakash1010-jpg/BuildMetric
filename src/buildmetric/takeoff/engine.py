@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from decimal import Decimal
 
@@ -35,6 +36,7 @@ from buildmetric.takeoff.frame import (
     slab_formwork,
 )
 from buildmetric.takeoff.openings import openings
+from buildmetric.takeoff.reinforcement import reinforcement
 from buildmetric.takeoff.schedules import opening_schedule, room_schedule
 from buildmetric.takeoff.skirting import skirting
 from buildmetric.takeoff.stairs import (
@@ -76,6 +78,7 @@ CALCULATORS: dict[str, Calculator] = {
     "landing_formwork": landing_formwork,
     "edge_formwork": edge_formwork,
     "extra_height_formwork": extra_height_formwork,
+    "reinforcement": reinforcement,
     "manual": lambda item, ctx: [],
     "derived": lambda item, ctx: [],
 }
@@ -86,14 +89,18 @@ def run_takeoff(
 ) -> TakeoffResult:
     ctx = Context.build(model, rules)
     issues = check_model(ctx)
+    # The bar bending schedule comes first: reinforcement items weigh it.
+    schedule = None
+    bbs_issues: list[Issue] = []
+    if model.bar_groups:
+        schedule, bbs_issues = bar_schedule(ctx)
+        ctx = dataclasses.replace(ctx, bbs=schedule)
     # An item derived from others is measured after them; the results keep the model's order.
     results: dict[str, ItemResult] = {}
     for item in _in_dependency_order(model.boq_items):
         results[item.code] = _measure(item, ctx, results, issues)
     items = [results[item.code] for item in model.boq_items]
-    schedule = None
-    if model.bar_groups:
-        schedule, bbs_issues = bar_schedule(ctx)
+    if schedule is not None:
         issues += bbs_issues + check_bbs(ctx, schedule)
 
     number = 0
@@ -258,6 +265,7 @@ def consolidate(lines: list[MeasurementLine], places: int | None) -> list[Measur
             None if line.frustum is None else line.frustum.areas_and_height,
             None if line.slant is None else line.slant.terms,
             None if line.derived_from is None else tuple(line.derived_from.model_dump().values()),
+            line.bar_dia_mm,
         )
         if key not in index:
             index[key] = len(merged)

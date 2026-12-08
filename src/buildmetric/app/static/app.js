@@ -4,7 +4,7 @@
 // nodes, never as HTML.
 
 const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster"];
-const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "manual", "derived"];
+const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "reinforcement", "manual", "derived"];
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "rooms", "openings", "walls", "structure", "boq", "takeoff", "history"];
@@ -2472,6 +2472,7 @@ const TYPICAL_STRUCTURAL_ITEMS = [
   { description: "Formwork for beams", unit: "Sqm", calculator: "beam_formwork" },
   { description: "RCC in slabs", unit: "Cum", calculator: "slab_concrete" },
   { description: "Formwork for slabs", unit: "Sqm", calculator: "slab_formwork" },
+  { description: "Steel reinforcement for RCC work", unit: "MT", calculator: "reinforcement" },
 ];
 
 // A list of words typed as "D1, D2" or "door window".
@@ -2509,6 +2510,7 @@ function viewBoq() {
         { label: "Tags", key: "tags", parse: wordList, dropEmpty: true, width: 90, help: "Door/window items: opening type tags, e.g. D1, D2. Footing and column items: footing or column type tags, e.g. FA, C1; lintel items: opening type tags (empty: all)" },
         { label: "Kinds", key: "kinds", parse: (v) => wordList(v.toLowerCase()), dropEmpty: true, width: 90, help: `Door/window items: kinds of opening (${KINDS.join(", ")})` },
         { label: "Frame (mm)", key: "frame_mm", type: "int", num: true, dropEmpty: true, width: 60, help: "Door/window items in Sqm: measure the shutter inside a frame this wide" },
+        { label: "Diameters (mm)", key: "diameters", type: "intlist", dropEmpty: true, width: 80, help: "Reinforcement items (MT or Kg): the bar diameters this item weighs from the bar bending schedule, e.g. 10, 12; empty: every diameter" },
         {
           label: "Count",
           type: "select",

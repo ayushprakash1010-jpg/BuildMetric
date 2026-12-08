@@ -28,6 +28,15 @@ Built:
   (cutting and total lengths, metres, kg and MT by diameter) under `bbs`; `takeoff/checks.py`
   (`check_bbs`) flags stock-length exceedance, double-layer mats without chairs, unweighed
   diameters (`MISSING_INFO`) and indicative `kg/m3` steel ratios (`INFO`);
+- the BBS sheet and steel items (M6b-1): the workbook's `BBS` sheet (only with bar groups,
+  after the Abstract) has a row per bar group (a..f, hooks, bend deductions, laps, cutting
+  and total lengths as formulas) and a column of metres per diameter (`IF`), with metres, kg
+  (`ROUND(m x kg/m, bbs.kg_decimals)`) and MT for each level and for all; the `reinforcement`
+  calculator (`MT` or `Kg`, `diameters` selector; `takeoff/reinforcement.py`) gives one line
+  per diameter and level whose L links to that level's total on the BBS sheet
+  (`BarSchedule.level_totals`, `MeasurementLine.bar_dia_mm`); `check_bbs` flags a diameter
+  weighed by no reinforcement item or by two (`BAR_DIAMETER_NOT_BILLED`,
+  `BAR_DIAMETER_BILLED_TWICE`); BOQ import reads `MT` as the metric tonne; bars have Trace rows;
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
@@ -64,8 +73,8 @@ Built:
   (`--report out.md`).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
-elevations (face heights are entered); the BBS Excel sheet, steel BOQ items in MT and
-reinforcement read from drawings (M6b to M6c).
+elevations (face heights are entered); the steel abstract and a private BBS benchmark (M6b-2);
+reinforcement read from drawings and a Reinforcement tab (M6c).
 
 ## Non-negotiable engineering rules
 
@@ -130,8 +139,10 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
   and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
   doors and windows, footings for footing excavation, PCC bed, concrete and formwork, frame
   for columns, beams, slabs and lintels, stairs for staircases, edges and the extra for
-  height), checks, schedules, and the engine.
-- `src/buildmetric/excel/`: workbook writer (XlsxWriter).
+  height, bbs for the bar bending schedule, reinforcement for steel items by weight), checks,
+  schedules, and the engine.
+- `src/buildmetric/excel/`: workbook writer (XlsxWriter); the BBS sheet only with bar groups
+  (`sheet_names`).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;
   - schedule; tags and room labels (`labels.py`);

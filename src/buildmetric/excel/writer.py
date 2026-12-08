@@ -16,11 +16,29 @@ from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
 from buildmetric.excel.styles import FILL_FOR_SEVERITY, FILL_FOR_STATUS, Styles
-from buildmetric.model.enums import LineForm, Provenance, Severity, Status
-from buildmetric.model.results import FrustumTerms, MeasurementLine, TakeoffResult
+from buildmetric.model.enums import LineForm, Provenance, Severity, Status, Unit
+from buildmetric.model.results import (
+    BarSchedule,
+    BbsLine,
+    FrustumTerms,
+    MeasurementLine,
+    TakeoffResult,
+)
+from buildmetric.rules.ruleset import BbsRules
 
 MEASUREMENT = "Measurement"
 SHEETS = ("Summary", MEASUREMENT, "Abstract", "Schedules", "Review", "Trace")
+#: The bar bending schedule: written after the Abstract when the model has bar groups.
+BBS = "BBS"
+
+
+def sheet_names(result: TakeoffResult) -> tuple[str, ...]:
+    """The workbook's sheets, in order: the BBS sheet only with a bar bending schedule."""
+    if result.bbs is None:
+        return SHEETS
+    at = SHEETS.index("Abstract") + 1
+    return (*SHEETS[:at], BBS, *SHEETS[at:])
+
 
 # Measurement sheet columns (0-based). M and N are hidden helper columns used by the Abstract.
 COL_SL, COL_BOQ, COL_DESC, COL_NOS, COL_L, COL_B, COL_H, COL_QTY, COL_UNIT = range(9)
@@ -70,8 +88,11 @@ def write_workbook(
             }
         )
         styles = Styles(workbook, places)
-        sheets = {name: workbook.add_worksheet(name) for name in SHEETS}
-        total_cells = _measurement(sheets[MEASUREMENT], styles, result, places)
+        sheets = {name: workbook.add_worksheet(name) for name in sheet_names(result)}
+        weight_cells = (
+            _bbs(sheets[BBS], styles, result, result.bbs) if result.bbs is not None else {}
+        )
+        total_cells = _measurement(sheets[MEASUREMENT], styles, result, places, weight_cells)
         _abstract(sheets["Abstract"], styles, result, total_cells, places)
         _schedules(sheets["Schedules"], styles, result)
         _review(sheets["Review"], styles, result)
@@ -104,9 +125,15 @@ def _title(ws: Worksheet, styles: Styles, result: TakeoffResult, subtitle: str, 
 
 
 def _measurement(
-    ws: Worksheet, styles: Styles, result: TakeoffResult, places: int
+    ws: Worksheet,
+    styles: Styles,
+    result: TakeoffResult,
+    places: int,
+    weight_cells: dict[tuple[str, int], tuple[str, str]],
 ) -> dict[str, str]:
-    """Writes the detailed measurement sheet; returns BOQ code -> absolute total cell reference."""
+    """Writes the detailed measurement sheet; returns BOQ code -> absolute total cell reference.
+    ``weight_cells``: (level, diameter) -> the BBS sheet's (kg, MT) cells reinforcement lines
+    take their L from."""
     project = result.model.project
     for col, width in enumerate((6, 8, 46, 7, 10, 10, 10, 11, 7, 10, 14, 40)):
         ws.set_column(col, col, width)
@@ -164,6 +191,16 @@ def _measurement(
             _line_row(ws, styles, line, row, line_places)
             if line.derived_from is not None and line.length_m is not None:
                 pending.append((row, line, FILL_FOR_STATUS.get(line.status)))
+            if line.bar_dia_mm is not None and line.length_m is not None:
+                kg_cell, mt_cell = weight_cells[(line.level, line.bar_dia_mm)]
+                cell = kg_cell if item.unit == Unit.KG else mt_cell
+                ws.write_formula(
+                    row,
+                    COL_L,
+                    f"={cell}",
+                    styles.get("dim", FILL_FOR_STATUS.get(line.status)),
+                    float(line.length_m),
+                )
             ws.write_string(row, COL_ITEM, item.code)
             ws.write_string(row, COL_LEVEL, line.level)
             line_rows.append(excel_row)
@@ -217,6 +254,242 @@ def _measurement(
     ws.print_area(0, 0, row, COL_UNIT)
     _print_setup(ws, landscape=False)
     return totals
+
+
+# BBS sheet columns (0-based): the bar, its segments a..f, hooks, bend deductions and laps,
+# its cutting and total lengths; then one column of metres for each diameter, status, notes.
+B_REF, B_LEVEL, B_MEMBER, B_MARK, B_SHAPE, B_DIA, B_MEMBERS, B_EACH, B_BARS = range(9)
+B_SEG = 9  # a..f: J..O
+B_HOOKS, B_DED, B_LAPS, B_LAP, B_CUT, B_TOTAL = range(15, 21)
+B_MATRIX = 21
+BBS_HEADERS = (
+    ("Ref", 10),
+    ("Level", 7),
+    ("Member", 12),
+    ("Mark", 12),
+    ("Shape", 12),
+    ("Dia (mm)", 6),
+    ("Members", 8),
+    ("Bars each", 7),
+    ("Bars", 7),
+    *((f"{name} (m)", 8) for name in "abcdef"),
+    ("Hooks (m)", 8),
+    ("Bend deductions (m)", 10),
+    ("Laps", 5),
+    ("Lap length (m)", 8),
+    ("Cutting length (m)", 10),
+    ("Total length (m)", 11),
+)
+
+
+def _bbs(
+    ws: Worksheet, styles: Styles, result: TakeoffResult, schedule: BarSchedule
+) -> dict[tuple[str, int], tuple[str, str]]:
+    """Writes the bar bending schedule: one row per bar group, then by diameter the metres,
+    the nominal mass, the kilograms (ROUND(metres x kg/m, bbs.kg_decimals)) and the tonnes, of
+    each level when there are several and of all of them. Returns (level, diameter) -> the
+    absolute (kg, MT) cells reinforcement lines refer to."""
+    rules = result.ruleset.bbs
+    dias = sorted({ln.dia_mm for ln in schedule.lines if ln.dia_mm is not None})
+    col_of = {dia: B_MATRIX + i for i, dia in enumerate(dias)}
+    c_status = B_MATRIX + len(dias)
+    c_notes = c_status + 1
+    width = c_notes + 1
+
+    header_row = _title(
+        ws, styles, result, f"Bar Bending Schedule - {result.model.project.building}", width
+    )
+    for col, (text, size) in enumerate(BBS_HEADERS):
+        ws.write_string(header_row, col, text, styles.get("header"))
+        ws.set_column(col, col, size)
+    for dia in dias:
+        ws.write_number(header_row, col_of[dia], dia, styles.get("dia_header"))
+        ws.set_column(col_of[dia], col_of[dia], 11)
+    ws.write_string(header_row, c_status, "Status", styles.get("header"))
+    ws.write_string(header_row, c_notes, "Notes", styles.get("header"))
+    ws.set_column(c_status, c_status, 14)
+    ws.set_column(c_notes, c_notes, 50)
+    ws.freeze_panes(header_row + 1, 3)
+    ws.repeat_rows(header_row)
+    hdr = header_row + 1  # the Excel row of the diameters
+
+    levels = list(dict.fromkeys(ln.level for ln in schedule.lines))
+    several = len(levels) > 1
+    # Rows are laid out first: the levels' weights refer to the nominal masses below them.
+    body = sum(1 + sum(1 for ln in schedule.lines if ln.level == lv) for lv in levels)
+    body += 3 * len(levels) if several else 0
+    m_row = header_row + 1 + body  # 0-based rows of the totals of all levels
+    unit_row, kg_row, mt_row = m_row + 1, m_row + 2, m_row + 3
+    names = {lv.id: lv.name for lv in result.model.levels}
+    order = {lv.id: i for i, lv in enumerate(result.model.levels)}
+
+    def letter(dia: int) -> str:
+        return xl_col_to_name(col_of[dia])
+
+    def weights(
+        rows_at: tuple[int, int, int], label: str, rows: list[int], level: str | None
+    ) -> dict[int, tuple[str, str]]:
+        """The metres, kilograms and tonnes of each diameter of these line rows, on the three
+        rows given; the nominal masses are on ``unit_row``. Returns diameter -> the absolute
+        (kg, MT) cells."""
+        m_at, kg_at, mt_at = rows_at
+        found = {
+            t.dia_mm: t
+            for t in (schedule.totals if level is None else schedule.level_totals)
+            if t.level == level
+        }
+        for r, text in ((m_at, "Total length (m)"), (kg_at, "Weight (kg)"), (mt_at, "Weight (MT)")):
+            for col in range(width):
+                ws.write_blank(r, col, None, styles.get("text"))
+            ws.write_string(r, B_TOTAL, f"{text}{label}", styles.get("total_label"))
+        cells: dict[int, tuple[str, str]] = {}
+        for dia in dias:
+            total = found.get(dia)
+            if total is None:
+                continue
+            col, name = col_of[dia], letter(dia)
+            ws.write_formula(
+                m_at, col, f"=SUM({_ranges(rows, name)})", styles.get("dim"), float(total.total_m)
+            )
+            if rules is None or total.kg is None or total.mt is None:
+                fill = FILL_FOR_STATUS[Status.MISSING_INFO]
+                ws.write_string(kg_at, col, "NOT WEIGHED", styles.get("text", fill))
+                ws.write_string(mt_at, col, "NOT WEIGHED", styles.get("text", fill))
+                continue
+            ws.write_formula(
+                kg_at,
+                col,
+                f"=ROUND({name}{m_at + 1}*{name}${unit_row + 1},{rules.kg_decimals})",
+                styles.get("total"),
+                float(total.kg),
+            )
+            ws.write_formula(
+                mt_at, col, f"={name}{kg_at + 1}/1000", styles.get("total"), float(total.mt)
+            )
+            cells[dia] = (f"{BBS}!${name}${kg_at + 1}", f"{BBS}!${name}${mt_at + 1}")
+        return cells
+
+    out: dict[tuple[str, int], tuple[str, str]] = {}
+    all_rows: list[int] = []
+    row = header_row + 1
+    for level in levels:
+        for col in range(width):
+            ws.write_blank(row, col, None, styles.get("text"))
+        label = f"{chr(ord('A') + order[level]) if order[level] < 26 else order[level] + 1}"
+        ws.write_string(row, B_MEMBER, f"{label} > {names[level]}", styles.get("level"))
+        row += 1
+        level_rows: list[int] = []
+        for line in schedule.lines:
+            if line.level != level:
+                continue
+            _bbs_row(ws, styles, line, row, col_of, hdr, c_status, rules)
+            level_rows.append(row + 1)
+            row += 1
+        all_rows += level_rows
+        if several:
+            cells = weights((row, row + 1, row + 2), f", {names[level]}", level_rows, level)
+            out.update({(level, dia): refs for dia, refs in cells.items()})
+            row += 3
+    assert row == m_row
+
+    # The nominal masses sit between the metres and the kilograms, as on the sheet observed.
+    every = weights((m_row, kg_row, mt_row), ", all levels" if several else "", all_rows, None)
+    for col in range(width):
+        ws.write_blank(unit_row, col, None, styles.get("text"))
+    ws.write_string(unit_row, B_TOTAL, "Unit weight (kg/m)", styles.get("total_label"))
+    for dia in dias:
+        mass = rules.unit_weights_kg_m.get(dia) if rules is not None else None
+        if mass is None:
+            ws.write_string(
+                unit_row,
+                col_of[dia],
+                "not given",
+                styles.get("text", FILL_FOR_STATUS[Status.MISSING_INFO]),
+            )
+        else:
+            ws.write_number(unit_row, col_of[dia], float(mass), styles.get("dim"))
+    if not several and levels:
+        out.update({(levels[0], dia): refs for dia, refs in every.items()})
+    ws.print_area(0, 0, mt_row, c_notes)
+    _print_setup(ws, landscape=True)
+    return out
+
+
+def _bbs_row(
+    ws: Worksheet,
+    styles: Styles,
+    line: BbsLine,
+    row: int,
+    col_of: dict[int, int],
+    hdr: int,
+    c_status: int,
+    rules: BbsRules | None,
+) -> None:
+    """One bar group: what it is, its numbers (as the engine gives them), its cutting length
+    as the sum of its parts, its total length, and that length under its diameter."""
+    fill = FILL_FOR_STATUS.get(line.status)
+    r = row + 1
+    for col, text in (
+        (B_REF, line.id),
+        (B_LEVEL, line.level),
+        (B_MEMBER, line.member or "-"),
+        (B_MARK, line.mark),
+        (B_SHAPE, line.shape),
+    ):
+        ws.write_string(row, col, text, styles.get("text", fill))
+    for col, value in (
+        (B_DIA, line.dia_mm),
+        (B_MEMBERS, line.members),
+        (B_EACH, line.per_member),
+        (B_LAPS, line.laps),
+    ):
+        if value is None:
+            ws.write_blank(row, col, None, styles.get("int", fill))
+        else:
+            ws.write_number(row, col, value, styles.get("int", fill))
+    if line.bars is None:
+        ws.write_blank(row, B_BARS, None, styles.get("int", fill))
+    else:
+        ws.write_formula(row, B_BARS, f"=G{r}*H{r}", styles.get("int", fill), line.bars)
+    for i, name in enumerate("abcdef"):
+        value = line.segments_m.get(name)
+        if value is None:
+            ws.write_blank(row, B_SEG + i, None, styles.get("dim", fill))
+        else:
+            ws.write_number(row, B_SEG + i, float(value), styles.get("dim", fill))
+    for col, value in ((B_HOOKS, line.hooks_m), (B_DED, line.deduction_m), (B_LAP, line.lap_m)):
+        if value is None:
+            ws.write_blank(row, col, None, styles.get("dim", fill))
+        else:
+            ws.write_number(row, col, float(value), styles.get("dim", fill))
+    if line.cutting_m is None:
+        ws.write_string(row, B_CUT, "MISSING", styles.get("text", fill))
+    else:
+        cutting = f"SUM(J{r}:O{r})+P{r}+R{r}*S{r}-Q{r}"
+        if rules is not None and rules.round_at == "cutting_length":
+            # In millimetres, to the rule set's step. Up: rounded to 6 places first so that a
+            # sum a hair over a whole step (binary fractions) is not taken a step up.
+            step = rules.cutting_step_mm
+            if rules.cutting_mode == "up":
+                cutting = f"ROUNDUP(ROUND(({cutting})*1000/{step},6),0)*{step}/1000"
+            else:
+                cutting = f"MROUND(({cutting})*1000,{step})/1000"
+        ws.write_formula(row, B_CUT, f"={cutting}", styles.get("dim", fill), float(line.cutting_m))
+    if line.total_m is None:
+        ws.write_string(row, B_TOTAL, "MISSING", styles.get("text", fill))
+    else:
+        ws.write_formula(row, B_TOTAL, f"=I{r}*T{r}", styles.get("dim", fill), float(line.total_m))
+    for dia, col in col_of.items():
+        if line.total_m is None:
+            ws.write_blank(row, col, None, styles.get("dim", fill))
+            continue
+        name = xl_col_to_name(col)
+        cached = float(line.total_m) if line.dia_mm == dia else 0.0
+        ws.write_formula(
+            row, col, f"=IF($F{r}={name}${hdr},$U{r},0)", styles.get("dim", fill), cached
+        )
+    ws.write_string(row, c_status, line.status.value, styles.get("text", fill))
+    ws.write(row, c_status + 1, "; ".join(line.notes) or None, styles.get("text", fill))
 
 
 def _blank_row(ws: Worksheet, styles: Styles, row: int) -> None:
@@ -303,15 +576,16 @@ def _number(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
-def _ranges(rows: list[int]) -> str:
-    """Quantity cells of these Excel rows as ranges: [5, 6, 7, 9] -> H5:H7,H9."""
+def _ranges(rows: list[int], col: str = "H") -> str:
+    """Cells of these Excel rows in one column (quantities: H) as ranges: [5, 6, 7, 9] ->
+    H5:H7,H9."""
     parts: list[str] = []
     start = prev = rows[0]
     for r in [*rows[1:], None]:
         if r is not None and r == prev + 1:
             prev = r
             continue
-        parts.append(f"H{start}" if start == prev else f"H{start}:H{prev}")
+        parts.append(f"{col}{start}" if start == prev else f"{col}{start}:{col}{prev}")
         if r is not None:
             start = prev = r
     return ",".join(parts)
@@ -475,7 +749,22 @@ def _review(ws: Worksheet, styles: Styles, result: TakeoffResult) -> None:
         ws.write_string(row, 2, text, styles.get("text", fill))
         ws.write_string(row, 3, line.status.value, styles.get("text", fill))
         row += 1
-    if not flagged:
+    bars = [
+        bar
+        for bar in (result.bbs.lines if result.bbs is not None else [])
+        if bar.status not in (Status.CALCULATED, Status.VERIFIED)
+    ]
+    for bar in bars:
+        fill = FILL_FOR_STATUS.get(bar.status)
+        text = f"{bar.member or '-'} {bar.mark}"
+        if bar.notes:
+            text += " - " + "; ".join(bar.notes)
+        ws.write_string(row, 0, bar.id, styles.get("text", fill))
+        ws.write_string(row, 1, f"{BBS} / {bar.level}", styles.get("text", fill))
+        ws.write_string(row, 2, text, styles.get("text", fill))
+        ws.write_string(row, 3, bar.status.value, styles.get("text", fill))
+        row += 1
+    if not flagged and not bars:
         ws.write_string(row, 0, "All lines calculated from complete inputs.", styles.get("value"))
         row += 1
 
@@ -496,6 +785,14 @@ def _review(ws: Worksheet, styles: Styles, result: TakeoffResult) -> None:
         )
         row += 1
     _print_setup(ws, landscape=True)
+
+
+def _bbs_summary(schedule: BarSchedule) -> str:
+    unmeasured = sum(1 for bar in schedule.lines if bar.cutting_m is None)
+    text = f"{len(schedule.lines)} bar group(s) on the BBS sheet"
+    if unmeasured:
+        text += f", {unmeasured} not measured (missing information or rules)"
+    return text
 
 
 def _ruleset_status(result: TakeoffResult) -> str:
@@ -537,6 +834,7 @@ def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetim
         ("Generated", when.isoformat(sep=" ")),
         ("BOQ items", str(len(result.items))),
         ("Measurement lines", str(len(lines))),
+        *([("Bar bending schedule", _bbs_summary(result.bbs))] if result.bbs else []),
         ("Lines needing review", str(count[Status.NEEDS_REVIEW])),
         ("Lines with missing info", str(count[Status.MISSING_INFO] + count[Status.UNSUPPORTED])),
         (
@@ -587,6 +885,7 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
             *model.slabs,
             *model.staircases,
             *model.extra_height_areas,
+            *model.bar_groups,
         ]
     }
     columns = (
@@ -627,6 +926,24 @@ def _trace(ws: Worksheet, styles: Styles, result: TakeoffResult, where: dict[str
             obtained,
             "; ".join(where.get(s, "-") for s in line.sources),
             ", ".join(line.rule_refs),
+        )
+        for col, text in enumerate(cells):
+            ws.write_string(row, col, text, styles.get("text", fill))
+        row += 1
+    # The bars of the bar bending schedule (BBS sheet), by their Ref.
+    for bar in result.bbs.lines if result.bbs is not None else []:
+        fill = FILL_FOR_STATUS.get(bar.status)
+        dia = f"{bar.dia_mm} mm" if bar.dia_mm is not None else "dia not given"
+        cells = (
+            bar.id,
+            BBS,
+            bar.level,
+            f"{bar.member or '-'} {bar.mark}: {dia} {bar.shape}",
+            bar.status.value,
+            ", ".join(bar.sources),
+            ", ".join(provenance.get(s, "-") for s in bar.sources),
+            "; ".join(where.get(s, "-") for s in bar.sources),
+            ", ".join(bar.rule_refs),
         )
         for col, text in enumerate(cells):
             ws.write_string(row, col, text, styles.get("text", fill))

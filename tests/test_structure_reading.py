@@ -30,6 +30,7 @@ from tests.drawing_builder import (
     build_foundation_dxf_imperial,
     build_foundation_plan,
     build_plan,
+    reinforcement_pdf,
 )
 from tests.helpers import item, item_result, takeoff
 
@@ -114,6 +115,108 @@ def test_column_schedule_with_marks_across(tmp_path):
         ("C2", None, None, 450, "FDN TO GF"),
         ("C1", 300, 450, None, "GF TO FF"),
         ("C2", None, None, 450, "GF TO FF"),
+    ]
+
+
+def bars(row):
+    return [(c.spec, c.count, c.spacing_mm, c.dia_mm) for c in row.reinforcement]
+
+
+def test_schedule_rows_carry_their_reinforcement(tmp_path):
+    ex = read(tmp_path)
+    rows = {r.tag: r for s in ex.structural_schedules for r in [*s.footings, *s.columns]}
+    assert bars(rows["F1"]) == [("12 @ 150 C/C", None, 150, 12)]
+    assert bars(rows["F2"]) == [("16 @ 150 C/C", None, 150, 16)]
+    # One cell, two specifications: 4 bars of 16 and 2 of 12.
+    assert bars(rows["C1"]) == [("4-16", 4, None, 16), ("2-12", 2, None, 12)]
+    assert bars(rows["C2"]) == [("6-16", 6, None, 16)]
+    # The cell's bounding box is in the row's (for the evidence of the bars).
+    c1 = rows["C1"].reinforcement[0]
+    assert c1.bbox[0] >= rows["C1"].bbox[0] and c1.bbox[2] <= rows["C1"].bbox[2]
+    assert ex.issues == []
+
+
+def test_bars_by_floor_range_with_the_marks_across(tmp_path):
+    (columns,) = [
+        s
+        for s in read(tmp_path, column_schedule="across").structural_schedules
+        if s.kind == "column"
+    ]
+    # The REINF row under GF TO FF gives the bars of that range; FDN TO GF gives none.
+    assert [(r.tag, r.levels, bars(r)) for r in columns.columns] == [
+        ("C1", "FDN TO GF", []),
+        ("C2", "FDN TO GF", []),
+        ("C1", "GF TO FF", [("4-16", 4, None, 16)]),
+        ("C2", "GF TO FF", [("6-16", 6, None, 16)]),
+    ]
+
+
+def test_reinforcement_schedules_on_a_dxf(tmp_path):
+    ex = extract_drawing(reinforcement_pdf(tmp_path), kind="structural")
+    assert ex.structure is None  # no units, no scale: the schedules only
+    rows: dict[tuple[str, str | None], object] = {}
+    for s in ex.structural_schedules:
+        for r in [*s.footings, *s.columns, *s.beams, *s.slabs]:
+            rows[(r.tag, getattr(r, "levels", None))] = r
+
+    def read_as(key):
+        return [
+            (c.spec, c.count, c.spacing_mm, c.dia_mm, c.direction, c.layers, c.role)
+            for c in rows[key].reinforcement
+        ]
+
+    # Two-tier header: REINFORCEMENT AT BOTTOM over ALONG L and ALONG B (%%c read as Ø).
+    assert read_as(("F3", None)) == [
+        ("Ø12 @ 150 C/C", None, 150, 12, "length", ["bottom"], None),
+        ("Ø10 @ 200 C/C", None, 200, 10, "breadth", ["bottom"], None),
+    ]
+    # Split columns MAIN BARS / TIES; TOR; rings on the circular column.
+    assert read_as(("C3", None)) == [
+        ("8-Ø16", 8, None, 16, None, [], "main"),
+        ("Ø8 @ 150 C/C", None, 150, 8, None, [], "tie"),
+    ]
+    assert read_as(("C4", None)) == [
+        ("6 NOS 16 TOR", 6, None, 16, None, [], "main"),
+        ("Ø8 RINGS @ 150 C/C", None, 150, 8, None, [], "tie"),
+    ]
+    assert rows[("C4", None)].reinforcement[1].ring
+    # TOP / BOTTOM / STIRRUPS; '#' read as mm with a doubt; an extra bar; zoned stirrups.
+    assert read_as(("FB3", None)) == [
+        ("2-Ø12", 2, None, 12, None, ["top"], None),
+        ("3-Ø16", 3, None, 16, None, ["bottom"], None),
+        ("2L-Ø8 @ 150 C/C", None, 150, 8, None, [], "tie"),
+    ]
+    fb4 = rows[("FB4", None)]
+    assert [(c.spec, c.count, c.dia_mm, c.layers, c.role) for c in fb4.reinforcement] == [
+        ("2-#12", 2, 12, ["top"], None),
+        ("1-#16 EXTRA", 1, 16, ["top"], "extra"),
+        ("4-Ø16", 4, 16, ["bottom"], None),
+        ("Ø8 @ 100 /150 C/C", None, 8, [], "tie"),
+    ]
+    assert "Indian use of '#'" in fb4.reinforcement[0].notes[0]
+    stirrups = fb4.reinforcement[3]
+    assert (stirrups.zoned, stirrups.spacing_mm) == (True, None)
+    # MAIN / DIST; "-" in the DIST column of S3 says there are none.
+    assert read_as(("S2", None)) == [
+        ("Ø10 @ 150 C/C", None, 150, 10, None, [], "main"),
+        ("Ø8 @ 200 C/C", None, 200, 8, None, [], "distribution"),
+    ]
+    assert read_as(("S3", None)) == [
+        ("T10 @ 200 C/C BOTH WAYS", None, 200, 10, "both", [], "main"),
+    ]
+    # Marks across: each range's MAIN BARS and TIES rows, not the footing table beside it.
+    assert read_as(("C5", "FDN TO GF")) == [
+        ("6-Ø16", 6, None, 16, None, [], "main"),
+        ("Ø8 @ 150 C/C", None, 150, 8, None, [], "tie"),
+    ]
+    assert read_as(("C6", "GF TO FF")) == [
+        ("4-Ø12", 4, None, 12, None, [], "main"),
+        ("Ø8 @ 200 C/C", None, 200, 8, None, [], "tie"),
+    ]
+    # Only the zoned stirrups are reported (and the missing scale).
+    schedule_issues = [i for i in ex.issues if i.startswith("Schedule")]
+    assert schedule_issues == [
+        "Schedule FB4: Reinforcement 'Ø8 @ 100/150 C/C': the spacing changes along the member."
     ]
 
 
@@ -362,6 +465,13 @@ def test_beam_and_slab_schedules_and_framing_geometry(tmp_path):
         "FB2": (230, 500, 125),
     }
     assert {r.tag: r.thickness_mm for r in by_kind["slab"].slabs} == {"S1": 125}
+    assert {r.tag: bars(r) for r in by_kind["beam"].beams} == {
+        "FB1": [("3-16", 3, None, 16), ("2-12", 2, None, 12)],
+        "FB2": [("4-16", 4, None, 16), ("2-12", 2, None, 12)],
+    }
+    assert {r.tag: bars(r) for r in by_kind["slab"].slabs} == {
+        "S1": [("10 @ 150 C/C", None, 150, 10)]
+    }
 
     st = ex.structure
     assert st is not None

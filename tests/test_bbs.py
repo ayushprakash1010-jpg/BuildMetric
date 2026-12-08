@@ -272,6 +272,76 @@ def test_missing_inputs_are_missing_info(group, note):
     assert any(note in n for n in line.notes)
 
 
+def test_a_review_note_makes_the_bars_need_review():
+    plain = bar(dia_mm=12, shape="straight", segments={"a": 1400}, per_member=9)
+    checked = schedule(plain)
+    drafted = schedule({**plain, "review_note": "From the footing schedule: check."})
+    (a,), (b,) = checked.lines, drafted.lines
+    # Measured alike: 1.4 m a bar; 4 footings x 9 = 36 bars; 36 x 1.4 = 50.4 m
+    assert (a.cutting_m, a.total_m) == (b.cutting_m, b.total_m) == (D("1.4"), D("50.4"))
+    assert (a.status, b.status) == (Status.CALCULATED, Status.NEEDS_REVIEW)
+    assert "From the footing schedule: check." in b.notes
+    # The diameter's total carries the doubt (50.4 m x 0.888 kg/m = 44.7552 -> 44.755 kg).
+    (total,) = drafted.totals
+    assert (total.kg, total.status) == (D("44.755"), Status.NEEDS_REVIEW)
+
+
+def test_laps_not_known_are_missing_info():
+    s = takeoff(
+        model(bar(dia_mm=12, shape="straight", segments={"a": 1400}, per_member=9, laps=None))
+    )
+    (line,) = s.bbs.lines
+    assert (line.status, line.laps, line.cutting_m, line.total_m) == (
+        Status.MISSING_INFO,
+        None,
+        None,
+        None,
+    )
+    assert "Bar group G1: laps not given (enter 0 if the bars are not lapped)." in line.notes
+    # The stock-length check passes over a bar not measured (no error from it).
+    assert not any(i.code == "BAR_EXCEEDS_STOCK_LENGTH" for i in s.issues)
+
+
+def test_bearing_not_known_for_bars_along_the_member():
+    along = bar(
+        dia_mm=12,
+        shape="straight",
+        from_member={"along": "length", "bearing_mm": None},
+        spacing_mm=150,
+    )
+    (line,) = schedule(along).lines
+    assert (line.status, line.cutting_m, line.per_member) == (Status.MISSING_INFO, None, None)
+    assert line.notes == [
+        "Bar group G1: how far the bars run beyond the footing at each end "
+        "(from_member.bearing_mm: bearing, anchorage or lap into the next member) is not given; "
+        "enter 0 if they stop at the cover."
+    ]
+    # With 0 entered: 1500 - 2 x 50 = 1.4 m; round((1500 - 100) / 150 + 1) = round(10.33) = 10
+    (done,) = schedule({**along, "from_member": {"along": "length", "bearing_mm": 0}}).lines
+    assert (done.status, done.cutting_m, done.per_member) == (Status.CALCULATED, D("1.4"), 10)
+
+
+def test_ties_need_no_bearing():
+    ties = bar(
+        "CS",
+        member="C1",
+        level="GF",
+        mark="CA ties",
+        dia_mm=8,
+        shape="stirrup",
+        from_member={"bearing_mm": None},
+        spacing_mm=150,
+    )
+    (line,) = schedule(
+        ties,
+        levels=[level("FDN", "Foundation"), level("GF", "Ground Floor", storey_height_mm=3200)],
+        column_types=[{"tag": "CA", "width_mm": 300, "depth_mm": 450}],
+        columns=[{"id": "C1", "level": "GF", "type": "CA", "count": 2}],
+    ).lines
+    # As in the column test: 220 + 370 + 220 + 370 = 1.18 + 0.16 hooks = 1.34 m; 22 a column
+    assert (line.status, line.cutting_m, line.per_member) == (Status.CALCULATED, D("1.34"), 22)
+
+
 def test_a_diameter_without_a_mass_is_not_weighed_as_nothing():
     s = takeoff(
         model(

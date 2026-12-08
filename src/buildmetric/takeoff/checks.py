@@ -568,7 +568,7 @@ def check_bbs(ctx: Context, schedule: BarSchedule | None) -> list[Issue]:
     issues: list[Issue] = []
     stock_m = Decimal(rules.stock_length_mm) / MM_PER_M
     for line in schedule.lines:
-        if line.cutting_m is None:
+        if line.cutting_m is None or line.laps is None:
             continue
         pieces = line.laps + 1
         piece_m = line.cutting_m / pieces

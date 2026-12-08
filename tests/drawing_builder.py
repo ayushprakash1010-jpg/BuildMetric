@@ -898,6 +898,108 @@ def build_foundation_dxf_imperial(path: Path) -> Path:
     return path
 
 
+def build_reinforcement_dxf(path: Path) -> Path:
+    """Schedules with reinforcement on a DXF that states no units and gives no scale (so only
+    the schedules are read). Diameters written %%c (Ø), # and TOR; the footing bars under a
+    two-tier header (REINFORCEMENT AT BOTTOM over ALONG L / ALONG B); columns, beams and slabs
+    with their bars in split columns (MAIN BARS / TIES, TOP / BOTTOM / STIRRUPS, MAIN / DIST);
+    zoned stirrups, rings on a circular column, an extra bar, a "-" cell; and a second column
+    schedule with the marks across and the bars of each floor range. All values invented."""
+    import ezdxf
+
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 0
+    doc.layers.add("S-TEXT")
+    msp = doc.modelspace()
+
+    def put(x: float, y: float, value: str, height: float = 2.5) -> None:
+        msp.add_text(value, height=height, dxfattribs={"layer": "S-TEXT"}).set_placement((x, y))
+
+    put(0, 200, "FOOTING SCHEDULE", 3.5)
+    for x, head in ((0, "MARK"), (20, "SIZE (L X B)"), (52, "DEPTH")):
+        put(x, 192, head)
+    put(78, 193, "REINFORCEMENT AT BOTTOM")
+    put(78, 188, "ALONG L")
+    put(105, 188, "ALONG B")
+    for y, cells in (
+        (181, ("F3", "2500 X 1900", "500", "%%c12 @ 150 C/C", "%%c10 @ 200 C/C")),
+        (175, ("F4", "1500 X 1500", "450", "%%c10 @ 150 C/C", "%%c10 @ 150 C/C")),
+    ):
+        for x, cell in zip((0, 20, 52, 78, 105), cells, strict=True):
+            put(x, y, cell)
+
+    put(0, 150, "COLUMN SCHEDULE", 3.5)
+    for x, head in ((0, "MARK"), (20, "SIZE"), (50, "MAIN BARS"), (85, "TIES")):
+        put(x, 143, head)
+    for y, cells in (
+        (136, ("C3", "300 X 600", "8-%%c16", "%%c8 @ 150 C/C")),
+        (130, ("C4", "450 DIA", "6 NOS 16 TOR", "%%c8 RINGS @ 150 C/C")),
+    ):
+        for x, cell in zip((0, 20, 50, 85), cells, strict=True):
+            put(x, y, cell)
+
+    put(0, 110, "BEAM SCHEDULE", 3.5)
+    for x, head in (
+        (0, "MARK"),
+        (20, "SIZE (B X D)"),
+        (50, "TOP"),
+        (95, "BOTTOM"),
+        (125, "STIRRUPS"),
+    ):
+        put(x, 103, head)
+    for y, cells in (
+        (96, ("FB3", "230 X 450", "2-%%c12", "3-%%c16", "2L-%%c8 @ 150 C/C")),
+        (90, ("FB4", "230 X 600", "2-#12 + 1-#16 EXTRA", "4-%%c16", "%%c8 @ 100/150 C/C")),
+    ):
+        for x, cell in zip((0, 20, 50, 95, 125), cells, strict=True):
+            put(x, y, cell)
+
+    put(0, 70, "SLAB SCHEDULE", 3.5)
+    for x, head in ((0, "MARK"), (20, "THICKNESS"), (55, "MAIN"), (115, "DIST")):
+        put(x, 63, head)
+    for y, cells in (
+        (56, ("S2", "150", "%%c10 @ 150 C/C", "%%c8 @ 200 C/C")),
+        (50, ("S3", "125", "T10 @ 200 C/C BOTH WAYS", "-")),
+    ):
+        for x, cell in zip((0, 20, 55, 115), cells, strict=True):
+            put(x, y, cell)
+
+    # Marks across, floor ranges down, the bars of each range in the rows below it.
+    put(300, 200, "COLUMN SCHEDULE", 3.5)
+    put(300, 193, "COLUMN")
+    put(340, 193, "C5")
+    put(370, 193, "C6")
+    for y, (label, c5, c6) in zip(
+        (187, 181, 175, 169, 163, 157),
+        (
+            ("FDN TO GF", "300 X 450", "300 X 300"),
+            ("MAIN BARS", "6-%%c16", "4-%%c16"),
+            ("TIES", "%%c8 @ 150 C/C", "%%c8 @ 150 C/C"),
+            ("GF TO FF", "300 X 450", "300 X 300"),
+            ("MAIN BARS", "4-%%c16", "4-%%c12"),
+            ("TIES", "%%c8 @ 150 C/C", "%%c8 @ 200 C/C"),
+        ),
+        strict=True,
+    ):
+        put(300, y, label)
+        put(335, y, c5)
+        put(365, y, c6)
+    doc.saveas(path)
+    return path
+
+
+def reinforcement_pdf(folder: Path) -> Path:
+    """``build_reinforcement_dxf`` converted as an uploaded DXF is: the PDF that is read."""
+    from buildmetric.drawing.dxf import convert_dxf
+
+    dxf = build_reinforcement_dxf(folder / "bars.dxf")
+    pdf, info = convert_dxf(dxf.read_bytes())
+    assert not info.exact  # no units stated: no scale, so only the schedules are read
+    path = folder / "bars.pdf"
+    path.write_bytes(pdf)
+    return path
+
+
 def build_framing_plan(
     path: Path,
     *,

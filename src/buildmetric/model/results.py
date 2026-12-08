@@ -149,7 +149,8 @@ class BbsLine(BaseModel):
     #: Added for the hooks of one bar, and deducted at its bends (m).
     hooks_m: Decimal = Decimal(0)
     deduction_m: Decimal = Decimal(0)
-    laps: int = 0
+    #: None: not known (the line is then MISSING_INFO).
+    laps: int | None = 0
     lap_m: Decimal | None = None
     #: Cutting length of one bar (rounded only with bbs.round_at cutting_length).
     cutting_m: Decimal | None = None

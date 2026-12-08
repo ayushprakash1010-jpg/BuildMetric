@@ -130,6 +130,17 @@ outside any closed space, or dimensions that disagree with the stated scale.
   under the plan. When applying a framing plan to an upper floor (e.g. `FF`), columns shown
   there are skipped unless you select a lower storey under **Framing-plan columns**.
 
+  The reinforcement written in the schedules is read too: a column headed REINFORCEMENT, MAIN
+  BARS, TIES, STIRRUPS, TOP, BOTTOM, MAIN, DIST, ALONG L or the like, or under a heading over
+  two such columns (REINFORCEMENT over ALONG L and ALONG B), or a row of a column schedule
+  with the marks across (MAIN BARS, TIES under each floor range). Bars by number (`4-16Ø`,
+  `4 NOS 16 TOR`, `4T16`, `4-#16`) and at a spacing (`8Ø @ 150 C/C`, `2L-8Ø @ 150`,
+  `T12@150`, `10 DIA AT 0.15 M`) are read, with `%%c` as Ø. `#16` is read as 16 mm (the
+  Indian use) with a note, since a US bar #16 is another size; on a drawing in feet and inches
+  it is not read. A spacing that changes along the member (`@ 100/150`, `UPTO 600, REST @
+  150`, `AT ENDS ... AT MID`), a reference to a detail, and words not understood are listed
+  in the Findings and not guessed. A cell with only `-` or `NIL` says there are none.
+
   The page is then read again. The dimension text is still checked against a scale you set,
   and the Findings say when the two disagree.
 
@@ -207,6 +218,25 @@ If you apply a drawing to the same level again, the entries that came from a dra
 replaced. Entries you typed yourself are kept, and so are the values you set by hand on the
 entries read again (see Select and fix on the drawing). The app asks before it replaces
 anything.
+
+A structural drawing whose schedules give reinforcement also drafts **bar groups** for the
+members on the level (footings, frame beams and slabs on it; columns on the columns' level),
+matched by the footing or column type, or by the **Mark** of a frame beam or slab (`FB1`,
+`S1`; set by the reader from the drawing's tags, or by you in the Structure tab). A schedule
+with no scale (schedules only) gives bars to members already in the model, entered by hand or
+read from another drawing. Each bar callout is a group: footing and slab bars along L or B
+(MAIN and DIST of a slab: the short and the long span; `BOTH WAYS`: one group each way; TOP
+and BOTTOM: one group each), column main bars along the height, beam bars along the beam,
+ties as closed stirrups (rings on a circular column), extra and cranked bars without lengths.
+What a schedule does not say is left empty, so those bars are `MISSING_INFO` until you enter
+it: the laps and how far the main bars of columns, beams and slabs run on into other members
+(`laps`, `from_member.bearing_mm`; footing bars and ties are drafted with 0), a direction not
+written, a zoned spacing, a diameter not read. Every drafted group has a **review note**, so
+its bars are `NEEDS_REVIEW` until you check them against the drawings and clear it. Applied
+again, the schedule's values come from it again (with a note where they changed, and the
+review note back), and what you entered on the groups is kept; bar groups you added yourself
+are never touched. Applying with bars turned off (`"bars": false`, or `--no-bars` in the CLI)
+leaves the bar groups as they are.
 
 ## 4. Fill in what the drawing does not say
 
@@ -347,7 +377,9 @@ The banner at the top lists what is still missing.
     `extra_height_formwork` measures each area once for every stage (1 m or part, in the
     supplied rule set) above the rule set's height (3.5 m); an area at or below it gives
     nothing, and is listed.
-  - **Reinforcement** (`bar_groups`, in the model file for now): each group is bars of one mark
+  - **Reinforcement** (`bar_groups`, drafted from the schedules of a structural drawing (see
+    section 3) or entered in the model file; a Reinforcement tab is to come): each group is
+    bars of one mark
     in a member (a footing, column, frame beam, slab or staircase entry, whose count it
     takes) or in no member (give `members`): a diameter, a shape (`straight`,
     `straight_hooked`, `l_bar`, `u_bar`, `crank`, `stirrup`, `ring`, `link`, `chair`, or
@@ -594,5 +626,7 @@ committed.
   draw closes them (see Boundary lines in section 2).
 - Beams are not read from drawings: enter them from the structural drawings under **Beams
   below the slab**.
+- Reinforcement is read from schedules only, not from sections or bar marks on the plans;
+  bars in zones, cranked and extra bars, and helical bars are left for you to enter.
 - External faces are read from the plan only: the height of each face (a parapet, a plinth, a
   stepped roof) comes from what you enter.

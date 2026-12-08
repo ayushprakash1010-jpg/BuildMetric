@@ -513,6 +513,8 @@ class FrameBeam(_Strict):
     level: str
     #: Location as written in the measurement sheet, e.g. "Grid B/1 to 4 (FB1)".
     description: str
+    #: The beam's mark in the beam schedule (FB1), which its reinforcement is drafted from.
+    mark: str | None = None
     #: Length measured: clear between the faces of the columns.
     length_mm: PositiveInt
     width_mm: PositiveInt | None = None
@@ -561,6 +563,8 @@ class Slab(_Strict):
     id: str
     level: str
     description: str
+    #: The slab's mark in the slab schedule (S1), which its reinforcement is drafted from.
+    mark: str | None = None
     length_mm: PositiveInt
     breadth_mm: PositiveInt
     thickness_mm: PositiveInt | None = None
@@ -722,9 +726,10 @@ class BarFromMember(_Strict):
     #: Leg height/length (mm) for l_bar / u_bar / chair; None derives thickness - 2 x cover on
     #: footings, beams and slabs.
     leg_mm: PositiveInt | None = None
-    #: Support bearing or end extension (mm) added at each end for spanning members (footing,
-    #: beam, slab; 0 for clear inside cover).
-    bearing_mm: NonNegativeInt = 0
+    #: Support bearing or end extension (mm) added at each end of bars along the member
+    #: (straight, hooked, L and U bars; 0: they stop at the cover). None: not known (bars
+    #: drafted from a schedule), so those bars are MISSING_INFO until it is entered.
+    bearing_mm: NonNegativeInt | None = 0
     #: Foot (a, e) and top (c) lengths (mm) of a chair.
     foot_mm: PositiveInt | None = None
     top_mm: PositiveInt | None = None
@@ -757,12 +762,16 @@ class BarGroup(_Strict):
     end_mm: NonNegativeInt | None = None
     #: Members alike; None: the member entry's count.
     members: PositiveInt | None = None
-    laps: NonNegativeInt = 0
+    #: Laps on each bar. None: not known (bars drafted from a schedule): MISSING_INFO.
+    laps: NonNegativeInt | None = 0
     #: This group's own lap length, else the rule's diameters.
     lap_mm: PositiveInt | None = None
     #: Which layer of a slab or footing mat (for the chair check).
     layer: Literal["bottom", "top", "none"] = "none"
     note: str | None = None
+    #: A doubt recorded when the group was drafted from a drawing: its bars are NEEDS_REVIEW
+    #: with this note until a person checks them and clears it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")

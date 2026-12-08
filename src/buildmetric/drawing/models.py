@@ -23,7 +23,7 @@ from buildmetric.model.enums import OpeningKind
 #: (x0, y0, x1, y1) in PDF points, origin top-left.
 Box = tuple[float, float, float, float]
 
-EXTRACTOR_VERSION = "0.4"
+EXTRACTOR_VERSION = "0.5"
 
 
 class ScheduleRow(BaseModel):
@@ -47,6 +47,37 @@ class Schedule(BaseModel):
     height_first: bool = False
 
 
+class BarCallout(BaseModel):
+    """One bar specification read from a reinforcement cell of a structural schedule: n bars of
+    a diameter ("4-16Ø"), or bars of a diameter at a spacing ("8Ø @ 150 C/C"), and the words
+    around them. What the text does not say stays None; doubts are in ``notes`` (bars drafted
+    from it need review). Nothing here is a quantity."""
+
+    #: The cell as written, and the part of it this callout was read from.
+    text: str
+    spec: str
+    #: Bars in each member, or the spacing (mm); neither when the spacing is not read (zones).
+    count: int | None = None
+    spacing_mm: int | None = None
+    #: None when the diameter cannot be read for sure (a US bar number on an imperial drawing).
+    dia_mm: int | None = None
+    #: Legs of a stirrup ("2L-8Ø @ 150").
+    legs: int | None = None
+    #: The way the bars run, as written (along L or B, both ways, along the short or long side).
+    direction: Literal["length", "breadth", "both", "short", "long"] | None = None
+    layers: list[Literal["top", "bottom"]] = Field(default_factory=list)
+    #: What the header or the text calls the bars.
+    role: Literal["main", "distribution", "tie", "extra"] | None = None
+    #: Ties written as rings or hoops; bars written as cranked (bent up).
+    ring: bool = False
+    cranked: bool = False
+    #: The spacing changes along the member ("@ 100 UPTO 600, REST @ 150"): not read.
+    zoned: bool = False
+    #: The reinforcement cell on the page.
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
 class FootingScheduleRow(BaseModel):
     """One row of a footing schedule. Values the schedule does not give stay None."""
 
@@ -57,6 +88,8 @@ class FootingScheduleRow(BaseModel):
     depth_mm: int | None = None
     #: Overall depth at the centre of a sloped footing (the schedule's "D").
     total_depth_mm: int | None = None
+    #: Bars read from its reinforcement cell(s), left to right.
+    reinforcement: list[BarCallout] = Field(default_factory=list)
     bbox: Box
     notes: list[str] = Field(default_factory=list)
 
@@ -71,6 +104,8 @@ class ColumnScheduleRow(BaseModel):
     diameter_mm: int | None = None
     #: The floors it applies to, as written ("GF TO FF"); None in a schedule of one size each.
     levels: str | None = None
+    #: Bars read for this mark (and floor range), left to right or top to bottom.
+    reinforcement: list[BarCallout] = Field(default_factory=list)
     bbox: Box
     notes: list[str] = Field(default_factory=list)
 
@@ -83,6 +118,7 @@ class BeamScheduleRow(BaseModel):
     depth_mm: int | None = None
     slab_thickness_mm: int | None = None
     on_ground: bool = False
+    reinforcement: list[BarCallout] = Field(default_factory=list)
     bbox: Box
     notes: list[str] = Field(default_factory=list)
 
@@ -92,6 +128,7 @@ class SlabScheduleRow(BaseModel):
 
     tag: str
     thickness_mm: int | None = None
+    reinforcement: list[BarCallout] = Field(default_factory=list)
     bbox: Box
     notes: list[str] = Field(default_factory=list)
 

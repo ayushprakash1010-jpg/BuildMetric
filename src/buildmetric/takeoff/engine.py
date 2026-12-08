@@ -125,7 +125,8 @@ def run_takeoff(
 def _measure(
     item: BoqItem, ctx: Context, results: dict[str, ItemResult], issues: list[Issue]
 ) -> ItemResult:
-    factory = LineFactory(item, ctx.line_places)
+    line_places = ctx.item_line_places(item)
+    factory = LineFactory(item, line_places)
     lines: list[MeasurementLine] = []
     for part in item.parts():
         lines += CALCULATORS[part.calculator](part, ctx)
@@ -146,7 +147,7 @@ def _measure(
         group_order.setdefault(line.group, len(group_order))
     lines = sorted(lines, key=lambda ln: (ctx.level_order[ln.level], group_order[ln.group]))
     if ctx.rules.consolidate_identical_lines:
-        lines = consolidate(lines, ctx.line_places)
+        lines = consolidate(lines, line_places)
 
     if not lines:
         issues.append(
@@ -159,7 +160,7 @@ def _measure(
             )
         )
     # Level and group totals are rounded as the lines are: not at all with round_at item_total.
-    sub_places = ctx.line_places
+    sub_places = line_places
     return ItemResult(
         item=item,
         lines=lines,

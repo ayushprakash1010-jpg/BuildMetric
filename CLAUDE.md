@@ -37,6 +37,8 @@ Built:
   (`BarSchedule.level_totals`, `MeasurementLine.bar_dia_mm`); `check_bbs` flags a diameter
   weighed by no reinforcement item or by two (`BAR_DIAMETER_NOT_BILLED`,
   `BAR_DIAMETER_BILLED_TWICE`); BOQ import reads `MT` as the metric tonne; bars have Trace rows;
+  steel items round as `bbs.item_round_at` says (preset: `item_total`, lines unrounded), every
+  other item as `rounding.round_at` (`RuleSet.line_places(calculator)`);
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by

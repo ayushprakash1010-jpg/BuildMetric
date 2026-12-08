@@ -12,6 +12,8 @@ from buildmetric.units import round_half_up
 # 1-based columns of the Measurement sheet.
 C_NOS, C_L, C_B, C_H, C_QTY, C_REF = 4, 5, 6, 7, 8, 10
 
+_SUMIFS = re.compile(r"\bSUMIFS\(([^()]*)\)")
+_COLUMN = re.compile(r"(?:([A-Za-z]+)!)?\$?([A-Z]{1,3}):\$?\2")
 _SHEET_REF = re.compile(r"\b([A-Za-z]+)!\$?([A-Z]{1,3})\$?(\d+)\b")
 _RANGE = re.compile(r"\$?([A-Z]{1,3})\$?(\d+):\$?([A-Z]{1,3})\$?(\d+)")
 _CELL = re.compile(r"(?<![A-Za-z_.])\$?([A-Z]{1,3})\$?(\d+)\b")
@@ -36,6 +38,7 @@ def excel_eval(formula: str, ws, row: int | None = None, wb=None) -> float:
         return found
 
     expr = formula.lstrip("=")
+    expr = _SUMIFS.sub(lambda m: repr(_sumifs(m.group(1), ws, wb)), expr)
     expr = _SHEET_REF.sub(lambda m: repr(number(wb[m.group(1)], m.group(2), m.group(3))), expr)
 
     def aggregate(m: re.Match) -> str:
@@ -62,6 +65,42 @@ def excel_eval(formula: str, ws, row: int | None = None, wb=None) -> float:
             "_if": lambda cond, a, b: a if cond else b,
         },
     )
+
+
+def _sumifs(args: str, ws, wb) -> float:
+    """SUMIFS over whole columns (``Sheet!$H:$H``): the numbers of the first column in the
+    rows where every criterion column equals its criterion (a cell, "text" or a number; text
+    compared as Excel does, ignoring case)."""
+    parts = [a.strip() for a in re.findall(r'"[^"]*"|[^,]+', args)]
+
+    def column(text: str):
+        found = _COLUMN.fullmatch(text)
+        assert found, text
+        sheet = wb[found.group(1)] if found.group(1) else ws
+        return sheet, column_index_from_string(found.group(2))
+
+    def criterion(text: str):
+        if text.startswith('"'):
+            return text.strip('"')
+        if re.fullmatch(r"\$?[A-Z]{1,3}\$?\d+", text):
+            return ws[text.replace("$", "")].value
+        return float(text)
+
+    def equal(value, wanted) -> bool:
+        if isinstance(wanted, str):
+            return isinstance(value, str) and value.casefold() == wanted.casefold()
+        number = isinstance(value, int | float) and not isinstance(value, bool)
+        return number and float(value) == float(wanted)
+
+    target, col = column(parts[0])
+    tests = [(column(c), criterion(v)) for c, v in zip(parts[1::2], parts[2::2], strict=True)]
+    total = []
+    for r in range(1, target.max_row + 1):
+        if all(equal(sheet.cell(r, c).value, wanted) for (sheet, c), wanted in tests):
+            value = target.cell(r, col).value
+            if isinstance(value, int | float) and not isinstance(value, bool):
+                total.append(float(value))
+    return math.fsum(total)
 
 
 def _plain(expr: str, ws, number) -> str:

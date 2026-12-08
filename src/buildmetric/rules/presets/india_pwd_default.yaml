@@ -8,7 +8,7 @@
 # NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
 # against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.5.0
+version: 0.6.0
 status: DRAFT_UNCONFIRMED
 description: >
   Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling, external
@@ -114,6 +114,7 @@ bbs:
   cutting_mode: up
   cutting_step_mm: 25
   kg_decimals: 3
+  item_round_at: item_total
   unit_weights_kg_m: {4: 0.099, 5: 0.154, 6: 0.222, 8: 0.395, 10: 0.617, 12: 0.888,
                       16: 1.58, 20: 2.47, 25: 3.85, 28: 4.83, 32: 6.31, 36: 7.99, 40: 9.86}
   count_rounding: round
@@ -182,6 +183,7 @@ citations:
   bbs.cutting_mode: "With round_at cutting_length: up (IS 2502:1963 cl. 5.1.1, the next greater whole 25 mm) or nearest (IS 1200 (Part 8):1993 cl. 3.5.1, the nearest 0.005 m) - confirm"
   bbs.cutting_step_mm: "IS 2502:1963 cl. 5.1.1: 25 mm; IS 1200 (Part 8):1993 cl. 3.5.1: 5 mm - confirm"
   bbs.kg_decimals: "Observed in a state PWD measurement sheet: the kilograms of each diameter rounded to 3 decimals - confirm"
+  bbs.item_round_at: "BuildMetric convention: a steel item's lines (each diameter at each level, taken from the bar bending schedule) are left unrounded and only the item's total is rounded to rounding.quantity_decimals, so that the items add up to the schedule's tonnes; rounded line by line, each line would move by up to 0.5 kg. Observed in a state PWD measurement sheet: steel items billed in MT from the schedule's diameter totals (kilograms / 1000). IS 1200 (Part 8):1993 measures reinforcement by mass from the schedule - confirm"
   bbs.unit_weights_kg_m: "IS 1786:2008 cl. 6.2 and Table 1: nominal mass per metre of 4 to 40 mm bars (the masses the observed sheet uses for 8 to 32 mm)"
   bbs.count_rounding: "Observed in a state PWD measurement sheet: bars at a spacing counted as ROUND((span - 2 x end) / spacing + 1, 0), half up - confirm (or round up)"
   bbs.cover_mm: "IS 456:2000 cl. 26.4.2.1 (columns at least 40 mm), cl. 26.4.2.2 (footings at least 50 mm) and Table 16 (mild exposure at least 20 mm; beams commonly 25 mm) - confirm per project exposure condition"

@@ -373,9 +373,10 @@ The banner at the top lists what is still missing.
     diameter, and `Levels` splits the steel by level. A diameter weighed by no steel item, or
     by two, is flagged on the Review sheet. A diameter with no mass in the rule set gives a
     `MISSING_INFO` line, and bars missing information make their diameter's line
-    `NEEDS_REVIEW`. Lines are rounded as the rule set rounds lines (3 decimals of a tonne in
-    the supplied one), so the items can differ from the BBS sheet's total by a kilogram or
-    so per line.
+    `NEEDS_REVIEW`. In the supplied rule set (`bbs.item_round_at: item_total`) a steel item's
+    lines and level totals are not rounded, only its total (to 3 decimals), so the lines add
+    up to the BBS sheet's tonnes; finishes and concrete keep their own rounding
+    (`rounding.round_at`). Set `bbs.item_round_at: line` to round each steel line instead.
   - **Also measures** lists the further calculators of an item that measures more than one
     thing, such as a floor and its skirting under one item number. Set them in the model
     file, under the item's `also:`.

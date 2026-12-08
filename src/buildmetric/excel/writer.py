@@ -153,8 +153,6 @@ def _measurement(
     totals: dict[str, str] = {}
     row = header_row + 1
 
-    # Lines are rounded as the rule set says: each line, or only the item totals.
-    line_places = places if result.ruleset.rounding.round_at == "line" else None
     group_cells: dict[tuple[str, str], str] = {}
     # Derived lines' L cells refer to another item's total cell, which may come further down:
     # written once every total has its cell.
@@ -162,6 +160,8 @@ def _measurement(
 
     for sl, item_result in enumerate(result.items, start=1):
         item = item_result.item
+        # Lines are rounded as the rule set says: each line, or only the item totals.
+        line_places = result.ruleset.line_places(item.calculator)
         ws.write_number(row, COL_SL, sl, styles.get("center"))
         ws.write_string(row, COL_BOQ, item.code, styles.get("center"))
         ws.write_string(row, COL_DESC, item.description, styles.get("item"))
@@ -805,10 +805,20 @@ def _ruleset_status(result: TakeoffResult) -> str:
 
 
 def _rounding(result: TakeoffResult) -> str:
-    rounding = result.ruleset.rounding
+    rules = result.ruleset
+    rounding = rules.rounding
     if rounding.round_at == "line":
-        return f"each line's quantity to {rounding.quantity_decimals} decimals"
-    return f"item totals to {rounding.quantity_decimals} decimals; lines are not rounded"
+        text = f"each line's quantity to {rounding.quantity_decimals} decimals"
+    else:
+        text = f"item totals to {rounding.quantity_decimals} decimals; lines are not rounded"
+    steel = rules.line_places("reinforcement")
+    if rules.bbs is not None and steel != rules.line_places():
+        text += (
+            "; steel items: totals only, lines not rounded"
+            if steel is None
+            else f"; steel items: each line to {steel} decimals"
+        )
+    return text
 
 
 def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetime) -> None:

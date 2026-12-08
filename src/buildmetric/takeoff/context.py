@@ -76,6 +76,10 @@ class Context:
         """Decimal places of item totals."""
         return self.rules.rounding.quantity_decimals
 
+    def item_line_places(self, item: BoqItem) -> int | None:
+        """Decimal places of this item's line quantities (see ``RuleSet.line_places``)."""
+        return self.rules.line_places(item.calculator)
+
     @property
     def line_places(self) -> int | None:
         """Decimal places of line quantities: None when only item totals are rounded."""

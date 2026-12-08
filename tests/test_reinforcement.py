@@ -10,7 +10,7 @@ import openpyxl
 import pytest
 from pydantic import ValidationError
 
-from buildmetric.excel import BBS, SHEETS, sheet_names, write_workbook
+from buildmetric.excel import BBS, SHEETS, STEEL, sheet_names, write_workbook
 from buildmetric.inputs import load_model
 from buildmetric.model.enums import Severity, Status
 from tests.helpers import item, item_result, level, make_model, rules, takeoff
@@ -464,6 +464,132 @@ def test_no_bars_no_bbs_sheet(tmp_path):
     r = takeoff(make_model(levels=[level("FDN", "Foundation")], items=[MANUAL]))
     wf, _ = _workbook(r, tmp_path)
     assert wf.sheetnames == list(SHEETS)
+    # Bars but no steel item: the BBS sheet, no Steel Abstract
+    r = result()
+    assert r.steel is None
+    wf, _ = _workbook(r, tmp_path)
+    assert BBS in wf.sheetnames and STEEL not in wf.sheetnames
+
+
+# ------------------------------------------------------------------------------------------
+# The steel abstract
+
+
+def test_the_steel_abstract_reconciles_the_schedule_and_the_items():
+    s = result(STEEL_12, STEEL_8).steel
+    rows = {
+        d.dia_mm: (d.total_m, d.bbs_kg, d.levels_kg, d.billed_kg, d.difference_kg, d.items)
+        for d in s.diameters
+    }
+    assert rows == {
+        # 20.000 + 9.200 = 29.200 m x 0.395 = 11.534 kg; levels 7.900 + 3.634 = 11.534;
+        # S2 (Kg) bills 7.900 + 3.634 = 11.534
+        8: (D("29.200"), D("11.534"), D("11.534"), D("11.534"), D(0), ["S2"]),
+        # 54 + 36 = 90 m x 0.888 = 79.920 kg; levels 47.952 + 31.968 = 79.920;
+        # S1 (MT) bills (0.047952 + 0.031968) x 1000 = 79.920
+        12: (D("90.000"), D("79.920"), D("79.920"), D("79.920"), D(0), ["S1"]),
+    }
+    assert [(i.code, i.unit.value, i.total, i.mt) for i in s.items] == [
+        ("S1", "MT", D("0.080"), D("0.080")),  # 0.07992 -> 0.080
+        ("S2", "Kg", D("11.534"), D("0.011534")),  # 11.534 / 1000
+    ]
+    # Schedule 11.534 + 79.920 = 91.454 kg = 0.091454 MT; the lines bill the same
+    assert (s.bbs_kg, s.bbs_mt, s.billed_kg, s.difference_kg) == (
+        D("91.454"),
+        D("0.091454"),
+        D("91.454"),
+        D(0),
+    )
+    # The items' totals: 0.080 + 0.011534 = 0.091534; 0.091534 - 0.091454 = 0.000080 (S1's
+    # total rounded up from 0.07992): rounding, not reported
+    assert (s.billed_mt, s.difference_mt) == (D("0.091534"), D("0.000080"))
+    assert "STEEL_NOT_RECONCILED" not in {i.code for i in result(STEEL_12, STEEL_8).issues}
+
+
+def test_steel_not_billed_or_billed_twice_is_not_reconciled():
+    r = result(STEEL_12)
+    (warning,) = [i for i in r.issues if i.code == "STEEL_NOT_RECONCILED"]
+    # 8 mm: nothing billed against 7.900 + 3.634 = 11.534 kg
+    assert warning.severity == Severity.WARNING
+    assert "The steel items bill 79.920 kg of steel; the bar bending schedule weighs 91.454 kg" in (
+        warning.message
+    )
+    assert "8 mm (0.000 kg billed, 11.534 kg weighed)" in warning.message
+    twice = result(STEEL_12, STEEL_8, item("S3", "reinforcement", "Kg", diameters=[8]))
+    (warning,) = [i for i in twice.issues if i.code == "STEEL_NOT_RECONCILED"]
+    # 8 mm billed by S2 and S3: 2 x 11.534 = 23.068 kg
+    assert "8 mm (23.068 kg billed, 11.534 kg weighed)" in warning.message
+    assert warning.entities == ["boq:S2", "boq:S3"]
+
+
+def test_the_steel_abstract_sheet(tmp_path):
+    r = result(STEEL_12, STEEL_8)
+    wf, wv = _workbook(r, tmp_path)
+    assert wf.sheetnames.index(STEEL) == wf.sheetnames.index(BBS) + 1
+    ws, wsv = wf[STEEL], wv[STEEL]
+    header = next(i for i in range(1, 12) if ws.cell(i, 1).value == "Dia (mm)")
+    r8, r12, total = header + 1, header + 2, header + 3
+    bbs = wf[BBS]
+    every_kg = _footer(bbs, "Weight (kg), all levels")
+    assert ws.cell(r8, 4).value == f"=BBS!$V${every_kg}"
+    assert ws.cell(r8, 6).value == (
+        f'=SUMIFS(Measurement!$H:$H,Measurement!$O:$O,$A{r8},Measurement!$P:$P,"Kg")'
+        f'+SUMIFS(Measurement!$H:$H,Measurement!$O:$O,$A{r8},Measurement!$P:$P,"MT")*1000'
+    )
+    # 8 mm: 29.2 m, 0.395, 11.534 kg on the BBS and billed; 12 mm: 79.92 kg
+    assert [wsv.cell(r8, c).value for c in range(1, 9)] == [
+        8,
+        29.2,
+        0.395,
+        11.534,
+        0.011534,
+        11.534,
+        0.011534,
+        0,
+    ]
+    assert wsv.cell(r12, 6).value == pytest.approx(79.92)
+    assert wsv.cell(total, 4).value == pytest.approx(91.454)  # 11.534 + 79.920
+    texts = [ws.cell(i, 2).value for i in range(1, ws.max_row + 1)]
+    billed = texts.index("Billed by the steel items (MT)") + 1
+    # 0.080 + 0.011534 = 0.091534 MT; the schedule 0.091454; difference 0.00008
+    assert [wsv.cell(billed + k, 6).value for k in range(3)] == pytest.approx(
+        [0.091534, 0.091454, 0.00008]
+    )
+    # Every formula, the SUMIFS of the Measurement sheet's hidden columns included:
+    # 2 diameters x 7 (B..H) + the total row's 5 + 2 items x 2 + the 3 rows below = 26
+    assert _recalculated(wf, wv, STEEL, sumifs=True) == 26
+    meas = wf["Measurement"]
+    # The helper columns M to P are hidden (one <col> element: openpyxl keys it by M)
+    helpers = meas.column_dimensions["M"]
+    assert helpers.hidden and (helpers.min, helpers.max) == (13, 16)
+    line = item_result(r, "S2").lines[0]
+    row = rows_by_ref(meas)[line.id]
+    assert (meas.cell(row, 15).value, meas.cell(row, 16).value) == (8, "Kg")
+
+
+def test_an_unweighed_diameter_in_the_steel_abstract(tmp_path):
+    r = result(
+        item("S", "reinforcement", "MT"),
+        bars=[*BARS, free("G5", "GF", 7, 1000, 1, 1)],
+    )
+    (row7,) = [d for d in r.steel.diameters if d.dia_mm == 7]
+    assert (row7.bbs_kg, row7.levels_kg, row7.billed_kg, row7.difference_kg) == (
+        None,
+        None,
+        D(0),
+        None,
+    )
+    assert row7.status == Status.MISSING_INFO
+    wf, wv = _workbook(r, tmp_path)
+    ws = wf[STEEL]
+    at = next(i for i in range(1, ws.max_row + 1) if ws.cell(i, 1).value == 7)
+    assert [ws.cell(at, c).value for c in (3, 4, 5, 8)] == [
+        "not given",
+        "NOT WEIGHED",
+        "NOT WEIGHED",
+        None,
+    ]
+    _recalculated(wf, wv, STEEL, sumifs=True)
 
 
 # ------------------------------------------------------------------------------------------

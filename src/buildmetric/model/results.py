@@ -8,7 +8,7 @@ from decimal import Decimal
 from pydantic import BaseModel, Field
 
 from buildmetric.model.building import BoqItem, ProjectModel
-from buildmetric.model.enums import LineForm, OpeningKind, Severity, Status
+from buildmetric.model.enums import LineForm, OpeningKind, Severity, Status, Unit
 from buildmetric.rules.ruleset import RuleSet
 
 
@@ -185,6 +185,59 @@ class BarSchedule(BaseModel):
     level_totals: list[DiameterTotal] = Field(default_factory=list)
 
 
+class SteelDiameterRow(BaseModel):
+    """One diameter of the steel abstract: what the bar bending schedule weighs and what the
+    steel items bill (their lines, in kg)."""
+
+    dia_mm: int
+    total_m: Decimal
+    unit_kg_m: Decimal | None = None
+    #: The schedule's weight (None: no nominal mass, not weighed).
+    bbs_kg: Decimal | None = None
+    bbs_mt: Decimal | None = None
+    #: The schedule's weights of the levels added up (each level rounded to bbs.kg_decimals):
+    #: what the steel items bill when every level is billed once.
+    levels_kg: Decimal | None = None
+    #: The steel items' lines of this diameter, in kg (tonnes x 1000).
+    billed_kg: Decimal
+    billed_mt: Decimal
+    #: billed_kg - bbs_kg (None when not weighed).
+    difference_kg: Decimal | None = None
+    items: list[str] = Field(default_factory=list)
+    status: Status = Status.CALCULATED
+
+
+class SteelItemRow(BaseModel):
+    """One steel BOQ item: its total in its unit, and in tonnes."""
+
+    code: str
+    description: str
+    unit: Unit
+    diameters: list[int] | None = None
+    total: Decimal
+    mt: Decimal
+    status: Status
+
+
+class SteelAbstract(BaseModel):
+    """The weight of the bar bending schedule, by diameter, against what the steel items
+    bill: the BBS sheet's tonnes reconciled with the Measurement sheet's steel items."""
+
+    diameters: list[SteelDiameterRow]
+    items: list[SteelItemRow]
+    #: All weighed diameters on the schedule.
+    bbs_kg: Decimal
+    bbs_mt: Decimal
+    #: The steel items' lines, all diameters (kg, and MT), and the items' totals (MT).
+    billed_kg: Decimal
+    billed_lines_mt: Decimal
+    billed_mt: Decimal
+    #: billed_kg - bbs_kg: what the lines bill more (or less) than the schedule weighs.
+    difference_kg: Decimal
+    #: billed_mt - bbs_mt: the items' rounded totals against the schedule's tonnes.
+    difference_mt: Decimal
+
+
 class TakeoffResult(BaseModel):
     engine_version: str
     model: ProjectModel
@@ -195,6 +248,8 @@ class TakeoffResult(BaseModel):
     room_schedule: list[RoomScheduleRow]
     #: The bar bending schedule (None when the model has no bar groups).
     bbs: BarSchedule | None = None
+    #: The steel abstract (None without a weighed schedule or without steel items).
+    steel: SteelAbstract | None = None
     input_sha256: str | None = None
 
     def all_lines(self) -> Iterator[MeasurementLine]:

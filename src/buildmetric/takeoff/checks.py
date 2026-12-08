@@ -14,7 +14,7 @@ from buildmetric.model.building import (
     BoqItem,
 )
 from buildmetric.model.enums import Severity, Unit
-from buildmetric.model.results import BarSchedule, BbsLine, Issue
+from buildmetric.model.results import BarSchedule, BbsLine, Issue, SteelAbstract
 from buildmetric.rules.ruleset import BbsRules
 from buildmetric.takeoff.context import Context
 from buildmetric.takeoff.footings import footing_concrete
@@ -721,3 +721,34 @@ def _steel_ratio_checks(ctx: Context, schedule: BarSchedule, rules: BbsRules) ->
                 )
             )
     return issues
+
+
+def check_steel(abstract: SteelAbstract | None) -> list[Issue]:
+    """The steel items' lines bill each weighed diameter as the schedule's levels weigh it
+    (each level's kilograms once). Otherwise steel is left out or counted twice: one warning
+    with the totals (the diameters are named by BAR_DIAMETER_NOT_BILLED / _BILLED_TWICE).
+    A difference from rounding alone (each level's kilograms, each item's total) is shown on
+    the Steel Abstract sheet, not reported."""
+    if abstract is None:
+        return []
+    off = [
+        row
+        for row in abstract.diameters
+        if row.levels_kg is not None and row.billed_kg != row.levels_kg
+    ]
+    if not off:
+        return []
+    dias = ", ".join(
+        f"{row.dia_mm} mm ({row.billed_kg:.3f} kg billed, {row.levels_kg:.3f} kg weighed)"
+        for row in off
+    )
+    return [
+        Issue(
+            severity=Severity.WARNING,
+            code="STEEL_NOT_RECONCILED",
+            message=f"The steel items bill {abstract.billed_kg:.3f} kg of steel; the bar "
+            f"bending schedule weighs {abstract.bbs_kg:.3f} kg. Not billed as weighed: {dias}. "
+            "See the Steel Abstract sheet.",
+            entities=list(dict.fromkeys(f"boq:{code}" for row in off for code in row.items)),
+        )
+    ]

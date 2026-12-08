@@ -30,19 +30,23 @@ MEASUREMENT = "Measurement"
 SHEETS = ("Summary", MEASUREMENT, "Abstract", "Schedules", "Review", "Trace")
 #: The bar bending schedule: written after the Abstract when the model has bar groups.
 BBS = "BBS"
+#: The steel abstract: after the BBS sheet, when steel items weigh the schedule.
+STEEL = "Steel Abstract"
 
 
 def sheet_names(result: TakeoffResult) -> tuple[str, ...]:
-    """The workbook's sheets, in order: the BBS sheet only with a bar bending schedule."""
-    if result.bbs is None:
-        return SHEETS
+    """The workbook's sheets, in order: the BBS sheet only with a bar bending schedule, the
+    Steel Abstract only with steel items weighing it."""
+    extra = (BBS,) if result.bbs is not None else ()
+    extra += (STEEL,) if result.steel is not None else ()
     at = SHEETS.index("Abstract") + 1
-    return (*SHEETS[:at], BBS, *SHEETS[at:])
+    return (*SHEETS[:at], *extra, *SHEETS[at:])
 
 
-# Measurement sheet columns (0-based). M and N are hidden helper columns used by the Abstract.
+# Measurement sheet columns (0-based). M and N are hidden helper columns used by the Abstract;
+# O and P (a steel line's bar diameter and its item's unit) by the Steel Abstract.
 COL_SL, COL_BOQ, COL_DESC, COL_NOS, COL_L, COL_B, COL_H, COL_QTY, COL_UNIT = range(9)
-COL_REF, COL_STATUS, COL_NOTES, COL_ITEM, COL_LEVEL = range(9, 14)
+COL_REF, COL_STATUS, COL_NOTES, COL_ITEM, COL_LEVEL, COL_DIA, COL_STEEL_UNIT = range(9, 16)
 MEAS_HEADERS = (
     "SL No.",
     "BOQ No.",
@@ -89,11 +93,14 @@ def write_workbook(
         )
         styles = Styles(workbook, places)
         sheets = {name: workbook.add_worksheet(name) for name in sheet_names(result)}
-        weight_cells = (
-            _bbs(sheets[BBS], styles, result, result.bbs) if result.bbs is not None else {}
-        )
+        weight_cells: dict[tuple[str, int], tuple[str, str]] = {}
+        dia_cells: dict[int, tuple[str, str, str, str]] = {}
+        if result.bbs is not None:
+            weight_cells, dia_cells = _bbs(sheets[BBS], styles, result, result.bbs)
         total_cells = _measurement(sheets[MEASUREMENT], styles, result, places, weight_cells)
         _abstract(sheets["Abstract"], styles, result, total_cells, places)
+        if result.steel is not None:
+            _steel(sheets[STEEL], styles, result, total_cells, dia_cells)
         _schedules(sheets["Schedules"], styles, result)
         _review(sheets["Review"], styles, result)
         _trace(sheets["Trace"], styles, result, where or {})
@@ -137,7 +144,7 @@ def _measurement(
     project = result.model.project
     for col, width in enumerate((6, 8, 46, 7, 10, 10, 10, 11, 7, 10, 14, 40)):
         ws.set_column(col, col, width)
-    ws.set_column(COL_ITEM, COL_LEVEL, 8, None, {"hidden": True})
+    ws.set_column(COL_ITEM, COL_STEEL_UNIT, 8, None, {"hidden": True})
 
     header_row = _title(ws, styles, result, f"Detailed Measurement - {project.building}", 9)
     for col, text in enumerate(MEAS_HEADERS):
@@ -203,6 +210,9 @@ def _measurement(
                 )
             ws.write_string(row, COL_ITEM, item.code)
             ws.write_string(row, COL_LEVEL, line.level)
+            if line.bar_dia_mm is not None:
+                ws.write_number(row, COL_DIA, line.bar_dia_mm)
+                ws.write_string(row, COL_STEEL_UNIT, item.unit.value)
             line_rows.append(excel_row)
             if line.group is not None:
                 group_rows.setdefault(line.group, []).append(excel_row)
@@ -284,11 +294,12 @@ BBS_HEADERS = (
 
 def _bbs(
     ws: Worksheet, styles: Styles, result: TakeoffResult, schedule: BarSchedule
-) -> dict[tuple[str, int], tuple[str, str]]:
+) -> tuple[dict[tuple[str, int], tuple[str, str]], dict[int, tuple[str, str, str, str]]]:
     """Writes the bar bending schedule: one row per bar group, then by diameter the metres,
     the nominal mass, the kilograms (ROUND(metres x kg/m, bbs.kg_decimals)) and the tonnes, of
     each level when there are several and of all of them. Returns (level, diameter) -> the
-    absolute (kg, MT) cells reinforcement lines refer to."""
+    absolute (kg, MT) cells reinforcement lines refer to, and diameter -> the absolute
+    (metres, unit weight, kg, MT) cells of all levels (the Steel Abstract's)."""
     rules = result.ruleset.bbs
     dias = sorted({ln.dia_mm for ln in schedule.lines if ln.dia_mm is not None})
     col_of = {dia: B_MATRIX + i for i, dia in enumerate(dias)}
@@ -410,9 +421,156 @@ def _bbs(
             ws.write_number(unit_row, col_of[dia], float(mass), styles.get("dim"))
     if not several and levels:
         out.update({(levels[0], dia): refs for dia, refs in every.items()})
+    whole = {
+        dia: (
+            f"{BBS}!${letter(dia)}${m_row + 1}",
+            f"{BBS}!${letter(dia)}${unit_row + 1}",
+            f"{BBS}!${letter(dia)}${kg_row + 1}",
+            f"{BBS}!${letter(dia)}${mt_row + 1}",
+        )
+        for dia in dias
+    }
     ws.print_area(0, 0, mt_row, c_notes)
     _print_setup(ws, landscape=True)
-    return out
+    return out, whole
+
+
+def _steel(
+    ws: Worksheet,
+    styles: Styles,
+    result: TakeoffResult,
+    totals: dict[str, str],
+    dia_cells: dict[int, tuple[str, str, str, str]],
+) -> None:
+    """The steel abstract: by diameter, the BBS sheet's metres, unit weight, kg and MT against
+    what the steel items' lines bill (from the Measurement sheet, by SUMIFS of its hidden
+    diameter and unit columns); then each steel item's total in tonnes, and the items against
+    the schedule. Every number is the engine's, cached with its formula."""
+    steel = result.steel
+    assert steel is not None
+    headers = (
+        ("Dia (mm)", 9),
+        ("Length on BBS (m)", 13),
+        ("Unit weight (kg/m)", 11),
+        ("Weight on BBS (kg)", 13),
+        ("Weight on BBS (MT)", 13),
+        ("Billed by steel items (kg)", 14),
+        ("Billed (MT)", 12),
+        ("Billed - BBS (kg)", 12),
+        ("Steel items", 22),
+        ("Status", 14),
+    )
+    row = _title(
+        ws, styles, result, f"Steel Abstract - {result.model.project.building}", len(headers)
+    )
+    for col, (_, width) in enumerate(headers):
+        ws.set_column(col, col, width)
+    ws.write_string(
+        row,
+        0,
+        "1. By diameter: the bar bending schedule and the steel items",
+        styles.get("section"),
+    )
+    row += 1
+    for col, (text, _) in enumerate(headers):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    first = row + 1
+    meas = MEASUREMENT
+    missing = FILL_FOR_STATUS[Status.MISSING_INFO]
+    for dia_row in steel.diameters:
+        r = row + 1
+        fill = FILL_FOR_STATUS.get(dia_row.status)
+        m_ref, unit_ref, kg_ref, mt_ref = dia_cells[dia_row.dia_mm]
+        ws.write_number(row, 0, dia_row.dia_mm, styles.get("int", fill))
+        ws.write_formula(row, 1, f"={m_ref}", styles.get("dim", fill), float(dia_row.total_m))
+        if dia_row.unit_kg_m is None or dia_row.bbs_kg is None or dia_row.bbs_mt is None:
+            ws.write_string(row, 2, "not given", styles.get("text", missing))
+            ws.write_string(row, 3, "NOT WEIGHED", styles.get("text", missing))
+            ws.write_string(row, 4, "NOT WEIGHED", styles.get("text", missing))
+        else:
+            ws.write_formula(
+                row, 2, f"={unit_ref}", styles.get("dim", fill), float(dia_row.unit_kg_m)
+            )
+            ws.write_formula(row, 3, f"={kg_ref}", styles.get("dim", fill), float(dia_row.bbs_kg))
+            ws.write_formula(row, 4, f"={mt_ref}", styles.get("dim", fill), float(dia_row.bbs_mt))
+        billed = (
+            f'=SUMIFS({meas}!$H:$H,{meas}!$O:$O,$A{r},{meas}!$P:$P,"Kg")'
+            f'+SUMIFS({meas}!$H:$H,{meas}!$O:$O,$A{r},{meas}!$P:$P,"MT")*1000'
+        )
+        ws.write_formula(row, 5, billed, styles.get("dim", fill), float(dia_row.billed_kg))
+        ws.write_formula(row, 6, f"=F{r}/1000", styles.get("dim", fill), float(dia_row.billed_mt))
+        if dia_row.difference_kg is None:
+            ws.write_blank(row, 7, None, styles.get("dim", fill))
+        else:
+            ws.write_formula(
+                row, 7, f"=F{r}-D{r}", styles.get("dim", fill), float(dia_row.difference_kg)
+            )
+        ws.write_string(row, 8, ", ".join(dia_row.items) or "none", styles.get("text", fill))
+        ws.write_string(row, 9, dia_row.status.value, styles.get("text", fill))
+        row += 1
+    last = row
+    r = row + 1
+    for col in range(len(headers)):
+        ws.write_blank(row, col, None, styles.get("text"))
+    ws.write_string(row, 0, "Total", styles.get("total_label"))
+    for col, name, value in (
+        (3, "D", steel.bbs_kg),
+        (5, "F", steel.billed_kg),
+    ):
+        ws.write_formula(
+            row, col, f"=SUM({name}{first}:{name}{last})", styles.get("total"), float(value)
+        )
+    ws.write_formula(row, 4, f"=D{r}/1000", styles.get("total"), float(steel.bbs_mt))
+    ws.write_formula(row, 6, f"=F{r}/1000", styles.get("total"), float(steel.billed_lines_mt))
+    ws.write_formula(row, 7, f"=F{r}-D{r}", styles.get("total"), float(steel.difference_kg))
+    bbs_total = f"E{r}"
+    row += 3
+
+    ws.write_string(row, 0, "2. The steel items", styles.get("section"))
+    row += 1
+    for col, text in enumerate(
+        ("BOQ No.", "Description", "Unit", "Diameters", "Quantity", "In MT", "Status")
+    ):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    first = row + 1
+    for item in steel.items:
+        r = row + 1
+        fill = FILL_FOR_STATUS.get(item.status)
+        dias = "all" if item.diameters is None else ", ".join(map(str, item.diameters))
+        ws.write_string(row, 0, item.code, styles.get("center", fill))
+        ws.write_string(row, 1, item.description, styles.get("text", fill))
+        ws.write_string(row, 2, item.unit.value, styles.get("center", fill))
+        ws.write_string(row, 3, dias, styles.get("text", fill))
+        ws.write_formula(
+            row, 4, f"={totals[item.code]}", styles.get("qty", fill), float(item.total)
+        )
+        in_mt = f"=E{r}" if item.unit == Unit.MT else f"=E{r}/1000"
+        ws.write_formula(row, 5, in_mt, styles.get("dim", fill), float(item.mt))
+        ws.write_string(row, 6, item.status.value, styles.get("text", fill))
+        row += 1
+    last = row
+    rows = (
+        ("Billed by the steel items (MT)", f"=SUM(F{first}:F{last})", steel.billed_mt),
+        ("Weighed on the bar bending schedule (MT)", f"={bbs_total}", steel.bbs_mt),
+        ("Items - schedule (MT)", f"=F{row + 1}-F{row + 2}", steel.difference_mt),
+    )
+    for label, formula, value in rows:
+        for col in range(7):
+            ws.write_blank(row, col, None, styles.get("text"))
+        ws.write_string(row, 1, label, styles.get("total_label"))
+        ws.write_formula(row, 5, formula, styles.get("total"), float(value))
+        row += 1
+    ws.write_string(
+        row + 1,
+        0,
+        "The items' totals are rounded each on its own, and so are the schedule's kilograms of "
+        "each level: a difference of a kilogram or so is rounding. A larger one is steel billed "
+        "by no item, or by two (see the Review sheet).",
+        styles.get("value"),
+    )
+    _print_setup(ws, landscape=True)
 
 
 def _bbs_row(

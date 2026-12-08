@@ -377,6 +377,13 @@ The banner at the top lists what is still missing.
     lines and level totals are not rounded, only its total (to 3 decimals), so the lines add
     up to the BBS sheet's tonnes; finishes and concrete keep their own rounding
     (`rounding.round_at`). Set `bbs.item_round_at: line` to round each steel line instead.
+  - **Steel Abstract** (a workbook sheet, with steel items): for each diameter, the BBS
+    sheet's metres, unit weight, kilograms and tonnes, against the kilograms the steel items'
+    lines bill (summed from the Measurement sheet) and the difference; then each steel item's
+    total in tonnes, and the items against the schedule. Every number is a formula linked to
+    the BBS and Measurement sheets. A diameter the steel items do not bill once, as each level
+    weighs it, is reported (`STEEL_NOT_RECONCILED`); a difference of rounding alone (each
+    level's kilograms, each item's total) is shown on the sheet only.
   - **Also measures** lists the further calculators of an item that measures more than one
     thing, such as a floor and its skirting under one item number. Set them in the model
     file, under the item's `also:`.
@@ -439,6 +446,8 @@ unconfirmed rule set. Then it writes the workbook, with these sheets:
 - Summary
 - Measurement: every line, with formulas that recompute the values
 - Abstract, with a check column that must read 0
+- BBS, with bar groups: the bar bending schedule; and Steel Abstract, with steel items: the
+  steel of each diameter on the schedule against what the steel items bill
 - Schedules
 - Review: every rule each quantity depended on, with its source
 - Trace: every line by its Ref, with the rooms, walls or openings it was measured from, how

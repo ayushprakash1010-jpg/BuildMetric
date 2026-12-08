@@ -61,6 +61,8 @@ class Unit(StrEnum):
     RMT = "Rmt"
     NOS = "Nos"
     KG = "Kg"
+    #: Metric tonnes (reinforcement).
+    MT = "MT"
 
 
 class LineForm(StrEnum):

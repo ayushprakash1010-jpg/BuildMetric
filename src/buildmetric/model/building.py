@@ -655,6 +655,101 @@ class ExtraHeightArea(_Strict):
     provenance: Provenance = Provenance.USER_INPUT
 
 
+#: Bar shapes: the segments (mm) each takes, the bends inside the bar (degrees) and its
+#: hooks (degrees: 180 a standard hook, 135 a stirrup or tie hook). "custom" takes any
+#: segments, with the bends and hooks given on the bar group.
+BarShape = Literal[
+    "straight", "straight_hooked", "l_bar", "u_bar", "crank", "stirrup", "link", "chair", "custom"
+]
+BAR_SHAPES: dict[str, tuple[tuple[str, ...], tuple[int, ...], tuple[int, ...]]] = {
+    "straight": (("a",), (), ()),
+    "straight_hooked": (("a",), (), (180, 180)),
+    "l_bar": (("a", "b"), (90,), ()),
+    #: A footing or slab bar with a leg up at each end: a leg, the length, a leg.
+    "u_bar": (("a", "b", "c"), (90, 90), ()),
+    #: A cranked (bent-up) bar: flat, incline, flat, incline, flat.
+    "crank": (("a", "b", "c", "d", "e"), (45, 45, 45, 45), ()),
+    #: A closed stirrup or column tie: its four sides, three corners and two 135 degree hooks
+    #: (the fourth corner is where the hooks overlap).
+    "stirrup": (("a", "b", "c", "d"), (90, 90, 90), (135, 135)),
+    #: A single-leg link with a hook at each end.
+    "link": (("a",), (), (135, 135)),
+    #: A chair: foot, leg, top, leg, foot.
+    "chair": (("a", "b", "c", "d", "e"), (90, 90, 90, 90), ()),
+    "custom": (("a", "b", "c", "d", "e", "f"), (), ()),
+}
+#: Entities a bar group can belong to (its member), by the model key that holds them.
+BAR_MEMBER_KEYS = ("footings", "columns", "frame_beams", "slabs", "staircases")
+
+
+class BarSegments(_Strict):
+    """The straight segments of a bar, mm, as the bending schedule names them (a to f). A
+    segment the shape needs but left empty makes the bar MISSING_INFO."""
+
+    a: PositiveInt | None = None
+    b: PositiveInt | None = None
+    c: PositiveInt | None = None
+    d: PositiveInt | None = None
+    e: PositiveInt | None = None
+    f: PositiveInt | None = None
+
+
+class BarGroup(_Strict):
+    """Bars of one mark in a member: ``per_member`` bars (or as many as fit at ``spacing_mm``
+    along ``span_mm``) in each of ``members`` members, each cut to its shape's segments plus
+    hooks and laps. Nothing is assumed: a value left empty makes its line MISSING_INFO."""
+
+    id: str
+    level: str
+    #: The footing, column, frame beam, slab or staircase entry it belongs to; None for bars of
+    #: no modelled member (spacers, shelves), which then give ``members``.
+    member: str | None = None
+    mark: str
+    dia_mm: PositiveInt | None = None
+    shape: BarShape
+    segments: BarSegments = Field(default_factory=BarSegments)
+    #: Custom shapes: the bends inside the bar and its hooks (degrees).
+    bends_deg: list[Literal[45, 90, 135]] | None = None
+    hooks_deg: list[Literal[135, 180]] | None = None
+    #: This group's own hook allowance, in diameters (the sheet's 5d ties), else the rule's.
+    hook_d: Dec | None = Field(None, gt=0)
+    #: Bars in each member, or a spacing along a span with an end distance at each end.
+    per_member: PositiveInt | None = None
+    spacing_mm: PositiveInt | None = None
+    span_mm: PositiveInt | None = None
+    end_mm: NonNegativeInt | None = None
+    #: Members alike; None: the member entry's count.
+    members: PositiveInt | None = None
+    laps: NonNegativeInt = 0
+    #: This group's own lap length, else the rule's diameters.
+    lap_mm: PositiveInt | None = None
+    #: Which layer of a slab or footing mat (for the chair check).
+    layer: Literal["bottom", "top", "none"] = "none"
+    note: str | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _shape_and_count(self) -> BarGroup:
+        names, _, _ = BAR_SHAPES[self.shape]
+        given = [k for k, v in self.segments.model_dump().items() if v is not None]
+        extra = [k for k in given if k not in names]
+        if extra:
+            raise ValueError(
+                f"bar group {self.id}: a {self.shape} bar has no segment(s) {', '.join(extra)}"
+            )
+        if self.shape != "custom" and (self.bends_deg is not None or self.hooks_deg is not None):
+            raise ValueError(
+                f"bar group {self.id}: bends_deg and hooks_deg are for custom shapes only"
+            )
+        if self.per_member is not None and self.spacing_mm is not None:
+            raise ValueError(f"bar group {self.id}: give per_member or a spacing, not both")
+        if self.member is None and self.members is None:
+            raise ValueError(
+                f"bar group {self.id}: bars of no member need 'members' (how many alike)"
+            )
+        return self
+
+
 class LintelRule(_Strict):
     """Lintels over the openings of these types (``tags``) or kinds: Nos x (width + 2 x
     bearing) x wall thickness x depth. Depth and bearing are not assumed: blank, the lines say
@@ -824,6 +919,8 @@ class ProjectModel(_Strict):
     lintels: list[LintelRule] = Field(default_factory=list)
     staircases: list[Staircase] = Field(default_factory=list)
     extra_height_areas: list[ExtraHeightArea] = Field(default_factory=list)
+    #: Reinforcement: bar groups, each in a member (or free).
+    bar_groups: list[BarGroup] = Field(default_factory=list)
     boq_items: list[BoqItem] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -918,10 +1015,19 @@ class ProjectModel(_Strict):
             ("slab", self.slabs),
             ("staircase", self.staircases),
             ("extra-height area", self.extra_height_areas),
+            ("bar group", self.bar_groups),
         ):
             for entry in entries:
                 if entry.level not in level_ids:
                     problems.append(f"{what} {entry.id}: unknown level '{entry.level}'")
+        _require_unique(problems, "bar group id", [g.id for g in self.bar_groups])
+        members = {e.id for key in BAR_MEMBER_KEYS for e in getattr(self, key)}
+        for group in self.bar_groups:
+            if group.member is not None and group.member not in members:
+                problems.append(
+                    f"bar group {group.id}: unknown member '{group.member}' (a footing, column, "
+                    "frame beam, slab or staircase id)"
+                )
         for beam in self.beams:
             if beam.room not in rooms:
                 problems.append(f"beam {beam.id}: unknown room '{beam.room}'")

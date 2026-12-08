@@ -130,6 +130,53 @@ class RoomScheduleRow(BaseModel):
     finishes: dict[str, str]
 
 
+class BbsLine(BaseModel):
+    """One bar group of the bar bending schedule: its cutting length and total length. Lengths
+    in metres; None where an input is missing (the line is then MISSING_INFO)."""
+
+    id: str = ""
+    group: str
+    level: str
+    member: str | None = None
+    mark: str
+    dia_mm: int | None = None
+    shape: str
+    #: The segments a..f the cutting length adds up (m).
+    segments_m: dict[str, Decimal] = Field(default_factory=dict)
+    #: Added for the hooks of one bar, and deducted at its bends (m).
+    hooks_m: Decimal = Decimal(0)
+    deduction_m: Decimal = Decimal(0)
+    laps: int = 0
+    lap_m: Decimal | None = None
+    #: Cutting length of one bar (rounded only with bbs.round_at cutting_length).
+    cutting_m: Decimal | None = None
+    members: int | None = None
+    per_member: int | None = None
+    bars: int | None = None
+    total_m: Decimal | None = None
+    status: Status = Status.CALCULATED
+    sources: list[str] = Field(default_factory=list)
+    rule_refs: list[str] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+
+class DiameterTotal(BaseModel):
+    """All the bars of one diameter: metres, the nominal mass and the kilograms and tonnes."""
+
+    dia_mm: int
+    total_m: Decimal
+    unit_kg_m: Decimal | None = None
+    kg: Decimal | None = None
+    mt: Decimal | None = None
+    status: Status = Status.CALCULATED
+    notes: list[str] = Field(default_factory=list)
+
+
+class BarSchedule(BaseModel):
+    lines: list[BbsLine] = Field(default_factory=list)
+    totals: list[DiameterTotal] = Field(default_factory=list)
+
+
 class TakeoffResult(BaseModel):
     engine_version: str
     model: ProjectModel
@@ -138,6 +185,8 @@ class TakeoffResult(BaseModel):
     issues: list[Issue]
     opening_schedule: list[OpeningScheduleRow]
     room_schedule: list[RoomScheduleRow]
+    #: The bar bending schedule (None when the model has no bar groups).
+    bbs: BarSchedule | None = None
     input_sha256: str | None = None
 
     def all_lines(self) -> Iterator[MeasurementLine]:

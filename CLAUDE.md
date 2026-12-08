@@ -39,6 +39,14 @@ Built:
   `BAR_DIAMETER_BILLED_TWICE`); BOQ import reads `MT` as the metric tonne; bars have Trace rows;
   steel items round as `bbs.item_round_at` says (preset: `item_total`, lines unrounded), every
   other item as `rounding.round_at` (`RuleSet.line_places(calculator)`);
+- the steel abstract (M6b-2): `takeoff/steel.py` (`steel_abstract`, `TakeoffResult.steel`)
+  sets, for each diameter, the kilograms the BBS weighs against those the steel items' lines
+  bill; `check_steel` warns `STEEL_NOT_RECONCILED` when a weighed diameter is billed other than
+  as its levels weigh it. The workbook's `Steel Abstract` sheet (after the BBS sheet, only with
+  steel items) links each diameter's metres, kg and MT to the BBS sheet, sums what the items
+  bill with `SUMIFS` over the Measurement sheet's hidden diameter and unit columns (O, P), and
+  shows the difference, then each steel item's total in MT. A private BBS benchmark (the
+  reference's bar rows converted to bar groups) lives under `benchmarks/private/` only;
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
   door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
@@ -75,8 +83,8 @@ Built:
   (`--report out.md`).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
-elevations (face heights are entered); the steel abstract and a private BBS benchmark (M6b-2);
-reinforcement read from drawings and a Reinforcement tab (M6c).
+elevations (face heights are entered); reinforcement read from drawings and a Reinforcement
+tab (M6c).
 
 ## Non-negotiable engineering rules
 
@@ -141,10 +149,11 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
   and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
   doors and windows, footings for footing excavation, PCC bed, concrete and formwork, frame
   for columns, beams, slabs and lintels, stairs for staircases, edges and the extra for
-  height, bbs for the bar bending schedule, reinforcement for steel items by weight), checks,
+  height, bbs for the bar bending schedule, reinforcement for steel items by weight, steel
+  for the steel abstract), checks,
   schedules, and the engine.
-- `src/buildmetric/excel/`: workbook writer (XlsxWriter); the BBS sheet only with bar groups
-  (`sheet_names`).
+- `src/buildmetric/excel/`: workbook writer (XlsxWriter); the BBS sheet only with bar groups,
+  the Steel Abstract only with steel items too (`sheet_names`).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;
   - schedule; tags and room labels (`labels.py`);

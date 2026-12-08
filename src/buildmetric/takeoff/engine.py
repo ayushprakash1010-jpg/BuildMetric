@@ -14,7 +14,7 @@ from buildmetric.rules.ruleset import RuleSet
 from buildmetric.takeoff.bbs import bar_schedule
 from buildmetric.takeoff.brickwork import brickwork
 from buildmetric.takeoff.ceiling import ceiling_plaster
-from buildmetric.takeoff.checks import check_bbs, check_model
+from buildmetric.takeoff.checks import check_bbs, check_model, check_steel
 from buildmetric.takeoff.context import Context
 from buildmetric.takeoff.external import external_plaster
 from buildmetric.takeoff.factory import LineFactory
@@ -46,6 +46,7 @@ from buildmetric.takeoff.stairs import (
     stair_concrete,
     stair_formwork,
 )
+from buildmetric.takeoff.steel import steel_abstract
 from buildmetric.takeoff.wall_finish import wall_finish
 from buildmetric.units import line_quantity, round_half_up
 
@@ -100,8 +101,10 @@ def run_takeoff(
     for item in _in_dependency_order(model.boq_items):
         results[item.code] = _measure(item, ctx, results, issues)
     items = [results[item.code] for item in model.boq_items]
+    steel = None
     if schedule is not None:
-        issues += bbs_issues + check_bbs(ctx, schedule)
+        steel = steel_abstract(schedule, items)
+        issues += bbs_issues + check_bbs(ctx, schedule) + check_steel(steel)
 
     number = 0
     for result in items:
@@ -118,6 +121,7 @@ def run_takeoff(
         opening_schedule=opening_schedule(ctx),
         room_schedule=room_schedule(ctx),
         bbs=schedule,
+        steel=steel,
         input_sha256=input_sha256,
     )
 

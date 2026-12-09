@@ -1116,11 +1116,11 @@ function rulesetPanel() {
 async function viewDrawings() {
   const drawings = state.meta.drawings;
   await evidence();
-  const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf" });
+  const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf,.dwg" });
   const pages = h("input", { value: "1", style: "width:90px", title: "A page number, a list such as 1,3-5, or all" });
   const status = h("span", { class: "muted" });
   const upload = async () => {
-    if (!file.files.length) return alert("Choose a PDF or DXF first.");
+    if (!file.files.length) return alert("Choose a PDF, DXF or DWG first.");
     const form = new FormData();
     form.append("file", file.files[0]);
     form.append("pages", pages.value.trim() || "1");
@@ -1140,15 +1140,15 @@ async function viewDrawings() {
   const list = panel(
     "Drawings",
     demoText ? h("p", { class: "demo-note" }, demoText) : null,
-    h("p", { class: "hint" }, `Upload a vector PDF exported from CAD (not a scan), or a DXF.${maxMb ? ` Max upload size: ${maxMb} MB.` : ""} Each page is read on its own: the door/window schedule, tags, room labels, walls and room shapes, grid lines, title block and scale.`),
-    h("div", { class: "row" }, field("PDF or DXF", file), field("Pages (1, 1-3, all)", pages), h("button", { class: "primary", onclick: upload }, "Upload and read"), status),
+    h("p", { class: "hint" }, `Upload a vector PDF exported from CAD, a DXF, or a DWG (when ODA File Converter or LibreDWG is installed on this computer).${maxMb ? ` Max upload size: ${maxMb} MB.` : ""} Each page is read on its own: the door/window schedule, tags, room labels, walls and room shapes, grid lines, title block and scale.`),
+    h("div", { class: "row" }, field("PDF, DXF or DWG", file), field("Pages (1, 1-3, all)", pages), h("button", { class: "primary", onclick: upload }, "Upload and read"), status),
     drawings.length
       ? h("div", { class: "table-wrap", style: "margin-top:12px;max-height:30vh" }, table(
           ["File", "Page", "Title", "Schedule", "Tags", "Labels", "Rooms", "Walls", "Findings", "Applied to", ""],
           drawings.map((d) => h(
             "tr",
             { class: d.id === state.drawingId ? "sub" : null },
-            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.revision > 1 ? h("span", { class: "prov", title: `Revision ${d.revision}` }, ` rev ${d.revision}`) : null, d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : d.kind === "elevation" ? h("span", { class: "prov" }, " elevation") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
+            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.revision > 1 ? h("span", { class: "prov", title: `Revision ${d.revision}` }, ` rev ${d.revision}`) : null, d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : d.format === "dwg" ? h("span", { class: "prov", title: d.converter || "DWG converted locally" }, " DWG") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : d.kind === "elevation" ? h("span", { class: "prov" }, " elevation") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
             h("td", { class: "nowrap" }, d.page === undefined ? "" : `${d.page + 1} of ${d.pages}`),
             h("td", {}, fmt(d.title)),
             h("td", { class: "num" }, fmt(d.schedule_rows)),
@@ -1768,11 +1768,11 @@ function elevationProposalsPanel(entry, ex, view) {
 }
 
 function revisionPanel(entry) {
-  const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf" });
+  const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf,.dwg" });
   const note = h("input", { placeholder: "e.g. Rev 2, shifted corridor wall", style: "width:220px" });
   const status = h("span", { class: "muted" });
   const upload = async () => {
-    if (!file.files.length) return alert("Choose a revised PDF or DXF first.");
+    if (!file.files.length) return alert("Choose a revised PDF, DXF or DWG first.");
     const form = new FormData();
     form.append("file", file.files[0]);
     if (note.value.trim()) form.append("note", note.value.trim());

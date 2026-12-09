@@ -9,7 +9,7 @@ buildmetric baseline MODEL.yaml|ESTIMATE.yaml -o BASELINE.json --label LABEL [--
                     [--rules RULES]
 buildmetric rules
 buildmetric profiles
-buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draft OUT.yaml]
+buildmetric extract DRAWING.pdf|.dxf|.dwg [--page N] [--json OUT.json] [--draft OUT.yaml]
                     [--level GF] [--scale 1:100] [--dimension-scale] [--structural | --elevation]
                     [--no-bars]
 buildmetric compare MODEL.yaml|RESULT.json REFERENCE.xlsx|.csv [--sheet NAME] [--tolerance 0.5]
@@ -142,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     extract = sub.add_parser(
         "extract", help="read a drawing (PDF or DXF): schedule, tags, rooms, walls and scale"
     )
-    extract.add_argument("drawing", type=Path, help="vector PDF exported from CAD, or a DXF")
+    extract.add_argument("drawing", type=Path, help="vector PDF exported from CAD, a DXF, or a DWG")
     extract.add_argument("--page", type=int, default=1, help="page number (default 1)")
     extract.add_argument("--json", type=Path, help="write everything found as JSON")
     extract.add_argument("--draft", type=Path, help="write a draft building model (YAML)")
@@ -542,6 +542,29 @@ def _extract(args: argparse.Namespace) -> int:
             converted = args.drawing.with_suffix(".dxf.pdf")
             converted.write_bytes(pdf)
             print(f"{args.drawing.name}: DXF in {info.units}, drawn at 1:{info.ratio:g}")
+            for note in info.notes:
+                print(f"  ! {note}")
+            ex = extract_drawing(
+                converted,
+                0,
+                source=args.drawing.name,
+                known_ratio=info.ratio if info.exact and not args.dimension_scale else None,
+                manual_ratio=manual,
+                manual_note=how,
+                kind=kind,
+            )
+        elif args.drawing.suffix.lower() == ".dwg":
+            from buildmetric.drawing.dwg import dwg_to_pdf
+
+            pdf, _dxf_bytes, info, conv_name = dwg_to_pdf(
+                args.drawing.read_bytes(), args.drawing.name
+            )
+            converted = args.drawing.with_suffix(".dwg.pdf")
+            converted.write_bytes(pdf)
+            print(
+                f"{args.drawing.name}: converted via {conv_name} -> "
+                f"DXF in {info.units}, drawn at 1:{info.ratio:g}"
+            )
             for note in info.notes:
                 print(f"  ! {note}")
             ex = extract_drawing(
@@ -1168,7 +1191,7 @@ def _doctor(args: argparse.Namespace) -> int:
     import shutil
 
     from buildmetric.app import auth, hosted
-    from buildmetric.drawing import ocr
+    from buildmetric.drawing import dwg, ocr
 
     problems: list[str] = []
     notes: list[str] = []
@@ -1188,13 +1211,20 @@ def _doctor(args: argparse.Namespace) -> int:
             deps[opt] = "not installed"
 
     reader = ocr.find_reader()
+    converter = dwg.find_converter()
     soffice = shutil.which("soffice")
     tools = {
         "tesseract": reader.name if reader is not None else None,
+        "dwg_converter": converter.name if converter is not None else None,
         "libreoffice": soffice,
     }
     if reader is None:
         notes.append("Tesseract OCR not found (optional: only needed for raster/scanned crop OCR)")
+    if converter is None:
+        notes.append(
+            "No external DWG converter (ODA File Converter or LibreDWG dwg2dxf) found "
+            "(optional: only needed for .dwg uploads)"
+        )
     if soffice is None:
         notes.append(
             "LibreOffice (soffice) not found (optional: only needed for headless workbook recalc)"
@@ -1286,6 +1316,7 @@ def _doctor(args: argparse.Namespace) -> int:
         print(f"Presets: {', '.join(presets)} | Profiles: {', '.join(profiles)}")
         print(
             f"Optional tools: tesseract={tools['tesseract'] or 'none'}, "
+            f"dwg={tools['dwg_converter'] or 'none'}, "
             f"libreoffice={tools['libreoffice'] or 'none'}"
         )
         print(f"Schemas checked: {len(schema_rows)}")

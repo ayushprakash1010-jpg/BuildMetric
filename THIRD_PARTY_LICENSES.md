@@ -78,6 +78,8 @@ Used to test and check BuildMetric; never part of the app, never given to anyone
 | Program | Licence | Used for |
 |---|---|---|
 | Tesseract OCR | Apache-2.0 | optional: reads text drawn as lines on a drawing, when installed on the computer |
+| ODA File Converter | Proprietary (Open Design Alliance User Agreement) | optional external CLI (never bundled): converts .dwg to .dxf locally when installed by the user (see LICENSING.md) |
+| GNU LibreDWG (dwg2dxf) | GPL-3.0-or-later | optional external CLI (never bundled): converts .dwg to .dxf in a separate subprocess when installed by the user (see LICENSING.md) |
 
 ## Licence texts
 

@@ -40,7 +40,33 @@ class TitleBlock(BaseModel):
     level: str | None = None
 
 
-def read_title_block(spans: list[Span]) -> TitleBlock:
+def read_title_block(
+    spans: list[Span], region: tuple[float, float, float, float] | None = None
+) -> TitleBlock:
+    """The title-block fields of the sheet. With a ``region`` (one plan cropped out of a sheet
+    of several), a plan title written in it or just below it ("FIRST FLOOR PLAN") is the
+    title, and names the level."""
+    block = _read(spans)
+    if region is not None:
+        x0, y0, x1, y1 = region
+        below = 0.15 * (y1 - y0)  # a plan's title is written under it
+        titles = [
+            s
+            for s in spans
+            if _TITLE.search(s.text) and x0 <= s.cx <= x1 and y0 <= s.cy <= y1 + below
+        ]
+        if titles:
+            block.title = max(titles, key=lambda s: s.size).text[:80]
+            block.level = _level(block.title)
+    return block
+
+
+def _level(title: str) -> str | None:
+    m = _TITLE.search(title)
+    return _LEVELS.get(m.group(1).upper()) if m and m.group(1) else None
+
+
+def _read(spans: list[Span]) -> TitleBlock:
     block = TitleBlock()
     for key, pattern in _FIELDS:
         for span in spans:
@@ -58,9 +84,7 @@ def read_title_block(spans: list[Span]) -> TitleBlock:
         if titles:
             block.title = max(titles, key=lambda s: s.size).text[:80]
     if block.title:
-        m = _TITLE.search(block.title)
-        if m and m.group(1):
-            block.level = _LEVELS.get(m.group(1).upper())
+        block.level = _level(block.title)
     return block
 
 

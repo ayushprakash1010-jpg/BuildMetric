@@ -14,8 +14,8 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from buildmetric.model.enums import Status, worst_status
-from buildmetric.model.results import MeasurementLine, TakeoffResult
+from buildmetric.model.enums import LineForm, Status, worst_status
+from buildmetric.model.results import BlockResult, MeasurementLine, TakeoffResult
 
 #: Lines in these statuses can be verified; lines without a quantity cannot.
 VERIFIABLE = frozenset({Status.CALCULATED, Status.NEEDS_REVIEW})
@@ -34,6 +34,16 @@ def fingerprint(line: MeasurementLine) -> str:
         str(line.quantity),
         sorted(line.sources),
     ]
+    # What else a line can say (M5); added only when it says it, so the fingerprints of lines
+    # verified before these existed stay as they were.
+    if line.form != LineForm.PRODUCT:
+        content.append(line.form.value)
+    if line.frustum is not None:
+        content.append(line.frustum.model_dump(mode="json"))
+    if line.slant is not None:
+        content.append(line.slant.model_dump(mode="json"))
+    if line.derived_from is not None:
+        content.append(line.derived_from.model_dump(mode="json"))
     return hashlib.sha256(json.dumps(content).encode("utf-8")).hexdigest()[:24]
 
 
@@ -54,10 +64,29 @@ def apply_review(result: TakeoffResult, review: dict[str, Any]) -> tuple[Takeoff
     return result, len(set(verified) - matched)
 
 
+def apply_block_reviews(
+    blocks: list[BlockResult], reviews: dict[str, dict[str, Any]]
+) -> list[BlockResult]:
+    """Each block of an estimate with its project's stored review applied (``apply_review``;
+    ``reviews``: block id -> that review), and the number of its verifications that lapsed.
+    The estimate is then combined from these, so its statuses are the reviewed ones."""
+    reviewed = []
+    for block in blocks:
+        result, lapsed = apply_review(block.result, reviews.get(block.id, {}))
+        reviewed.append(block.model_copy(update={"result": result, "verifications_lapsed": lapsed}))
+    return reviewed
+
+
 def record(
-    review: dict[str, Any], lines: list[MeasurementLine], *, verified: bool, note: str = ""
+    review: dict[str, Any],
+    lines: list[MeasurementLine],
+    *,
+    verified: bool,
+    note: str = "",
+    by: str | None = None,
 ) -> list[str]:
-    """Adds or removes human verifications. Returns what was done, for the audit log."""
+    """Adds or removes human verifications (``by``: the login of the person, when signed in;
+    the fingerprint does not include it). Returns what was done, for the audit log."""
     store = review.setdefault("verified", {})
     done = []
     for line in lines:
@@ -72,6 +101,8 @@ def record(
                 "quantity": str(line.quantity),
                 "note": note,
             }
+            if by is not None:
+                store[mark]["by"] = by
             done.append(f"verified {label} = {line.quantity}")
         elif store.pop(mark, None) is not None:
             done.append(f"unverified {label}")

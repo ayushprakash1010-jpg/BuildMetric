@@ -166,7 +166,7 @@ def test_rule_set_is_confirmed_by_name_and_date(client):
     url = f"/api/projects/{pid}/ruleset"
     shown = client.get(url).json()
     assert (shown["ref"], shown["status"], shown["own"]) == (
-        "india_pwd_default@0.1.0",
+        "india_pwd_default@0.8.0",
         "DRAFT_UNCONFIRMED",
         False,
     )
@@ -218,8 +218,8 @@ def test_an_uploaded_rule_set_starts_unconfirmed(client):
     uploaded = client.post(f"{url}.yaml", files={"file": ("r.yaml", yaml.safe_dump(data))}).json()
     assert (uploaded["status"], uploaded["own"]) == ("DRAFT_UNCONFIRMED", True)
     assert (uploaded["ref"], uploaded["based_on"]) == (
-        "block_c_rules@0.1.0",
-        "india_pwd_default@0.1.0",
+        "block_c_rules@0.8.0",
+        "india_pwd_default@0.8.0",
     )
     sill = next(r for r in uploaded["rules"] if r["ref"] == "skirting.rmt_max_sill_mm")
     assert sill == {
@@ -238,7 +238,7 @@ def test_an_uploaded_rule_set_starts_unconfirmed(client):
     # The takeoff uses the edited rule set under its own name.
     _manual_model(client, pid)
     used = client.post(f"/api/projects/{pid}/takeoff").json()["ruleset"]
-    assert (used["ref"], used["based_on"]) == ("block_c_rules@0.1.0", "india_pwd_default@0.1.0")
+    assert (used["ref"], used["based_on"]) == ("block_c_rules@0.8.0", "india_pwd_default@0.8.0")
     broken = client.post(f"{url}.yaml", files={"file": ("r.yaml", "rounding: [")})
     assert broken.status_code == 400
 
@@ -362,8 +362,8 @@ def test_all_pages_share_one_file(client, tmp_path):
     first, second = response.json()["added"]
     assert (first["page"], second["page"], second["file"]) == (0, 1, first["id"])
     assert (first["suggested_level"], second["suggested_level"]) == ("GF", "FF")
-    folder = tmp_path / "data" / "projects" / pid / "drawings"
-    assert len(list(folder.glob("*.pdf"))) == 1
+    files = client.app.state.store.blobs.files(f"projects/{pid}/drawings")
+    assert [f.name for f in files if f.name.endswith(".pdf")] == [f"{first['id']}.pdf"]
     # Deleting the page that owns the file hands it to the other page.
     client.delete(f"/api/projects/{pid}/drawings/{first['id']}")
     assert client.get(f"/api/projects/{pid}/drawings/{second['id']}/page.png").status_code == 200
@@ -387,6 +387,188 @@ def test_layer_roles_can_be_changed(client, tmp_path):
     on = client.post(url, json={"profile": {"A-WALL": "wall"}}).json()
     assert len(on["extraction"]["geometry"]["walls"]) == 10
     assert client.post(url, json={"profile": {"A-WALL": "roof"}}).status_code == 400
+
+
+def test_boundary_lines_close_an_open_side(client, tmp_path):
+    from tests.drawing_builder import MM_PER_PT
+
+    def pt(x, y):  # build_floor_plan puts the plan origin at (150, 260) pt, drawn at 1:100
+        return [150 + x / MM_PER_PT, 260 + y / MM_PER_PT]
+
+    pid = _create(client)
+    did = _upload(client, pid, _floor(tmp_path)).json()["entry"]["id"]
+    url = f"/api/projects/{pid}/drawings/{did}/read"
+    # A line across the corridor (x = 10500), clicked 140 mm short of both of its walls: it is
+    # taken to the walls, and the corridor is read as two spaces, each open on that side.
+    line = pt(10500, 3800) + pt(10500, 5300)
+    read = client.post(url, json={"boundaries": [line]}).json()
+    assert read["entry"]["boundaries"] == [line]
+    spaces = read["extraction"]["geometry"]["spaces"]
+    assert len(spaces) == 8  # 7 rooms, the corridor now in two
+    opened = sorted(
+        (sp["length_mm"], sp["breadth_mm"], sp["open_mm"]) for sp in spaces if sp["open_mm"]
+    )
+    # The corridor is 5460 - 3660 = 1800 wide; its pieces are 10500 - 230 = 10270 and
+    # 11560 - 10500 = 1060 long.
+    assert opened == [(1800, 1060, [1800]), (10270, 1800, [1800])]
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    assert "boundary lines set" in actions
+    assert len(client.post(url).json()["extraction"]["geometry"]["spaces"]) == 8  # kept
+
+    # A line too short to tell its direction is left out, and the reading says so.
+    dot = client.post(url, json={"boundaries": [pt(10500, 4000) * 2]}).json()
+    assert len(dot["extraction"]["geometry"]["spaces"]) == 7
+    assert any("1 boundary line(s) shorter than 20 mm" in i for i in dot["extraction"]["issues"])
+    cleared = client.post(url, json={"boundaries": []}).json()
+    assert (cleared["entry"]["boundaries"], cleared["entry"]["spaces"]) == ([], 7)
+
+    for bad in ([[1, 2, 3]], [line] * 501):
+        assert client.post(url, json={"boundaries": bad}).status_code == 422
+    nan = '{"boundaries": [[NaN, 1, 2, 3]]}'  # Python's JSON reader takes NaN; we do not
+    response = client.post(url, content=nan, headers={"content-type": "application/json"})
+    assert response.status_code == 422
+
+
+def test_boundary_lines_stay_with_their_page(client, tmp_path):
+    pid = _create(client)
+    response = client.post(
+        f"/api/projects/{pid}/drawings",
+        files={"file": ("set.pdf", io.BytesIO(_floor(tmp_path, pages=2)), "application/pdf")},
+        data={"pages": "all"},
+    )
+    url = f"/api/projects/{pid}/drawings/{response.json()['added'][0]['id']}/read"
+    assert client.post(url, json={"boundaries": [[400, 360, 400, 420]]}).status_code == 200
+    moved = client.post(url, json={"page": 2}).json()
+    assert (moved["entry"]["page"], moved["entry"]["boundaries"]) == (1, [])
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    assert "boundary lines removed" in actions
+
+
+def test_edits_made_on_the_drawing(client, tmp_path):
+    from tests.drawing_builder import floor_pt
+
+    pid = _create(client)
+    did = _upload(client, pid, _floor(tmp_path)).json()["entry"]["id"]
+    base = f"/api/projects/{pid}/drawings/{did}"
+    applied = client.post(f"{base}/apply", json={"level": "GF"}).json()["model"]
+    toilet = next(r for r in applied["rooms"] if r["name"] == "TOILET")
+    toilet["finishes"] = {"flooring": "anti-skid"}
+    client.put(f"/api/projects/{pid}/model", json=applied)
+
+    named = client.post(
+        f"{base}/edits",
+        json={"action": "name_space", "at": [list(floor_pt(1130, 7190))], "name": "WASH"},
+    ).json()
+    assert [e["id"] for e in named["entry"]["edits"]] == ["E1"]
+    names = {s["name"] for s in named["extraction"]["geometry"]["spaces"]}
+    assert "WASH" in names and "TOILET" not in names
+    tagged = client.post(
+        f"{base}/edits",
+        json={
+            "action": "tag_opening",
+            "at": [list(floor_pt(1450, 3545))],
+            "tag": "D2P",
+            "like": "D2",
+        },
+    ).json()
+    results = tagged["extraction"]["edit_results"]
+    assert [(r["id"], r["found"], r["of"]) for r in results] == [("E1", 1, 1), ("E2", 1, 1)]
+    # Reading again keeps the edits.
+    again = client.post(f"{base}/read").json()
+    assert [e["id"] for e in again["entry"]["edits"]] == ["E1", "E2"]
+
+    # Applied again: the renamed room keeps its finish; the D2P type is added like D2.
+    redo = client.post(f"{base}/apply", json={"level": "GF", "replace": True}).json()["model"]
+    wash = next(r for r in redo["rooms"] if r["name"] == "WASH")
+    assert wash["finishes"] == {"flooring": "anti-skid"}
+    assert "D2P" in {t["tag"] for t in redo["opening_types"]}
+    assert redo["external_faces"][0]["length_mm"] == 41420  # 2 x (11 790 + 8 920)
+
+    removed = client.delete(f"{base}/edits/E1").json()
+    assert [e["id"] for e in removed["entry"]["edits"]] == ["E2"]
+    assert "TOILET" in {s["name"] for s in removed["extraction"]["geometry"]["spaces"]}
+    assert client.delete(f"{base}/edits/E1").status_code == 404
+    third = client.post(f"{base}/edits", json={"action": "remove_opening", "at": [[1, 1]]})
+    assert [e["id"] for e in third.json()["entry"]["edits"]] == ["E2", "E3"]  # never reused
+
+    for bad in (
+        {"action": "name_space", "at": [[1, 2]], "name": " "},
+        {"action": "tag_opening", "at": [[1, 2]], "tag": "<b>"},
+        {"action": "add_wall", "a": [1, 2], "b": [3, 4], "thickness_mm": 5},
+        {"action": "explode", "at": [[1, 2]]},
+        {"action": "name_space", "at": [], "name": "X"},
+        {"action": "name_space", "at": [[1, 2]], "name": "X", "colour": "red"},
+    ):
+        assert client.post(f"{base}/edits", json=bad).status_code == 422, bad
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    assert {"drawing edited", "drawing edit removed"} <= set(actions)
+
+
+def test_edits_stay_with_their_page(client, tmp_path):
+    pid = _create(client)
+    response = client.post(
+        f"/api/projects/{pid}/drawings",
+        files={"file": ("set.pdf", io.BytesIO(_floor(tmp_path, pages=2)), "application/pdf")},
+        data={"pages": "all"},
+    )
+    base = f"/api/projects/{pid}/drawings/{response.json()['added'][0]['id']}"
+    edit = {"action": "remove_opening", "at": [[400, 360]]}
+    assert client.post(f"{base}/edits", json=edit).status_code == 200
+    moved = client.post(f"{base}/read", json={"page": 2}).json()
+    assert (moved["entry"]["page"], moved["entry"]["edits"]) == (1, [])
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    assert "drawing edits removed" in actions
+
+
+def test_one_plan_cropped_out_of_a_sheet_of_two(client, tmp_path):
+    from tests.drawing_builder import PLAN_STEP, build_floor_plan
+
+    pid = _create(client)
+    sheet = build_floor_plan(tmp_path / "sheet.pdf", plans=2).read_bytes()
+    first = _upload(client, pid, sheet, name="sheet.pdf").json()
+    did = first["entry"]["id"]
+    assert first["entry"]["spaces"] == 14  # both plans, read as one
+    url = f"/api/projects/{pid}/drawings/{did}/read"
+    # Boundary lines drawn on the whole sheet are dropped when a region is set.
+    assert client.post(url, json={"boundaries": [[400, 360, 400, 420]]}).status_code == 200
+
+    upper = [40, 160, 520, 560]  # around the first plan, its dimensions and its title
+    read = client.post(url, json={"region": upper}).json()
+    assert read["entry"]["region"] == upper
+    assert read["entry"]["boundaries"] == []
+    assert (read["entry"]["spaces"], read["entry"]["schedule_rows"]) == (7, 6)
+    assert read["entry"]["suggested_level"] == "GF"
+    assert read["extraction"]["region"] == upper
+    assert client.post(url).json()["entry"]["region"] == upper  # kept
+
+    # The second plan of the sheet: a copy of the drawing, cropped to it.
+    copy = client.post(f"/api/projects/{pid}/drawings/{did}/copy").json()
+    other = copy["entry"]["id"]
+    assert other != did and copy["entry"].get("region") is None
+    assert copy["entry"]["spaces"] == 14
+    lower = [40, 160 + PLAN_STEP, 520, 560 + PLAN_STEP]
+    second = client.post(
+        f"/api/projects/{pid}/drawings/{other}/read", json={"region": lower}
+    ).json()
+    assert (second["entry"]["spaces"], second["entry"]["schedule_rows"]) == (7, 6)
+    assert (second["entry"]["title"], second["entry"]["suggested_level"]) == (
+        "FIRST FLOOR PLAN",
+        "FF",
+    )
+    # Deleting the first drawing leaves the copy its file.
+    assert client.delete(f"/api/projects/{pid}/drawings/{did}").status_code == 204
+    assert client.post(f"/api/projects/{pid}/drawings/{other}/read").status_code == 200
+
+    whole = client.post(f"/api/projects/{pid}/drawings/{other}/read", json={"region": []})
+    assert whole.json()["entry"]["region"] is None
+    actions = [a["action"] for a in client.get(f"/api/projects/{pid}/audit").json()]
+    for done in ("plan region set", "boundary lines removed", "drawing copied"):
+        assert done in actions
+    assert "plan region removed (whole page read)" in actions
+
+    for bad in ([1, 2, 3], [10, 10, 15, 15], [5000, 5000, 6000, 6000]):
+        assert client.post(url.replace(did, other), json={"region": bad}).status_code == 400
+    assert client.post(url.replace(did, other), json={"region": [1, 2, 3, 4, 5]}).status_code == 422
 
 
 def _complete_floor(model):
@@ -531,6 +713,15 @@ def test_boq_import_preview(client):
         "row": 2,
         "sheet": None,
         "clash": False,
+        # The figures are read as written (an estimate's agreement uses them); a project's
+        # BOQ items take only the number, description and unit.
+        "qty": "120",
+        "rate": None,
+        "amount": None,
+        "qty_text": None,
+        "rate_text": None,
+        "amount_text": None,
+        "heading": None,
     }
     assert response.json()["sheets"] == []  # a CSV has no sheets
     model = client.get(f"/api/projects/{pid}").json()["model"]

@@ -20,23 +20,79 @@ from pydantic import (
     model_validator,
 )
 
-from buildmetric.model.enums import OpeningKind, Provenance, Unit
+from buildmetric.model.enums import STEEL_UNITS, LineForm, OpeningKind, Provenance, Unit
 from buildmetric.units import Dec, mm2_to_m2
 
 CalculatorName = Literal[
     "flooring",
     "skirting",
+    "dado",
     "wall_plaster",
     "wall_paint",
     "ceiling_plaster",
+    "external_plaster",
+    "external_paint",
     "brickwork",
+    "openings",
+    "excavation",
+    "footing_pcc",
+    "footing_concrete",
+    "footing_formwork",
+    "column_concrete",
+    "column_formwork",
+    "beam_concrete",
+    "beam_formwork",
+    "slab_concrete",
+    "slab_formwork",
+    "lintel_concrete",
+    "lintel_formwork",
+    "stair_concrete",
+    "stair_formwork",
+    "landing_formwork",
+    "edge_formwork",
+    "extra_height_formwork",
+    "reinforcement",
     "manual",
+    "derived",
 ]
+
+#: Calculators that measure footings; they select footing types by ``tags`` (None: all).
+FOOTING_CALCULATORS: tuple[str, ...] = (
+    "excavation",
+    "footing_pcc",
+    "footing_concrete",
+    "footing_formwork",
+)
+#: Frame calculators, as (concrete, formwork) pairs of each element.
+FRAME_ELEMENTS: dict[str, tuple[str, str]] = {
+    "column": ("column_concrete", "column_formwork"),
+    "beam": ("beam_concrete", "beam_formwork"),
+    "slab": ("slab_concrete", "slab_formwork"),
+    "lintel": ("lintel_concrete", "lintel_formwork"),
+}
+#: Staircase calculators: their concrete, then their formwork (flights, landings, edges).
+STAIR_CALCULATORS: tuple[str, ...] = (
+    "stair_concrete",
+    "stair_formwork",
+    "landing_formwork",
+    "edge_formwork",
+)
+#: Calculators whose ``tags`` select by type: openings and lintels by opening type, footings by
+#: footing type, columns by column type.
+TAGGED_CALCULATORS: tuple[str, ...] = (
+    "openings",
+    *FOOTING_CALCULATORS,
+    "column_concrete",
+    "column_formwork",
+    "lintel_concrete",
+    "lintel_formwork",
+)
 
 #: Calculators that measure rooms. A room opts in through ``finishes[<calculator>] = <finish>``.
 ROOM_CALCULATORS: tuple[str, ...] = (
     "flooring",
     "skirting",
+    "dado",
     "wall_plaster",
     "wall_paint",
     "ceiling_plaster",
@@ -45,14 +101,43 @@ ROOM_CALCULATORS: tuple[str, ...] = (
 _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "flooring": frozenset({Unit.SQM}),
     "skirting": frozenset({Unit.SQM, Unit.RMT}),
+    "dado": frozenset({Unit.SQM}),
     "wall_plaster": frozenset({Unit.SQM}),
     "wall_paint": frozenset({Unit.SQM}),
     "ceiling_plaster": frozenset({Unit.SQM}),
+    "external_plaster": frozenset({Unit.SQM}),
+    "external_paint": frozenset({Unit.SQM}),
     "brickwork": frozenset({Unit.CUM, Unit.SQM}),
+    #: Sqm: width x height (of the shutter, with frame_mm); Nos: openings or leaves; Rmt: frame.
+    "openings": frozenset({Unit.SQM, Unit.NOS, Unit.RMT}),
+    "excavation": frozenset({Unit.CUM}),
+    "footing_pcc": frozenset({Unit.CUM}),
+    "footing_concrete": frozenset({Unit.CUM}),
+    "footing_formwork": frozenset({Unit.SQM}),
+    "column_concrete": frozenset({Unit.CUM}),
+    "column_formwork": frozenset({Unit.SQM}),
+    "beam_concrete": frozenset({Unit.CUM}),
+    "beam_formwork": frozenset({Unit.SQM}),
+    "slab_concrete": frozenset({Unit.CUM}),
+    "slab_formwork": frozenset({Unit.SQM}),
+    "lintel_concrete": frozenset({Unit.CUM}),
+    "lintel_formwork": frozenset({Unit.SQM}),
+    "stair_concrete": frozenset({Unit.CUM}),
+    "stair_formwork": frozenset({Unit.SQM}),
+    "landing_formwork": frozenset({Unit.SQM}),
+    "edge_formwork": frozenset({Unit.RMT}),
+    "extra_height_formwork": frozenset({Unit.SQM}),
+    #: The weight of bars on the bar bending schedule, by diameter: MT or Kg only (a steel
+    #: item in quintals is refused here, never converted).
+    "reinforcement": frozenset(STEEL_UNITS),
     "manual": frozenset(Unit),
+    #: Lines from other items' totals, in this item's unit (the same unit as theirs).
+    "derived": frozenset(Unit),
 }
 #: Calculator -> units it can produce.
 ALLOWED_UNITS = _ALLOWED_UNITS
+#: Calculators that measure what opts in by a finish key (rooms, external faces).
+FINISH_CALCULATORS: tuple[str, ...] = (*ROOM_CALCULATORS, "external_plaster", "external_paint")
 
 
 def _code_to_str(value: object) -> object:
@@ -85,6 +170,12 @@ class Level(_Strict):
     plaster_height_mm: PositiveInt | None = None
     #: Default brickwork height (e.g. floor to beam bottom).
     brick_height_mm: PositiveInt | None = None
+    #: Default height of the external faces measured with this level (e.g. floor to floor; for
+    #: the top level, to the top of the parapet).
+    external_height_mm: PositiveInt | None = None
+    #: Default height of the columns of this level's storey: from the top of this floor (or of
+    #: the footing or pedestal) to the top of the floor above.
+    storey_height_mm: PositiveInt | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -96,6 +187,8 @@ class OpeningType(_Strict):
     width_mm: PositiveInt
     height_mm: PositiveInt
     sill_mm: NonNegativeInt = 0
+    #: Shutter leaves (2 for a double-leaf door); counted by items with ``per_leaf``.
+    leaves: PositiveInt = 1
     provenance: Provenance = Provenance.USER_INPUT
 
     @property
@@ -111,19 +204,84 @@ class OpeningType(_Strict):
         return f"{self.kind.label} ({self.tag})"
 
 
+#: The dimensions each line form needs (and, for the rest, must not have).
+_FORM_DIMS: dict[LineForm, tuple[str, ...]] = {
+    LineForm.PERIMETER: ("length_mm", "breadth_mm", "height_mm"),
+    LineForm.U_SECTION: ("length_mm", "breadth_mm", "height_mm"),
+    LineForm.TWO_SIDES: ("length_mm", "height_mm"),
+    LineForm.FRUSTUM: ("length_mm", "breadth_mm", "height_mm", "top_length_mm", "top_breadth_mm"),
+    LineForm.CIRCLE_AREA: ("length_mm", "height_mm"),
+    LineForm.CIRCUMFERENCE: ("length_mm", "height_mm"),
+}
+_ALL_DIMS = ("length_mm", "breadth_mm", "height_mm", "top_length_mm", "top_breadth_mm")
+
+
 class ExtraLine(_Strict):
-    """A manual measurement line (e.g. column offsets). ``nos`` is the total for the group."""
+    """A manual measurement line (e.g. column offsets). ``nos`` is the total for the group.
+
+    ``form`` says how the quantity follows from the dimensions (see ``LineForm``): Nos x L x B x
+    H unless stated. A frustum (the sloped part of a footing) is L x B at the bottom,
+    top_length_mm x top_breadth_mm at the top and height_mm high; a circle form takes the
+    diameter as length_mm."""
 
     description: str
     nos: Dec
     length_mm: PositiveInt | None = None
     breadth_mm: PositiveInt | None = None
     height_mm: PositiveInt | None = None
+    form: LineForm = LineForm.PRODUCT
+    top_length_mm: PositiveInt | None = None
+    top_breadth_mm: PositiveInt | None = None
     note: str | None = None
+
+    @model_validator(mode="after")
+    def _dims_for_form(self) -> ExtraLine:
+        if self.form == LineForm.PRODUCT:
+            needed: tuple[str, ...] = ()
+            allowed: tuple[str, ...] = ("length_mm", "breadth_mm", "height_mm")
+        else:
+            needed = allowed = _FORM_DIMS[self.form]
+        missing = [name for name in needed if getattr(self, name) is None]
+        extra = [name for name in _ALL_DIMS if name not in allowed and getattr(self, name)]
+        if missing:
+            raise ValueError(
+                f"extra line '{self.description}': a {self.form.value} line needs "
+                f"{', '.join(missing)}"
+            )
+        if extra:
+            raise ValueError(
+                f"extra line '{self.description}': a {self.form.value} line has no "
+                f"{', '.join(extra)}"
+            )
+        return self
 
 
 class ItemExtraLine(ExtraLine):
     level: str
+    #: A group of the item's lines (e.g. "Drains"); items with groups show a total for each.
+    group: str | None = None
+
+
+class DerivedLine(_Strict):
+    """A line whose L is the total of another BOQ item, or of one group of its lines: filling
+    as the excavation less the concrete placed in it, an "extra for" item on the quantity of
+    the item it is extra to. ``factor`` is the line's Nos: -1 to deduct, 0.25 for a share."""
+
+    description: str
+    level: str
+    from_item: BoqCode
+    #: One group of that item's lines (see ItemExtraLine.group); None for its whole total.
+    from_group: str | None = None
+    factor: Dec = Decimal(1)
+    #: A group of this item's lines that the derived line belongs to.
+    group: str | None = None
+    note: str | None = None
+
+    @model_validator(mode="after")
+    def _factor_not_zero(self) -> DerivedLine:
+        if self.factor == 0:
+            raise ValueError(f"derived line '{self.description}': factor 0 measures nothing")
+        return self
 
 
 class Cutout(_Strict):
@@ -147,7 +305,8 @@ class Room(_Strict):
     count: PositiveInt = 1
     #: Printed description; defaults to "<name> (<L> X <B>)" as in measurement sheets.
     label: str | None = None
-    #: Individual wall lengths for non-rectangular rooms; replaces 2 x (L + B) for wall faces.
+    #: Individual wall lengths for non-rectangular rooms, or rooms open on a side (an open side
+    #: has no wall and is left out); replaces 2 x (L + B) for wall faces.
     wall_lengths_mm: list[PositiveInt] | None = None
     #: Parts of L x B that are not floor (non-rectangular rooms); deducted from floor and ceiling.
     cutouts: list[Cutout] = Field(default_factory=list)
@@ -198,6 +357,555 @@ class Wall(_Strict):
     provenance: Provenance = Provenance.USER_INPUT
 
 
+class Beam(_Strict):
+    """A beam below the slab inside a room: its sides are plastered with the room's ceiling and
+    measured with it (when the rule set says so)."""
+
+    id: str
+    #: The room (entry) the beam is in; with a room count above 1, in each of its rooms.
+    room: str
+    description: str = "Beam"
+    #: Length between the walls it spans (its exposed length in the room).
+    length_mm: PositiveInt
+    #: Depth below the slab soffit (the drop): the height of each side.
+    depth_mm: PositiveInt
+    #: Exposed sides: 2 for a beam across the room, 1 for one flush with a wall face.
+    sides: Literal[1, 2] = 2
+    #: Beams like this in each room of the entry.
+    count: PositiveInt = 1
+    provenance: Provenance = Provenance.USER_INPUT
+
+
+class FootingType(_Strict):
+    """One row of the footing schedule: a pad L x B, depth_mm deep, with optionally a sloped
+    top (a frustum from the pad's L x B up to top_length_mm x top_breadth_mm, slope_height_mm
+    high) and a pedestal on it; under it a PCC bed.
+
+    A pedestal is measured with the footing; the column above it (measured with the columns)
+    starts on top of the pedestal, so no volume is measured twice."""
+
+    tag: str
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    #: Depth of the pad (at its edge, for a sloped footing).
+    depth_mm: PositiveInt
+    slope_height_mm: PositiveInt | None = None
+    top_length_mm: PositiveInt | None = None
+    top_breadth_mm: PositiveInt | None = None
+    pedestal_length_mm: PositiveInt | None = None
+    pedestal_breadth_mm: PositiveInt | None = None
+    pedestal_height_mm: PositiveInt | None = None
+    #: PCC bed under the footing: its thickness (0: no bed) and how far it projects beyond the
+    #: footing on every side (0: flush). None: not known, so what needs it is MISSING_INFO.
+    pcc_thickness_mm: NonNegativeInt | None = None
+    pcc_projection_mm: NonNegativeInt | None = None
+    #: A doubt recorded when the type was read (the drawing and the schedule disagree): its
+    #: lines are NEEDS_REVIEW with this note until a person verifies them or clears it.
+    review_note: str | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _shape(self) -> FootingType:
+        slope = (self.slope_height_mm, self.top_length_mm, self.top_breadth_mm)
+        pedestal = (self.pedestal_length_mm, self.pedestal_breadth_mm, self.pedestal_height_mm)
+        for name, group in (("slope", slope), ("pedestal", pedestal)):
+            if any(v is None for v in group) and any(v is not None for v in group):
+                raise ValueError(
+                    f"footing type {self.tag}: give all three {name} dimensions or none"
+                )
+        if self.sloped and (
+            self.top_length_mm > self.length_mm or self.top_breadth_mm > self.breadth_mm
+        ):
+            raise ValueError(
+                f"footing type {self.tag}: the top of the slope is larger than the pad"
+            )
+        if self.has_pedestal:
+            under = (
+                (self.top_length_mm, self.top_breadth_mm)
+                if self.sloped
+                else (self.length_mm, self.breadth_mm)
+            )
+            if self.pedestal_length_mm > under[0] or self.pedestal_breadth_mm > under[1]:
+                raise ValueError(
+                    f"footing type {self.tag}: the pedestal is larger than what it stands on"
+                )
+        return self
+
+    @property
+    def sloped(self) -> bool:
+        return self.slope_height_mm is not None
+
+    @property
+    def has_pedestal(self) -> bool:
+        return self.pedestal_height_mm is not None
+
+
+class Footing(_Strict):
+    """``count`` footings of one type."""
+
+    id: str
+    level: str
+    type: str
+    count: PositiveInt = 1
+    #: Printed description; defaults to "Footing (<type>)", so entries of one type are one line.
+    label: str | None = None
+    #: Depth of the excavation, from the ground to the bottom of the PCC bed (of the footing,
+    #: without a bed). None: not known, so the excavation is MISSING_INFO.
+    excavation_depth_mm: PositiveInt | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @property
+    def description(self) -> str:
+        return self.label or f"Footing ({self.type})"
+
+
+class ColumnType(_Strict):
+    """One row of the column schedule: rectangular (width x depth) or circular (diameter)."""
+
+    tag: str
+    width_mm: PositiveInt | None = None
+    depth_mm: PositiveInt | None = None
+    diameter_mm: PositiveInt | None = None
+    #: See FootingType.review_note.
+    review_note: str | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _shape(self) -> ColumnType:
+        rectangular = self.width_mm is not None and self.depth_mm is not None
+        partial = (self.width_mm is None) != (self.depth_mm is None)
+        if partial or rectangular == (self.diameter_mm is not None):
+            raise ValueError(f"column type {self.tag}: give width_mm and depth_mm, or diameter_mm")
+        return self
+
+    @property
+    def circular(self) -> bool:
+        return self.diameter_mm is not None
+
+    @property
+    def size(self) -> str:
+        if self.diameter_mm is not None:
+            return f"{self.diameter_mm} dia"
+        return f"{self.width_mm} X {self.depth_mm}"
+
+
+class Column(_Strict):
+    """``count`` columns of one type through one storey. A column on a footing with a pedestal
+    starts on top of the pedestal (which is measured with the footing)."""
+
+    id: str
+    level: str
+    type: str
+    count: PositiveInt = 1
+    #: Full height through the storey: from the top of the floor, footing or pedestal below to
+    #: the top of the floor above. None: the level's storey_height_mm.
+    height_mm: PositiveInt | None = None
+    #: Thickness of the slab the column stops under, needed when the rule set measures columns
+    #: to the slab soffit.
+    slab_thickness_mm: NonNegativeInt | None = None
+    #: Printed description; defaults to "Column (<type>) <size>".
+    label: str | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+
+class FrameBeam(_Strict):
+    """``count`` beams of the frame (not the ``beams`` measured with ceiling plaster). Beams
+    cast on the ground or a PCC bed (tie and plinth beams) have ``on_ground``."""
+
+    id: str
+    level: str
+    #: Location as written in the measurement sheet, e.g. "Grid B/1 to 4 (FB1)".
+    description: str
+    #: The beam's mark in the beam schedule (FB1), which its reinforcement is drafted from.
+    mark: str | None = None
+    #: Length measured: clear between the faces of the columns.
+    length_mm: PositiveInt
+    width_mm: PositiveInt | None = None
+    #: Overall depth, the slab's thickness included. None: depth unknown (MISSING_INFO).
+    depth_mm: PositiveInt | None = None
+    count: PositiveInt = 1
+    on_ground: bool = False
+    #: A stair landing beam: its depth follows concrete.landing_beam_depth, with
+    #: slab_thickness_mm the waist or landing slab it carries.
+    landing: bool = False
+    #: Thickness of the slab the beam carries (0: none), needed where the rule set measures the
+    #: beam, or its formed sides, below the slab.
+    slab_thickness_mm: NonNegativeInt | None = None
+    #: Doubt recorded when read from a drawing; clears once a person checks it.
+    review_note: str | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _slab_within_depth(self) -> FrameBeam:
+        if self.landing and self.on_ground:
+            raise ValueError(f"frame beam {self.id}: a landing beam is not cast on the ground")
+        # A beam as deep as its slab (a band in the slab) has no sides below it: allowed.
+        if (
+            self.slab_thickness_mm is not None
+            and self.depth_mm is not None
+            and self.slab_thickness_mm > self.depth_mm
+        ):
+            raise ValueError(f"frame beam {self.id}: the slab is deeper than the beam")
+        return self
+
+
+class SlabOpening(_Strict):
+    """An opening through a slab (a duct, a stair well): deducted where large enough."""
+
+    description: str = "Opening"
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    #: Openings like this in each slab of the entry.
+    count: PositiveInt = 1
+
+
+class Slab(_Strict):
+    """``count`` slab panels L x B, thickness_mm thick, as measured (clear between beams where
+    beams are measured their full depth). A projection (chhajja, sunshade) is a slab too."""
+
+    id: str
+    level: str
+    description: str
+    #: The slab's mark in the slab schedule (S1), which its reinforcement is drafted from.
+    mark: str | None = None
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    thickness_mm: PositiveInt | None = None
+    count: PositiveInt = 1
+    openings: list[SlabOpening] = Field(default_factory=list)
+    #: Length of the slab's free edges (formed, measured in running metres when thin enough).
+    edge_mm: PositiveInt | None = None
+    #: Doubt recorded when read from a drawing; clears once a person checks it.
+    review_note: str | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _openings_fit(self) -> Slab:
+        area = sum(o.length_mm * o.breadth_mm * o.count for o in self.openings)
+        if area >= self.length_mm * self.breadth_mm:
+            raise ValueError(f"slab {self.id}: the openings are as large as the slab")
+        return self
+
+
+class StairFlight(_Strict):
+    """``count`` flights alike in each staircase: a waist slab ``width_mm`` wide along its
+    inclined length (given, or from its horizontal going and vertical rise), with ``steps``
+    steps on it."""
+
+    description: str = "Flight"
+    count: PositiveInt = 1
+    width_mm: PositiveInt
+    inclined_length_mm: PositiveInt | None = None
+    going_mm: PositiveInt | None = None
+    rise_mm: PositiveInt | None = None
+    steps: NonNegativeInt = 0
+    tread_mm: PositiveInt | None = None
+    riser_mm: PositiveInt | None = None
+    #: Risers whose edges are formed; None: one per step. Some sheets count the riser up to the
+    #: landing or floor too.
+    risers: NonNegativeInt | None = None
+    #: Sides of the flight not against a wall: formed edges (0, 1 or 2).
+    side_edges: Literal[0, 1, 2] = 0
+
+    @model_validator(mode="after")
+    def _length(self) -> StairFlight:
+        slope = (self.going_mm, self.rise_mm)
+        if any(v is None for v in slope) and any(v is not None for v in slope):
+            raise ValueError(f"flight '{self.description}': give both going_mm and rise_mm")
+        if self.inclined_length_mm is not None and self.going_mm is not None:
+            raise ValueError(
+                f"flight '{self.description}': give inclined_length_mm, or going_mm and "
+                "rise_mm, not both"
+            )
+        return self
+
+
+class StairLanding(_Strict):
+    """``count`` landings alike in each staircase. ``thickness_mm`` defaults to the staircase's
+    waist."""
+
+    description: str = "Landing"
+    count: PositiveInt = 1
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    thickness_mm: PositiveInt | None = None
+    #: Length of its free edge (formed), if any.
+    edge_mm: PositiveInt | None = None
+    #: Cast on the ground or filling (a landing at the foot of the stair): no soffit formwork.
+    on_ground: bool = False
+
+
+class Staircase(_Strict):
+    """``count`` staircases alike between two floors, measured on the level they start from.
+    Their landing beams are frame beams with ``landing``."""
+
+    id: str
+    level: str
+    description: str
+    count: PositiveInt = 1
+    #: Thickness of the waist slab of every flight (and of a landing that gives none).
+    waist_mm: PositiveInt | None = None
+    flights: list[StairFlight] = Field(default_factory=list)
+    landings: list[StairLanding] = Field(default_factory=list)
+    provenance: Provenance = Provenance.USER_INPUT
+
+
+class ExtraHeightArea(_Strict):
+    """A plan area whose formwork is propped higher than usual (a stair well, a double-height
+    hall): measured by the extra-for-height item where the rule set says."""
+
+    id: str
+    level: str
+    description: str
+    length_mm: PositiveInt
+    breadth_mm: PositiveInt
+    count: PositiveInt = 1
+    #: Height of the props: floor to the soffit of the formwork. None: MISSING_INFO.
+    prop_height_mm: PositiveInt | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+
+#: Bar shapes: the segments (mm) each takes, the bends inside the bar (degrees) and its
+#: hooks (degrees: 180 a standard hook, 135 a stirrup or tie hook). "custom" takes any
+#: segments, with the bends and hooks given on the bar group.
+BarShape = Literal[
+    "straight",
+    "straight_hooked",
+    "l_bar",
+    "u_bar",
+    "crank",
+    "stirrup",
+    "ring",
+    "link",
+    "chair",
+    "custom",
+]
+BAR_SHAPES: dict[str, tuple[tuple[str, ...], tuple[int, ...], tuple[int, ...]]] = {
+    "straight": (("a",), (), ()),
+    "straight_hooked": (("a",), (), (180, 180)),
+    "l_bar": (("a", "b"), (90,), ()),
+    #: A footing or slab bar with a leg up at each end: a leg, the length, a leg.
+    "u_bar": (("a", "b", "c"), (90, 90), ()),
+    #: A cranked (bent-up) bar: flat, incline, flat, incline, flat.
+    "crank": (("a", "b", "c", "d", "e"), (45, 45, 45, 45), ()),
+    #: A closed stirrup or column tie: its four sides, three corners and two 135 degree hooks
+    #: (the fourth corner is where the hooks overlap).
+    "stirrup": (("a", "b", "c", "d"), (90, 90, 90), (135, 135)),
+    #: A circular hoop around a round column: its circumference with two 135 degree hooks.
+    "ring": (("a",), (), (135, 135)),
+    #: A single-leg link with a hook at each end.
+    "link": (("a",), (), (135, 135)),
+    #: A chair: foot, leg, top, leg, foot.
+    "chair": (("a", "b", "c", "d", "e"), (90, 90, 90, 90), ()),
+    "custom": (("a", "b", "c", "d", "e", "f"), (), ()),
+}
+#: Entities a bar group can belong to (its member), by the model key that holds them.
+BAR_MEMBER_KEYS = ("footings", "columns", "frame_beams", "slabs", "staircases")
+
+
+class BarSegments(_Strict):
+    """The straight segments of a bar, mm, as the bending schedule names them (a to f). A
+    segment the shape needs but left empty makes the bar MISSING_INFO."""
+
+    a: PositiveInt | None = None
+    b: PositiveInt | None = None
+    c: PositiveInt | None = None
+    d: PositiveInt | None = None
+    e: PositiveInt | None = None
+    f: PositiveInt | None = None
+
+
+class BarFromMember(_Strict):
+    """Compute a bar group's segments (and spacing span, when spaced) from the member's
+    dimensions rather than typing segments a..f by hand. Missing member dims make it
+    MISSING_INFO."""
+
+    #: Direction the bar runs along: length or breadth for a footing or slab (the perpendicular
+    #: side gives the spacing span); width or depth for a link across a column or beam; height
+    #: or length for longitudinal column or beam bars.
+    along: Literal["length", "breadth", "width", "depth", "height"] | None = None
+    #: Nominal cover (mm) on each face; None takes the rule set's bbs.cover_mm[kind].
+    cover_mm: NonNegativeInt | None = None
+    #: Leg height/length (mm) for l_bar / u_bar / chair; None derives thickness - 2 x cover on
+    #: footings, beams and slabs.
+    leg_mm: PositiveInt | None = None
+    #: Support bearing or end extension (mm) added at each end of bars along the member
+    #: (straight, hooked, L and U bars; 0: they stop at the cover). None: not known (bars
+    #: drafted from a schedule), so those bars are MISSING_INFO until it is entered.
+    bearing_mm: NonNegativeInt | None = 0
+    #: Foot (a, e) and top (c) lengths (mm) of a chair.
+    foot_mm: PositiveInt | None = None
+    top_mm: PositiveInt | None = None
+
+
+class BarGroup(_Strict):
+    """Bars of one mark in a member: ``per_member`` bars (or as many as fit at ``spacing_mm``
+    along ``span_mm``) in each of ``members`` members, each cut to its shape's segments plus
+    hooks and laps. Nothing is assumed: a value left empty makes its line MISSING_INFO."""
+
+    id: str
+    level: str
+    #: The footing, column, frame beam, slab or staircase entry it belongs to; None for bars of
+    #: no modelled member (spacers, shelves), which then give ``members``.
+    member: str | None = None
+    mark: str
+    dia_mm: PositiveInt | None = None
+    shape: BarShape
+    segments: BarSegments = Field(default_factory=BarSegments)
+    from_member: BarFromMember | None = None
+    #: Custom shapes: the bends inside the bar and its hooks (degrees).
+    bends_deg: list[Literal[45, 90, 135]] | None = None
+    hooks_deg: list[Literal[135, 180]] | None = None
+    #: This group's own hook allowance, in diameters (the sheet's 5d ties), else the rule's.
+    hook_d: Dec | None = Field(None, gt=0)
+    #: Bars in each member, or a spacing along a span with an end distance at each end.
+    per_member: PositiveInt | None = None
+    spacing_mm: PositiveInt | None = None
+    span_mm: PositiveInt | None = None
+    end_mm: NonNegativeInt | None = None
+    #: Members alike; None: the member entry's count.
+    members: PositiveInt | None = None
+    #: Laps on each bar. None: not known (bars drafted from a schedule): MISSING_INFO.
+    laps: NonNegativeInt | None = 0
+    #: This group's own lap length, else the rule's diameters.
+    lap_mm: PositiveInt | None = None
+    #: Which layer of a slab or footing mat (for the chair check).
+    layer: Literal["bottom", "top", "none"] = "none"
+    note: str | None = None
+    #: A doubt recorded when the group was drafted from a drawing: its bars are NEEDS_REVIEW
+    #: with this note until a person checks them and clears it.
+    review_note: str | None = None
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _shape_and_count(self) -> BarGroup:
+        names, _, _ = BAR_SHAPES[self.shape]
+        given = [k for k, v in self.segments.model_dump().items() if v is not None]
+        extra = [k for k in given if k not in names]
+        if extra:
+            raise ValueError(
+                f"bar group {self.id}: a {self.shape} bar has no segment(s) {', '.join(extra)}"
+            )
+        if self.from_member is not None:
+            if given:
+                raise ValueError(f"bar group {self.id}: give segments or from_member, not both")
+            if self.member is None:
+                raise ValueError(f"bar group {self.id}: from_member requires a member id")
+        if self.shape != "custom" and (self.bends_deg is not None or self.hooks_deg is not None):
+            raise ValueError(
+                f"bar group {self.id}: bends_deg and hooks_deg are for custom shapes only"
+            )
+        if self.per_member is not None and self.spacing_mm is not None:
+            raise ValueError(f"bar group {self.id}: give per_member or a spacing, not both")
+        if self.member is None and self.members is None:
+            raise ValueError(
+                f"bar group {self.id}: bars of no member need 'members' (how many alike)"
+            )
+        return self
+
+
+class LintelRule(_Strict):
+    """Lintels over the openings of these types (``tags``) or kinds: Nos x (width + 2 x
+    bearing) x wall thickness x depth. Depth and bearing are not assumed: blank, the lines say
+    MISSING_INFO."""
+
+    tags: list[str] | None = None
+    kinds: list[OpeningKind] | None = None
+    depth_mm: PositiveInt | None = None
+    #: On each side of the opening (0: none, e.g. a lintel cast with a beam).
+    bearing_mm: NonNegativeInt | None = None
+
+    @model_validator(mode="after")
+    def _selects(self) -> LintelRule:
+        if not (self.tags or self.kinds):
+            raise ValueError("a lintel rule needs 'tags' or 'kinds' to say which openings")
+        return self
+
+    def selects(self, otype: OpeningType | None, tag: str) -> bool:
+        if self.tags and tag in self.tags:
+            return True
+        return bool(self.kinds and otype is not None and otype.kind in self.kinds)
+
+
+class ExternalStep(_Strict):
+    """One horizontal bay/step of a stepped exterior wall or parapet."""
+
+    description: str = "Step"
+    length_mm: PositiveInt
+    height_mm: PositiveInt
+    count: PositiveInt = 1
+    openings: list[str] = Field(default_factory=list)
+
+
+class ExternalGable(_Strict):
+    """A triangular gable wall peak above eaves: area = 1/2 x base x height."""
+
+    description: str = "Gable"
+    base_mm: PositiveInt
+    height_mm: PositiveInt
+    count: PositiveInt = 1
+
+
+class ExternalFace(_Strict):
+    """The outside faces of walls along one outline: round the building, or round a courtyard,
+    duct or light well inside it, with optional horizontal height steps and triangular gable
+    peaks. Measured by external plaster and external paint items through ``finish`` and
+    ``paint_finish``."""
+
+    id: str
+    level: str
+    description: str
+    #: Length of the faces along the walls (openings included; open stretches left out).
+    length_mm: PositiveInt
+    #: Overrides the level's external height (leave None when giving steps or gable_only).
+    height_mm: PositiveInt | None = None
+    #: Number of identical outlines this entry represents (e.g. 3 ducts alike).
+    count: PositiveInt = 1
+    #: Finish key measured by an external_plaster item; None: not plastered.
+    finish: str | None = None
+    #: Finish key measured by an external_paint item; None: not painted.
+    paint_finish: str | None = None
+    #: Horizontal height steps replacing a uniform height (length_mm should match the face).
+    steps: list[ExternalStep] = Field(default_factory=list)
+    #: Triangular gable peaks added above the wall body (each 1/2 x base x height).
+    gables: list[ExternalGable] = Field(default_factory=list)
+    #: Standalone gable peak(s) without a rectangular wall body beneath them.
+    gable_only: bool = False
+    #: Opening entries in these faces (each with its whole count), deducted by the rule set.
+    openings: list[str] = Field(default_factory=list)
+    provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _shape_consistent(self) -> ExternalFace:
+        if self.steps and self.height_mm is not None:
+            raise ValueError(f"external face {self.id}: give height_mm or steps, not both")
+        if self.gable_only and (self.steps or self.height_mm is not None or not self.gables):
+            raise ValueError(
+                f"external face {self.id}: gable_only requires gables and no height_mm or steps"
+            )
+        return self
+
+
+class ItemPart(_Strict):
+    """A further measurement under the same BOQ item, by another calculator or selector: one
+    tile item laid on floors and as skirting, one brickwork item in walls of two thicknesses.
+    The part's lines go under the item, in the item's unit."""
+
+    calculator: CalculatorName
+    finish: str | None = None
+    material: str | None = None
+    thickness_mm: list[PositiveInt] | None = None
+    tags: list[str] | None = None
+    kinds: list[OpeningKind] | None = None
+    frame_mm: PositiveInt | None = None
+    per_leaf: bool = False
+    diameters: list[PositiveInt] | None = None
+
+
+#: The fields of an item that say what it measures (an ItemPart replaces them).
+_SELECTORS = frozenset(ItemPart.model_fields)
+
+
 class BoqItem(_Strict):
     code: BoqCode
     description: str
@@ -208,7 +916,24 @@ class BoqItem(_Strict):
     #: Brickwork selectors.
     material: str | None = None
     thickness_mm: list[PositiveInt] | None = None
+    #: Openings selectors: opening types by tag, or by kind (door, window...).
+    tags: list[str] | None = None
+    kinds: list[OpeningKind] | None = None
+    #: Openings by area: measure the shutter inside a frame this wide (jambs, head, and the
+    #: sill where the rule set says the kind's frame has one), not the whole opening.
+    frame_mm: PositiveInt | None = None
+    #: Openings by number: count leaves (OpeningType.leaves), not openings.
+    per_leaf: bool = False
+    #: Reinforcement: the bar diameters (mm) this item weighs; None weighs every diameter.
+    diameters: list[PositiveInt] | None = Field(None, min_length=1)
+    #: Further measurements under this item (see ItemPart).
+    also: list[ItemPart] = Field(default_factory=list)
+    #: Only these levels are measured (e.g. the work up to plinth level in one item, above it in
+    #: another); None measures every level. Extra and derived lines keep their own levels.
+    levels: list[str] | None = Field(None, min_length=1)
     extra_lines: list[ItemExtraLine] = Field(default_factory=list)
+    #: Lines from other items' totals (see DerivedLine).
+    derived: list[DerivedLine] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check_item(self) -> BoqItem:
@@ -218,15 +943,58 @@ class BoqItem(_Strict):
                 f"BOQ item {self.code}: unit {self.unit.value} is not valid for calculator "
                 f"'{self.calculator}' (allowed: {allowed})"
             )
-        if self.calculator in ROOM_CALCULATORS and not self.finish:
+        if self.calculator in FINISH_CALCULATORS and not self.finish:
             raise ValueError(f"BOQ item {self.code}: calculator '{self.calculator}' needs 'finish'")
         if self.calculator != "brickwork" and (self.material or self.thickness_mm):
             raise ValueError(
                 f"BOQ item {self.code}: 'material'/'thickness_mm' only apply to brickwork"
             )
+        if self.calculator not in TAGGED_CALCULATORS and self.tags:
+            raise ValueError(
+                f"BOQ item {self.code}: 'tags' only apply to openings, footings, columns and "
+                "lintels"
+            )
+        if self.calculator != "openings" and (self.kinds or self.frame_mm or self.per_leaf):
+            raise ValueError(
+                f"BOQ item {self.code}: 'kinds', 'frame_mm' and 'per_leaf' only apply to openings"
+            )
+        if self.calculator == "openings":
+            if not (self.tags or self.kinds):
+                raise ValueError(
+                    f"BOQ item {self.code}: an openings item needs 'tags' or 'kinds' to say "
+                    "which openings it measures"
+                )
+            if self.frame_mm and self.unit != Unit.SQM:
+                raise ValueError(f"BOQ item {self.code}: 'frame_mm' applies to areas (Sqm)")
+            if self.per_leaf and self.unit != Unit.NOS:
+                raise ValueError(f"BOQ item {self.code}: 'per_leaf' applies to numbers (Nos)")
+        if self.calculator != "reinforcement" and self.diameters is not None:
+            raise ValueError(f"BOQ item {self.code}: 'diameters' only apply to reinforcement")
+        if self.diameters is not None and len(set(self.diameters)) != len(self.diameters):
+            raise ValueError(f"BOQ item {self.code}: a diameter is listed twice in 'diameters'")
         if self.calculator == "manual" and not self.extra_lines:
             raise ValueError(f"BOQ item {self.code}: a manual item needs 'extra_lines'")
+        if self.calculator == "derived" and not self.derived:
+            raise ValueError(f"BOQ item {self.code}: a derived item needs 'derived' lines")
+        if any(part.calculator in ("manual", "derived") for part in self.also):
+            raise ValueError(
+                f"BOQ item {self.code}: a part cannot be manual or derived; give the item "
+                "extra or derived lines"
+            )
+        if self.levels is not None and len(set(self.levels)) != len(self.levels):
+            raise ValueError(f"BOQ item {self.code}: a level is listed twice in 'levels'")
+        if self.also:
+            self.parts()  # each part must be a valid item of this code and unit
         return self
+
+    def parts(self) -> list[BoqItem]:
+        """What the item measures: itself, then each ``also`` part as an item of the same code,
+        description, unit and levels (extra and derived lines stay with the item itself)."""
+        base = self.model_dump(exclude={"also", "extra_lines", "derived", *_SELECTORS})
+        return [self] + [
+            BoqItem.model_validate({**base, **part.model_dump(exclude_defaults=True)})
+            for part in self.also
+        ]
 
 
 class ProjectModel(_Strict):
@@ -238,6 +1006,21 @@ class ProjectModel(_Strict):
     rooms: list[Room] = Field(default_factory=list)
     openings: list[Opening] = Field(default_factory=list)
     walls: list[Wall] = Field(default_factory=list)
+    beams: list[Beam] = Field(default_factory=list)
+    external_faces: list[ExternalFace] = Field(default_factory=list)
+    #: The footing schedule and the footings (structural).
+    footing_types: list[FootingType] = Field(default_factory=list)
+    footings: list[Footing] = Field(default_factory=list)
+    #: The frame: column schedule and columns, beams, slab panels, and lintel rules.
+    column_types: list[ColumnType] = Field(default_factory=list)
+    columns: list[Column] = Field(default_factory=list)
+    frame_beams: list[FrameBeam] = Field(default_factory=list)
+    slabs: list[Slab] = Field(default_factory=list)
+    lintels: list[LintelRule] = Field(default_factory=list)
+    staircases: list[Staircase] = Field(default_factory=list)
+    extra_height_areas: list[ExtraHeightArea] = Field(default_factory=list)
+    #: Reinforcement: bar groups, each in a member (or free).
+    bar_groups: list[BarGroup] = Field(default_factory=list)
     boq_items: list[BoqItem] = Field(min_length=1)
 
     @model_validator(mode="after")
@@ -247,8 +1030,27 @@ class ProjectModel(_Strict):
         _require_unique(problems, "room id", [r.id for r in self.rooms])
         _require_unique(problems, "opening id", [o.id for o in self.openings])
         _require_unique(problems, "wall id", [w.id for w in self.walls])
+        _require_unique(problems, "beam id", [b.id for b in self.beams])
+        _require_unique(problems, "external face id", [f.id for f in self.external_faces])
         _require_unique(problems, "opening type tag", [t.tag for t in self.opening_types])
         _require_unique(problems, "BOQ code", [i.code for i in self.boq_items])
+        _require_unique(problems, "footing type tag", [t.tag for t in self.footing_types])
+        _require_unique(problems, "footing id", [f.id for f in self.footings])
+        _require_unique(problems, "column type tag", [t.tag for t in self.column_types])
+        _require_unique(
+            problems,
+            "frame element id",
+            [
+                e.id
+                for e in [
+                    *self.columns,
+                    *self.frame_beams,
+                    *self.slabs,
+                    *self.staircases,
+                    *self.extra_height_areas,
+                ]
+            ],
+        )
 
         level_ids = {lv.id for lv in self.levels}
         rooms = {r.id: r for r in self.rooms}
@@ -306,14 +1108,111 @@ class ProjectModel(_Strict):
                         f"opening {op.id}: wall '{op.wall}' is on level {wall.level}, "
                         f"the opening is on {op.level}"
                     )
+        for what, entries in (
+            ("footing", self.footings),
+            ("column", self.columns),
+            ("frame beam", self.frame_beams),
+            ("slab", self.slabs),
+            ("staircase", self.staircases),
+            ("extra-height area", self.extra_height_areas),
+            ("bar group", self.bar_groups),
+        ):
+            for entry in entries:
+                if entry.level not in level_ids:
+                    problems.append(f"{what} {entry.id}: unknown level '{entry.level}'")
+        _require_unique(problems, "bar group id", [g.id for g in self.bar_groups])
+        members = {e.id for key in BAR_MEMBER_KEYS for e in getattr(self, key)}
+        for group in self.bar_groups:
+            if group.member is not None and group.member not in members:
+                problems.append(
+                    f"bar group {group.id}: unknown member '{group.member}' (a footing, column, "
+                    "frame beam, slab or staircase id)"
+                )
+        for beam in self.beams:
+            if beam.room not in rooms:
+                problems.append(f"beam {beam.id}: unknown room '{beam.room}'")
+        openings = {o.id: o for o in self.openings}
+        for face in self.external_faces:
+            if face.level not in level_ids:
+                problems.append(f"external face {face.id}: unknown level '{face.level}'")
+            step_ops = [op_id for step in face.steps for op_id in step.openings]
+            _require_unique(
+                problems,
+                f"opening in external face {face.id}",
+                [*face.openings, *step_ops],
+            )
+            for op_id in (*face.openings, *step_ops):
+                op = openings.get(op_id)
+                if op is None:
+                    problems.append(f"external face {face.id}: unknown opening '{op_id}'")
+                elif op.level != face.level:
+                    problems.append(
+                        f"external face {face.id}: opening '{op_id}' is on level {op.level}, "
+                        f"the face is on {face.level}"
+                    )
+        items = {i.code: i for i in self.boq_items}
         for item in self.boq_items:
             for line in item.extra_lines:
                 if line.level not in level_ids:
                     problems.append(f"BOQ item {item.code}: unknown level '{line.level}'")
+            for level_id in item.levels or []:
+                if level_id not in level_ids:
+                    problems.append(
+                        f"BOQ item {item.code}: 'levels' names unknown level '{level_id}'"
+                    )
+            for line in item.derived:
+                if line.level not in level_ids:
+                    problems.append(f"BOQ item {item.code}: unknown level '{line.level}'")
+                source = items.get(line.from_item)
+                if source is None:
+                    problems.append(
+                        f"BOQ item {item.code}: derived line '{line.description}' is from "
+                        f"unknown item '{line.from_item}'"
+                    )
+                elif source.code == item.code:
+                    problems.append(
+                        f"BOQ item {item.code}: derived line '{line.description}' is from the "
+                        "item itself"
+                    )
+                elif source.unit != item.unit:
+                    problems.append(
+                        f"BOQ item {item.code}: derived line '{line.description}' is from item "
+                        f"{source.code} in {source.unit.value}, not {item.unit.value}"
+                    )
+        cycle = _derivation_cycle(self.boq_items)
+        if cycle:
+            problems.append("BOQ items derive from one another in a circle: " + " -> ".join(cycle))
 
         if problems:
             raise ValueError("invalid building model:\n  - " + "\n  - ".join(problems))
         return self
+
+
+def _derivation_cycle(items: list[BoqItem]) -> list[str]:
+    """Item codes of a circle of derived lines (a -> b -> a), or [] when there is none. Only
+    items that exist are followed (an unknown item is reported on its own)."""
+    deps = {i.code: [d.from_item for d in i.derived if d.from_item != i.code] for i in items}
+    state: dict[str, int] = {}  # 1: on the current path, 2: done
+    path: list[str] = []
+
+    def visit(code: str) -> list[str]:
+        state[code] = 1
+        path.append(code)
+        for nxt in deps.get(code, []):
+            if nxt not in deps:
+                continue
+            if state.get(nxt) == 1:
+                return [*path[path.index(nxt) :], nxt]
+            if state.get(nxt) is None and (found := visit(nxt)):
+                return found
+        path.pop()
+        state[code] = 2
+        return []
+
+    for code in deps:
+        if state.get(code) is None and (found := visit(code)):
+            return found
+    return []
 
 
 def _require_unique(problems: list[str], what: str, values: list[str]) -> None:

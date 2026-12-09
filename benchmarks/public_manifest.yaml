@@ -1,0 +1,363 @@
+# Committed manifest of public open-source drawings used for cross-building M4 validation.
+# Downloaded binary files live in benchmarks/public/ (git-ignored) and stay completely separate
+# from benchmarks/private/. Run `python benchmarks/public_validate.py` (or `--fetch`) to verify.
+version: 1
+plans:
+  - id: autocad_mcp_nhapho
+    filename: autocad_mcp_nhapho.pdf
+    source_url: https://raw.githubusercontent.com/2ez4gcx/autocad-mcp/main/examples/Nha-pho-5x18-KT.pdf
+    repository: 2ez4gcx/autocad-mcp
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Khuong Doan. Checked 2026-12-07; the files are not redistributed.
+    sha256: 3f0c9808484db1506e54b94ffebe4d4992db6a0f19d22b754567bedabdc2ba5a
+    bytes: 1186140
+    format: pdf
+    units: mm (metric 1:100, multi-plan A2 sheet)
+    scenario: >
+      Native layered vector PDF with AIA NCS layers encoded via marked content (no /OCProperties
+      catalog), multi-plan-per-sheet page 3 cropped to ground floor (Tang 1), metric dimensions,
+      and Vietnamese door/window tags.
+    read_params:
+      page: 3
+      region: [100.0, 120.0, 560.0, 1050.0]
+      scale:
+        source: auto
+    baseline:
+      unlayered: false
+      min_layers: 12
+      scale_source: dimensions
+      expected_scale_ratio: 100.0
+      scale_tol: 0.5
+      min_walls: 8
+      min_spaces: 4
+      min_openings: 5
+      min_tags: 3
+
+  - id: archdesign_model1
+    filename: archdesign_model1.pdf
+    source_url: https://raw.githubusercontent.com/Mhrnqaruni/architectural-design-pipeline/main/pages/models/model-1-drawings.pdf
+    repository: Mhrnqaruni/architectural-design-pipeline
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Mehran Gharooni. Checked 2026-12-07; the files are not redistributed.
+    sha256: 57adac84dad90d88eec24921423a1df33ed31bac968e10df9aa3b89b61ad8a4d
+    bytes: 2653008
+    format: pdf
+    units: m (plotted 1:50 on A3)
+    scenario: >
+      Native layered vector PDF with lowercase AIA layers (a-wall, a-wall-patt hatch, a-glaz,
+      a-door), SHX/outline vector stroke text detected without crashing, manual 1:50 scale,
+      and open-sided entrance porch.
+    read_params:
+      page: 4
+      region: null
+      scale:
+        source: ratio
+        ratio: 50.0
+    baseline:
+      unlayered: false
+      min_layers: 12
+      min_stroke_text: 40
+      scale_source: manual
+      expected_scale_ratio: 50.0
+      scale_tol: 0.1
+      min_walls: 15
+      min_spaces: 7
+      min_openings: 15
+
+  - id: floorplanner_wiscaway
+    filename: floorplanner_wiscaway.pdf
+    source_url: https://raw.githubusercontent.com/pjm4github/FloorPlanner/main/docs/evidence/wiscaway2026-08-30R2g.pdf
+    repository: pjm4github/FloorPlanner
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Patrick Moran and Claude (Anthropic). Checked 2026-12-07; the files are not redistributed.
+    sha256: 11b7c7abbff0bad67b38192ee0609c5cc0180bc578b171c59395d0162fdcf60f
+    bytes: 24430
+    format: pdf
+    units: imperial feet-inches (1/8"=1'-0" = 1:96 on page 1)
+    scenario: >
+      Unlayered vector PDF (unlayered.py) with continuous tick-chained imperial dimensions,
+      US W/H window code distractors (3648, 6080), and a 45-degree rotated garage wing
+      (sloping wall lines reported safely without crashing).
+    read_params:
+      page: 1
+      region: null
+      scale:
+        source: auto
+    baseline:
+      unlayered: true
+      scale_source: dimensions
+      expected_scale_ratio: 96.0
+      scale_tol: 0.5
+      min_walls: 30
+      min_spaces: 2
+      min_openings: 10
+      expect_issue_substring: sloping line(s)
+
+  - id: dxfdrafting_villa_dxf
+    filename: dxfdrafting_villa_plan.dxf
+    source_url: https://raw.githubusercontent.com/rmabood9-web/dxf-drafting/main/examples/villa-plan.dxf
+    repository: rmabood9-web/dxf-drafting
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 rmabood9-web. Checked 2026-12-07; the files are not redistributed.
+    sha256: ea717d16227e80d1a3b83c041d1cb24d44f7956dead1d1284cdcac9bce8a9315
+    bytes: 124207
+    format: dxf
+    units: m ($INSUNITS=6, exact 1:100)
+    scenario: >
+      DXF in metres with AIA layers (including A-WALL-PATT hatch), Unicode Arabic room
+      names + metric room size labels (4.65 x 3.65), and D1-D3 / W1-W3 opening tags.
+    read_params:
+      page: 1
+      region: null
+      scale:
+        source: auto
+    baseline:
+      unlayered: false
+      min_layers: 8
+      scale_source: units
+      expected_scale_ratio: 100.0
+      scale_tol: 0.1
+      min_walls: 8
+      min_spaces: 6
+      min_openings: 12
+      min_rooms: 6
+      min_tags: 12
+
+  - id: dxfdrafting_villa_pdf
+    filename: dxfdrafting_villa_plan.pdf
+    source_url: https://raw.githubusercontent.com/rmabood9-web/dxf-drafting/main/examples/villa-plan.pdf
+    repository: rmabood9-web/dxf-drafting
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 rmabood9-web. Checked 2026-12-07; the files are not redistributed.
+    sha256: 8bb15e3e4d7fd4dd8ba20316b39e7d7ff939ca6181cab334805b62b454aad6cc
+    bytes: 165796
+    format: pdf
+    units: m (plotted 1:100)
+    scenario: >
+      Unlayered vector PDF companion plotted with SHX stroke text (72 rows) and no selectable
+      text spans, calibrated at stated 1:100 scale.
+    read_params:
+      page: 1
+      region: null
+      scale:
+        source: ratio
+        ratio: 100.0
+    baseline:
+      unlayered: true
+      min_stroke_text: 60
+      scale_source: manual
+      expected_scale_ratio: 100.0
+      scale_tol: 0.1
+      min_walls: 40
+      min_spaces: 8
+      min_openings: 15
+
+  - id: pdf2skp_demo_flat
+    filename: pdf2skp_demo_flat.dxf
+    source_url: https://raw.githubusercontent.com/jakubkowalczyk-builds/PDF2SKP/master/examples/demo-flat.dxf
+    repository: jakubkowalczyk-builds/PDF2SKP
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Jakub Kowalczyk. Checked 2026-12-07; the files are not redistributed.
+    sha256: 7cafc482b8d5fd10657c746ac42da6543d65e864bede294fd599204c3b6c289a
+    bytes: 39926
+    format: dxf
+    units: cm ($INSUNITS=5, exact 1:100)
+    scenario: >
+      DXF in centimetres with compound NCS/ISO layer names (A-WALL-EXT-EXST, A-WALL-INT-EXST,
+      A-WALL-OPEN-DOOR, A-WALL-OPEN-WIND).
+    read_params:
+      page: 1
+      region: null
+      scale:
+        source: auto
+    baseline:
+      unlayered: false
+      min_layers: 5
+      scale_source: units
+      expected_scale_ratio: 100.0
+      scale_tol: 0.1
+      min_walls: 8
+      min_spaces: 5
+      min_openings: 10
+
+  - id: jscad_floorplan
+    filename: jscad_floorplan.dxf
+    source_url: https://raw.githubusercontent.com/jscad/sample-files/master/dxf/dxf-parser/floorplan.dxf
+    repository: jscad/sample-files
+    license: MIT
+    license_note: >
+      No LICENSE file at the repository root; MIT is stated in the README and in package.json ("license": "MIT"). dxf/dxf-parser/README.md says the files were imported from https://github.com/bjnortier/dxf under the MIT License. Checked 2026-12-07; the files are not redistributed.
+    sha256: 6d761ecb1ab59664425eb1dcc6837a12611536c8e03e3f7855951a76786d159c
+    bytes: 1117143
+    format: dxf
+    units: inches drafted with wrong $INSUNITS=4 (mm); switches cleanly to dimension scale 1:254.0
+    scenario: >
+      Wrong-units DXF ($INSUNITS=4 while drafted in inches), XREF layer names
+      (xref-Bishop-Overland-08$0$A-WALL, A-OPENING), AutoCAD %%u control codes, inline-gapped
+      imperial dimensions, and 14 oblique wall lines.
+    read_params:
+      page: 1
+      region: null
+      scale:
+        source: dimensions
+    baseline:
+      unlayered: false
+      min_layers: 15
+      scale_source: dimensions
+      expected_scale_ratio: 254.0
+      scale_tol: 1.0
+      min_walls: 50
+      min_spaces: 15
+      min_openings: 25
+      expect_issue_substring: sloping line(s)
+
+  - id: bartu_2plus1_turkish
+    filename: bartu_2plus1_turkish.dxf
+    source_url: https://raw.githubusercontent.com/BartuOzasci/plan-to-walkthrough-demo/main/public/2plus1_kat_plani.dxf
+    repository: BartuOzasci/plan-to-walkthrough-demo
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Bartu Ozasci. Checked 2026-12-07; the files are not redistributed.
+    sha256: d3ec333833ef1187a7b93e739aaf6898d97ee1530b1f7093208fb0bc4c37d9cc
+    bytes: 139066
+    format: dxf
+    units: m ($INSUNITS=6, exact 1:100)
+    scenario: >
+      DXF in metres with non-English Turkish CAD layer names (A-DUVAR, A-DUVAR-TARAMA,
+      A-KAPI, A-PENCERE, A-OLCU, A-AKS, A-METIN) auto-classified without overrides.
+    read_params:
+      page: 1
+      region: null
+      scale:
+        source: auto
+    baseline:
+      unlayered: false
+      min_layers: 8
+      scale_source: units
+      expected_scale_ratio: 100.0
+      scale_tol: 0.1
+      min_walls: 20
+      min_spaces: 5
+      min_openings: 18
+
+  # -- structural (M5b) ----------------------------------------------------------------------
+
+  - id: structoptima_sample_design
+    filename: structoptima_sample_design.dxf
+    source_url: https://raw.githubusercontent.com/Ameerpeta-Srinidh/StructOptima/main/samples/sample_design.dxf
+    repository: Ameerpeta-Srinidh/StructOptima
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Srinidh Ameerpta. Checked
+      2026-12-07; the files are not redistributed.
+    sha256: 44c809a9d7cd21732c3c820ba8d3b226035087bd39bb0b3fbb6b7362c0198311
+    bytes: 20378
+    format: dxf
+    units: drafted in mm with $INSUNITS=6 (metres); scale set by hand
+    scenario: >
+      Structural sketch with FOOTINGS, COLUMNS and BEAMS layers (closed polylines and single
+      beam centrelines, no text, so no marks and no schedules): footing and column outlines plus
+      clear beam spans and slab bays read from geometry alone.
+    read_params:
+      page: 1
+      region: null
+      kind: structural
+      apply_level: FDN
+      scale:
+        source: ratio
+        ratio: 10.0
+    baseline:
+      unlayered: false
+      scale_source: manual
+      expected_scale_ratio: 10.0
+      scale_tol: 0.01
+      structural:
+        footings: 6
+        footing_size: [1500, 1500]
+        columns: 6
+        column_size: [300, 300]
+        beams: 7
+        beam_lengths: [3700, 4700]
+        slabs: 2
+        slab_size: [5000, 4000]
+
+  - id: structoptima_preplaced_columns
+    filename: structoptima_preplaced_columns.dxf
+    source_url: https://raw.githubusercontent.com/Ameerpeta-Srinidh/StructOptima/main/samples/plans/preplaced_columns.dxf
+    repository: Ameerpeta-Srinidh/StructOptima
+    license: MIT
+    license_note: >
+      MIT LICENSE at the repository root, Copyright (c) 2026 Srinidh Ameerpta. Checked
+      2026-12-07; the files are not redistributed.
+    sha256: 8eb83439b22d11c401e569e08f0ba7eb5db994a4dad928145a48253bfacf662c
+    bytes: 20269
+    format: dxf
+    units: drafted in mm with $INSUNITS=6 (metres); scale set by hand
+    scenario: >
+      Column layout with walls and beams (COLUMNS, WALLS, BEAMS layers, no text): nine column
+      outlines on a column layer, twelve single-line clear beam spans and four slab bays, no
+      footings.
+    read_params:
+      page: 1
+      region: null
+      kind: structural
+      apply_level: GF
+      scale:
+        source: ratio
+        ratio: 10.0
+    baseline:
+      unlayered: false
+      scale_source: manual
+      expected_scale_ratio: 10.0
+      scale_tol: 0.01
+      structural:
+        footings: 0
+        columns: 9
+        column_size: [300, 300]
+        beams: 12
+        beam_lengths: [3700, 4700]
+        slabs: 4
+        slab_size: [5000, 4000]
+
+  - id: innerscene_factory
+    filename: innerscene_factory.dxf
+    source_url: https://www.innerscene.com/api/library/factory-site-and-floor-plan-1-200-f66ce057/download
+    repository: innerscene.com drawing library (factory site and floor plan 1:200)
+    license: CC0-1.0
+    license_note: >
+      Public domain: the file's own header reads "Authored by Innerscene Corp (innerscene.com).
+      Public domain: dedicated under CC0 1.0 Universal" and the library page states "Every file
+      here is public domain". Checked 2026-12-07; the file is not redistributed.
+    sha256: 0d4fe9c32ca47aee461f6170019291210faa1d42c0165d6080b1969cfd5cfb58
+    bytes: 215952
+    format: dxf
+    units: mm ($INSUNITS=4, exact)
+    scenario: >
+      Real CAD factory plan drawn as one block: 21 columns drawn as free-standing 400 x 400
+      squares on the wall layer (no column layer), read as columns with a finding; grid with
+      bubbles; hatching on A-WALL-PATT.
+    read_params:
+      page: 1
+      region: null
+      kind: structural
+      apply_level: GF
+      scale:
+        source: auto
+    baseline:
+      unlayered: false
+      scale_source: units
+      expected_scale_ratio: 100.0
+      scale_tol: 0.1
+      expect_issue_substring: free-standing square
+      structural:
+        footings: 0
+        columns: 21
+        column_size: [400, 400]
+        beams: 0
+        slabs: 0

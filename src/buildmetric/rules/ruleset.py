@@ -12,7 +12,7 @@ from decimal import Decimal
 from importlib import resources
 from itertools import pairwise
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -53,20 +53,69 @@ class WallFinishRules(_Strict):
 
     @model_validator(mode="after")
     def _bands_ordered(self) -> WallFinishRules:
-        if self.bands[-1].max_area_m2 is not None:
-            raise ValueError("the last opening band must have max_area_m2: null (no upper limit)")
-        limits = [b.max_area_m2 for b in self.bands[:-1]]
-        if any(limit is None for limit in limits):
-            raise ValueError("only the last opening band may have max_area_m2: null")
-        if any(a >= b for a, b in pairwise(limits)):
-            raise ValueError("opening band limits must be strictly increasing")
+        _check_bands(self.bands)
         return self
 
     def band_for(self, area_m2: Decimal) -> OpeningBand:
-        for band in self.bands:
-            if band.max_area_m2 is None or area_m2 <= band.max_area_m2:
-                return band
-        raise AssertionError("unreachable: last band is unbounded")
+        return _band_for(self.bands, area_m2)
+
+
+class CeilingRules(_Strict):
+    """Rules for ceiling finishes."""
+
+    #: The sides of beams below the slab are finished with the ceiling and measured with it:
+    #: Nos (exposed sides x beams) x length x depth below the slab. Their soffits lie within
+    #: the room's L x B, which is measured already.
+    measure_beam_sides: bool
+
+
+class ExternalFinishRules(_Strict):
+    """Rules for finishes to the outside faces of walls (external plaster)."""
+
+    bands: list[OpeningBand] = Field(min_length=1)
+    #: one_face band: the share of an opening deducted from the outside face (the inside face
+    #: carries another finish).
+    one_face_factor: Dec
+    #: Bands that add jambs: the depth of the outside reveal as a share of the wall thickness.
+    reveal_depth_share: Dec
+    #: Opening kinds whose sill surface is finished with the reveals (doors have none).
+    sill_surface_kinds: list[OpeningKind]
+
+    @model_validator(mode="after")
+    def _bands_ordered(self) -> ExternalFinishRules:
+        _check_bands(self.bands)
+        if not 0 < self.reveal_depth_share <= 1:
+            raise ValueError("reveal_depth_share must be above 0 and at most 1")
+        return self
+
+    def band_for(self, area_m2: Decimal) -> OpeningBand:
+        return _band_for(self.bands, area_m2)
+
+
+class ExternalPaintRules(ExternalFinishRules):
+    """Rules for finishes painted on outside wall faces (external paint). Inherits the band,
+    one-face, reveal and sill settings and adds ``surface_factor`` for textured/corrugated faces
+    when the contract or IS 1200 Part 15 specifies one (1.0 for flat smooth surfaces)."""
+
+    #: Required like every convention (the preset gives 1.0, cited): never a silent default.
+    surface_factor: Dec = Field(gt=0)
+
+
+def _check_bands(bands: list[OpeningBand]) -> None:
+    if bands[-1].max_area_m2 is not None:
+        raise ValueError("the last opening band must have max_area_m2: null (no upper limit)")
+    limits = [b.max_area_m2 for b in bands[:-1]]
+    if any(limit is None for limit in limits):
+        raise ValueError("only the last opening band may have max_area_m2: null")
+    if any(a >= b for a, b in pairwise(limits)):
+        raise ValueError("opening band limits must be strictly increasing")
+
+
+def _band_for(bands: list[OpeningBand], area_m2: Decimal) -> OpeningBand:
+    for band in bands:
+        if band.max_area_m2 is None or area_m2 <= band.max_area_m2:
+            return band
+    raise AssertionError("unreachable: last band is unbounded")
 
 
 class FlooringRules(_Strict):
@@ -88,8 +137,151 @@ class BrickworkRules(_Strict):
     min_deductible_opening_m2: Dec
 
 
+class OpeningsRules(_Strict):
+    """Rules for door and window items (shutters, frames, fittings)."""
+
+    #: Kinds whose frame has a sill member, i.e. is framed on four sides. Other kinds (doors) are
+    #: framed on the two jambs and the head only. Sets frame lengths (2 x height + width, plus
+    #: the width again with a sill) and shutter heights inside the frame.
+    frame_sill_kinds: list[OpeningKind]
+
+
+class BbsRules(_Strict):
+    """Bar bending schedules: how a bar's cutting length follows from its shape, and how
+    lengths become kilograms."""
+
+    #: none: segments + hooks + laps, nothing deducted at bends; is2502: standard 180 degree
+    #: hooks take IS 2502's hook allowance, and bends inside the bar are deducted.
+    bend_deduction: Literal["none", "is2502"]
+    #: The steel, for the bend radius k (R = k x d) and the hook allowance by k.
+    steel: Literal["mild", "medium_tensile", "is1786"]
+    #: k for each steel: [up to 25 mm, above 25 mm].
+    bend_radius_k: dict[str, list[int]]
+    #: is2502 mode: a standard 180 degree hook's allowance, in bar diameters, by k ...
+    hook180_d_by_k: dict[int, Dec]
+    #: ... rounded to the nearest this many mm, and not less than hook_min_mm.
+    hook180_round_mm: int = Field(gt=0)
+    #: Deduction at a bend inside the bar, in bar diameters, by its angle (is2502 mode).
+    bend_deduction_d: dict[int, Dec]
+    #: A stirrup or tie hook (and, in mode none, every hook): this many diameters added per
+    #: hook, but not less than hook_min_mm. A bar group may give its own.
+    hook_allowance_d: Dec
+    hook_min_mm: int = Field(ge=0)
+    #: A lap: this many diameters (a bar group may give its own lap length).
+    lap_length_d: Dec
+    #: Bars longer than this need laps (checked: a longer bar with none is reported).
+    stock_length_mm: int = Field(gt=0)
+    #: kg_total: cutting lengths unrounded, the kilograms of each diameter rounded;
+    #: cutting_length: each cutting length rounded (cutting_mode, cutting_step_mm) too.
+    round_at: Literal["kg_total", "cutting_length"]
+    cutting_mode: Literal["up", "nearest"]
+    cutting_step_mm: int = Field(gt=0)
+    #: Decimal places of the kilograms of each diameter.
+    kg_decimals: int = Field(ge=0, le=6)
+    #: How reinforcement BOQ items are rounded: line (each diameter's line at each level) or
+    #: item_total (lines, level and group totals unrounded; only the item total rounded, to
+    #: rounding.quantity_decimals). None: as rounding.round_at.
+    item_round_at: Literal["line", "item_total"] | None = None
+    #: Nominal mass, kg per metre, by bar diameter (mm). A diameter not listed has no weight:
+    #: its bars are MISSING_INFO, never weighed as nothing.
+    unit_weights_kg_m: dict[int, Dec]
+    #: Bars at a spacing: (span - 2 x end) / spacing + 1, rounded (half up) or up.
+    count_rounding: Literal["round", "ceil"]
+    #: Nominal concrete cover (mm) per member kind (footing, column, beam, slab, staircase).
+    cover_mm: dict[str, int]
+    #: Indicative kg of steel per m3 of concrete, [low, high], by member: outside it is noted.
+    ratio_bands_kg_m3: dict[str, list[Dec]]
+
+    @model_validator(mode="after")
+    def _complete(self) -> BbsRules:
+        if self.steel not in self.bend_radius_k:
+            raise ValueError(f"bbs.bend_radius_k has no k for steel '{self.steel}'")
+        if any(len(v) != 2 for v in self.bend_radius_k.values()):
+            raise ValueError("bbs.bend_radius_k: give [up to 25 mm, above 25 mm] for each steel")
+        missing = {k for v in self.bend_radius_k.values() for k in v} - set(self.hook180_d_by_k)
+        if missing:
+            raise ValueError(f"bbs.hook180_d_by_k has no allowance for k {sorted(missing)}")
+        if any(v < 0 for v in self.cover_mm.values()):
+            raise ValueError("bbs.cover_mm: cover cannot be negative")
+        if any(len(v) != 2 or v[0] > v[1] for v in self.ratio_bands_kg_m3.values()):
+            raise ValueError("bbs.ratio_bands_kg_m3: give [low, high] for each member")
+        return self
+
+    def k(self, dia_mm: int) -> int:
+        """The bend radius factor for a bar of this diameter."""
+        small, large = self.bend_radius_k[self.steel]
+        return small if dia_mm <= 25 else large
+
+
+class AmountRules(_Strict):
+    """How a priced estimate rounds its money (M7b): every field is stated, none assumed."""
+
+    #: Decimal places of an item's amount, ROUND(quantity x rate, item_decimals).
+    item_decimals: int = Field(ge=0, le=4)
+    #: Decimal places of a charge, ROUND(base x percent / 100, charge_decimals).
+    charge_decimals: int = Field(ge=0, le=4)
+    #: Decimal places of the grand total (0: to the rupee).
+    total_decimals: int = Field(ge=0, le=4)
+
+
 class RoundingRules(_Strict):
     quantity_decimals: int = Field(3, ge=0, le=6)
+    #: line: each line's quantity is rounded and the item total adds up the rounded lines;
+    #: item_total: lines (and their group and level totals) are left unrounded, only the item
+    #: total is rounded.
+    round_at: Literal["line", "item_total"] = "line"
+
+
+class ExcavationRules(_Strict):
+    """Excavation for footings (measured by the structural calculators)."""
+
+    #: Working space added on every side, beyond the face named by working_space_from.
+    working_space_mm: int = Field(ge=0)
+    #: pcc: beyond the edge of the PCC bed under the footing; footing: beyond the footing.
+    working_space_from: Literal["pcc", "footing"]
+
+
+class ConcreteRules(_Strict):
+    """Which member a junction of columns, beams and slabs is measured with, so each volume is
+    measured once."""
+
+    #: storey: columns their full storey height (top of footing or floor to top of the floor
+    #: above); to_slab_soffit: up to the underside of the slab above.
+    column_height: Literal["storey", "to_slab_soffit"]
+    #: overall: beams their full depth, slabs clear between beams; below_slab: beams from the
+    #: slab soffit down, slabs through.
+    beam_depth: Literal["overall", "below_slab"]
+    #: Stair landing beams: their full depth, or the depth below the waist slab.
+    landing_beam_depth: Literal["overall", "below_waist"]
+    #: Openings in concrete up to this area are not deducted.
+    min_deductible_opening_m2: Dec
+
+
+class FormworkRules(_Strict):
+    """Which faces of a member are formed (measured as the area in contact with the concrete)."""
+
+    #: below_slab: beam sides from the slab soffit down, D - slab thickness each (the slab's
+    #: soffit formwork covers the rest); overall: the full depth D.
+    beam_sides: Literal["below_slab", "overall"]
+    #: Beams cast on the ground or a PCC bed (tie and plinth beams) have a formed soffit; false:
+    #: their two sides only.
+    ground_beam_soffit: bool
+    #: Openings in formed surfaces up to this area each are not deducted.
+    min_deductible_opening_m2: Dec
+    #: The sides of the PCC bed under a footing are formed (measured with the footing).
+    pcc_bed_sides: bool
+    #: The sloped top of a footing is not formed up to this inclination (degrees from the
+    #: horizontal); a steeper slope needs its top faces formed, which are not computed: its
+    #: line says so (MISSING_INFO).
+    max_unformed_slope_deg: Dec = Field(ge=0, le=90)
+    #: Edges of slabs, landings, flights and risers up to this thickness are measured in
+    #: running metres; a thicker edge is formwork by area (its line says MISSING_INFO).
+    edge_rmt_max_mm: int = Field(ge=0)
+    #: Formwork propped higher than this (mm) is measured again, by plan area, by the
+    #: extra-for-height item ...
+    extra_height_above_mm: int = Field(ge=0)
+    #: ... once for each stage of this height, or part of it, above that (Nos x stages).
+    extra_height_stage_mm: int = Field(gt=0)
 
 
 class RuleSet(_Strict):
@@ -110,7 +302,30 @@ class RuleSet(_Strict):
     skirting: SkirtingRules
     wall_plaster: WallFinishRules
     wall_paint: WallFinishRules
+    #: Wall tiles and other dados: the finish zone runs from the floor (or the skirting top) to
+    #: the room's dado height. None in rule sets written before dado items existed: such a
+    #: rule set cannot measure dado items (their lines say so).
+    dado: WallFinishRules | None = None
+    #: Ceilings (beam sides) and external faces; None in rule sets written before they existed
+    #: (see dado).
+    ceiling: CeilingRules | None = None
+    external_plaster: ExternalFinishRules | None = None
+    #: External painting; None in rule sets written before it existed (0.7.0 and older).
+    external_paint: ExternalPaintRules | None = None
     brickwork: BrickworkRules
+    #: Door and window items; None in rule sets written before they existed (see dado).
+    openings: OpeningsRules | None = None
+    #: Structural work (excavation, concrete, formwork); None in rule sets written before it
+    #: existed (see dado).
+    excavation: ExcavationRules | None = None
+    concrete: ConcreteRules | None = None
+    formwork: FormworkRules | None = None
+    #: Bar bending schedules; None in rule sets written before them: bars are UNSUPPORTED.
+    bbs: BbsRules | None = None
+    #: Amounts of a priced estimate (quantity x rate, charges, grand total); None in rule sets
+    #: written before them (0.6.0 and older): such an estimate's amounts are MISSING_INFO,
+    #: never rounded by a guessed rule.
+    amounts: AmountRules | None = None
     #: rule reference (e.g. "wall_plaster.shared_split") -> source / justification.
     citations: dict[str, str] = Field(default_factory=dict)
 
@@ -118,11 +333,23 @@ class RuleSet(_Strict):
     def _confirmation(self) -> RuleSet:
         if self.status == "CONFIRMED" and not (self.confirmed_by and self.confirmed_on):
             raise ValueError("a CONFIRMED rule set needs confirmed_by and confirmed_on")
+        if self.dado is not None and self.dado.exclude_dado_zone:
+            raise ValueError("dado.exclude_dado_zone must be false: the dado is its own zone")
         return self
 
     @property
     def ref(self) -> str:
         return f"{self.id}@{self.version}"
+
+    def line_places(self, calculator: str | None = None) -> int | None:
+        """Decimal places of the line quantities of an item measured by ``calculator``: None
+        when its lines are left unrounded (only its total is rounded). Reinforcement items
+        follow bbs.item_round_at when the rule set gives it, every other item
+        rounding.round_at."""
+        round_at = self.rounding.round_at
+        if calculator == "reinforcement" and self.bbs is not None and self.bbs.item_round_at:
+            round_at = self.bbs.item_round_at
+        return self.rounding.quantity_decimals if round_at == "line" else None
 
     def rule_refs(self) -> list[str]:
         """Every convention in the rule set as a dotted reference ("wall_plaster.bands"; the
@@ -142,11 +369,26 @@ class RuleSet(_Strict):
             update={"status": "CONFIRMED", "confirmed_by": by.strip(), "confirmed_on": on}
         )
 
-    def same_rules(self, other: RuleSet) -> bool:
-        """The same conventions and citations (names, status and confirmation aside)."""
-        return self.model_dump(exclude=_IDENTITY - {"citations"}) == other.model_dump(
-            exclude=_IDENTITY - {"citations"}
-        )
+    def same_rules(self, other: RuleSet, *, amounts: bool = True) -> bool:
+        """The same conventions and citations (names, status and confirmation aside). With
+        ``amounts=False`` the amount rules and their citations are left out: the blocks of an
+        estimate are measured alike whatever their money is rounded to.
+
+        A rule block that one of the two lacks (written before it existed, e.g. a 0.7.0 rule
+        set without ``external_paint``) is left out too: a block whose rule set lacks it
+        measures nothing by it (those lines are MISSING_INFO), so it never measures otherwise.
+        Where both have the block, its values and citations must agree."""
+        mine, theirs = _conventions(self, amounts), _conventions(other, amounts)
+        for name in _OPTIONAL_BLOCKS:
+            if mine.get(name) is None or theirs.get(name) is None:
+                for data in (mine, theirs):
+                    data.pop(name, None)
+                    data["citations"] = {
+                        ref: text
+                        for ref, text in data["citations"].items()
+                        if not ref.startswith(f"{name}.")
+                    }
+        return mine == theirs
 
     def unconfirmed(self) -> RuleSet:
         return self.model_copy(
@@ -199,13 +441,35 @@ _IDENTITY = {
 }
 
 
+#: Rule blocks a rule set may lack (those added in later versions): measuring by a block a rule
+#: set lacks gives MISSING_INFO. The amount rules are compared as ``same_rules`` is asked.
+_OPTIONAL_BLOCKS = tuple(
+    name
+    for name, field in RuleSet.model_fields.items()
+    if name not in _IDENTITY and name != "amounts" and field.default is None
+)
+
+
+def _conventions(rules: RuleSet, amounts: bool) -> dict[str, Any]:
+    """The rule set's conventions and citations, compared by ``RuleSet.same_rules``."""
+    exclude = _IDENTITY - {"citations"}
+    if not amounts:
+        exclude |= {"amounts"}
+    data = rules.model_dump(exclude=exclude)
+    if not amounts:
+        data["citations"] = {
+            ref: text for ref, text in data["citations"].items() if not ref.startswith("amounts.")
+        }
+    return data
+
+
 def _refs(model: BaseModel, prefix: str = "") -> Iterator[str]:
     for name in type(model).model_fields:
         value = getattr(model, name)
         if isinstance(value, BaseModel):
             yield from _refs(value, f"{prefix}{name}.")
-        else:
-            yield f"{prefix}{name}"
+        elif value is not None or name in _IDENTITY:
+            yield f"{prefix}{name}"  # a rule block the rule set does not have is no rule
 
 
 def list_presets() -> list[str]:

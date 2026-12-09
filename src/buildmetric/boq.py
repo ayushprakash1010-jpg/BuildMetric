@@ -1,16 +1,20 @@
 """Reading BOQ items (number, description, unit) from a spreadsheet the department issued.
 
-Only the item list is read; quantities and rates in the file are ignored. Which calculator
-measures each item is decided by a human (optionally from an AI suggestion).
+The item list is read for a project's BOQ items: which calculator measures each item is decided
+by a human (optionally from an AI suggestion). Where the sheet has them, each item's quantity,
+rate and amount are read too, exactly as written (for an estimate's agreement): a cell that is
+not a number is kept as text, never guessed, and nothing is computed here.
 """
 
 from __future__ import annotations
 
 import csv
 import io
+import math
 import re
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -26,8 +30,13 @@ _UNITS = {
     "mtr": "Rmt", "mtrs": "Rmt", "m": "Rmt",
     "nos": "Nos", "no": "Nos", "no's": "Nos", "each": "Nos", "number": "Nos", "numbers": "Nos",
     "kg": "Kg", "kgs": "Kg", "kilogram": "Kg", "kilograms": "Kg",
+    # In Indian estimates "MT" is the metric tonne (reinforcement), never the metre.
+    "mt": "MT", "m.t": "MT", "mts": "MT", "tonne": "MT", "tonnes": "MT", "metric tonne": "MT",
+    "metric tonnes": "MT", "metric ton": "MT", "metric tons": "MT",
+    # The metric quintal (100 kg), as Indian schedules write it.
+    "qtl": "Quintal", "qtls": "Quintal", "quintal": "Quintal", "quintals": "Quintal",
+    "qntl": "Quintal", "qntls": "Quintal",
 }  # fmt: skip
-# "MT" is left out on purpose: in Indian estimates it is the metric tonne, not the metre.
 
 _DESCRIPTION = re.compile(r"description|particulars|item of work|name of item", re.I)
 _UNIT = re.compile(r"^\s*units?\.?\s*$", re.I)
@@ -36,6 +45,35 @@ _CODE = re.compile(r"item\s*no|boq\.?\s*no|agr\.?\s*no|agreement|^\s*item\s*$|co
 #: Serial-number columns ("Sl. No."): the item number only when no column above exists.
 _SERIAL = re.compile(r"s\.?\s*no|sl\.?\s*no|serial|^\s*no\.?\s*$", re.I)
 _HEADER_SEARCH_ROWS = 40
+#: Quantity, rate and amount columns ("Qty", "BOQ Qty", "Agreement Quantity", "Rate (Rs.)",
+#: "Amount").
+_FIGURES = {
+    "qty": re.compile(r"\bqty\b|\bqnty\b|quantit", re.I),
+    "rate": re.compile(r"\brate\b", re.I),
+    "amount": re.compile(r"\bamount\b|\bamt\b", re.I),
+}
+#: Columns of other figures than the agreement's (executed, revised, a bill's, in words): never
+#: read as the agreement's quantity, rate or amount.
+_NOT_AGREEMENT = re.compile(
+    r"execut|revised|excess|saving|deviat|up\s*to|previous|present|this\s+bill|since|"
+    r"cumulative|actual|balance|words",
+    re.I,
+)
+#: The agreement's (tendered) figures, preferred where a sheet has several columns of a kind.
+_AGREEMENT = re.compile(r"agreement|\bagr\b|agr\.|tender|quoted|\bboq\b|estimated|sanction", re.I)
+#: The original technical sanction's figures, preferred when importing Original T.S.
+_ORIGINAL = re.compile(
+    r"orig(?:i|o)?nal|technical\s*sanction|\bt\.?\s*s\.?\b|sanction(?:ed)?", re.I
+)
+#: Columns never read as Original T.S. figures (the agreement's, executed or revised columns).
+_NOT_ORIGINAL = re.compile(
+    r"agreement|\bagr\b|agr\.|tender|quoted|\bboq\b|execut|revised|excess|saving|deviat|up\s*to|"
+    r"previous|present|this\s+bill|since|cumulative|actual|balance|words",
+    re.I,
+)
+#: Cells that mean "nothing here" in a figures column.
+_BLANK = frozenset({"-", "--", "\u2013", "\u2014", "nil"})
+_NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
 
 
 class BoqRow(BaseModel):
@@ -47,6 +85,18 @@ class BoqRow(BaseModel):
     sheet: str | None = None
     #: An earlier row has this item number with another description; only one can be added.
     clash: bool = False
+    #: The quantity, rate and amount as the file states them (None: no such column, or a blank
+    #: cell). Read exactly: a spreadsheet number to the 15 significant digits Excel shows.
+    qty: Decimal | None = None
+    rate: Decimal | None = None
+    amount: Decimal | None = None
+    #: The cell's text where a quantity, rate or amount column holds something that is not a
+    #: number ("L.S.", "as per actual"): it is not read as a figure.
+    qty_text: str | None = None
+    rate_text: str | None = None
+    amount_text: str | None = None
+    #: The heading line (a description without a unit) last met above the item on its sheet.
+    heading: str | None = None
 
 
 class BoqImport(BaseModel):
@@ -62,6 +112,8 @@ class BoqImport(BaseModel):
     #: same items as the BOQ): read once.
     repeats: int
     notes: list[str]
+    #: Some sheet read has a quantity, rate or amount column.
+    figures: bool = False
 
 
 def normal_unit(unit: Any) -> str | None:
@@ -73,7 +125,13 @@ def normal_unit(unit: Any) -> str | None:
     return _UNITS.get(text)
 
 
-def read_boq(data: bytes, filename: str, only: list[str] | None = None) -> BoqImport:
+def read_boq(
+    data: bytes,
+    filename: str,
+    only: list[str] | None = None,
+    *,
+    mode: Literal["agreement", "original"] = "agreement",
+) -> BoqImport:
     """BOQ items from every sheet that has Description and Unit columns (or only from the
     sheets named in ``only``). An item met again (the same number and description on a later
     sheet or row) is read once; an item number used with two descriptions is kept twice and
@@ -86,8 +144,10 @@ def read_boq(data: bytes, filename: str, only: list[str] | None = None) -> BoqIm
     header_found = False
     by_code: dict[str, str] = {}
     descriptions: set[str] = set()
+    column_notes: list[str] = []
+    figures = False
     for sheet, cells in read_sheets(data, filename):
-        found = _from_rows(cells, sheet)
+        found = _from_rows(cells, sheet, mode=mode)
         if found is None:
             continue
         if sheet is not None:
@@ -96,8 +156,10 @@ def read_boq(data: bytes, filename: str, only: list[str] | None = None) -> BoqIm
                 left_out.append(sheet)
                 continue
         header_found = True
-        rows, skipped = found
+        rows, skipped, columns = found
         headings += skipped
+        figures = figures or any(key in columns.read for key in _FIGURES)
+        column_notes += columns.notes(sheet)
         fresh = 0
         for row in rows:
             key = row.description.casefold()
@@ -118,7 +180,7 @@ def read_boq(data: bytes, filename: str, only: list[str] | None = None) -> BoqIm
         if left_out:
             raise ValueError("choose at least one sheet to read the items from")
         raise ValueError("no header row with Description and Unit columns was found on any sheet")
-    notes = _notes(out, sheets, repeats)
+    notes = _notes(out, sheets, repeats) + column_notes
     if left_out:
         notes.insert(0, f"Sheets left out by choice: {', '.join(left_out)}.")
     return BoqImport(
@@ -129,6 +191,7 @@ def read_boq(data: bytes, filename: str, only: list[str] | None = None) -> BoqIm
         skipped_headings=headings,
         repeats=repeats,
         notes=notes,
+        figures=figures,
     )
 
 
@@ -150,6 +213,13 @@ def _notes(rows: list[BoqRow], sheets: list[str], repeats: int) -> list[str]:
     unknown = sorted({r.unit_text for r in rows if r.unit is None and r.unit_text})
     if unknown:
         notes.append(f"Units not recognised (choose them by hand): {', '.join(unknown)}.")
+    for key, name in (("qty", "quantities"), ("rate", "rates"), ("amount", "amounts")):
+        texts = sorted({t for r in rows if (t := getattr(r, f"{key}_text"))})
+        if texts:
+            notes.append(
+                f"Some {name} are not numbers and were not read: {', '.join(texts[:8])}"
+                + (" ..." if len(texts) > 8 else ".")
+            )
     without = sum(1 for r in rows if r.code is None)
     if without and without < len(rows):
         notes.append(
@@ -207,14 +277,42 @@ def cell_code(row: list[Any], column: int | None) -> str | None:
     return _code(row, column)
 
 
-def _from_rows(rows: list[list[Any]], sheet: str | None) -> tuple[list[BoqRow], int] | None:
-    """The item rows below the header and the count of heading lines skipped; None when the
-    sheet has no header."""
-    header_at, columns = _header(rows)
+class _Columns:
+    """The header of a sheet: the column of each role, and the figures columns left unread."""
+
+    def __init__(self, cells: list[str], columns: dict[str, int], unread: list[int]) -> None:
+        self.cells = cells
+        self.read = columns
+        self.unread = unread
+
+    def notes(self, sheet: str | None) -> list[str]:
+        where = f" (sheet {sheet})" if sheet else ""
+        found = [
+            f"{name} from '{self.cells[self.read[key]].strip()}'"
+            for key, name in (("qty", "quantities"), ("rate", "rates"), ("amount", "amounts"))
+            if key in self.read
+        ]
+        notes = [f"Read {', '.join(found)}{where}."] if found else []
+        if self.unread:
+            names = ", ".join(f"'{self.cells[i].strip()}'" for i in self.unread)
+            notes.append(f"Not read as the agreement's figures{where}: {names}.")
+        return notes
+
+
+def _from_rows(
+    rows: list[list[Any]],
+    sheet: str | None,
+    *,
+    mode: Literal["agreement", "original"] = "agreement",
+) -> tuple[list[BoqRow], int, _Columns] | None:
+    """The item rows below the header, the count of heading lines skipped and the columns
+    read; None when the sheet has no header."""
+    header_at, columns, unread = _find(rows, mode=mode)
     if header_at is None:
         return None
     out: list[BoqRow] = []
     headings = 0
+    heading: str | None = None
     for index, row in enumerate(rows[header_at + 1 :], start=header_at + 2):
         description = _cell(row, columns["description"])
         if not description:
@@ -222,7 +320,12 @@ def _from_rows(rows: list[list[Any]], sheet: str | None) -> tuple[list[BoqRow], 
         unit_text = _cell(row, columns["unit"])
         if not unit_text:
             headings += 1  # sub-head or note line, e.g. "Flooring:"
+            heading = " ".join(description.split())
             continue
+        figures: dict[str, Any] = {}
+        for key in _FIGURES:
+            if key in columns:
+                figures[key], figures[f"{key}_text"] = _figure(row, columns[key])
         out.append(
             BoqRow(
                 code=_code(row, columns.get("code")),
@@ -231,12 +334,29 @@ def _from_rows(rows: list[list[Any]], sheet: str | None) -> tuple[list[BoqRow], 
                 unit_text=unit_text,
                 row=index,
                 sheet=sheet,
+                heading=heading,
+                **figures,
             )
         )
-    return out, headings
+    cells = [str(c) if c is not None else "" for c in rows[header_at]]
+    return out, headings, _Columns(cells, columns, unread)
 
 
 def _header(rows: list[list[Any]]) -> tuple[int | None, dict[str, int]]:
+    index, columns, _ = _find(rows)
+    return index, {k: v for k, v in columns.items() if k not in _FIGURES}
+
+
+def _find(
+    rows: list[list[Any]],
+    *,
+    mode: Literal["agreement", "original"] = "agreement",
+) -> tuple[int | None, dict[str, int], list[int]]:
+    """The header row, the column of each role (description, unit, code, and the quantity,
+    rate and amount where the sheet has them), and the figures columns left unread."""
+    exclude, prefer = (
+        (_NOT_ORIGINAL, _ORIGINAL) if mode == "original" else (_NOT_AGREEMENT, _AGREEMENT)
+    )
     for index, row in enumerate(rows[:_HEADER_SEARCH_ROWS]):
         cells = [str(c) if c is not None else "" for c in row]
         description = next((i for i, c in enumerate(cells) if _DESCRIPTION.search(c)), None)
@@ -244,15 +364,68 @@ def _header(rows: list[list[Any]]) -> tuple[int | None, dict[str, int]]:
         if description is None or unit is None:
             continue
         columns = {"description": description, "unit": unit}
-        code = next((i for i, c in enumerate(cells) if i != description and _CODE.search(c)), None)
+        taken = {description, unit}
+        unread: list[int] = []
+        for key, pattern in _FIGURES.items():
+            found = [i for i, c in enumerate(cells) if i not in taken and pattern.search(c)]
+            usable = [i for i in found if not exclude.search(cells[i])]
+            preferred = [i for i in usable if prefer.search(cells[i])]
+            chosen = (preferred or usable or [None])[0]
+            if chosen is not None:
+                columns[key] = chosen
+            taken |= set(found)
+            unread += [i for i in found if i != chosen]
+        # The item number: never a figures column ("Agreement Qty" is not an item number).
+        figures = taken - {description}
+        code = next(
+            (
+                i
+                for i, c in enumerate(cells)
+                if i not in figures and i != description and _CODE.search(c)
+            ),
+            None,
+        )
         if code is None:
             code = next(
-                (i for i, c in enumerate(cells) if i != description and _SERIAL.search(c)), None
+                (
+                    i
+                    for i, c in enumerate(cells)
+                    if i not in figures and i != description and _SERIAL.search(c)
+                ),
+                None,
             )
         if code is not None:
             columns["code"] = code
-        return index, columns
-    return None, {}
+        return index, columns, sorted(unread)
+    return None, {}, []
+
+
+def _figure(row: list[Any], column: int) -> tuple[Decimal | None, str | None]:
+    """A quantity, rate or amount cell: its number, or (None, its text) when it is not one;
+    (None, None) when blank. A spreadsheet number is taken to the 15 significant digits Excel
+    shows (no binary noise: 0.1 + 0.2 is 0.3); text may carry commas, "Rs." or "/-"."""
+    if column >= len(row) or row[column] is None:
+        return None, None
+    value = row[column]
+    if isinstance(value, bool):
+        return None, str(value)
+    if isinstance(value, int):
+        return Decimal(value), None
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None, str(value)
+        return Decimal(format(value, ".15g")), None
+    text = " ".join(str(value).split())
+    if not text or text.casefold() in _BLANK:
+        return None, None
+    plain = re.sub(r"(?i)^(rs\.?|inr|\u20b9)\s*", "", text).removesuffix("/-")
+    plain = plain.replace(",", "").replace(" ", "")
+    if _NUMBER.fullmatch(plain):
+        try:
+            return Decimal(plain), None
+        except InvalidOperation:  # pragma: no cover - the pattern admits only numbers
+            pass
+    return None, text
 
 
 def _cell(row: list[Any], column: int | None) -> str:

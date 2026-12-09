@@ -12,7 +12,7 @@ FLOOR_ITEM = item("5", "flooring", finish="vitrified")
 def test_sample_model_loads():
     model, sha256 = load_model(SAMPLE)
     assert [lv.id for lv in model.levels] == ["GF", "FF"]
-    assert len(model.boq_items) == 11
+    assert len(model.boq_items) == 15
     assert len(sha256) == 64
 
 
@@ -34,6 +34,17 @@ def test_numeric_boq_code_is_read_as_text():
         (item("2", "wall_plaster"), "needs 'finish'"),
         (item("3", "flooring", finish="kota", thickness_mm=[230]), "only apply to brickwork"),
         (item("4", "manual", unit="Nos"), "needs 'extra_lines'"),
+        # "also" parts are items of the same code and unit, and as strict
+        (item("5", "flooring", finish="kota", also=[{"calculator": "manual"}]), "cannot be manual"),
+        (item("5", "flooring", finish="kota", also=[{"calculator": "skirting"}]), "needs 'finish'"),
+        (
+            item("6", "brickwork", unit="Cum", also=[{"calculator": "flooring", "finish": "kota"}]),
+            "not valid for calculator",
+        ),
+        (
+            item("5", "flooring", finish="kota", also=[{"calculator": "skirting", "finsh": "k"}]),
+            "finsh",
+        ),
     ],
 )
 def test_boq_item_validation(bad_item, message):

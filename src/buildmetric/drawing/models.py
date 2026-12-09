@@ -12,13 +12,19 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from buildmetric.drawing.titleblock import TitleBlock
-from buildmetric.geometry.models import FloorGeometry
+from buildmetric.geometry.models import (
+    DrawingEdit,
+    EditResult,
+    ElevationGeometry,
+    FloorGeometry,
+    StructureGeometry,
+)
 from buildmetric.model.enums import OpeningKind
 
 #: (x0, y0, x1, y1) in PDF points, origin top-left.
 Box = tuple[float, float, float, float]
 
-EXTRACTOR_VERSION = "0.1"
+EXTRACTOR_VERSION = "0.5"
 
 
 class ScheduleRow(BaseModel):
@@ -40,6 +46,104 @@ class Schedule(BaseModel):
     rows: list[ScheduleRow]
     #: True when the size column was headed "H X W" instead of "W X H".
     height_first: bool = False
+
+
+class BarCallout(BaseModel):
+    """One bar specification read from a reinforcement cell of a structural schedule: n bars of
+    a diameter ("4-16Ø"), or bars of a diameter at a spacing ("8Ø @ 150 C/C"), and the words
+    around them. What the text does not say stays None; doubts are in ``notes`` (bars drafted
+    from it need review). Nothing here is a quantity."""
+
+    #: The cell as written, and the part of it this callout was read from.
+    text: str
+    spec: str
+    #: Bars in each member, or the spacing (mm); neither when the spacing is not read (zones).
+    count: int | None = None
+    spacing_mm: int | None = None
+    #: None when the diameter cannot be read for sure (a US bar number on an imperial drawing).
+    dia_mm: int | None = None
+    #: Legs of a stirrup ("2L-8Ø @ 150").
+    legs: int | None = None
+    #: The way the bars run, as written (along L or B, both ways, along the short or long side).
+    direction: Literal["length", "breadth", "both", "short", "long"] | None = None
+    layers: list[Literal["top", "bottom"]] = Field(default_factory=list)
+    #: What the header or the text calls the bars.
+    role: Literal["main", "distribution", "tie", "extra"] | None = None
+    #: Ties written as rings or hoops; bars written as cranked (bent up).
+    ring: bool = False
+    cranked: bool = False
+    #: The spacing changes along the member ("@ 100 UPTO 600, REST @ 150"): not read.
+    zoned: bool = False
+    #: The reinforcement cell on the page.
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
+class FootingScheduleRow(BaseModel):
+    """One row of a footing schedule. Values the schedule does not give stay None."""
+
+    tag: str
+    length_mm: int | None = None
+    breadth_mm: int | None = None
+    #: Depth of the pad (at its edge, for a sloped footing: the schedule's "d").
+    depth_mm: int | None = None
+    #: Overall depth at the centre of a sloped footing (the schedule's "D").
+    total_depth_mm: int | None = None
+    #: Bars read from its reinforcement cell(s), left to right.
+    reinforcement: list[BarCallout] = Field(default_factory=list)
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
+class ColumnScheduleRow(BaseModel):
+    """One column size in a column schedule: rectangular (width x depth) or circular. A
+    schedule with the marks across and the floors down gives one row per mark and floor range."""
+
+    tag: str
+    width_mm: int | None = None
+    depth_mm: int | None = None
+    diameter_mm: int | None = None
+    #: The floors it applies to, as written ("GF TO FF"); None in a schedule of one size each.
+    levels: str | None = None
+    #: Bars read for this mark (and floor range), left to right or top to bottom.
+    reinforcement: list[BarCallout] = Field(default_factory=list)
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
+class BeamScheduleRow(BaseModel):
+    """One row of a beam schedule: mark (B1, FB1, PB1) and section width x depth (mm)."""
+
+    tag: str
+    width_mm: int | None = None
+    depth_mm: int | None = None
+    slab_thickness_mm: int | None = None
+    on_ground: bool = False
+    reinforcement: list[BarCallout] = Field(default_factory=list)
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
+class SlabScheduleRow(BaseModel):
+    """One row of a slab schedule: mark (S1, SL1) and thickness (mm)."""
+
+    tag: str
+    thickness_mm: int | None = None
+    reinforcement: list[BarCallout] = Field(default_factory=list)
+    bbox: Box
+    notes: list[str] = Field(default_factory=list)
+
+
+class StructuralSchedule(BaseModel):
+    kind: Literal["footing", "column", "beam", "slab"]
+    heading: str
+    bbox: Box
+    footings: list[FootingScheduleRow] = Field(default_factory=list)
+    columns: list[ColumnScheduleRow] = Field(default_factory=list)
+    beams: list[BeamScheduleRow] = Field(default_factory=list)
+    slabs: list[SlabScheduleRow] = Field(default_factory=list)
+    #: Marks across the top and floors down the side (column schedules).
+    transposed: bool = False
 
 
 class TagHit(BaseModel):
@@ -80,9 +184,27 @@ class ScaleEstimate(BaseModel):
     source: Literal["dimensions", "units", "manual"] = "dimensions"
 
 
+class StrokeTextHit(BaseModel):
+    """A row of text drawn as lines (SHX fonts), and what local OCR read there (None: not
+    read)."""
+
+    bbox: Box
+    vertical: bool = False
+    text: str | None = None
+
+
+DrawingKind = Literal["architectural", "structural", "elevation"]
+
+
 class DrawingExtraction(BaseModel):
     extractor_version: str = EXTRACTOR_VERSION
     source: str
+    #: How the drawing was read: as an architectural plan (rooms, walls, openings) or a
+    #: structural one (footings, columns, ...). A person confirms it.
+    kind: DrawingKind = "architectural"
+    #: What the drawing looks like, from its layers, schedules and title (for the person who
+    #: confirms ``kind``).
+    suggested_kind: DrawingKind = "architectural"
     sha256: str
     page: int
     page_count: int
@@ -94,14 +216,37 @@ class DrawingExtraction(BaseModel):
     vector_lines: int = 0
     images: int = 0
     schedules: list[Schedule]
+    #: Footing, column, beam and slab schedules (read on every drawing; used by structural
+    #: readings).
+    structural_schedules: list[StructuralSchedule] = Field(default_factory=list)
     tags: list[TagHit]
     rooms: list[RoomLabel]
     scale: ScaleEstimate
     title_block: TitleBlock = Field(default_factory=TitleBlock)
     #: Layer -> role (wall, door, dimension, ...) used for this reading.
     layer_profile: dict[str, str] = Field(default_factory=dict)
+    #: The part of the page read (page points), when a person cropped one plan out of a
+    #: sheet; None reads the whole page. The schedule and title block are read from the whole
+    #: page either way.
+    region: Box | None = None
+    #: Text drawn as lines (SHX fonts), and the local OCR engine that read it (None: no engine).
+    stroke_text: list[StrokeTextHit] = Field(default_factory=list)
+    ocr_engine: str | None = None
+    #: The page has no CAD layers: its lines were sorted by pen, pattern and shape into
+    #: "(no layer) ..." groups (see ``drawing/unlayered.py``).
+    unlayered: bool = False
+    #: The page has raster image(s) with no vector lines or CAD text (assisted scan mode).
+    is_raster: bool = False
     #: Walls, spaces and openings read from the drawing lines (None if not possible).
     geometry: FloorGeometry | None = None
+    #: Footings, columns, beams and slabs read from a structural drawing (None for architectural).
+    structure: StructureGeometry | None = None
+    #: Proposed wall heights, horizontal steps, gables and datums from an elevation sheet.
+    elevation: ElevationGeometry | None = None
+    #: Edits a person made on the drawing (stored with it, applied on every reading), and what
+    #: each found in this reading.
+    edits: list[DrawingEdit] = Field(default_factory=list)
+    edit_results: list[EditResult] = Field(default_factory=list)
     #: Findings a human must look at (missing schedule rows, unnamed rooms, ...).
     issues: list[str] = Field(default_factory=list)
 

@@ -166,7 +166,7 @@ def test_summary_records_provenance(result, cached):
     texts = _texts(cached["Summary"])
     assert result.input_sha256 in texts
     assert "2026-12-06 09:30:00" in texts
-    assert "india_pwd_default@0.1.0 (DRAFT_UNCONFIRMED)" in texts
+    assert "india_pwd_default@0.8.0 (DRAFT_UNCONFIRMED)" in texts
 
 
 def test_summary_names_who_confirmed_the_rules(tmp_path):
@@ -180,14 +180,14 @@ def test_summary_names_who_confirmed_the_rules(tmp_path):
     confirmed = rules().confirmed("A. Engineer, EE", date(2026, 12, 6))
     out = write_workbook(takeoff(model, confirmed), tmp_path / "confirmed.xlsx")
     texts = _texts(openpyxl.load_workbook(out, data_only=True)["Summary"])
-    assert "india_pwd_default@0.1.0 (CONFIRMED by A. Engineer, EE on 2026-12-06)" in texts
+    assert "india_pwd_default@0.8.0 (CONFIRMED by A. Engineer, EE on 2026-12-06)" in texts
 
-    edited = confirmed.model_copy(update={"id": "block_c", "based_on": "india_pwd_default@0.1.0"})
+    edited = confirmed.model_copy(update={"id": "block_c", "based_on": "india_pwd_default@0.8.0"})
     out = write_workbook(takeoff(model, edited), tmp_path / "edited.xlsx")
     texts = _texts(openpyxl.load_workbook(out, data_only=True)["Summary"])
     assert (
-        "block_c@0.1.0 (CONFIRMED by A. Engineer, EE on 2026-12-06), "
-        "edited from india_pwd_default@0.1.0"
+        "block_c@0.8.0 (CONFIRMED by A. Engineer, EE on 2026-12-06), "
+        "edited from india_pwd_default@0.8.0"
     ) in texts
 
 
@@ -230,3 +230,71 @@ def test_markup_labels_name_the_refs():
         "GF-R1: ML-00001, ML-00002, ML-00003, ML-00004 +2 more"
     )
     assert Highlight(0, [], "GF-W3", "wall", []).label == "GF-W3: no line"
+
+
+def test_trace_banner_spans_every_column_and_extra_lines_say_who_entered_them(tmp_path):
+    model = make_model(
+        rooms=[
+            room(
+                "R",
+                finishes={"flooring": "v"},
+                extra_lines={"flooring": [{"description": "Loft", "nos": 1, "length_mm": 900}]},
+            )
+        ],
+        items=[
+            item(
+                "5",
+                "flooring",
+                finish="v",
+                extra_lines=[{"description": "Porch", "nos": 1, "length_mm": 1200, "level": "GF"}],
+            )
+        ],
+    )
+    result = takeoff(model)
+    out = write_workbook(result, tmp_path / "trace.xlsx", where={"R": "plan.pdf p.1"})
+    ws = openpyxl.load_workbook(out)["Trace"]
+    # The title, subtitle and unconfirmed-rules banner each span all 9 columns (A:I).
+    assert {str(r) for r in ws.merged_cells.ranges} >= {"A1:I1", "A2:I2", "A3:I3"}
+    rows = list(ws.iter_rows(values_only=True))
+    header = next(r for r in rows if r and r[0] == "Ref")
+    traced = {
+        r[3]: dict(zip(header, r, strict=False))
+        for r in rows
+        if r and isinstance(r[0], str) and r[0].startswith("ML-")
+    }
+    assert traced["Room (3600 X 3200)"]["How obtained"] == "USER_INPUT"
+    # The room's extra line: typed in by a person, on the room read from plan.pdf.
+    assert traced["Loft"]["How obtained"] == "USER_INPUT (extra line)"
+    assert traced["Loft"]["Where read"] == "plan.pdf p.1"
+    # The BOQ item's own extra line belongs to no drawing.
+    assert traced["Porch"]["Measured from"] == "BOQ item 5"
+    assert traced["Porch"]["How obtained"] == "USER_INPUT (extra line)"
+    assert traced["Porch"]["Where read"] == "-"
+
+
+def test_markup_labels_every_box_of_a_group_without_overlaps():
+    import pymupdf
+
+    from buildmetric.drawing.markup import Highlight, markup_pdf
+
+    doc = pymupdf.open()
+    doc.new_page(width=600, height=400)
+    blank = doc.tobytes()
+    # Three identical rooms in one group, side by side and narrower than their label, so the
+    # first place tried (above each box) collides; and a sliver 0.5 x 0.4 pt (a wall stub a
+    # few mm long) that is not worth drawing.
+    rooms = Highlight(0, [(50, 100, 60, 200), (62, 100, 72, 200), (74, 100, 84, 200)],
+                      "GF-R1", "room", ["ML-00001"])  # fmt: skip
+    stub = Highlight(0, [(400, 300, 400.5, 300.4), (450, 120, 560, 130)], "GF-W2", "wall", [])
+    page = pymupdf.open(stream=markup_pdf([(blank, [rooms, stub])]), filetype="pdf")[0]
+    labels = page.search_for("GF-R1: ML-00001")
+    assert len(labels) == 3
+    assert labels[0].width > 10  # each label is wider than its box
+    assert all(
+        not (a & b).is_valid or (a & b).is_empty
+        for i, a in enumerate(labels)
+        for b in labels[i + 1 :]
+    )
+    assert len(page.search_for("GF-W2: no line")) == 1  # the wall's one visible box
+    drawn = [d["rect"] for d in page.get_drawings()]
+    assert not any(r.width < 1 and r.height < 1 for r in drawn)

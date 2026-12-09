@@ -10,24 +10,61 @@ the workbook.
 
 1. Install [uv](https://docs.astral.sh/uv/) once.
 2. On Windows, double-click `BuildMetric.bat`. Otherwise run `uv run buildmetric serve` in the
-   BuildMetric folder.
+   BuildMetric folder. `BuildMetric.bat` runs `uv run` (which first updates the environment) and,
+   only without uv, the `.venv` an earlier `uv sync` made; `BuildMetric.bat doctor` checks the
+   setup instead.
 3. The app opens at http://localhost:8765. Projects are kept in the `data` folder on this
    computer, and nothing is uploaded anywhere. The one exception is the optional AI helper:
    see the AI helper section below.
+
+**About** in the top bar shows BuildMetric's version and the licence of every package it runs
+on, each with its full licence texts. One of them, PyMuPDF (which reads the PDF drawings), is
+under the GNU AGPL v3. Running BuildMetric on your own computer, and showing it to someone in
+person or by sharing your screen, asks nothing more. Before anyone else uses it over a network
+(`--host` other than this computer, a tunnel, a hosted copy) or is given a copy, read
+`LICENSING.md`.
 
 ## 1. Create a project and upload drawings
 
 On the **Drawings** tab, upload either of these:
 
 - **A PDF exported from CAD**: vector lines and real text, not a scan. A PDF that keeps the
-  CAD layers reads best.
+  CAD layers reads best; one without layers is read from its pens (see below).
 - **A DXF file**: model space is read. If the file states its drawing units, the scale is
   exact. If not, the scale is worked out from the dimension text.
+- **A DWG file (optional local converter)**: converted on this computer only if you have installed
+  **ODA File Converter** or **GNU LibreDWG** (`dwg2dxf`) and then read like a DXF. BuildMetric
+  includes neither program; set `BUILDMETRIC_DWG_CONVERTER` to the program's path (`off` disables
+  it, `oda` or `libredwg` chooses which) if not found automatically.
+- **A scanned PDF or image (PNG, JPEG, TIFF — assisted mode)**: scanned sheets have no vector
+  lines or CAD text, so BuildMetric never guesses dimensions from them automatically. Calibrate
+  the scale from two points of a known dimension, use the **Draw** tools (`draw room`,
+  `draw wall`, `draw opening`, or structural draw tools) to trace spaces directly over the scan,
+  and optionally tick **ocr** to read one cropped text/schedule box locally with Tesseract as an
+  unconfirmed proposal. An image may have up to 80 million pixels (about A1 at 300 DPI), counted
+  from the image itself, whatever DPI it declares; scan larger sheets in parts or at a lower
+  resolution. The draw tools appear on a scan once its scale is set; on a vector drawing they
+  appear once walls (or structural members) are read, after the layer roles are set.
 
 For a PDF with several sheets, enter the pages to read: `1`, `1,3-5` or `all`. Each page is
 read on its own.
 
-Scanned drawings and photos cannot be read. The app tells you when a page looks like one.
+**A PDF without layers** is read in *unlayered mode*, once the scale is known. The lines are
+sorted by how they are drawn: wall faces are the heaviest pen, in parallel pairs 60-460 mm
+apart, with their ends; filled small rectangles are columns; open arcs are door swings; thin
+lines in a wall gap, jamb to jamb, are windows. Dashed lines (beams, things above), thin lines
+and heavy lines with no partner are set aside, and so is the sheet frame. The groups appear
+under **Layers** as "(no layer) ..." and can be given other roles like CAD layers. The
+Findings start with what was sorted and how many lines went where. When every line has the
+same pen, the reader says so: check the walls closely.
+
+**Text drawn as lines.** CAD text in SHX fonts is often exported as strokes, not text. The
+reader finds rows of such strokes and marks them on the plan (*text as lines*). If the
+Tesseract OCR program is installed on this computer, it reads them there and its text is
+used like any other: check what it read. Nothing is sent online for this, and the AI helper is
+never used. Without Tesseract, the Findings say how many rows could not be read: re-export the
+PDF with TrueType fonts or SHX text as text, or install Tesseract (set `BUILDMETRIC_TESSERACT`
+to the program's path if it is not in the usual place; `off` turns OCR off).
 
 ## 2. Check what was read
 
@@ -40,6 +77,9 @@ be switched on or off:
 | walls | wall bands, from pairs of parallel lines |
 | openings | gaps in the walls where a door or window sits |
 | schedule, tags, labels | the door/window schedule, the D1/W1 tags and the room names with sizes |
+| region | the part of the sheet read, when you cropped one plan out of it |
+| exterior | the outside faces of the walls (purple): round the building, and round each courtyard, cut-out or space marked open to the sky |
+| text as lines | text drawn as strokes (SHX): green if local OCR read it, orange if not |
 
 Faint marks show gaps in a single wall face. These are often a drawing fault, an open front
 (a toilet cubicle, a passage) or an opening drawn without a jamb.
@@ -54,6 +94,13 @@ Some things are read from how plans are usually drafted:
   is taken as wide as that drawing. Such openings carry a note, "Found from the drawing on
   layer ...": check their widths.
 - **Faces a few mm out of line** are ignored when listing a room's wall lengths.
+- **Hairline gaps**: a space that would be closed but for a gap under 50 mm (a line that stops
+  just short of the one it meets, or two lines drawn side by side) is read as closed. No door or
+  window is that narrow. The Findings say how many spaces this was done for.
+- **Piers beside window jambs**: short blocks of wall no longer than they are thick, standing
+  against a longer wall's face, are set aside rather than read as walls (they would otherwise
+  split the wall at the window). The Findings count them; add them as extra lines if they are
+  brickwork.
 
 The panels on the right list what was read: rooms with sizes and areas, walls, openings,
 schedule rows and the **Findings**. Click any row to see it on the plan. Read the Findings:
@@ -62,7 +109,31 @@ outside any closed space, or dimensions that disagree with the stated scale.
 
 - **measure**: tick it and click two points to check a length on the plan.
 - **Layers**: if a layer was read wrongly, for example furniture taken as walls, give it the
-  right role and press **Read again with these roles**.
+  right role and press **Read again with these roles**. A layer marked **edge** holds lines
+  that close a space without being a wall: the outline of a cut-out, courtyard or void open to
+  the sky. Layers named like `CUTOUT`, `OTS`, `COURTYARD`, `VOID` or a floor or slab
+  opening (`A-FLOR-OPEN`, `SLAB-OPEN`) are marked edge for you;
+  railings are not, because a stair railing would split the stair hall.
+- **Boundary lines**: a space that no wall closes on one side, such as a corridor open to a
+  courtyard or an entrance with no door, is not found as a room. Tick **boundary** under the
+  drawing and click the two ends of the open side. The line is drawn horizontal or vertical,
+  and a line clicked a little short of a wall (up to 600 mm) is taken to the wall. Press
+  **Read again with these boundaries**. The space is then found:
+  - its open side is listed in the room's notes ("Open on 1 stretch(es) ...");
+  - the open side is left out of its wall lengths, so no plaster, paint, skirting or tiles are
+    measured along it;
+  - areas closed only by edge or boundary lines (the courtyard itself) are shown as open areas,
+    not rooms.
+
+  The lines are kept with the drawing. Remove one in the list and read again to undo it.
+- **Plan region**: for a sheet with several plans. Tick **crop** under the drawing and click
+  two opposite corners around one plan, with its dimensions and its title, then press **Read
+  this region**. The tags, room labels, scale and walls are read inside the region; the
+  door/window schedule and the title block are read from the whole sheet, wherever they sit. A
+  plan title written in or just under the region ("FIRST FLOOR PLAN") suggests the level.
+  Boundary lines are dropped when the region or the page changes. For the next plan on the
+  sheet, press **Copy this drawing for another plan** and crop the copy to it. **Read the whole
+  page** removes the region.
 - **Scale**: the scale used, and where it came from (the dimension text, the units a DXF states,
   or you). Walls, rooms and openings are read at this scale, so check it first. If it is wrong,
   you can do any of these:
@@ -71,9 +142,87 @@ outside any closed space, or dimensions that disagree with the stated scale.
     and press **Set from the measured line**;
   - for a DXF whose units were set wrongly in CAD, press **Use the dimension text, not the DXF
     units**.
+- **Kind of drawing**: architectural plans read rooms, walls, openings and door/window schedules;
+  structural drawings (`structural`) read footing, column, beam and slab schedules and layouts
+  (set **Kind of drawing** and press **Read as this kind**, or pass `--structural` in the CLI).
+  For structural drawings, pick footings, columns, beams or slabs on the overlay to set their
+  mark or remove false positives, or use **draw footing**, **draw column** and **draw beam**
+  under the plan. When applying a framing plan to an upper floor (e.g. `FF`), columns shown
+  there are skipped unless you select a lower storey under **Framing-plan columns**.
+
+  The reinforcement written in the schedules is read too: a column headed REINFORCEMENT, MAIN
+  BARS, TIES, STIRRUPS, TOP, BOTTOM, MAIN, DIST, ALONG L or the like, or under a heading over
+  two such columns (REINFORCEMENT over ALONG L and ALONG B), or a row of a column schedule
+  with the marks across (MAIN BARS, TIES under each floor range). Bars by number (`4-16Ø`,
+  `4 NOS 16 TOR`, `4T16`, `4-#16`) and at a spacing (`8Ø @ 150 C/C`, `2L-8Ø @ 150`,
+  `T12@150`, `10 DIA AT 0.15 M`) are read, with `%%c` as Ø. `#16` is read as 16 mm (the
+  Indian use) with a note, since a US bar #16 is another size; on a drawing in feet and inches
+  it is not read. A spacing that changes along the member (`@ 100/150`, `UPTO 600, REST @
+  150`, `AT ENDS ... AT MID`), a reference to a detail, and words not understood are listed
+  in the Findings and not guessed. A cell with only `-` or `NIL` says there are none.
 
   The page is then read again. The dimension text is still checked against a scale you set,
   and the Findings say when the two disagree.
+
+### Select and fix on the drawing
+
+Click a room, wall or opening on the plan to select it (shift-click to add more; a drag pans).
+A click on a row of **Rooms found**, **Walls found**, **Openings found** or **External faces
+found** selects the same shape. The **Selected** panel shows:
+
+- what was read: size, tag, area, and the reader's notes;
+- **In the model**: the entries made from it once the drawing is applied. Click one to open its
+  row on the Rooms, Openings or Walls tab;
+- the **measurement lines** that use it, once the takeoff has run. Click a line to open it in
+  the takeoff.
+
+The same works the other way: in the takeoff, click a line's description (or ◎) to open the
+drawing with what the line was measured from selected; on the Rooms, Openings and Walls tabs,
+◎ does the same for a row.
+
+When the reader missed or split something, fix it from the **Selected** panel:
+
+- **Room name**: name an unnamed space (an electrical room, a store under the stairs), or
+  rename one. Select several spaces to name them all at once.
+- **Not a room (shaft, void)**: the space is left out of the rooms. **Open to the sky (duct,
+  light well)**: also left out of the rooms, and its walls' faces become external faces, with
+  an outline of their own. **A room** undoes either.
+- **Tag**: give the selected openings another tag. For one D4 of several that is a D4P (a PVC
+  door where the others are flush), select it, type `D4P` and choose D4 under **A new tag takes
+  the size of**: the D4P type is added with the D4 size when you apply the drawing (change its
+  size if it differs).
+- **Not an opening** and **Not a wall**: remove a gap read as an opening (a passage split where
+  partition ends line up, the open side of a recess), or a line pair read as a wall. Either
+  way the spaces on both sides become one, and a tag near a removed opening is set aside
+  rather than given to another opening.
+
+To add what was not read, tick one of the draw tools under the plan:
+
+- **draw wall**: click the two ends of the wall's centre line, then enter its thickness. An end
+  clicked a little short of a wall is taken to it. The rooms either side are read again.
+- **draw opening**: click its two jambs along the wall, then give its tag.
+- **draw room**: click two opposite corners. Use it where no closed space was found; where a
+  wall is missing, draw the wall instead, so no area is counted twice.
+
+Every change is listed under **Edits on the drawing**, with how many shapes it found. Edits are
+kept with the drawing and applied every time it is read: with other layer roles, another scale
+or another plan region. An edit that finds nothing (the drawing changed) is shown in red and
+never moved to another shape. Remove an edit to undo it. Edits are dropped when the drawing's
+page changes, because they are kept at their place on the page.
+
+Apply the drawing to the model again to use the edits, or after uploading a drawing revision.
+What you set by hand on the entries read again is kept: finishes, heights, materials, sill
+finishes, and names and tags you entered where the drawing gave none — also when a wall or room
+shifted slightly or grew on a revision. This holds also for a room whose id changed because it
+was named or resized on the drawing; the beams, openings and bar groups that refer to it are
+updated.
+
+- **Uploading a drawing revision:** open the drawing and use the **Revision** panel. The
+  previous PDF or DXF is archived (available to inspect or download), while your level, drawing
+  kind, layer roles, scale, plan region, boundary lines and edits are carried over automatically.
+  Any edit that no longer matches a shape on the new sheet is pointed out so you can remove or
+  re-pick it before pressing **Apply to model**. When a baseline exists, re-applying shows the
+  net changes and lapsed verifications with a link to the **Changes** tab.
 
 ## 3. Apply to the model
 
@@ -88,25 +237,112 @@ adds:
   least 20 mm deep) become cut-outs;
 - each wall, described by grid lines (e.g. `Grid no. - A/1 to 4`);
 - each opening, with its host wall and the rooms on either side. Identical openings are
-  grouped.
+  grouped;
+- the **external faces**: one entry per outline of the outside faces of the walls, round the
+  building and round each courtyard, cut-out or space marked open to the sky. Each has its
+  length along the walls and the openings in it. Stretches along edge or boundary lines (no
+  wall) are left out of the length, and the Findings say how long they are.
 
 If you apply a drawing to the same level again, the entries that came from a drawing are
-replaced. Entries you typed yourself are kept. The app asks before it replaces anything.
+replaced. Entries you typed yourself are kept, and so are the values you set by hand on the
+entries read again (see Select and fix on the drawing). The app asks before it replaces
+anything.
+
+A structural drawing whose schedules give reinforcement also drafts **bar groups** for the
+members on the level (footings, frame beams and slabs on it; columns on the columns' level),
+matched by the footing or column type, or by the **Mark** of a frame beam or slab (`FB1`,
+`S1`; set by the reader from the drawing's tags, or by you in the Structure tab). A schedule
+with no scale (schedules only) gives bars to members already in the model, entered by hand or
+read from another drawing. Each bar callout is a group: footing and slab bars along L or B
+(MAIN and DIST of a slab: the short and the long span; `BOTH WAYS`: one group each way; TOP
+and BOTTOM: one group each), column main bars along the height, beam bars along the beam,
+ties as closed stirrups (rings on a circular column), extra and cranked bars without lengths.
+What a schedule does not say is left empty, so those bars are `MISSING_INFO` until you enter
+it: the laps and how far the main bars of columns, beams and slabs run on into other members
+(`laps`, `from_member.bearing_mm`; footing bars and ties are drafted with 0), a direction not
+written, a zoned spacing, a diameter not read. Every drafted group has a **review note**, so
+its bars are `NEEDS_REVIEW` until you check them against the drawings and clear it (in the
+**Reinforcement** tab, section 4, where you also complete what is missing). Applied
+again, the schedule's values come from it again (with a note where they changed, and the
+review note back), and what you entered on the groups is kept; bar groups you added yourself
+are never touched. Applying with bars turned off (`"bars": false`, or `--no-bars` in the CLI)
+leaves the bar groups as they are.
 
 ## 4. Fill in what the drawing does not say
 
 The banner at the top lists what is still missing.
 
-- **Project**: for each level, set the plaster height and brick height.
+- **Project**: for each level, set the plaster height, brick height, **external height** (for
+  outside wall faces), and **storey height** (default height for columns).
+- **Structure**: review **Footing types (schedule)**, **Footings** (`excavation_depth_mm`),
+  **Column types (schedule)**, **Columns**, **Frame beams**, **Slabs**, **Staircases** (with
+  flights and landings), **Extra-height formwork areas** and **Lintels**. Clear a row's
+  **Review note** once you verify a schedule-vs-drawing conflict. Use **Repeat columns to levels…**
+  to copy columns from a lower storey explicitly onto upper storeys. Use ◎ on any row to jump
+  to the drawing overlay and schedule row.
+- **Reinforcement**: the bar groups of each member, as the bar bending schedule measures them.
+  Nothing on this tab is worked out in the browser: the statuses, lengths, counts and weights
+  come from the takeoff engine, for the model as saved, and update after each save. Until the
+  model is complete (the problems in the banner), nothing is computed and the tab lists what
+  is missing.
+  - **Members** lists the footings, columns, frame beams, slabs and staircases with their size
+    and their bar groups. Click one to list only its bars, or press **Add bars** to start a
+    group for it; **Add bars of no member** is for bars no member holds (give **Members
+    alike**). The **Bars (n)** link at the end of each row of the Structure tab opens the same
+    list. The bars can also be listed by level and diameter.
+  - **Bar groups** has a row for each group: its mark, diameter, shape, count and laps, and the
+    engine's status, cutting length, number of bars and total length. **Clear** removes a
+    review note once the bars are checked against the drawings. **Other direction** adds the
+    same bars running the other way: a new group, entered by you, along B for bars along L (or
+    along L for bars along B), with `along L` and `along B` swapped in its mark. **Duplicate**
+    copies a group. **Lines** opens the takeoff lines that weigh it.
+  - Click a group's id to edit it: its level, member, mark, diameter and layer; its shape,
+    chosen from ten pictures, with a large sketch lettered a to f; its segments, typed in mm or
+    taken **From the member's size** (the way the bars run, the cover, a leg, and how far they
+    run on beyond each end); the bars in each member, or a spacing (the span and end distance
+    are the member's and the cover when left empty); the laps, lap length and hook allowance
+    (the rule set's when empty). A value left empty that the bars need is shown red, and they
+    are MISSING INFO until it is given. **Computed by the engine** shows the segments, hooks,
+    bend deductions, laps, cutting length, bars and total length, with the engine's notes.
+  - **Totals by diameter**, for the whole schedule and for each level, the **Steel abstract**
+    (what the schedule weighs against what the steel items bill) and the **Bar issues** are
+    the engine's too. Bars missing information are not counted; their diameter says MISSING
+    INFO.
+  - ◎ shows on the drawing the schedule cell a group was read from. On the drawing, the
+    **Bars** column of a structural schedule and a selected member list their bar groups. In
+    the takeoff, **Bars** on a steel line lists the groups it weighs, and the **Bar bending
+    schedule** panel gives the totals by diameter.
 - **Rooms**: the finishes of each room. A finish is a short key, such as `vitrified` or `cp12`,
   that links the room to a BOQ item with the same calculator and key. Use **Set a finish for
   every room** to fill a whole group at once. An L-shaped room is entered as its bounding
   rectangle with **cut-outs**. Check the cut-outs the reader proposes.
+
+  A room with wall tiles (a `dado` finish) needs its **Dado ht**, and a room with skirting its
+  **Skirting ht**. Plaster and paint are then measured above them, as the rule set says.
+
+  **Beams below the slab** lists beams that drop below the slab inside a room, from the
+  structural drawings: the room, the length, the depth below the slab, and the sides exposed
+  (2, or 1 for a beam along a wall face). Where the rule set says so, their sides are measured
+  with the room's ceiling plaster: Nos = sides × beams × rooms of the row, × length × depth.
+  Their soffits are inside the room's L × B already. A beam in a room with no ceiling plaster
+  finish is reported.
 - **Openings and Walls**: check the host wall, the rooms on either side and the wall thickness.
+  In the opening types, set **Leaves** to 2 for a double door: items that count leaves use it.
   Walls are measured as brickwork unless you say otherwise. **Set the height or material of
   many walls** chooses walls by level, thickness and grid line and sets their brick height (for
   example 2100 for toilet partitions, or floor to beam bottom under a deeper beam) or their
   material; an empty height goes back to the level's brick height.
+- **External faces** (Walls tab): check each outline's length and openings against the
+  drawing (◎), and give it **Finish** (of an `external_plaster` item) and/or **Paint finish**
+  (of an `external_paint` item). Bulk setters apply plaster or paint finish across all faces.
+  A face's own **Height** overrides the level's external height, and **Count** stands for
+  identical outlines (three ducts alike). Use **External face steps & gables** below the table
+  to replace uniform height with stepped horizontal bays (each with its own height and optional
+  openings) and/or add triangular **gable** peaks (`0.5 × base × rise`), or mark a face
+  **Gable only**, or review and apply proposals read from an **Elevation drawing** (under
+  **Drawings** -> set kind to Elevation drawing -> inspect bays/gables/datums -> click **Apply
+  selected proposals**; reading an elevation never changes the model automatically). An outline or
+  finish no item measures is reported.
 - **BOQ items**: import them from the tender's Excel or CSV file. A preview is shown first, and
   you tick the rows to add.
   - Every sheet is read. An item that appears again on another sheet (in the abstract or a
@@ -114,15 +350,183 @@ The banner at the top lists what is still missing.
     (for example a measurement sheet whose lines would otherwise be listed).
   - Rows without an item number usually belong to measurement lines, so they start unticked.
   - The agreement or BOQ number is taken as the item number, not the serial number.
-  - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`) are recognised. `MT` is left for
-    you to choose, because in estimates it means metric tonne.
+  - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`) are recognised. `MT` (and
+    `M.T.`, `tonne`) is read as the metric tonne, as estimates use it, never as metres.
+  - A project takes the item numbers, descriptions and units only. The file's quantities,
+    rates and amounts are read by an estimate's **Agreement** tab (see "The agreement in the
+    app" below).
 
   For each item, choose the calculator that measures it and the finish key it applies to. An
   item that BuildMetric does not measure can be removed or entered as a manual item.
+
+  - **Wall tiles** (calculator `dado`) measure the rooms whose `dado` finish is the item's
+    key, up to each room's dado height. Openings in the tiled zone are deducted on each tiled
+    face, and their jambs are added, as the rule set says.
+  - **Doors and windows** (calculator `openings`) choose opening types by **Tags** (`D1 D2`)
+    or by **Kinds** (`door`, `window`, `ventilator`, `glazing`, `opening`). They give one line
+    per type and level:
+    - in Sqm, width × height; with **Frame (mm)**, the shutter inside a frame that wide
+      (width − 2 × frame, height − frame, or − 2 × frame where the frame has a sill member);
+    - in Rmt, the frame: 2 × height + width, plus the width again for a sill member;
+    - in Nos, the openings, or their leaves when **Count** is set to `leaves`.
+
+    Which kinds of frame have a sill member is a rule of the rule set. An opening whose type
+    is not in the schedule gives a MISSING INFO line, because its size is unknown.
+  - **External plaster & external paint** (`external_plaster` selecting `Finish`, and
+    `external_paint` selecting `Paint finish`) measure the external faces — rectangular height,
+    horizontal steps, plus any triangular gable peaks — less the openings listed with each face
+    or step, according to the rule set's opening bands and (for painting) `surface_factor` (1.0
+    for flat surfaces unless a textured/corrugated multiplier is confirmed in the rule set). In
+    the supplied rule set: none up to 0.5 m²; half of it up to 3 m² (the inside face has its own
+    finish); over 3 m², all of it, with the reveals (jambs, soffit and sill) added at half the
+    wall thickness. A contract with different deduction bands or a painting surface coefficient
+    needs an edited rule set (see Measurement rules).
+  - **Footings** are read from a structural drawing (sections 2 and 3), or entered in the
+    **Structure** tab or the model file (`examples/sample_frame.yaml` is a worked example): a
+    footing schedule, `footing_types`, and the `footings` of each type with their
+    count and excavation depth (ground to the bottom of the PCC bed). A footing type is a pad
+    L × B, `depth_mm` deep, with optionally a sloped top (`slope_height_mm` up to
+    `top_length_mm` × `top_breadth_mm`) and a pedestal on it, and a PCC bed under it:
+    `pcc_thickness_mm` (0: no bed) and `pcc_projection_mm` beyond the footing on every side
+    (0: flush). A bed left blank is not assumed: what needs it says MISSING INFO. Four
+    calculators measure footings, each selecting footing types by **Tags** (empty: all):
+    - `excavation`: Nos × (L + 2 × side) × (B + 2 × side) × depth, side being the rule set's
+      working space, beyond the PCC bed when the rule set measures it from the bed;
+    - `footing_pcc`: the bed, Nos × (L + 2 × projection) × (B + 2 × projection) × thickness;
+    - `footing_concrete`: the pad, the sloped top as a frustum, and the pedestal. The column
+      measured with the columns starts on top of the pedestal;
+    - `footing_formwork`: the sides of the pad, the pedestal and (by the rule set) the PCC bed,
+      Nos × 2(L + B) × height. A sloped top is not formed up to the rule set's inclination
+      (30° in the supplied rule set); a steeper one says MISSING INFO, for an extra line.
+
+    The filling of the trenches is a derived item: the excavation, less the PCC bed, less the
+    footing concrete (group `Footings`). Enter the foundation as a level of its own.
+  - **The frame** (columns, frame beams and slabs) is read from structural drawings too, or
+    entered in the **Structure** tab or the model file (see `examples/sample_frame.yaml`):
+    - a column schedule, `column_types` (width × depth, or a diameter), and `columns`: a count
+      of one type through one storey. A column's height is its `height_mm`, or the level's
+      `storey_height_mm`: from the top of the floor (or of the footing or its pedestal) to the
+      top of the floor above. A column on a footing with a pedestal starts on top of the
+      pedestal, which is measured with the footing;
+    - `frame_beams` (not the `beams` measured with the ceiling plaster): length clear between
+      the columns, width, overall depth, the thickness of the slab they carry, and
+      `on_ground` for tie and plinth beams cast on the ground;
+    - `slabs`: panels L × B × thickness, as measured (clear between beams where beams are
+      measured their full depth), with their `openings`; a chhajja or sunshade is a slab too;
+    - `lintels`: rules naming the openings that have lintels, by type (`tags`) or `kinds`, with
+      their depth and bearing on each side. The lintel is (width + 2 × bearing) × the wall's
+      thickness × depth; nothing is assumed, so a blank depth, bearing or wall says MISSING
+      INFO. Brickwork does not deduct lintels.
+
+    Eight calculators measure them, two per member: `column_concrete` and `column_formwork`
+    (2(b + d) × height, or π × d × height), `beam_concrete` and `beam_formwork` (soffit and two
+    sides; two sides only for a beam on the ground), `slab_concrete` and `slab_formwork` (the
+    soffit), `lintel_concrete` and `lintel_formwork` (soffit and two sides). Each member's lines
+    are a group (Columns, Beams, Slabs, Lintels), so one item can measure several members with
+    **Also measures** and still show each; split items by level with **Levels** (up to plinth,
+    above it). Which member a junction is measured with is a rule: columns their full storey
+    height or to the slab soffit, beams their full depth or below the slab, beam formwork's
+    sides below the slab or full depth, the soffit of a beam on the ground formed or not.
+    Openings in slabs are deducted above the rule set's thresholds (0.1 m² for concrete,
+    0.4 m² each for formwork, in the supplied rule set). A mix of junction rules that measures
+    the slab over a column twice, or not at all, is reported.
+  - **Staircases** (`staircases`), each on the level it starts from, with its `waist_mm`:
+    - `flights`: width, and the inclined length (`inclined_length_mm`), or the horizontal
+      `going_mm` and vertical `rise_mm`, from which the length √(going² + rise²) is computed
+      exactly (the workbook writes it as `=SQRT(2.7^2+1.6^2)`); `steps` with their `tread_mm`
+      and `riser_mm`; `side_edges` (0, 1 or 2 sides not against a wall); `risers`, if the
+      edges count another number of risers than steps;
+    - `landings`: L × B, `thickness_mm` (blank: the waist), `edge_mm` (a free edge), and
+      `on_ground` for a landing cast on the ground (no soffit formwork);
+    - landing beams are frame beams with `landing: true` and the waist as `slab_thickness_mm`:
+      their depth below the waist, or overall, by the rule set (`concrete.landing_beam_depth`).
+
+    `stair_concrete` measures the waist slabs (Nos × inclined length × width × waist), the
+    steps (Nos × width × tread × riser / 2) and the landings; `stair_formwork` the flights'
+    soffits; `landing_formwork` the landings' soffits; `edge_formwork` (in Rmt) the open sides
+    of flights, the risers, and the free edges of landings and slabs (`edge_mm` on a slab), up
+    to the rule set's thickness (200 mm in the supplied rule set; a thicker edge says MISSING
+    INFO).
+  - **Extra for height** (`extra_height_areas`): plan areas whose formwork is propped higher
+    than usual (a stair well, a double-height hall), with their `prop_height_mm`.
+    `extra_height_formwork` measures each area once for every stage (1 m or part, in the
+    supplied rule set) above the rule set's height (3.5 m); an area at or below it gives
+    nothing, and is listed.
+  - **Reinforcement** (`bar_groups`, drafted from the schedules of a structural drawing (see
+    section 3), or entered in the **Reinforcement** tab or the model file): each group is bars
+    of one mark in a member (a footing, column, frame beam, slab or staircase entry, whose count it
+    takes) or in no member (give `members`): a diameter, a shape (`straight`,
+    `straight_hooked`, `l_bar`, `u_bar`, `crank`, `stirrup`, `ring`, `link`, `chair`, or
+    `custom` with its own bends and hooks), its segments a to f in mm or `from_member` (to
+    derive segments and spacing spans from footing, column, beam or slab dimensions and the
+    rule set's `bbs.cover_mm`), the bars in each member (`per_member`, or `spacing_mm` along
+    `span_mm` with `end_mm` at each end), and laps. The cutting length is the segments, plus
+    the hooks and laps, less the bends, as the rule set says: in the supplied rule set nothing
+    is deducted at bends, each stirrup or tie hook adds 10 diameters (at least 75 mm), laps
+    are 50 diameters, cutting lengths are not rounded, and the kilograms of each diameter are
+    its metres times the IS 1786 nominal mass, rounded to 3 decimals. A diameter with no mass
+    in the rule set is not weighed (`MISSING_INFO`); bars over the stock length without laps,
+    double mats without chairs and steel ratios (`kg/m³`) outside the indicative bands are
+    flagged. The schedule is in the takeoff's JSON (`bbs`) and on the workbook's **BBS**
+    sheet: a row per bar group (its segments a to f, hooks, bend deductions, laps, cutting
+    length and total length, each a formula of the row), a column of metres for each diameter,
+    and below them, for each level and for all levels, the metres, the unit weight, the
+    kilograms (`ROUND(metres x kg/m, 3)`) and the tonnes of each diameter.
+  - **Steel items** (calculator `reinforcement`, unit `MT` or `Kg`): the weight of the bars on
+    the bar bending schedule, one line for each diameter at each level, whose L is that
+    level's tonnes (or kilograms) on the BBS sheet. `Diameters` chooses the diameters an item
+    weighs (for example `8` in one item and `10, 12` in another); empty weighs every
+    diameter, and `Levels` splits the steel by level. A diameter weighed by no steel item, or
+    by two, is flagged on the Review sheet. A diameter with no mass in the rule set gives a
+    `MISSING_INFO` line, and bars missing information make their diameter's line
+    `NEEDS_REVIEW`. In the supplied rule set (`bbs.item_round_at: item_total`) a steel item's
+    lines and level totals are not rounded, only its total (to 3 decimals), so the lines add
+    up to the BBS sheet's tonnes; finishes and concrete keep their own rounding
+    (`rounding.round_at`). Set `bbs.item_round_at: line` to round each steel line instead.
+  - **Steel Abstract** (a workbook sheet, with steel items): for each diameter, the BBS
+    sheet's metres, unit weight, kilograms and tonnes, against the kilograms the steel items'
+    lines bill (summed from the Measurement sheet) and the difference; then each steel item's
+    total in tonnes, and the items against the schedule. Every number is a formula linked to
+    the BBS and Measurement sheets. A diameter the steel items do not bill once, as each level
+    weighs it, is reported (`STEEL_NOT_RECONCILED`); a difference of rounding alone (each
+    level's kilograms, each item's total) is shown on the sheet only.
+  - **Also measures** lists the further calculators of an item that measures more than one
+    thing, such as a floor and its skirting under one item number. Set them in the model
+    file, under the item's `also:`.
 - **Extra measurement lines**: lines the drawing cannot give, such as a ledge, a column offset,
   or an item measured by hand. Add them under the BOQ items table for an item, or under the
   rooms table for one room and calculator. Quantity = `Nos` × each dimension given; a negative
   `Nos` is a deduction. A manual item is measured only by its extra lines.
+  - **Form**: a line can take another shape than `Nos × L × B × H`, written with its own
+    formula in the workbook:
+
+    | Form | Quantity | For example |
+    |---|---|---|
+    | `perimeter` | Nos × 2(L + B) × H | formwork to the four sides of a column or footing |
+    | `u_section` | Nos × L × (B + 2H) | formwork to a beam's soffit and two sides |
+    | `two_sides` | Nos × 2 × L × H | formwork to a beam cast on the ground (no B) |
+    | `frustum` | Nos × (L + B) × H, with L = A1 + A2, B = √(A1·A2), H = h/3 | the sloped part of a footing: L × B at the bottom, Top L × Top B at the top, H high |
+    | `circle_area` | Nos × π × L² / 4 × H | a round column, L its diameter (no B) |
+    | `circumference` | Nos × π × L × H | its formwork |
+
+    A frustum's L, B and H are written in the workbook as formulas of its two ends and height
+    (`=1.5*1.8+0.5*0.6`, `=SQRT(1.5*1.8*0.5*0.6)`, `=0.25/3`), as measurement sheets write
+    them, and its quantity is computed from the exact ends.
+  - **Group**: an item's lines can be put in groups (Footings, Columns from foundation to
+    plinth, ...). Each group gets a heading and its own total in the workbook; the item total
+    adds up the lines, not the group totals.
+- **Derived lines**: a line whose L is the total of another item, or of one group of its lines,
+  with a factor as its Nos: filling as the excavation (factor 1), less the PCC (−1), less the
+  concrete in the footings (−1, group Footings); an "extra for" item on a share of another
+  item's quantity (0.25). Add them below an item's extra lines; an item whose calculator is
+  `derived` is measured by them alone. The two items must be in the same unit, and items may
+  not derive from one another in a circle. In the workbook the L cell refers to the other
+  item's total cell. If that total has lines to review or missing, the derived line is marked
+  NEEDS REVIEW; if the group does not exist, MISSING INFO.
+- **Levels** of an item: an item measures every level unless its **Levels** column names some,
+  such as the work up to plinth level in one item and above it in another. Enter the
+  foundation and plinth as levels of their own for this. Extra and derived lines keep the
+  level written on them.
 
 The **Show on the drawing** button next to a room or opening shows where it was read from.
 
@@ -148,6 +552,8 @@ unconfirmed rule set. Then it writes the workbook, with these sheets:
 - Summary
 - Measurement: every line, with formulas that recompute the values
 - Abstract, with a check column that must read 0
+- BBS, with bar groups: the bar bending schedule; and Steel Abstract, with steel items: the
+  steel of each diameter on the schedule against what the steel items bill
 - Schedules
 - Review: every rule each quantity depended on, with its source
 - Trace: every line by its Ref, with the rooms, walls or openings it was measured from, how
@@ -165,6 +571,51 @@ The **History** tab keeps earlier versions of the project: before every import, 
 drawing applied, before every accepted suggestion, and every 10 minutes while you edit. Press
 **View** to look at a version, or **Restore** to go back to it. The current state is saved
 first, so a restore can itself be undone. The activity list shows what was changed, and when.
+
+## 7. Baselines and changes
+
+A baseline freezes the takeoff as it stands: every line with its dimensions, quantity and status
+(VERIFIED where you verified it), and every item's total, with the rule set and the BuildMetric
+version that measured them. It is written once and never changed; there is no way to edit or
+delete it in the app.
+
+On the **Changes** tab of a project, give the baseline a label (for example "Tender drawings")
+and an optional note, and press **Freeze a baseline**. The model must be complete. Later, after
+the drawings or the model change, press **Compare** on a baseline to see:
+
+- the counts: lines added, removed, changed, changed in status only, and unchanged;
+- each BOQ item that changed: its total then and now, and the difference;
+- each line that changed: its quantity then and now, the difference, and what changed (for
+  example `L 3.6 -> 3.8`, a description, or the item a derived line takes its length from);
+- every line that was VERIFIED in the baseline and has changed since, or is no longer measured,
+  marked in yellow. **Check again** opens the line in the takeoff, highlighted, so you can check
+  it and verify it again.
+
+A line is followed by what it measures (the room, wall or opening it comes from), not by its
+quantity, so a room that grew is "changed", not "removed" and "added". A room renamed is still
+the same line. Lines that are otherwise alike are paired in their order. Another rule set, or
+another BuildMetric version, is named at the top. An item measured in another unit than in the
+baseline gets no difference.
+
+**Export Excel with the Changes sheet** writes the workbook with a **Changes** sheet before the
+Review: the items, then the lines that changed, with the quantity now linked to the Measurement
+sheet, the difference as a formula (now − baseline) and the sum of the differences. A line's
+Ref links to its row on the Measurement sheet.
+
+An estimate has a **Changes** tab too: its baseline holds every block, and the changes are
+listed block by block (a block added or removed since is named). A line's Ref opens that
+block's project at the takeoff.
+
+On the command line:
+
+```
+uv run buildmetric baseline model.yaml -o tender.baseline.json --label "Tender drawings"
+uv run buildmetric takeoff model.yaml -o out/now.xlsx --baseline tender.baseline.json
+uv run buildmetric estimate estimate.yaml -o out/now.xlsx --baseline tender.baseline.json
+```
+
+`baseline` refuses to overwrite a file that exists. With `--baseline`, the workbook gets the
+Changes sheet and the changes of each item are printed.
 
 ## AI helper (optional)
 
@@ -192,7 +643,16 @@ Rules such as these live in a rule set:
 - whether door sills are added to flooring;
 - how jambs and sills are measured;
 - skirting at openings;
-- rounding.
+- which openings in wall tiles are deducted, and whether their jambs are tiled;
+- which kinds of door or window frame have a sill member;
+- whether beam sides are measured with the ceiling plaster;
+- which openings are deducted from external plaster, by how much, and how deep their reveals
+  are;
+- the working space round footing excavation, which member a column-beam-slab junction is
+  measured with, and which faces of a member are formed (for the structural items to come);
+- rounding: to how many decimals, and where. `round_at: line` (the default) rounds each line
+  and adds up the rounded lines; `round_at: item_total` leaves the lines unrounded, as many
+  sheets do for excavation and concrete, and rounds only the item total.
 
 The supplied rule set, `india_pwd_default`, is **DRAFT_UNCONFIRMED**. It follows common
 IS 1200 / CPWD practice, but the engineer-in-charge must confirm it against the contract before
@@ -212,6 +672,215 @@ On the **Project** tab, **Measurement rules** lists every rule with its value an
 - **To undo**: **Withdraw confirmation**, or **Back to the packaged preset**.
 
 Each of these steps is recorded in the activity list.
+
+## Estimates of several blocks
+
+An estimate often covers several buildings under one agreement (a college block and a hostel
+block, say). Each block is measured as its own building model; the estimate adds up the blocks'
+quantities of each BOQ item.
+
+### In the app
+
+1. Make one project for each block and complete it as usual (drawings, model, BOQ items, rule
+   set, verified lines).
+2. On the home page, under **New estimate**, type the name of work, choose the first block's
+   project, and give the block an id (it begins the names of the block's sheets: "A
+   Measurement") and a name. Click **Start the estimate**.
+3. In the estimate's **Blocks** tab, add the other blocks one at a time. Each row shows whether
+   the block's project is found, whether its model is complete (click to see its problems),
+   and its rule set. Rename, reorder or remove blocks there; removing a block keeps its
+   project. The estimate is saved as you go, but only when it is valid: two ids that differ
+   only in capitals, an id with `[ ] : * ? / \`, or the same project twice are refused, and
+   the tab lists why until you fix it.
+4. Open the **Abstract** tab. Each block is measured from its project with the lines its
+   reviewers verified, and the blocks' totals of each item are added up. A block's figure
+   opens that block's Takeoff tab with the item open, where you can check and verify its
+   lines; back in the estimate, verified lines show as VERIFIED. If a block cannot be measured
+   yet (its model is not complete), the Abstract names the block and lists its problems.
+5. Click **Export Excel** for the workbook of all blocks (described below). Its Trace sheet
+   says on which drawing each block's entries were read, and its Summary how many lines of
+   each block are verified and how many earlier verifications no longer match.
+
+The app has no way to delete a project. If a project's folder is removed from the data folder
+by hand, its block shows "not found": remove the block from the estimate.
+
+### On the command line
+
+```
+uv run buildmetric estimate examples/sample_estimate.yaml -o out/estimate.xlsx --json out/estimate.json
+uv run buildmetric check examples/sample_estimate.yaml
+```
+
+The estimate file names the work and lists the blocks, each with an id, a name and its model
+file (read relative to the estimate file):
+
+```yaml
+info:
+  name_of_work: Construction of a college and hostel
+blocks:
+  - {id: COLLEGE, name: College block, model: college.yaml}
+  - {id: HOSTEL, name: Hostel block, model: hostel.yaml}
+```
+
+- **Item codes.** An item with the same BOQ code in two blocks is the same item: its estimate
+  quantity is the sum of the blocks' totals, each rounded as on that block's measurement sheet.
+  It must be in the same unit in every block; otherwise it gets no estimate total and the
+  Review lists an error. A different description is a warning, and the first block's is used.
+- **Rule set.** Every block must be measured by the same rule set (`--rules` sets one for all).
+  Blocks measured by different rules are an error, and every estimate total needs review until
+  they agree. While any block's rule set is unconfirmed, the estimate's sheets say which.
+- **The workbook.** It starts with a Summary and an Abstract of all blocks: each block's figure
+  links to its item total on that block's own measurement sheet, and the total adds them up.
+  Then come each block's sheets, named after its id ("HOSTEL Measurement", "HOSTEL Abstract",
+  "HOSTEL BBS"...), and last the Review and Trace of all blocks, with a Block column.
+  - Excel allows 31 characters in a sheet name, so a long block id is shortened to 16
+    characters.
+  - Block ids that would give the same sheet names are told apart by "~2", "~3".
+  - Block ids cannot contain `[ ] : * ? / \` or differ only in capitals.
+
+### The agreement, rates and extra items
+
+An estimate can also carry the agreement's schedule of quantities and rates, the extra items,
+and the charges (a tender premium or rebate, a cess, a tax). The workbook then prices the work:
+each item's amount from the agreement and from what the blocks measure.
+
+```yaml
+agreement:                       # the agreement's rows, in its order
+  - heading: Earth work
+  - code: "EW-1"
+    description: Earthwork in excavation in foundation trenches
+    unit: Cum
+    qty: 99.2                    # the quantity the agreement was let for
+    rate: 245.50                 # rupees per unit
+extra_items:                     # work the agreement does not have
+  - code: "13"
+    description: Aluminium tower bolts
+    unit: Nos
+    rate: 185.00
+    rate_source: Schedule of rates, item 9.12
+    approval: Order no. 1        # when there is one
+charges:                         # applied in this order; each states its own percentage
+  agreement:
+    - {name: Tender premium, percent: 4.75, base: total, citation: Agreement clause ...}
+    - {name: Cess, percent: 1, base: running, citation: Government order ...}
+  extra:
+    - {name: Cess, percent: 1, base: total, citation: Government order ...}
+```
+
+`examples/sample_estimate_priced.yaml` is a complete example (with made-up figures):
+
+```
+uv run buildmetric estimate examples/sample_estimate_priced.yaml -o out/priced.xlsx
+```
+
+- **Codes.** The blocks measure the agreement items and the extra items under the same BOQ
+  codes. An item the blocks measure that is in neither list has no rate: it is listed apart,
+  with an error, and left out of the amounts. A code cannot be both an agreement item and an
+  extra item.
+- **Amounts.** An amount is ROUND(quantity x rate, 2); a charge is ROUND(base x percent / 100,
+  2), its base the items' total (`base: total`) or that total and the charges above it (`base:
+  running`; a negative percentage is a rebate); the grand totals are rounded to the rupee.
+  These decimals are rules of the rule set (`amounts`, india_pwd_default 0.7.0), with their
+  citations, for the engineer to confirm. The percentages of the charges are never assumed:
+  each is entered with its citation.
+- **Nothing is taken as 0.** An item without a rate, or an agreement item without its
+  quantity, has no amount: the workbook shows "-", the Review lists an error, and the totals,
+  which add up the amounts there are, are marked MISSING_INFO. An agreement item no block
+  measures has no measured quantity (a warning). An extra item without a rate source needs
+  review.
+- **Units.** An item the blocks measure in another unit than the agreement's (Sqm against Rmt,
+  or quintals against MT) is not priced and is an error: quantities are never converted.
+  Quintals (`Quintal`; a BOQ's "Qtl" or "Qntl" is read as it) are for materials such as
+  cement; steel items are weighed in MT or Kg only.
+- **Rule sets before 0.7.0** have no amount rules. Blocks measured by them still add up as
+  before, but a priced estimate then has no amount at all (an error says which blocks): measure
+  the blocks by the packaged preset 0.7.0, or add an `amounts` block with citations to your
+  rule set. Blocks whose rule sets round money differently are an error too.
+- **The workbook.** The Abstract becomes an Abstract of Cost: under A, each agreement item
+  under its heading with the agreement quantity, rate and amount, each block's quantity (linked
+  to its measurement sheet), the measured quantity and its amount; the total, each charge (its
+  percentage in the Rate column, its citation in the Remark) and the total with the charges.
+  Under B, the extra items with their charges, from the **Extra Items** sheet that follows the
+  Abstract (each extra item's quantities, rate, amount, rate source and approval; its lines stay
+  on the blocks' measurement sheets). Then the value of the agreement and the measured work
+  priced, each a grand total. The Summary repeats the grand totals; the Review lists the amount
+  rules with their citations. Every amount is a formula.
+
+### The agreement in the app
+
+An estimate's **Agreement**, **Extra items** and **Charges** tabs edit the same lists as its
+`estimate.yaml`. Every change is saved when the estimate is valid; until then its problems are
+listed and nothing is stored. Quantities, rates and percentages are kept exactly as typed (a
+comma or a space is dropped, nothing else). The browser never computes a figure: every amount,
+charge and total is the server's.
+
+- **Agreement.** Headings and items in the agreement's order, each with its number,
+  description, unit, agreement quantity, rate and remark; move a row with ↑ and ↓, add an item
+  or a heading below the table. An item without a quantity or a rate is marked, and its amount
+  stays missing, never 0.
+  - **Copy the blocks' BOQ items** adds each BOQ item of the blocks' projects that neither the
+    agreement nor the extra items has, with its number, description and unit only. An item the
+    blocks give in different units is not added; the message says which.
+  - **Import the agreement from a BOQ file** reads the agreement's BOQ (.xlsx or .csv). Besides
+    numbers, descriptions and units, it reads the quantity, rate and amount where the file has
+    those columns: `Qty`, `Quantity`, `Agreement Qty`, `BOQ Qty`, `Rate`, `Rate (Rs.)`,
+    `Amount`. A column of executed, revised, excess or saving quantities, or of a rate in
+    words, is not the agreement's and is left unread; the preview names the columns read and
+    left out. Figures are read as written: `1,250.50`, `Rs. 98.20` and `1,22,799.10/-` are
+    numbers; `as per actual` or `L.S.` is not a number and is not read.
+  - The preview shows each row with the file's figures and the amount the estimate gives it,
+    ROUND(qty x rate) as the blocks' rule set rounds money. Rows without a number, in a unit
+    the estimate does not know, with a negative quantity or rate, already in the agreement or
+    an extra item cannot be added; a number the file uses twice starts unticked.
+  - **Update qty and rate of matching items already in the agreement** (off by default): a
+    row whose number the agreement has, in the same unit, then updates that item's quantity
+    and rate (shown beside what the item has now) and its note to check; its description,
+    heading and place are kept. A figure the file does not give is kept, and the note says so.
+    A row in another unit than the agreement's item is not updated. **Add ticked items** adds the rows ticked in the
+    file's order, under the file's headings (untick **Add the file's headings** to leave them).
+  - Where the file's amount is not that ROUND(qty x rate), or a figure is not a number, the
+    item is added with a **note to check** (in the To check column). Nothing is corrected: the
+    estimate prices the quantity and rate, and the item is NEEDS_REVIEW (a warning
+    `AGREEMENT_REVIEW_NOTE`) until a person checks the figures and clicks **Clear**. Without
+    amount rules in the blocks' rule sets the file's amounts are not checked, and the preview
+    says so.
+- **Extra items.** Number, description, unit, rate, rate source, reference, approval and
+  remark. A missing rate or rate source is marked.
+- **Charges.** Two ordered lists, on the agreement items and on the extra items: each charge's
+  name, percentage (a rebate is negative), base (the items' total, or the running total with
+  the charges above it) and citation, all required.
+- **Progress.** Running account (RA) bills in chronological order, holding cumulative executed
+  quantities up to each bill. Omitting an item in a submitted bill counts as 0 executed;
+  use **Copy quantities from …** to start the next RA bill from the previous one. Negative
+  quantities are refused; cumulative decreases or work done exceeding the revised measured qty
+  are flagged (with the negative balance kept).
+- **Deviation.** Optional **Original T.S.** quantities and rates (entered by hand, seeded from
+  agreement items, or imported via **Import Original T.S. from file**, which prefers Original T.S.
+  / Sanction columns cleanly), plus **Section C adjustments** (signed lump sums on executed,
+  revised or both). **Run deviation** shows the server-computed **Comparative & Deviation
+  Statement** (`Saving = MAX(Agreement - Revised, 0)`, `Excess = MAX(Revised - Agreement, 0)`,
+  work done, balance to be done, section charges and `%` deviations). **Export Excel** adds the
+  **Comparative Statement** and **Revised Abstract** sheets alongside **Abstract** and
+  **Extra Items**.
+- **Materials.** Optional materials tracked (`Bricks`, `Sand`, `Aggregate`, `Cement`, etc.,
+  omitting cement when covered separately by an extra-cement item) with units, optional reporting-unit
+  divisor (e.g. `Nos` → `Thousand ÷ 1000`), and cited per-item coefficients. **Run materials
+  consumption** computes combined and per-block quantities on the server (uncited coefficients
+  are flagged `NEEDS_REVIEW`; zero default coefficients are assumed). **Export Excel** adds the
+  **Materials Consumption** sheet linked directly to each block's measurement sheet.
+- **Workbook template profiles.** Choose a packaged template profile beside **Export Excel** (or
+  with `--profile` on the command line; list them with `buildmetric profiles`) to switch column
+  labels (`Sr. No. / Item No. / Particulars`), paper size (`A4`/`A3`), header colours/lines,
+  Indian lakh/crore number grouping (`pwd_signoff_lakh`), currency labels (`INR`), renamed
+  tabs, and sign-off footers. Custom unconfirmed templates add a warning banner at the top of
+  each sheet so draft layouts are verified against department requirements before issuing.
+- **Abstract.** With an agreement or extra items, the **Abstract of cost** comes first: each
+  agreement item under its heading with its agreement quantity, rate and amount and its measured
+  quantity and amount, the totals, each charge and the totals with the charges; the extra items
+  likewise; the items measured but not priced; and the grand totals, as agreed and as measured.
+  Each figure is the server's, with thousands separators added; a missing one says "missing",
+  and the issues say why. **Export Excel** writes the priced workbook, where a note to check is
+  in the item's Remark.
 
 ## Benchmark against a past estimate
 
@@ -251,12 +920,187 @@ item's lines are written under floor sub-headings ("Ground floor", "1st floor", 
 - the model's level `GF` is compared (another level id: `--level L0`);
 - items with one quantity for the building are reported as **not split by floor**.
 
-Keep real project files in `benchmarks/private/`. That folder is never committed.
+**Line by line.** Add `--report out/report.md` to write a report that compares the lines of
+each item, not only its total. On each side, lines of the same size (within 20 mm) are put
+together. A reference line written as `Nos × (L + B) × H` or `Nos × 2 × (L + B) × H` is read
+as the wall faces it measures; a line in another formula stays whole and is marked
+"[other formula]". Each group is then reported as one of:
+
+- **same**;
+- **nos differ**: the same size, counted a different number of times;
+- **quantity differs**;
+- **dimension differs**: one dimension apart, such as a room measured to a different height;
+- **ours only** or **reference only**.
+
+The report starts with the item totals and lists the largest differences first, so the
+reasons for a gap can be read off it.
+
+Keep real project files and their reports in `benchmarks/private/`. That folder is never
+committed.
+
+## Sign-in and users (optional)
+
+On your own computer BuildMetric needs no sign-in, and it answers only this computer: another
+computer on the network, or a page of another website open in your browser, cannot use it.
+
+To have people sign in, make an owner first, then start the app with `--auth`:
+
+    uv run buildmetric user add olive --role owner --name "Olive S." --data data
+    uv run buildmetric serve --auth --data data
+
+The password is typed twice and never shown. Everyone then signs in; **Account** in the top bar
+changes your own password, and **Sign out** ends the session. A session ends by itself 12 hours
+after your last action, and 7 days after signing in. Five wrong passwords for one login lock
+it for 15 minutes.
+
+Each user has one role:
+
+| Role | May |
+|---|---|
+| owner | everything, on every project and estimate; manage users; Settings (the AI key) |
+| estimator | create projects and estimates, change them, use the AI helper, freeze baselines; not verify lines or confirm rule sets |
+| reviewer | open what is given, verify lines, confirm or withdraw the rule set; change nothing else |
+
+An owner gives the others what they may open on the **Users** page: tick the projects and the
+estimates in a user's row and press **Save access**. Whoever creates a project or an estimate may
+open it. An estimate opens only with the projects of all its blocks too; the Users page says
+when one is missing. Someone who has not been given a project sees no trace of it: it is not
+listed, and opening it answers as if it did not exist. On the same page an owner adds users,
+changes a role, sets a new password (which signs the user out everywhere), disables a user and
+reads the sign-ins, failed sign-ins and changes made. Users are disabled, never deleted, so the
+names in the records stay valid. The last owner cannot be disabled or given another role.
+
+With sign-in, the records say who did what: the **History** tab's activity has a **By** column,
+a verified line shows who verified it, and a baseline who froze it (also in the workbook's
+Changes sheet). The rule set still records the name you type as the engineer who confirmed it;
+the activity records who pressed **Confirm**.
+
+The same can be done on the command line (`--data DIR` on each):
+
+    buildmetric user list
+    buildmetric user passwd LOGIN            # signs the user out everywhere
+    buildmetric user role LOGIN reviewer
+    buildmetric user disable LOGIN           # and enable
+    buildmetric user grant LOGIN --project ID     # or --estimate ID; revoke takes it away
+
+To let other computers reach the app, both sign-in and the names they open it at are needed;
+otherwise BuildMetric refuses to start:
+
+    buildmetric serve --auth --host 0.0.0.0 --allowed-host bm.example.org
+
+Put it behind HTTPS (a proxy or a tunnel in front of it): without HTTPS, passwords travel in
+the clear. Before anyone other than you uses it over a network, read `LICENSING.md`.
+
+## Keeping projects in a database and a bucket (optional)
+
+On your own computer projects stay in the data folder; nothing below is needed. For a hosted
+demo, BuildMetric can keep its records in PostgreSQL (14 or later) and the drawings and
+workbooks in a private S3-compatible bucket (such as Cloudflare R2). Client drawings stay on
+your computer unless the client has agreed to them being uploaded (`LICENSING.md`).
+
+Install the extra libraries once: `uv sync --extra hosted`. Then say where the stores are, in
+environment variables (never in a file you share):
+
+| Variable | What |
+|---|---|
+| `BUILDMETRIC_STORE` | `hosted` to use them (or `--store hosted` on `serve` and `user`) |
+| `BUILDMETRIC_DATABASE_URL` | `postgresql://USER:PASSWORD@HOST/DB?sslmode=require`, the role the app signs in as |
+| `BUILDMETRIC_DATABASE_ADMIN_URL` | the role that owns the tables, for `storage init` (with two roles) |
+| `BUILDMETRIC_DATABASE_SCHEMA` | the schema (default `buildmetric`) |
+| `BUILDMETRIC_S3_ENDPOINT`, `BUILDMETRIC_S3_BUCKET` | the bucket's https address and name |
+| `BUILDMETRIC_S3_ACCESS_KEY_ID`, `BUILDMETRIC_S3_SECRET_ACCESS_KEY` | its key |
+| `BUILDMETRIC_S3_REGION`, `BUILDMETRIC_S3_PREFIX` | optional (`auto`; a folder in the bucket) |
+
+The database's certificate is always checked; `sslmode=disable` only for a database on your own
+computer. Then, once:
+
+    uv run --extra hosted buildmetric storage init --app-role APPROLE --create-bucket
+    uv run --extra hosted buildmetric storage check
+
+`storage init` creates the tables as their owner and gives the app's role only what the app
+needs: it can add to an audit log but never change or delete a line of it, nor a baseline, nor
+the database's rules that refuse this. With a database that has a single account, leave
+`--app-role` out: the rules still refuse, but that account could remove them, and `storage check`
+says so. Running `init` again changes nothing, but puts back a rule someone switched off.
+`storage check` signs in as the app and checks the tables, their rules, the app's privileges and
+the bucket (written, read back, never handed out without a key).
+
+To move the projects of a data folder into the stores, stop the app, then:
+
+    uv run --extra hosted buildmetric storage migrate --data data          # what it would copy
+    uv run --extra hosted buildmetric storage migrate --data data --yes    # copies
+
+It copies only into empty stores, never the sign-in sessions (everyone signs in again) or the AI
+settings and key (`settings.json`), and lists what it leaves. Every object is read back and
+compared, and a record of each (its name, size and SHA-256) is written into the folder's
+`migrations/`. A copy that stopped goes on with `--resume`. The way back, into a new folder:
+
+    uv run --extra hosted buildmetric storage export --to exported-data
+
+Then `uv run --extra hosted buildmetric serve --store hosted` (and `user ... --store hosted`)
+use the stores; the AI settings stay in the data folder on the computer the app runs on.
+
+For a containerized zero-cost demo (Docker, Neon PostgreSQL, Cloudflare R2, and Cloudflare Tunnel
+or Render/Koyeb), see `deploy/demo/README.md` (`BUILDMETRIC_BOOTSTRAP_OWNER`,
+`BUILDMETRIC_DEMO_BANNER`, `BUILDMETRIC_MAX_UPLOAD_MB`, `BUILDMETRIC_AI`, `BUILDMETRIC_SOURCE_URL`,
+`/healthz`, `/readyz`). The first owner's password (`BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD`) is
+blank in `deploy/demo/.env.example`: choose your own; the app refuses to start without one, and
+refuses one containing `REPLACE`, the placeholders of that public file.
+
+### Backups, schema upgrades and `doctor`
+
+Create a single verified `.zip` backup of your projects, estimates, drawings, workbooks, baselines
+and user accounts (excluding active sign-in sessions and your local `settings.json` API key) from
+either a data folder or PostgreSQL + S3:
+
+    uv run buildmetric storage backup -o backup.zip --data data
+    uv run --extra hosted buildmetric storage backup -o backup.zip --store hosted
+
+To back up one project or one estimate (with its block projects, excluding user accounts), add
+`--project ID` or `--estimate ID`. Restore into an empty target folder or hosted store with
+`--resume` if continuing an interrupted restore:
+
+    uv run buildmetric storage restore backup.zip --data restored-data
+    uv run --extra hosted buildmetric storage restore backup.zip --store hosted
+
+Every file's path, size and SHA-256 is verified when writing and reading back. A full backup
+holds the user accounts with their password hashes, and the audit logs: keep it as private as the
+data itself (a `--project` or `--estimate` backup has no accounts). Check your setup,
+stored schema versions, optional local tools and auth configuration at any time with:
+
+    uv run buildmetric doctor --data data
+    uv run buildmetric storage upgrade-schemas --data data --dry-run
+    uv run buildmetric storage upgrade-schemas --data data
+
+An upgrade only stamps the current `schema_version` on models and estimates saved without one: it
+changes nothing else. A `null` list (for example `openings:` with nothing after it) is still an
+error to fix, not an empty list.
 
 ## What BuildMetric does not do yet
 
-- Scanned drawings: they would need OCR.
+- Automatic whole-sheet takeoff from scanned drawings: scans and images work in **assisted mode**
+  (calibrate scale from two known points, trace rooms/walls/openings or structural members with
+  the Draw tools, and run local Tesseract OCR on cropped boxes for unconfirmed text/schedule
+  proposals).
 - Sloping or curved walls, and rooms that are not built from rectangles.
-- Sections and elevations: heights come from what you enter.
-- Items other than flooring, skirting, wall plaster, paint, ceiling plaster and brickwork.
-  Others are entered as manual items.
+- Automatic wall/opening takeoff from section drawings (elevation drawings propose exterior wall
+  heights, stepped bays, gable peaks, and level datums for explicit confirmation before
+  applying).
+- Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster (with
+  beam sides), external plaster & external paint, brickwork, door and window shutters, frames and fittings, and
+  footings (excavation, PCC bed, concrete, formwork), the frame (columns, beams, slabs and
+  lintels, concrete and formwork), and reinforcement (bar bending schedule and steel items).
+  Footings, columns, frame beams and slabs, and the reinforcement written in their schedules,
+  are read from structural drawings; lintels, staircases, edges and the extra for height are
+  entered in the Structure tab or the model file. Others are entered as manual items.
+- Spaces that walls do not close are found only where an edge layer or a boundary line you
+  draw closes them (see Boundary lines in section 2).
+- Beams are not read from drawings: enter them from the structural drawings under **Beams
+  below the slab**.
+- Reinforcement is read from schedules only, not from sections or bar marks on the plans;
+  bars in zones, cranked and extra bars, and helical bars are left for you to enter.
+- External faces are read from the plan only: the height of each face (a parapet, a plinth, a
+  stepped roof) comes from what you enter.
+- Raw drawing-to-drawing overlay comparisons are not drawn yet: upload a revision (keeping
+  your settings and edits) and compare the takeoff with a frozen baseline on the **Changes** tab
+  (section 7).

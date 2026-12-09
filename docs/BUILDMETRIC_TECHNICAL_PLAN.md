@@ -3,8 +3,8 @@
 **Status:** Planning only. No application code has been written.
 **Date:** 6 December 2026
 **Inputs analysed:**
-- `BSC HOSTEL GF PLAN.pdf`: architectural ground-floor plan, one A1 sheet
-- `Revise Estimate for BSC Nursing Collage (with Hostal Block), Koderma Distric-2.pdf`: a 654-page estimate/bill workbook printed from Excel
+- the sample project's hostel ground-floor plan (PDF): architectural ground-floor plan, one A1 sheet
+- the sample project's revised estimate (PDF): a 654-page estimate/bill workbook printed from Excel
 
 **How to read the labels in this document**
 
@@ -68,8 +68,8 @@ The engineer:
 |---|---|---|---|
 | 1–114 | Deviation chart / comparative statement (Original TS vs BOQ vs Work Done vs To Be Done, saving/excess) | quantities, rates, site progress | **Partly.** The revised design quantity can; the rest is contract and progress data (Phase 9) |
 | 115–196 | Revised Bill Abstract (BOQ qty, rate, amount, work done up to the 6th RA bill, to be done, cumulative by block) | quantities, rates, RA bill data | Quantity column only |
-| 197–322 | Detailed Measurements: Nursing College | drawings | **Yes (core)** |
-| 323–394 | Detail Measurement of Reinforcement (BBS): College | structural drawings | Yes, later (Phase 8) |
+| 197–322 | Detailed Measurements: main building | drawings | **Yes (core)** |
+| 323–394 | Detail Measurement of Reinforcement (BBS): main building | structural drawings | Yes, later (Phase 8) |
 | 395–515 | Detailed Measurements: Hostel Block | drawings | **Yes (core)** |
 | 516–640 | BBS: Hostel (about 272 t of steel; unit weights 0.395 to 3.850 kg/m) | structural drawings | Yes, later (Phase 8) |
 | 641–646 | Materials Consumption Statement (coefficient × quantity) | quantities + coefficient table | Yes, deterministic once quantities exist |
@@ -143,7 +143,7 @@ The arithmetic is the easy part. The hard parts are:
 2. **The gap BuildMetric can fill:** the **Indian public-works measurement format** (Nos × L × B × H lines with grid and room descriptions, IS 1200 / CPWD-style deductions, department abstracts), produced from the **PDFs contractors actually receive**, **without an AutoCAD licence**, with **line-level traceability** back to the drawing. AutoScan covers the format but runs inside AutoCAD on DWG. The Western AI tools do not target this format or these measurement rules.
 3. **Differentiators to design for:**
    - the layered-PDF path (verified viable on your sheet);
-   - configurable rule sets per department, such as CPWD, a state PWD or JSBCCL;
+   - configurable rule sets per department, such as CPWD, a state PWD or a state building corporation;
    - every Excel line linked to highlighted drawing evidence;
    - revision diffs feeding deviation statements.
 
@@ -573,8 +573,8 @@ Deduction thresholds marked *TBC* follow common IS 1200 / CPWD practice as I und
 | **Skirting** | Room perimeters, doors | (Perimeter − door widths) × height (or running metre) | m² or m (per BOQ unit) | Rooms, openings | Door widths deducted; jambs? *TBC* | ≤ perimeter | MVP |
 | Dado | Rooms (toilets, kitchen), openings | (Perimeter − openings) × dado height | m² | Rooms, openings | Openings within dado height *TBC* | ≤ wall area | MVP stretch |
 | **Internal plaster** | Room perimeters, openings, column offsets | Σ(2 × L × H) + Σ(2 × B × H) + column offsets − openings | m² | Rooms, openings, heights | Common rule *TBC*: ≤ 0.5 m² no deduction; 0.5–3 m² deduct one face, no jambs added; > 3 m² deduct both faces, add jambs/soffits/sills. **Observed:** shared doors −0.5 per adjoining room. | Each room ≥ 0 | MVP |
-| Ceiling plaster | Room areas, beams | L × B (+ beam sides and soffits per rule) | m² | Rooms, structure | — | ≈ floor area | MVP |
-| External plaster | Elevations, external perimeter, heights | Perimeter × height − openings + projections | m² | Elevations | As per plaster *TBC* | — | Post-MVP |
+| Ceiling plaster | Room areas, beams | L × B + beam sides (Nos = sides × beams) × length × drop, per rule | m² | Rooms, beams entered | Beam sides measured: rule `ceiling.measure_beam_sides` *TBC* | ≈ floor area | MVP (beam sides M3c) |
+| External plaster | External face outlines from the plan, heights | Outline length × height − openings (by area band) + reveals of large openings | m² | Plan, heights entered | Rule-set bands (IS 1200 Part 12); observed: −0.5 per external opening *TBC* | Outline ≈ building perimeter | Built (M3c; heights entered, elevations not read) |
 | Painting (internal / external) | From plaster | = plaster area (× coefficient for some finishes) | m² | Plaster | Per spec *TBC* | ≈ plaster area | MVP (internal) |
 | Doors and windows | Tags, schedule | Count × W × H; frame lengths | Nos, m² | Openings | — | Tag count vs detected openings | MVP |
 | **Brickwork** | Walls, grid, openings, heights | Nos × clear L × t × (floor-to-beam-bottom height) − openings (W × H × t) | m³ | Walls, heights, openings | Small-opening threshold *TBC*; lintels and bands measured separately? *TBC* | Σ wall length per thickness class | MVP |
@@ -597,7 +597,7 @@ Deduction thresholds marked *TBC* follow common IS 1200 / CPWD practice as I und
 **Standards** [Engineer to confirm which apply]
 - IS 1200 (method of measurement, by part: earthwork, concrete, brickwork, plastering, flooring, painting and so on).
 - CPWD Specifications and the CPWD analysis practice.
-- State or department schedules of rates (the reference appears to be a JSBCCL project).
+- State or department schedules of rates (the reference appears to be a state building corporation's project).
 - IS 2502 for bar bending.
 
 **Do not assume universality.** The rule set is bound per project and shows "unconfirmed" until an engineer confirms it.
@@ -724,7 +724,7 @@ BuildMetric_<Project>_<Building>_<date>_v<N>.xlsx
 
 ### 12.4 Traceability, corrections and audit
 
-- Each line has a **Ref** column (`ML-000412`). A cell comment carries a short provenance note ("label `4200x3000` on P-01 R0; count 14 rooms"). Status is shown by colour: no fill = verified, amber = needs review, red = missing info.
+- Each line has a **Ref** column (`ML-000412`). A cell comment carries a short provenance note ("label `4200x3000` on A-101 R0; count 14 rooms"). Status is shown by colour: no fill = verified, amber = needs review, red = missing info.
 - Optionally, a **marked-up drawing PDF** with numbered highlights matching the Ref IDs (PyMuPDF annotations). This is one of the cheapest and strongest trust builders.
 - The app keeps an append-only correction log. The workbook's Summary records drawing hashes, rule-set version and export version, so any workbook can be reproduced.
 
@@ -755,7 +755,7 @@ Rejected for now:
 8. **Export:** preflight (unresolved issues, unverified lines), sheet selection, download, plus the marked-up PDF.
 
 ```
-┌ BSC Nursing ▸ Hostel ▸ GF Plan P-01 R0 │ Scale 1:112.49 ✓ (20 samples) │ Issues 3 ┐
+┌ Sample project ▸ Hostel ▸ GF Plan A-101 R0 │ Scale 1:112.49 ✓ (20 samples) │ Issues 3 ┐
 │ ┌──────── Drawing (PDF.js + overlay) ────────┐ ┌ Rooms 27 │ Openings │ Walls │ Issues ┐│
 │ │ [Layers▾] [Fit] [+] [-]                     │ │ ROOM 4200×3000  12.600 m² ✓ Verified  ││
 │ │   ▭ selected room polygon (blue)            │ │ ROOM 3000×4200  12.600 m² ⚠ Δ label   ││
@@ -836,17 +836,17 @@ stateDiagram-v2
 {
   "schema_version": "0.1",
   "sheet": {
-    "id": "sht_p01_r0",
+    "id": "sht_a101_r0",
     "file_sha256": "…",
     "page": 1,
     "kind": "VECTOR_PDF_LAYERED",
     "producer": "AutoCAD 2022 / pdfplot16",
     "paper_mm": [841.0, 594.1],
     "title_block": {
-      "drawing_no": "2023/MNV/JSBCCL/BSC/KOD/HS/WD/AR/P-01",
-      "title": "BSC. NURSING HOSTEL BLOCK GROUND FLOOR PLAN",
+      "drawing_no": "PRJ/ARCH/A-101",
+      "title": "HOSTEL BLOCK GROUND FLOOR PLAN",
       "revision": "R0",
-      "issued": "2024-07-15",
+      "issued": "2024-01-01",
       "stated_scale": "A2-1:200",
       "provenance": "CAD_TEXT",
       "status": "EXTRACTED"
@@ -928,7 +928,7 @@ stateDiagram-v2
   "quantity": 176.400, "unit": "Sqm",
   "inputs": [
     { "field": "length_m", "value": 4.2, "provenance": "CAD_TEXT",
-      "source": { "sheet": "sht_p01_r0", "entities": ["txt_0881"] } },
+      "source": { "sheet": "sht_a101_r0", "entities": ["txt_0881"] } },
     { "field": "nos", "value": 14, "provenance": "CAD_GEOMETRY",
       "source": { "rooms": ["rm_0014", "rm_0015", "…"] } }
   ],
@@ -1025,7 +1025,8 @@ BuildMetric/
 - **File safety:** parse in a subprocess with timeouts; validate type by content sniffing and size limits.
 - **Secrets:** API keys in environment variables or the OS keychain; never committed.
 - **When hosted (later):**
-  - authentication with argon2 password hashing or an OSS identity provider;
+  - authentication: built in M10e (scrypt password hashes, server-side sessions, roles, access to each project and estimate; see 18.3);
+  - storage: built in M10d (records in PostgreSQL, files in a private S3-compatible bucket, TLS with the certificate checked; audit logs only grow and baselines are written once, enforced by the database's triggers; see 18.3);
   - per-tenant data isolation;
   - TLS (Let's Encrypt);
   - encrypted disks and backups;
@@ -1252,6 +1253,15 @@ Some overlap is possible and sensible. For example, the viewer part of Phase 4 c
 - **Inputs:** footing layout + footing schedule; column schedule; beam layouts and schedules; slab panels; sections.
 - **Outputs:** excavation, PCC, RCC by element, shuttering by element type, all in the reference format (`Footing (F1) 4 × 2.000 × 2.600 × 2.500`).
 - **Note:** footing and column quantities from *schedules* are largely text and table work. They may be faster to deliver than architectural geometry. **If the engineer says structural takeoff costs them the most time, swap Phase 7 ahead of parts of the architectural scope.**
+- **Delivered as milestone M5**, in steps:
+  - **M5a-1 (built):** line forms besides Nos × L × B × H (perimeter, beam soffit and sides, two sides, frustum with exact Excel terms, circular sections); derived lines (another item's total, or one group of it, such as filling = excavation − PCC − concrete in footings); line groups with subtotals; a `levels` selector on items; `rounding.round_at: line | item_total`; rule-set sections for excavation, concrete junctions and formwork faces, cited to IS 1200 Part 1:1992, Part 2:1974 and Part 5:1982 (all marked confirm; the defaults follow the observed sheet where it differs from IS 1200).
+  - **M5a-2 (built):** footing schedule and footings; excavation (working space beyond the PCC bed or the footing), PCC bed (its projection is drawing data on the footing type, never a rule default), footing concrete (pad, sloped top as a frustum, pedestal), footing formwork (pad, pedestal and bed sides; a slope steeper than the rule set's angle is flagged), filling as a derived item; checks for footings measured twice or not at all; `examples/sample_frame.yaml`.
+  - **M5a-3 (built):** column schedule and columns (rectangular and circular), frame beams (tie and plinth beams on the ground), slab panels with openings and projections, lintel rules over openings; concrete and formwork per member, with the junction rules both ways (columns full storey or to the slab soffit; beams overall or below the slab; beam formwork sides; ground-beam soffits), slab-opening thresholds, a check for mixed junction rules, and checks for members measured twice or not at all.
+  - **M5a-4 (built):** staircases (flights with exact inclined lengths written as `=SQRT(run^2+rise^2)`, steps as width × tread × riser / 2, landings, landing beams under `concrete.landing_beam_depth`), formed edges in Rmt up to `formwork.edge_rmt_max_mm`, the extra for formwork propped higher than `formwork.extra_height_above_mm` in stages; a private structural benchmark of the conventions (kept in `benchmarks/private/`).
+  - **M5b:** structural schedules and layouts read from drawings, and a review workspace, validated on public structural drawings:
+    - **M5b-1 (built):** drawing `kind: architectural | structural` (`suggested_kind` from layers, schedules, title; `--structural` on CLI); footing and beam/slab layer roles; footing and column schedule readers (`mm`, metres, feet-and-inches, row-based & transposed Indian column tables); `geometry/structure.py` footing & column layout reading (nested-outline filtering, dashed PCC exclusion, circular columns, free-standing wall-layer square fallback); `apply_structure` with level-scoped column tags on floor-varying schedules, kept human fields, and `review_note` → `NEEDS_REVIEW` propagation on schedule-vs-geometry doubts; 3 structural plans in `benchmarks/public_manifest.yaml` (StructOptima MIT + Innerscene CC0-1.0).
+    - **M5b-2 (built):** beam & slab framing schedule readers (metric, metres, feet-and-inches, plinth/ground headings); `geometry/structure.py` parallel beam bands & single-line centrelines trimmed to clear spans between column faces, closed slab panels & diagonal/word voids / cut-out openings; nullable `FrameBeam`/`Slab` dimensions with `review_note` → `NEEDS_REVIEW` on disagreements; framing-plan `FF` column skipping with explicit `columns_level`; updated StructOptima baselines (beams & slabs) in `public_manifest.yaml` / `public_validate.py`.
+    - **M5b-3 (built):** **Structure** review tab (editable tables for footing types, footings, column types, columns, frame beams, slabs, staircases + flights/landings, extra-height areas, and lintels; explicit *"Repeat columns to levels…"* action; framing-plan column target selector; `Storey height (mm)` in Levels; *"Add typical structural items"* in BOQ); structural overlays, two-way drawing/table/takeoff links, and structural drawing edits (`TagStructure`, `RemoveStructure`, `AddFooting`, `AddColumn`, `AddBeam`) in `geometry/edits.py`, UI, and `/markup.pdf`; Playwright browser test `test_structural_journey`.
 
 #### Phase 8: Reinforcement and BBS (6–10 weeks)
 
@@ -1259,14 +1269,283 @@ Some overlap is possible and sensible. For example, the viewer part of Phase 4 c
 - Output in the reference BBS layout: dimensions a–f, cutting length, length distributed by diameter, totals × unit weight → kg and MT.
 - Validation by steel ratio bands per member type.
 - **Requires** confirmed conventions (Q11).
+- **Delivered as milestone M6**, in steps:
+  - **M6a-1 (built):** rule-set section `bbs` (bend deductions none or IS 2502, the steel and its bend radius k, IS 2502 Table II hook allowances, stirrup hooks per IS 13920, laps, stock length, rounding of kilograms or of cutting lengths per IS 2502 cl. 5.1.1 / IS 1200 Pt 8 cl. 3.5.1, IS 1786 nominal masses, count rounding, indicative steel ratios), `Unit.MT`, bar shapes and `bar_groups`, and the schedule engine `takeoff/bbs.py` (Decimal; unweighed diameters MISSING_INFO).
+  - **M6a-2 (built):** `bbs.cover_mm` (IS 456:2000 cl. 26.4.2 & Table 16, confirm), circular `ring` shape, parametric `from_member` generators (footings, rectangular/circular columns, beams, slabs), post-takeoff checks (`BAR_EXCEEDS_STOCK_LENGTH`, `MAT_NO_CHAIRS`, indicative `STEEL_RATIO_OUT_OF_BAND` reusing member concrete calculators), and parametric reinforcement in `examples/sample_frame.yaml`.
+  - **M6b-1 (built):** the workbook's `BBS` sheet (rows per bar group with a..f, hooks, bend deductions, laps, cutting and total lengths as formulas; a column per diameter by `IF`; metres, `ROUND(m x kg/m, 3)` kg and MT per level and in all), the `reinforcement` calculator (`MT`/`Kg`, `diameters` selector) with L linked to the sheet's per-level totals, billing checks (`BAR_DIAMETER_NOT_BILLED`, `BAR_DIAMETER_BILLED_TWICE`), `MT` read as the metric tonne in BOQ import, Trace rows for bars, and `IF`/`ROUNDUP`/`MROUND` in the test recalculation. Preset 0.6.0: `bbs.item_round_at: item_total` (steel lines unrounded, only steel item totals rounded; finishes keep `rounding.round_at: line`).
+  - **M6b-2 (built):** the steel abstract: `takeoff/steel.py` reconciles each diameter's kilograms on the schedule (and its levels) with what the steel items' lines bill (`TakeoffResult.steel`); `STEEL_NOT_RECONCILED` warns when a weighed diameter is not billed once as its levels weigh it; the workbook's `Steel Abstract` sheet links the BBS sheet's metres, kg and MT and sums the billed kg by `SUMIFS` over the Measurement sheet's hidden diameter and unit columns, with each steel item's MT; `SUMIFS` in the test recalculation. A private BBS benchmark (git-ignored, `benchmarks/private/`) converts a reference schedule's bar rows to bar groups and compares rows, diameter totals and steel items: the packaged conventions reproduce every self-consistent row and diameter total exactly; the differences are errors of the reference, reported there and not copied into the presets.
+  - **M6c (built):** reinforcement read from schedules on drawings; a Reinforcement tab in the app:
+    - **M6c-1 (built):** `drawing/rebar.py` reads bar notation in schedule cells (by number and at a spacing; Ø, φ, ⌀, `%%c`, `#`, `DIA`, `T`/`Y`/`R`, `TOR`; legs; metres and inches; directions, layers, ties, rings, extra and cranked bars from the cell or its header), each as a `BarCallout` on the footing, column, beam and slab schedule rows (split and two-tier bar headers; with the marks across, the MAIN BARS / TIES rows of each floor range). `#n` is n mm on a metric drawing with a note, not read on an imperial one; zoned spacings, references to details and words not understood are findings, never guesses; a `-`/`NIL` cell is none. `drawing/draft_bars.py` drafts `bar_groups` for the members of the levels applied (types for footings and columns; the new optional `mark` on `FrameBeam` and `Slab`), one per callout and direction/layer, with `from_member`, everything unknown left None (`along`, the laps and `bearing_mm` of column, beam and slab longitudinal bars; footing bars and ties 0), a `review_note` on each (`NEEDS_REVIEW`), `SCHEDULE_TABLE` provenance and the cell as evidence. Applied again (`apply_structure(..., bars=True)`, a `DraftConflict` without `replace`): matched by member, mark and order, the schedule's values replace the old with a note, a person's values and cleared notes are kept, groups no longer given are removed, `USER_INPUT` groups are untouched. `bbs.py`: `laps: None` and `bearing_mm: None` on bars along the member are `MISSING_INFO`; `review_note` makes a line `NEEDS_REVIEW`. CLI `--no-bars`; API `ApplyDrawing.bars`; bar-group evidence kept; a Mark column on frame beams and slabs.
+    - **M6c-2 (built):** `POST /api/projects/{pid}/bbs` gives the engine's bar bending schedule (`bbs`: lines, totals, level totals), steel abstract (`steel`) and the bar issues (`BAR_`, `MAT_`, `STEEL_`, `BBS_`) of the saved model; while the model is incomplete it answers 200 with nothing computed and the `problems` (the tab asks after every save; the takeoff keeps its 422). The takeoff summary carries `bbs` and `steel`. The **Reinforcement** tab: members (footings, columns, frame beams, slabs, staircases) with their size and bar groups, filters by member, level and diameter, **Add bars** (visible starting values: straight, `from_member` with along by member kind, bearing 0, laps 0); a groups table (◎ evidence, mark, diameter and laps edited in place, shape thumbnail, count, the server's status, cutting length, bars and total, review note with **Clear**, **Other direction** (enabled for bars along L or B: a `USER_INPUT` copy along the other side, `along L`/`along B` swapped in the mark, a typed span not copied), **Duplicate**, **Lines**); an editor with a picker of the 10 shapes (SVG thumbnails) and a large sketch lettered a..f, typed segments or `from_member` (along by member kind, cover, leg, bearing, chair foot/top), per member or spacing (span, end), members, laps, lap length, hook allowance, custom bends and hooks, and the engine's breakdown (segments, hooks, deduction, laps, cutting length, bars, total, notes, rules); totals by diameter and level, the steel abstract and the bar issues. Nothing is computed in the browser: computed values are refreshed from the server after each save (`state.afterSave`, latest request wins). Links: Structure rows' **Bars (n)** (appended last, so earlier columns keep their places), Drawings (a structural schedule's **Bars** column linking each callout to the groups drafted from it; the bar groups of selected members), Takeoff (**Bars** on steel lines filters by level and diameter; a **Bar bending schedule** panel), and back (◎, member links, **Lines**). `BAR_SHAPES` in `app.js` is tested against the model's. Tests: the endpoint with hand-calculated values, and `test_reinforcement_journey` (Playwright).
 
 #### Phase 9: Project lifecycle (5–7 weeks)
 
 Multiple blocks; revision diff and patch re-application; deviation / comparative statement (original vs revised vs executed, with progress entered by the user); materials consumption (coefficient tables); extra items; department template profiles; external plaster and painting from elevations.
 
+- **Delivered as milestone M7**, in steps, in this order:
+  - M7a-1 and M7a-2: estimates of several blocks (engine, CLI and workbook; then the app);
+  - M7b-1 and M7b-2: the agreement BOQ with rates, amounts, charges and extra items;
+  - M7c-1 and M7c-2: baselines, the takeoff diff and drawing revisions:
+    - **M7c-1 (built):** `model/changes.py` (`Baseline`, frozen and strict: every line with
+      its stable key, dimensions, quantity, status and Ref, every item total, the rule sets and
+      engine version; `TakeoffChanges`); `takeoff/changes.py`: `line_keys` (a key from what a
+      line measures: block, item, level, the model entities it comes from, group, form, bar
+      diameter, manual and derived source, or its location and description when it has no
+      entity; never `nos`, L, B, H or the quantity; lines alike numbered `#n` in order, so
+      pairing is one to one), `freeze` (a `TakeoffResult` or an `EstimateResult`) and `compare`
+      (pairs by key, then by text, preferring the same values, text, sources and order; lines
+      added, removed, changed (what changed, in words) or changed in status only; item totals
+      then and now with Decimal differences; a VERIFIED line changed or removed since is
+      `verification_lapsed`, with `VERIFICATION_LAPSED_SINCE_BASELINE` per item; issues for a
+      block added or removed, another rule set or engine, an item in another unit (no
+      difference)). `app/review.py:fingerprint` is unchanged. The workbook's `Changes` sheet
+      (before the Review; a project's or an estimate's): items and lines that changed, the
+      quantity now linked to the Measurement sheet, `=now-baseline` and `=SUM` of the
+      differences with cached values, lapsed verifications marked, Refs linked to their rows.
+      CLI `baseline` (never overwrites) and `--baseline` on `takeoff` and `estimate`. App:
+      `data/projects/<pid>/baselines/<id>.json` and `data/estimates/<eid>/baselines/`, written
+      once (`open("xb")`) with no route to change or delete them; `GET/POST .../baselines`,
+      `GET .../baselines/{bid}/changes`, `export.xlsx?baseline=`; the **Changes** tab of a
+      project and of an estimate (freeze, compare, **Check again** opening the line in the
+      takeoff, export).
+    - **M7c-2 (built):** `drawing/draft.py:match_by_place` (shared with `drawing/draft_structure.py`:
+      deterministic reading overlap/proximity tolerance `PLACE_OVERLAP_MIN` and
+      `PLACE_MIN_EXTENT_PT`, strictly in `drawing/`, not `RuleSet`) carries manual settings and
+      member/bar-group references across slightly moved or resized entities on re-apply (refusing
+      far or ambiguous matches; wall and external-face ids, numbered in reading order, pair by id
+      only where their places agree or still touch, and only entries not read again have their
+      references renamed). `Store.revise_drawing` archives superseded PDF/DXF/extraction
+      files under `drawings/revisions/<did>/rN.*` non-destructively (preserving sibling shared
+      files); `POST /api/projects/{pid}/drawings/{did}/revision` validates and reads atomically
+      before replacing, carries `level`, `kind`, `profile`, `scale`, `region` (when inside the
+      revised page), `boundaries` and `edits`, and reports `lost_edits` (`found < of`);
+      `GET .../revisions/{rev}[/file]`. UI **Revision** panel in Drawings review and post-apply
+      baseline diff summary jumping directly to **Changes**. Also suppresses `LineChange.difference`
+      when item units differ between baseline and current takeoff.
+    - **M7d (built):** `model/estimate.py` (`OriginalItem`, `ProgressBill`, `Adjustment`,
+      `Estimate.has_deviation`) and `model/results.py` (`ColumnAmounts`, `DeviationLine`,
+      `DeviationSection`, `AdjustmentResult`, `EstimateDeviation`); `takeoff/deviation.py`:
+      `deviate_estimate` (saving and excess both against agreement qty; cumulative work done
+      from the latest RA bill, keeping negative `to_be_done` on over-execution; checks
+      `WORK_DONE_EXCEEDS_REVISED`, `PROGRESS_UNKNOWN_ITEM`, `PROGRESS_CUMULATIVE_DECREASED`,
+      `ORIGINAL_UNKNOWN_ITEM`, `ORIGINAL_MISSING`; Section A & B charge chains reused from
+      `amounts.py`, Section C adjustments and `%` deviations; wired into `combine_blocks`);
+      `excel/deviation.py` writes **Comparative Statement** (`=MAX(Agr-Rev,0)`,
+      `=MAX(Rev-Agr,0)`, charge chains, comparative summary) and **Revised Abstract** (when
+      `result.deviation` is present, leaving existing workbooks unchanged; linked to `Summary`
+      and recalculated by `tests/workbook_check.py` with `MAX` support); `cli.py:_print_deviation`;
+      `boq.py` (`mode="original"`), `POST /api/estimates/{eid}/original/import` and **Progress** /
+      **Deviation** tabs in the app (all Decimal numbers from the server; zero JS math). Tests in
+      `test_deviation.py`, `test_boq.py`, `test_app_estimate.py`, and
+      `test_progress_and_deviation_journey` in `test_e2e.py`.
+    - **M7e (built):** `model/estimate.py` (`MaterialSpec`, `ConsumptionRule`,
+      `Estimate.has_consumption`) and `model/results.py` (`ConsumptionMaterialValue`,
+      `ConsumptionItemLine`, `MaterialTotal`, `BlockConsumption`, `EstimateConsumption`);
+      `takeoff/consumption.py`: `consume_estimate` (Decimal only; explicit cited coefficients
+      with zero unverified defaults; uncited sources / `review_note` flag `NEEDS_REVIEW`;
+      `CONSUMPTION_UNIT_MISMATCH`, `CONSUMPTION_ITEM_UNITS_DIFFER`, `CONSUMPTION_UNKNOWN_ITEM`,
+      `CONSUMPTION_ITEM_NOT_MEASURED`; combined across all blocks plus per-block breakdown and
+      reporting-unit divisor conversion); `excel/consumption.py`: **Materials Consumption**
+      sheet (`=ROUND(qty*coeff, dec)`, `=SUM(...)`, reporting-unit conversion rows, linked to
+      measurement sheets and `Summary`); `cli.py:_print_consumption`; `Materials` UI tab in
+      `app.js` (seed BOQ items, zero JS math). Tests in `test_consumption.py`,
+      `test_app_estimate.py`, and `test_materials_consumption_journey` in `test_e2e.py`.
+  - M7f: template profiles:
+    - **M7f (built):** `excel/profile.py` (`TemplateProfile`, `ProfileLabels`, `ProfileSheets`,
+      `list_profiles`, `load_profile`, `resolve_profile`) + YAML presets under
+      `excel/presets/` (`buildmetric_pwd_default` default & `CONFIRMED`, preserving single-project
+      and estimate workbooks cell-for-cell; `pwd_signoff_lakh` `DRAFT_UNCONFIRMED` with Indian
+      lakh/crore grouping, `INR` currency, `Sr. No. / Item No. / Particulars`, level code
+      headings, header lines, and `Prepared by / Checked by / Engineer-in-Charge` sign-off
+      footers); `names.py` (`SheetNames.from_sheets`), `styles.py` (`apply_print_setup`,
+      `write_signoff_footer`, custom fill/font/lakh number format), threaded cleanly through
+      `writer.py`, `changes.py`, `deviation.py`, and `consumption.py` (all cross-sheet formulas
+      via `sheet_ref(...)`); CLI `buildmetric profiles` and `--profile` on `takeoff`/`estimate`;
+      API `GET /api/profiles` and `?profile=` on `/export.xlsx` (restricted to packaged presets);
+      UI template picker beside Export buttons; `tests/test_profiles.py` (including full
+      `excel_eval` recalculation across custom-renamed sheets), `tests/test_app_estimate.py`,
+      and `test_template_profile_picker_export_journey` in `test_e2e.py`.
+  - M7g-1 and M7g-2: elevations:
+    - **M7g-1 (built):** manual horizontal wall **steps**, triangular **gables** (`0.5 x base x height`
+      or `gable_only`), and **`external_paint`** (`ExternalStep`, `ExternalGable`,
+      `ExternalFace.paint_finish` / `steps` / `gables` / `gable_only`; `ExternalPaintRules` with
+      `surface_factor > 0`, required; the block is optional for pre-`0.8.0` rule sets, and
+      `RuleSet.same_rules` leaves out a rule block either rule set lacks, so blocks on 0.6.0,
+      0.7.0 and 0.8.0 still add up; preset `india_pwd_default@0.8.0`
+      sets `surface_factor: 1.0` and mirrors `external_plaster` bands with `DRAFT_UNCONFIRMED`
+      citations; `takeoff/external.py`, `checks.py` `FACE_STEPS_LENGTH_MISMATCH`, `draft.py`
+      carry-over & `step.openings` remapping; Walls UI paint finish + steps/gables editor;
+      tests in `test_external.py`, `test_rules.py`, and `test_external_gables_steps_and_paint_journey`
+      in `test_e2e.py`).
+    - **M7g-2 (built):** elevation drawing reader proposals: `drawing/pdf.py` (`SlopingLine` with
+      directed endpoints), `geometry/models.py` (`ElevationDatum`, `ProposedStep`, `ProposedGable`,
+      `ElevationGeometry`), and `geometry/elevation.py:read_elevation` (reads datum annotations
+      with scaled cross-check, horizontal facade steps/uniform bays, and paired pitched or
+      `NEEDS_REVIEW` mono-pitch gables); `DrawingKind` adds `"elevation"` (`drawing/extract.py`
+      `_suggest_kind` + `_elevation_issues`, CLI `extract --elevation`); API
+      `POST /api/projects/{pid}/drawings/{did}/elevation/apply` (`ApplyElevationProposal`) and
+      SVG overlays + **Elevation proposals (review before applying)** UI panel in `app.js`
+      (proposals only: reading never mutates `external_faces` until explicitly applied; strict
+      request bodies; a face created there is `USER_INPUT`, kept when the plan is read again; an
+      existing face keeps its plan evidence); tests in
+      `tests/test_elevation.py` and `test_elevation_proposals_review_journey` in `tests/test_e2e.py`.
+- **Decisions** (2026-12-09):
+  - an estimate groups blocks, and each block is an ordinary building model (in the app, one project);
+  - every block is measured by the same rules (`RuleSet.same_rules`), and an unconfirmed rule set in any block is shown on the estimate's sheets;
+  - an item's estimate quantity is the sum of the blocks' rounded item totals;
+  - contract data (rates, progress, charges, original TS) belongs to the estimate only, so a single building is a one-block estimate;
+  - block sheets are named `<prefix> Measurement` etc.
+- **Guidance for later steps:**
+  - item amounts `ROUND(qty × rate, 2)` and the grand total to the rupee;
+  - separate ordered charge chains for agreement and extra items;
+  - `Unit.QUINTAL`;
+  - an Extra Items sheet with rate and rate source;
+  - saving and excess both against the agreement quantity;
+  - work done cumulative per item;
+  - original TS typed or imported;
+  - the overlap tolerance for moved entities is a reading tolerance in `drawing/`;
+  - consumption coefficients, painting deductions and department formats stay open until their step (no unverified defaults).
+  - **M7a-1 (built):** estimates of several blocks, from the command line.
+    - **Model:** `Estimate` (`model/estimate.py`: `info`; `blocks` with an id, a name and a `model` file or an app `project`). Block ids are checked as sheet-name prefixes (no `[ ] : * ? / \`, no leading quote, at most 31 characters) and must be unique ignoring case.
+    - **Engine:** `run_estimate` (`takeoff/estimate.py`) runs each block's takeoff and adds up each BOQ code's rounded block totals in Decimal (`EstimateResult`: blocks, items with block totals and total, issues). Blocks whose rule sets differ give `BLOCK_RULESETS_DIFFER` (ERROR; every total NEEDS_REVIEW). An item in two units gives `BLOCK_ITEM_UNIT_DIFFERS` (ERROR; no total). Another description gives `BLOCK_ITEM_DESCRIPTION_DIFFERS` (WARNING).
+    - **Workbook:** `write_estimate_workbook` writes:
+      - a Summary (rule set and rounding of each block, a table of the blocks, the levels of each block);
+      - an Abstract of all blocks (each block's figure links to its item-total cell; the total is `ROUND(SUM(...))`; an item in two units shows UNITS DIFFER);
+      - each block's sheets (`<prefix> Measurement`, `Abstract`, `BBS`, `Steel Abstract`, `Schedules`);
+      - a Review and a Trace with a Block column.
+    - **Sheet names:** `excel/names.py` cuts prefixes to 16 characters (31 − " Steel Abstract") and tells clashes apart by "~n", ignoring case and in block order. `sheet_ref` quotes names in formulas and doubles quotes.
+    - **Unchanged single-project workbook:** the writer's sheet functions take the resolved names, so a single project keeps bare `Measurement!` references; its workbook is unchanged cell by cell.
+    - **CLI:** `buildmetric estimate` and `check` of an estimate file. Block models are read relative to the estimate, and a block's rule-set file relative to its model; `--rules` sets one rule set for all blocks.
+    - **Example:** `examples/sample_estimate.yaml` (three synthetic blocks, with the new `sample_annexe.yaml`).
+    - **Tests:**
+      - hand-calculated sums, units, rules and descriptions;
+      - sheet names and quoting;
+      - every formula of the three-block workbook recalculated, with quoted sheet names parsed by `tests/workbook_check.py`;
+      - a LibreOffice headless recalculation of the three-block workbook, which runs when `soffice` is installed.
+    - **Private check** (git-ignored): the GF model as an estimate's only block gives the single-project takeoff and sheets exactly.
+  - **M7a-2 (built):** estimates in the local web app.
+    - **Store:** `data/estimates/<eid>/` holds `estimate.yaml`, `meta.json`, `audit.jsonl` and `exports/`. Ids are checked like project ids, and writes are atomic. An estimate is stored only when it validates (`Estimate`) and every block names an existing app project. A `model` path is never followed by the app.
+    - **Routes:**
+      - `GET /api/estimates` and `POST /api/estimates` (201, or 422 with `problems`, nothing stored);
+      - `GET /api/estimates/{eid}`: the estimate, each block's state (project found, model problems, rule set, without measuring), the sheet prefixes;
+      - `PUT /api/estimates/{eid}`: strict, audited;
+      - `POST .../takeoff`, `GET .../export.xlsx` and `GET .../audit`.
+    - **Review carried through:** each block is measured from its project (`_run`), and its stored human review is applied by `app/review.py:apply_block_reviews`. Lapsed counts go on `BlockResult.verifications_lapsed`. Then `takeoff/estimate.py:combine_blocks` adds the blocks up, so the estimate's statuses are the reviewed ones. `run_estimate` is `run_takeoff` per block, then `combine_blocks`.
+    - **Blocks that cannot be measured:** a model that is not complete, a project folder removed by hand, or a rule set that is not a packaged preset gives a 422. Its `detail.blocks[<id>]` holds the project, a message and the problems, and `detail.problems` repeats them prefixed with the block id.
+    - **Workbook:** the export passes each block's drawing locations to the shared Trace sheet (`where`). The Summary lists, per block, the verified lines and the verifications that lapsed ("(no review)" on the command line).
+    - **Frontend:**
+      - the **Blocks** tab: information, blocks with their state, add, rename, reorder and remove, saved as edited and only when valid, with the problems shown otherwise, and an activity log;
+      - the **Abstract** tab: block totals, total and status per item, a block's figure opening its project's takeoff with the item open; then the blocks with their rule set and verified, review and missing counts and lapsed verifications; then the issues, and the export;
+      - on the home page, **New estimate** and **Estimates**.
+      - Every figure and count comes from the API.
+    - **Kept as they were:** the single-project routes and tabs.
+    - **Fixed on the way:** the hidden project tab bar was shown (`.tabs` overrode `[hidden]`).
+    - **No project delete:** the app cannot delete a project, so the guard is on references. A missing project is reported by its block on reading, measuring and saving.
+    - **Tests:**
+      - `tests/test_app_estimate.py` (API: hand-calculated sums, reviews and lapses into the totals and the workbook, Trace locations, incomplete and missing blocks, strict saving and audit, unsafe ids, a file broken by hand, differing rules and units);
+      - `test_estimate_journey` in `tests/test_e2e.py`;
+      - a guardrail test that `takeoff/` and `excel/` never import the app.
+  - **M7b-1 (built):** a priced estimate: the agreement BOQ with quantities and rates, extra items, ordered charges, and the amounts worked out by the engine.
+    - **Model** (`model/estimate.py`, strict):
+      - `Estimate.agreement`: rows in the agreement's order, each a heading (`heading` alone) or an item (`code`, `description`, `unit`, `qty`, `rate`, `remark`); a quantity or rate left out is missing, never 0;
+      - `Estimate.extra_items`: `code`, `description`, `unit`, `rate`, `rate_source`, `approval`, `reference`, `remark`;
+      - `Estimate.charges`: ordered lists `agreement` and `extra` of `Charge` (`name`, `percent` from -100 to 100, `base: total | running`, `citation`, all required). The key is `base`, not `on`: PyYAML reads an unquoted `on:` as True;
+      - codes unique in each list and never in both; charges only for a list that has items.
+    - **Rules:** `RuleSet.amounts: AmountRules | None` (`item_decimals`, `charge_decimals`, `total_decimals`, every field required). Preset `india_pwd_default` 0.7.0 states 2, 2 and 0, each cited (common practice, to be confirmed against the contract). No charge percentage is a rule. Rule sets before 0.7.0 have none and still validate; `same_rules(other, amounts=False)` leaves the amount rules and their citations aside, so blocks measured by 0.6.0 and 0.7.0 add up without `BLOCK_RULESETS_DIFFER`.
+    - **Engine** (`takeoff/amounts.py`, Decimal, called by `combine_blocks` when the estimate has agreement or extra items; `EstimateResult.amounts`):
+      - an amount is `round_half_up(qty x rate, item_decimals)`, for the agreement quantity and for the measured quantity (the blocks' total);
+      - a section's total adds up the amounts known (MISSING_INFO while one is missing, as Excel's SUM leaves a "-" out); the charges follow in order, `round_half_up(base x percent / 100, charge_decimals)`, `running` taking the total and the charges before; then the total with the charges;
+      - the value of the agreement is its section's agreement total with charges, rounded to `total_decimals`; the measured work priced is both sections' measured totals with charges, rounded likewise;
+      - without amount rules in every block (`AMOUNT_RULES_MISSING`, ERROR, naming the blocks), or with blocks that differ (`BLOCK_AMOUNT_RULES_DIFFER`, ERROR), no amount is worked out: every amount None and MISSING_INFO, the quantities and rates still listed;
+      - issues: `RATE_MISSING`, `AGREEMENT_QTY_MISSING`, `AGREEMENT_UNIT_DIFFERS` and `EXTRA_ITEM_UNIT_DIFFERS` (ERROR: a quantity in another unit is never priced nor converted), `ITEM_NOT_IN_AGREEMENT` (ERROR: measured, but neither an agreement item nor an extra item; listed as unpriced), `AGREEMENT_ITEM_NOT_MEASURED`, `EXTRA_ITEM_NOT_MEASURED`, `EXTRA_RATE_SOURCE_MISSING` (NEEDS_REVIEW), `AGREEMENT_DESCRIPTION_DIFFERS` and `EXTRA_ITEM_DESCRIPTION_DIFFERS` (WARNING).
+    - **Workbook** (only for a priced estimate; an unpriced one is as before):
+      - the Abstract becomes an "Abstract of Cost": A, each agreement item under its headings with agreement qty, rate, `=ROUND(E*F,2)`, the block links, the measured qty `=ROUND(SUM(...),3)` and `=ROUND(qty*F,2)`; the total `=SUM`, each charge `=ROUND(base*pct/100,2)` (the percentage in the Rate column, the base the total cell or `SUM(total:previous charge)`, the citation in the Remark), the total with charges; B, the extra items with their charges, linked from the Extra Items sheet; items measured with no rate; the grand totals `=ROUND(...,0)`. A missing figure is "-" (no formula);
+      - the `Extra Items` sheet after the Abstract (SL, code, reference, description, unit, block links, quantity, rate, amount, rate source, approval, status, remark; total, charges, total with charges). An extra item's measurement lines stay on the blocks' measurement sheets, where the takeoff puts every BOQ item; the sheet links to their totals (a deviation from moving the lines themselves, which would split one block's takeoff across sheets);
+      - the Summary gives the amount rules and counts and links the grand totals; the Review gets "4. Amount rules used" with the citations; "Extra Items" is a reserved sheet name.
+    - **Steel and quintals:** `Unit.QUINTAL` ("Quintal"); BOQ import reads qtl, qtls, quintal(s), qntl(s). Steel items stay MT or Kg (`STEEL_UNITS`): a reinforcement item in quintals fails validation, and `by_steel_unit` (used by `reinforcement.py`, `steel.py` and the BBS and Steel Abstract cells) raises on any other unit instead of falling into tonnes. The app's unit list matches `Unit`.
+    - **CLI:** `buildmetric estimate` prints the amounts the engine gives. **App:** the estimate's contract data is stored and saved back as loaded, its changes audited ("agreement changed", "extra items changed", "charges changed"); `POST .../takeoff` carries `amounts`; the export is the priced workbook. Entering the agreement in the app and reading rates from a BOQ workbook are M7b-2.
+    - **Example:** `examples/sample_estimate_priced.yaml` (the three synthetic blocks, 29 agreement items under 8 headings, 2 extra items, synthetic charges).
+    - **Tests:** `tests/test_amounts.py` (hand-calculated amounts, charges in order, half-up ties, rebates, every missing and mismatched case, rule sets without or with differing amount rules, strict contract data, quintals, every workbook formula recalculated, the priced example and the CLI); the version pins moved to 0.7.0; quintal spellings in `tests/test_boq.py`; the app round trip in `tests/test_app_estimate.py`.
+  - **M7b-2 (built):** the agreement, extra items and charges edited in the app, and a BOQ file's quantities, rates and amounts read into the agreement.
+    - **BOQ import** (`boq.py`): `read_boq` also finds a quantity, a rate and an amount column (`Qty`, `Qnty`, `Quantity`, `Rate`, `Amount`, `Amt`), preferring one named for the agreement (`Agreement`, `Tender`, `BOQ`, `Estimated`, `Sanctioned`, `Quoted`) and never taking one of executed, revised, excess, saving, deviation, previous, cumulative or balance quantities, or a rate in words; a code or serial column is never a figure column. `BoqRow` gains `qty`, `rate`, `amount` (Decimal, read as written: a spreadsheet float through `format(value, ".15g")`, so 0.1 + 0.2 reads 0.3; text with `Rs.`, `INR`, `₹`, `/-`, commas and spaces is a number when what is left is one) and `qty_text`, `rate_text`, `amount_text` (a cell that is not a number, kept as text and never guessed; "-" and "nil" are blank), and `heading` (the last heading line above it). `BoqImport.figures` and the notes name the columns read and those left unread. A project's import is unchanged: it takes numbers, descriptions and units only. `find_header` (the benchmark's) still returns the old roles.
+    - **Model and engine:** `AgreementItem.review_note` (an item only). `takeoff/amounts.py`: an agreement item with a note gets `AGREEMENT_REVIEW_NOTE` (WARNING) and both its statuses NEEDS_REVIEW; its amounts are still the engine's. `imported_amount(qty, rate, rules)` is the amount a BOQ file's amount is checked against, `ROUND(qty x rate, item_decimals)`; `amount_rules_of` (block id and rule set pairs) gives the blocks' amount rules to the app. The workbook writes the note in the item's Remark ("To check: ...").
+    - **API:**
+      - `POST /api/estimates/{eid}/boq/import` (form: `file`, `sheets`, `rows`, `headings`, `apply`): a preview of every row (`key` = `sheet!row`; `state`: new, no_code, unit_unknown, in_agreement, extra_item, clash; `addable`, `why`; `computed_amount`, `amount_differs`, `review_note`; `item_decimals`). With `apply`, the rows named (every new addable row when none are named) are added in the file's order, a heading row whenever the heading changes (unless `headings` is false), each item with code, description, unit, qty, rate and its note; then the estimate is validated, stored, audited ("agreement imported from a BOQ file") and returned. A row named that is not in the file or cannot be added is a 422 listing them, and nothing is stored.
+      - `update` (off by default): a row whose code the agreement has, in the same unit, is state `update` (with `current_qty`, `current_rate`); applied, it sets that item's `qty` and `rate` where the file gives them (a figure it does not give is kept and noted) and replaces its `review_note`, keeping description, heading and order. Another unit is `unit_differs`, a code the file gives twice `clash`, both not addable. A negative quantity or rate is `negative`, not addable, in the preview.
+      - The note: the file's amount against `ROUND(qty x rate, d) = ...` when they differ; figures that are not numbers; an amount that cannot be checked for want of a quantity or rate. Without amount rules in the blocks (`amount_rules_of`), nothing is checked and a note says why.
+      - `POST /api/estimates/{eid}/agreement/seed`: each BOQ item of the blocks' projects that neither list has, with code, description and unit (no qty, no rate); an item without description or known unit, or in units that differ between blocks, is skipped and named; audited.
+    - **App** (`app.js`, `app.css`): estimate tabs **Blocks**, **Agreement**, **Extra items**, **Charges**, **Abstract**.
+      - Agreement: headings and items with ↑/↓/Remove, an add-item and an add-heading form, missing quantity or rate marked, the note with **Clear**, **Copy the blocks' BOQ items**, and the BOQ import with its preview (sheets to read, the file's figures and the server's ROUND(qty × rate), rows that cannot be added disabled) and **Add ticked items**. Extra items: rate and rate source marked when missing. Charges: the two ordered lists, base and citation.
+      - Figures are text in the draft and in JSON (the API sends Decimals as strings); empty is a removed key. The JS never does arithmetic on them: the **Abstract of cost** panel shows the takeoff's `amounts` (thousands separators added to the text) with `data-value` attributes holding the server's strings.
+      - An import or a copy first saves the draft (refused while the estimate has problems), then takes the estimate the server returns.
+    - **Tests:** `tests/test_boq.py` (figures read as written, text never guessed, the columns read and left unread, headings, binary noise, a quantity column never the item number, executed figures unread, lists without figures as before); `tests/test_amounts.py` (a review note: NEEDS_REVIEW until cleared, amounts unchanged; `imported_amount` half up; the note in the workbook); `tests/test_app_estimate.py` (preview states and the cross-check, apply with headings and notes, exact decimal strings through PUT, YAML and takeoff, refused rows, no check without amount rules, the copy from the blocks); `test_priced_estimate_journey` in `tests/test_e2e.py`.
+
 #### Phase 10: Production readiness and broader inputs (6–10+ weeks)
 
 Hosting (VPS), authentication, backups, PostgreSQL, installers, licence decisions (PyMuPDF, ODA), DWG robustness, assisted raster measuring, OCR, monitoring.
+
+The aim is a demo that costs nothing to run: on the author's computer (H1), or hosted on free tiers (Docker, Neon Postgres, Cloudflare R2, Cloudflare Tunnel) behind a login (H3). It is not yet aimed at selling; licensing is revisited before that. Order: M10a, M10c, M10e, M10d, M10f, M10g, M10h, M10i. M10b (replacing PyMuPDF with permissively licensed libraries) is skipped: the PDF code works and stays.
+
+- **M10a (built): licences and notices.**
+  - `LICENSE`: BuildMetric's own code, "Copyright (c) 2026 ayushprakash1010-jpg. All rights reserved." (the holder is the author's GitHub user name until a legal name replaces it there and in `licences.OWN_NOTICE`).
+  - `LICENSING.md`: what the licences ask in three cases. **A**, on the author's computer or shown in person: nothing more. **B**, others use it over a network: PyMuPDF's GNU AGPL v3 (read as cautiously as Artifex reads it) asks for BuildMetric's complete source under the AGPL, or an Artifex commercial licence, or replacing PyMuPDF (M10b). **C**, a copy given away: the same. Also: client drawings stay local, and hosted demos use synthetic or public drawings unless a client agrees in writing.
+  - `src/buildmetric/licences/`: the reviewed licence of every package in `uv.lock`'s runtime closure (`RUNTIME`, every platform's packages) and development group (`DEV`), each with what its metadata declares and the libraries built into it (`Part`); a licence outside `PERMISSIVE` needs a recorded reason (PyMuPDF AGPL-3.0; Shapely's GEOS LGPL-2.1 and the Windows MSVC runtime; NumPy's GCC runtime with its exception; fontTools' test fonts under OFL-1.1). `AGPL-3.0.txt` is the FSF's text (checksum pinned), since PyMuPDF's wheel carries a one-line COPYING. `python -m buildmetric.licences --write | --check`.
+  - `THIRD_PARTY_LICENSES.md` (generated): the tables, then the licence texts of the installed packages, naming the platform they were copied from (the tables are the same on every platform; a build for another platform regenerates the texts).
+  - `pyproject.toml`: `license = "LicenseRef-BuildMetric-All-Rights-Reserved"`, `license-files`, the classifier `Private :: Do Not Upload`, `hatchling>=1.27` (PEP 639; checked: the sdist and wheel build without warnings on Python 3.12 and 3.14, Metadata-Version 2.5 with `License-Expression` and three `License-File` entries).
+  - App: `GET /api/about` (version, notice, the installed runtime packages and their licences) and `GET /api/about/licences/{name}` (a runtime package's licence texts as plain text, `nosniff`; any other name 404); the **About** link in the top bar (`#/about`).
+  - Tests: `tests/test_licences.py` (the table against `uv.lock`, the installed versions and the declared licences; the generated file up to date; exactly the reviewed non-permissive licences; a reason required; the lock closure over platforms; the AGPL checksum; the notice everywhere; `pyproject.toml`; the routes), `test_about_page_lists_the_licences` in `tests/test_e2e.py`.
+- **M10c (built): the storage seam.** Everything the app stores goes through object stores, so a database and a bucket (M10d) can replace the data folder without touching a route.
+  - `app/objects.py`: `ObjectStore` (get; put, written whole; create, only if the key is new; append; delete; delete_prefix; move; files and folders one level down; `local_file`, a file on this computer for a `with` block). Keys are names joined by "/", each starting with a letter, digit or "_", so no key leaves the store. `LocalObjects(root)` is the data folder's files, written as before (atomic replace, `open("xb")` for create, hidden temporary files never listed); `MemoryObjects` is for tests, its `local_file` a temporary copy removed strictly afterwards (a reader that left it open fails on Windows).
+  - `app/store.py`: `Store(data)` as before, or `Store(docs=..., blobs=...)`. `_BLOB_KEY` alone decides the store of a key: drawings, their readings, renders and revision archives, and exported workbooks go to `blobs`; meta, models, rule sets, history, audit, evidence, review, baselines and estimates to `docs`. The paths it used to hand out (`drawing_path`, `revision_path`, `export_dir`, `estimate_export_dir`) are gone: `drawing_bytes`, `drawing_file`, `revision_bytes`, `render` / `save_render` / `drop_render`, `save_export`, `save_estimate_export`. An audit line is now appended as bytes ending in LF (Windows text mode wrote CRLF; both read). The AI settings (`settings.json`, the key) stay a local file outside the store.
+  - `app/api.py`: `create_app(data_dir, *, store=None)`; the revision file, page image, workbooks and marked-up PDF are `Response`s from bytes with the Content-Disposition Starlette sends for a file; workbooks are written to a temporary file, kept with `save_export`, then sent. PyMuPDF reads the bytes of the file it is given (`open_page` opens a stream), so it never holds a temporary copy open.
+  - Checked: the same walk through the app (a drawing read, revised and rendered, a model saved, lines verified, evidence, a confirmed rule set, baselines, workbooks, a marked-up PDF, an estimate) leaves the same files and folders on the M10a code and on this one, with the same response headers.
+  - Tests: `tests/test_objects.py` (one contract over both stores: writes, create only if new, append, listing one level, delete and move, `local_file`, unsafe keys, a failed local write keeping the old file, a temporary copy left open on Windows); `tests/test_store.py` (the documented layout from that walk, the same layout on memory stores with every file key in `blobs` and none in `docs`, a data folder written before read the same, Windows line ends in its audit included, unsafe ids, a store needs both); a guardrail that `api.py` has no path into the data folder and `store.py` no file access; `tests/conftest.py`: `BUILDMETRIC_TEST_STORE=memory` runs every app the tests create, the browser test's server included, on two separate memory stores.
+- **M10e (built): sign-in, sessions and roles.** Off by default: `buildmetric serve` on this computer needs no sign-in, as always, and then answers this computer only. With `--auth` (or `BUILDMETRIC_AUTH=required`) every `/api` route needs a signed-in user whose role allows it. Only the standard library is used.
+  - `app/auth.py`. Passwords: scrypt (`hashlib`), N=2^15, r=8, p=3 (32 MiB; OWASP's equal of its N=2^17, p=1 minimum; about 1 s here, one hash at a time), a random 16-byte salt each, the setting stored with the hash (a password is hashed again at its next sign-in when the setting changes), constant-time comparison, a stand-in hash for an unknown login; 10 to 256 characters and not the login, no other rules (NIST SP 800-63B). Sessions: a random 256-bit token in the cookie `bm_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` over HTTPS); the store keeps only its SHA-256, so it can be ended (sign-out, a new password, a disabled user) and a copy of the data signs nobody in. A session ends 12 hours after the last request and 7 days after signing in; signing in always starts a new one. Failed sign-ins: 5 for one login in 15 minutes lock it for 15 minutes, 20 from one address refuse the address (in memory, one server process); the answer never says whether the login or the password was wrong.
+  - Kept in `docs` under `auth/` (never inside a project or an estimate): `users/<login>.json`, `sessions/<sha256>.json`, `access/projects/<pid>.json` and `access/estimates/<eid>.json` (who may open it), `audit.jsonl` (sign-ins, failures, changes to users and access).
+  - `auth.Guard`, in front of the app in both modes: a Host the app was not started for is refused (DNS rebinding: this computer's names, `--allowed-host`); a request that changes something is refused when the browser says it comes from another site (`Origin`, else `Sec-Fetch-Site`, else `Referer`; a request naming none is not a browser's), which also closes the cross-site form upload the app took before; with sign-in off only this computer's addresses are answered; with it on, `/api` routes but the public ones need a session. Public: the page and its files, `/api/auth/session`, `login`, `logout`, `/api/about` and the licence texts. The API's own documentation moved to `/api/openapi.json`.
+  - Roles (one a user): **owner** (everything, every project and estimate; users; settings and the AI key), **estimator** (creates projects and estimates, edits, asks the AI helper, freezes baselines; does not verify lines or confirm rule sets), **reviewer** (opens, verifies lines, confirms or withdraws the rule set; changes nothing else). Each route declares its action (`need(...)`); a test fails for a route that declares none. A user who is not an owner sees only the projects and estimates given (the creator is given what they create); one not given answers 404 exactly as one that does not exist; an estimate given opens only with every block's project too, else a 403 that names no block, project or count; a block of a project not given is reported as not found when an estimate is saved.
+  - Who did what: audit lines carry `by` (the login) when signed in (set once a request, `store.ACTOR`; edits by two people are never merged into one line); a verification records `by` (not part of the fingerprint) and the takeoff shows it; `Baseline.created_by` (the Changes tab and sheet show it); a rule set keeps its typed "confirmed by" (the engineer who vouches may have no account), and the audit line records who confirmed it. With sign-in off, every record is as before.
+  - Starting: sign-in required with no active owner, an address other computers reach without sign-in, or `0.0.0.0` without `--allowed-host`, and `serve` refuses to start. `uvicorn` trusts `X-Forwarded-*` from `BUILDMETRIC_TRUSTED_PROXIES` (127.0.0.1 by default), so a proxy in front supplies the scheme and the client's address. `buildmetric user add | list | passwd | role | disable | enable | grant | revoke` (passwords typed twice without echo, or `--password-stdin`, never an argument; the last active owner stays an owner).
+  - App: a sign-in screen (About open before it), the user's name and role in the top bar, **Account** (own password), **Sign out**, **Users** for owners (add, role, disable, set a password, the projects and estimates each may open, estimates a user still cannot open, sign-ins and changes); what the role cannot use is not shown, from the server's `can` list.
+  - Tests: `tests/test_auth.py` (the RFC 7914 vector, salts, the recommended setting, re-hashing, the stand-in hash; the cookie and its hash; idle and absolute expiry; sign-out, a new sign-in, a new password and a disabled user ending sessions; the throttle; one answer for every failure; Host, this computer only, another site's requests and sign-in; the public routes; settings for owners; every route declaring its action; a permission matrix written out by hand; lists, 404s and estimates for users who are not owners; who did what; users and access; the commands and `serve`); `test_sign_in_roles_and_users` in `tests/test_e2e.py`. The tests take Starlette's test client as this computer (`conftest.py`, as Django's test runner adds "testserver") and hash with a cheap setting.
+- **M10d (built): PostgreSQL and a bucket.** The project store on PostgreSQL (records) and an S3-compatible bucket (drawings, readings, renders, revision archives, workbooks), for a hosted demo (Neon and Cloudflare R2 in M10f). Optional: the data folder stays the default, and running on this computer installs nothing new.
+  - The extra `buildmetric[hosted]` (`uv sync --extra hosted`): pg8000 (BSD-3-Clause; pure Python, with scramp, MIT-0, and asn1crypto, MIT) and boto3 (Apache-2.0; botocore, which carries Mozilla's list of certificate authorities under MPL-2.0 unmodified, s3transfer, jmespath, python-dateutil, urllib3, six). Only `app/hosted.py` imports them, when a hosted store is opened (a test checks that `cli`, `api` and `hosted` load neither). `licences.HOSTED` reviews the extra's closure in `uv.lock` (less the runtime's); `THIRD_PARTY_LICENSES.md` has its table and, written with the extra installed, its texts; `--write` needs the extra, `--check` compares the whole file only with it (the tables always).
+  - Two key rules in `objects.py`, enforced by every store, the data folder and memory included: an audit log (`APPEND_ONLY`) is written only by `append`, a baseline (`CREATE_ONLY`) only by `create`, and `delete_prefix` refuses a prefix holding either (`KeyRuleError`). `LocalObjects.append` holds a lock (Windows emulates append mode, and two threads lost lines).
+  - Autosaves of the same thing within `AUDIT_MERGE_S` used to rewrite the log's last line; now each appends a line marked `"merge": true`, which `audit_log` folds into the entry before it exactly as the rewrite did (same action and `by`, details de-duplicated, the last 30 kept). A test checks `audit_log(limit)` against the old algorithm on 12 random streams of events, on new, old (CRLF) and mixed logs. The raw log keeps every autosave.
+  - `app/hosted.py`, `PostgresObjects`: schema version 1 (`bm_objects`: key, data, modified; `bm_lines`: one row per append; `bm_schema`), the key rules as CHECK constraints and triggers (`bm_lines_only_grow`, `bm_lines_never_truncated`, `bm_objects_keep_baselines`, `bm_objects_never_truncated`). With two roles (the default) the owner runs `init_schema` and the app's role gets SELECT and INSERT on the lines, SELECT, INSERT, UPDATE and DELETE on the objects, SELECT on `bm_schema`, nothing else: it can neither change a line nor drop a trigger. With one role (a managed database with a single account) the triggers still refuse; only that role could drop them, and `storage check` says so. PostgreSQL 14 or later; `init_schema` runs in one transaction under an advisory lock, changes nothing when run again (but re-enables a disabled trigger and re-applies the grants), and refuses a schema written by a later version. Connections: a small pool, one idle for 30 s checked before use (a free database suspends), a broken one replaced and a statement never retried; TLS with the certificate checked unless the URL says `sslmode=disable` (`prefer` and `allow` are refused: pg8000 would fall back to an unencrypted connection); statements time out after 30 s. `digest(key)`: PostgreSQL's own SHA-256 of an object.
+  - `S3Objects` (boto3): path-style requests, checksums only where an operation needs one, `create` with `If-None-Match: *`, `append` a rewrite with `If-Match` retried on a conflict, `move` a copy then a delete.
+  - Settings: `BUILDMETRIC_STORE=hosted` (or `--store hosted` on `serve` and every `user` command); `BUILDMETRIC_DATABASE_URL` (the app's role), `BUILDMETRIC_DATABASE_ADMIN_URL` (the owner, for `storage init`), `BUILDMETRIC_DATABASE_SCHEMA` (default `buildmetric`), `BUILDMETRIC_S3_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_REGION` (default `auto`), `_PREFIX`. A bucket on another computer needs https; a password or a key is never printed.
+  - `app/transfer.py` and `buildmetric storage`: `init [--app-role ROLE] [--create-bucket]`; `check` (as the app: the schema version, the owner and the app's role, the triggers enabled, the app role's privileges on the lines, the bucket written, read back, conditionally written and refusing an unsigned read, with a probe object deleted after); `migrate --data DIR` (shows what it would copy and copies nothing without `--yes`; never copies sign-in sessions, `settings.json` or anything that is not a stored object, and lists each; refuses a target that is not empty, `--resume` goes on with an unchanged one; every object read back and compared by size and SHA-256, PostgreSQL's own included; a record of every key, size and SHA-256 in the data folder's `migrations/`); `export --to DIR` (the way back, into a new or empty folder).
+  - `deploy/hosted-test/`: Docker Compose with `postgres:17.12-alpine` and SeaweedFS 4.57 (Apache-2.0; MinIO's community images are no longer distributed), both on 127.0.0.1 only, roles for two-role and one-role databases, synthetic settings (`test.env`). `BUILDMETRIC_TEST_STORE=hosted` runs every app the tests create on a schema and a key prefix of its own, removed at the end.
+  - Found by the browser tests on the slower stores: the app left the view of the project it was leaving clickable while the next one loaded, its buttons then acting on nothing open (`/api/projects/null/...`), and it now shows "Loading…" there; a view that loads asynchronously could resolve after a later render (a tab clicked meanwhile) and replace the page asked for last, and `render()` now drops a stale view (likely the intermittent timeout seen once in `test_estimate_journey`).
+  - Tests: `tests/test_objects.py` (the contract over the data folder, memory, PostgreSQL with two roles and with one, and S3: the key rules, 16 racing creates with one winner, 96 racing appends with no line lost); `tests/test_hosted.py` (settings and URLs, the extra not loaded, the database refusing changes to lines and baselines with two roles and one, the app role unable to drop or disable a trigger, `init_schema` again and its refusals, a dropped connection replaced, the bucket refusing unsigned reads); `tests/test_transfer.py` (a data folder to memory stores, and to PostgreSQL and S3, and back, byte for byte, CRLF audit lines included; empty target, resume, a changed object; `verify` finding a changed byte, a missing object and an extra one); `tests/test_cli_storage.py` (the commands with two roles and one, a weakened schema found and repaired, migrate then export byte for byte); `tests/test_store.py` (the layout on the hosted stores, the audit fold against the old rewrite).
+- **M10f (built): hosting and deployment kit.** Hardened app settings and container bundle for zero-cost demo hosting (PC with Docker Compose + Cloudflare Tunnel, Neon PostgreSQL, Cloudflare R2, or no-shell platforms such as Render/Koyeb):
+  - App changes (`app/auth.py`, `app/api.py`, `app/hosted.py`, `app/objects.py`, `app/store.py`, `cli.py`, static UI):
+    - `BUILDMETRIC_BOOTSTRAP_OWNER` (+ `_PASSWORD` or `_PASSWORD_FILE`): creates an active owner once (`by="(bootstrap)"`) when no active owner exists, no-ops cleanly on subsequent restarts once an active owner exists, refuses when the named login is an existing non-owner or disabled account, refuses a password containing `REPLACE` (the published `.env.example` placeholders start so; its bootstrap password is left blank), never echoes secrets.
+    - `BUILDMETRIC_DEMO_BANNER` (rendered strictly as plain text on every view including sign-in, and repeated on the drawing upload panel), `BUILDMETRIC_AI=off` (403 on AI routes and disabled UI controls), `BUILDMETRIC_SOURCE_URL` (optional About link for AGPL source disclosure; anything but an http(s) URL is a one-line error from `serve`, and a problem for `doctor`).
+    - `/healthz` (public, Host-exempt, process-only so Neon free compute stays asleep after 5 idle minutes) and `/readyz` (public, Host-exempt, checks DB + bucket via `Store.ready()`, bare 503 with zero detail on failure).
+    - `BodyLimitMiddleware` (`BUILDMETRIC_MAX_UPLOAD_MB`, default 200 locally, 90 in container): answers 413 to a `Content-Length` over the limit before FastAPI parses the form, and stops a streamed (chunked) body as soon as it passes the limit, also with a 413 (the error is an `HTTPException`, which FastAPI's form parsing passes on instead of turning into a 400), across all upload routes.
+    - `SecurityAndLogMiddleware`: sets CSP (`default-src 'self'`, `script-src 'self'`, `style-src-attr 'unsafe-inline'`, `img-src 'self' data:`, `frame-ancestors 'none'`), `nosniff`, `DENY`, `no-referrer`, HTTPS-only HSTS; emits clean JSON request logs to stdout (`method`, `path` without query string, `status`, `ms`, `user`, `client`).
+    - CLI `--port` falls back to `PORT`; `.trycloudflare.com` / `*.trycloudflare.com` suffix allowlisting validates DNS labels; `storage check` warns on `-pooler` database hostnames.
+  - Deployment kit: two-stage `Dockerfile` (pinned `python:3.12-slim-bookworm` + `ghcr.io/astral-sh/uv:0.11.16`, regenerates Linux `THIRD_PARTY_LICENSES.md` and verifies `licences --check`, `ARG INSTALL_OCR=0`, non-root UID 10001, `/healthz` healthcheck), allow-list `.dockerignore`, and `deploy/demo/` (`compose.yaml` with `read_only: true`, `/tmp` tmpfs, dropped caps, no published app port, internal subnet trusted proxy, pinned `cloudflare/cloudflared:2026.3.0` with `quick` and `named` profiles; `.env.example` placeholders; `README.md`).
+  - Tests: `tests/test_hosting_app.py`, `test_demo_banner_csp_and_disabled_ai` in `tests/test_e2e.py` (with CSP-compliant arrow `wait_for_function`), and `tests/test_container_kit.py` (allow-list `.dockerignore`, compose/Dockerfile/placeholder checks, plus opt-in `BUILDMETRIC_TEST_CONTAINER=1` Docker build & hardened live smoke test). Checked end-to-end through an ephemeral `cloudflared:2026.3.0` Quick Tunnel (`Host`, `X-Forwarded-Proto: https`, `X-Forwarded-For`, `Secure` cookie, `HSTS`, `same_origin` PDF upload, `90 MB` cap safely below Cloudflare's `502` on `101 MB`).
+- **M10g (built): backups, restores, stored schema migrations and local diagnostics.**
+  - `model/migrations.py`: `CURRENT_MODEL_SCHEMA` / `CURRENT_ESTIMATE_SCHEMA` (`"0.1"`), `SchemaVersionError` refusing newer/unknown versions across CLI loaders, `Store.model`/`Store.estimate`, API (`400` JSON detail), and backup restores before touching any object; `upgrade_model_data` / `upgrade_estimate_data` stamp a missing or `"0.0"` version `"0.1"` and change nothing else. No format older than 0.1 exists, so there is nothing to translate: a `null` list stays `null` and validation refuses it, as before M10g (an earlier version turned it into an empty list, so `openings: null` measured with no openings; found in the 2026-12-10 audit).
+  - `app/store.py`: `check_schemas()` and `upgrade_schemas()` (checks every item first and writes nothing if one fails; then writes them one by one, not as one transaction, snapshotting each upgraded project YAML into `history/` and recording `audit` / `estimate_audit`).
+  - `app/backup.py`: `buildmetric-backup-v1` single-file `.zip` backups and verified restores (`create_backup`, `inspect_backup`, `restore_backup`) working identically on local folders and PostgreSQL + S3, supporting full or selective `--project`/`--estimate` backups, skipping `auth/sessions/` and `settings.json`, verifying member paths (no zip-slip / duplicate / unlisted files), sizes, SHA-256 digests and PostgreSQL `digest()` read-back. A full backup holds the accounts with their password hashes (scrypt) and the audit logs: it is kept as privately as the data itself.
+  - CLI & Windows launcher: `buildmetric storage backup|restore|upgrade-schemas`, `buildmetric doctor [--json]` (reads `BUILDMETRIC_AUTH` exactly as `serve` does), and `BuildMetric.bat` (`uv run` first so the environment is brought up to date, the `.venv` as it is only without uv; `BUILDMETRIC_DATA`; `doctor` keeping its exit code; labels instead of `( )` blocks so folder names with spaces, parentheses or `&` work; CRLF).
+  - Tests: `tests/test_backup_and_migrations.py` (schema upgrades & future refusal across CLI/API/Store, atomic `upgrade_schemas` snapshot + audit, local & hosted backup/restore round trips, selective estimate backup, tampered payload / zip-slip / future-schema backup refusals, `doctor`, and `BuildMetric.bat`).
+- **M10h (built): optional external DWG converters.**
+  - `drawing/dwg.py`: local-only subprocess integration (`OdaConverter` and `LibreDwgConverter`) via `BUILDMETRIC_DWG_CONVERTER` (`off` disables, `oda`/`libredwg` selects, or explicit path) with zero network imports; validates `AC10xx` binary DWG headers before spawning a subprocess inside an isolated `TemporaryDirectory` under fixed filenames (`drawing.dwg` -> `drawing.dxf`) and passes converted DXF through `drawing/dxf.py`.
+  - Wired into CLI `extract` / `doctor`, `app/api.py` (drawing upload, revision, copy; `400` without converter), `app/store.py` (stale `converter` cleared on revision), `app/static/app.js` (`accept=".pdf,.dxf,.dwg"`, `DWG` badge), and `licences.EXTERNAL` (`ODA File Converter` & `GNU LibreDWG (dwg2dxf)` after `Tesseract OCR`) with regenerated `THIRD_PARTY_LICENSES.md`.
+  - Tests: `tests/test_dwg.py` (header guard before subprocess execution, ODA/LibreDWG subprocess argument contracts using real `build_floor_dxf` output, discovery env handling, upload/revision/copy API journeys, missing converter 400 error, CLI `extract`/`doctor`, `licences.EXTERNAL`, and `test_guardrails.py` network/import checks).
+- **M10i (built): assisted raster / scanned drawings and on-demand local crop OCR.**
+  - `drawing/raster.py`: validates PNG/JPEG/TIFF magic bytes, refuses images over `MAX_RASTER_PIXELS` real pixels (every frame, read from the image headers by `image_pixels` before anything is decoded; the 2026-12-10 audit found the first version compared the page size in points, pixels x 72 / DPI, which an image declaring a high DPI shrinks) and converts image uploads losslessly into 1-page PDFs via PyMuPDF; `DrawingExtraction.is_raster` detects image-only scans cleanly (`images > 0`, `spans == 0`, `vector_lines == 0`, `slopes == 0`).
+  - `drawing/extract.py`: runs calibrated `read_floor`/`apply_edits` (for architectural `AddRoom`/`AddWall`/`AddOpening`) and `apply_structure_edits` on raster scans even with zero CAD wall layers, providing clear assisted guidance without automatic takeoff.
+  - `drawing/ocr.py`: adds `TesseractReader.read_region` / `parse_tsv_lines` and `read_crop` (~300 DPI grayscale render, confidence warning below 80%, room label & schedule candidates returned strictly as proposals with zero network/AI calls).
+  - API, CLI & UI: PNG/JPEG/TIFF upload & revision routes, `"raster"` flag on drawing entries, `POST /api/projects/{pid}/drawings/{did}/ocr` (`need("project.edit")`), CLI `extract` for image scans, `app.js` image `accept` filters, `scan` pill, draw tools where walls or structure were read or on a calibrated scan (never on a vector page that read nothing, where a shape drawn would be kept but not applied), `ocr` crop tool, and `Crop OCR proposals` sidebar card.
+  - Tests: `tests/test_raster_and_ocr.py` and `test_assisted_raster_upload_calibrate_and_trace_journey` in `tests/test_e2e.py`.
 
 ### 18.4 Explicitly postponed
 

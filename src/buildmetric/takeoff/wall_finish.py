@@ -1,9 +1,11 @@
-"""Room-wise wall finishes (internal plaster, wall paint).
+"""Room-wise wall finishes (internal plaster, wall paint, dado tiles).
 
 For each room: wall faces x finish-zone height, plus manual extras, minus openings according to
-the rule set's opening bands. The finish zone runs from the dado/skirting top (when excluded by
-the rules) up to the room's finish height; openings are deducted only for the part inside it.
-A one-face deduction is split between the sides whose finish zone the opening cuts.
+the rule set's opening bands. The finish zone of plaster and paint runs from the dado/skirting
+top (when excluded by the rules) up to the room's finish height; a dado's runs from the floor
+(or the skirting top) up to the room's dado height. Openings are deducted only for the part
+inside the zone. A one-face deduction is split between the sides whose finish zone the opening
+cuts.
 """
 
 from __future__ import annotations
@@ -24,11 +26,27 @@ from buildmetric.takeoff.factory import (
 
 
 def wall_finish(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
-    rules: WallFinishRules = getattr(ctx.rules, item.calculator)
-    factory = LineFactory(item, ctx.places)
+    rules: WallFinishRules | None = getattr(ctx.rules, item.calculator)
+    factory = LineFactory(item, ctx.line_places)
     lines: list[MeasurementLine] = []
     for level in ctx.model.levels:
         for room in ctx.rooms_for(item, level.id):
+            if rules is None:
+                lines.append(
+                    factory.line(
+                        level=level.id,
+                        location=room.description,
+                        description=room.description,
+                        nos=room.count,
+                        status=Status.MISSING_INFO,
+                        sources=[room.id],
+                        notes=[
+                            f"Rule set {ctx.rules.ref} has no {item.calculator} rules: add them "
+                            "(the packaged preset has them) to measure this item."
+                        ],
+                    )
+                )
+                continue
             lines.extend(_room_lines(item, room, level, rules, ctx, factory))
     return lines
 
@@ -45,6 +63,11 @@ def _room_lines(
     loc = room.description
     top, bottom, zone_refs = _finish_zone(room, level, rules, cat)
     if top is None:
+        where = (
+            f"dado_height_mm on room {room.id}"
+            if cat == "dado"
+            else f"plaster_height_mm on room {room.id} or level {level.id}"
+        )
         return [
             factory.line(
                 level=level.id,
@@ -53,10 +76,7 @@ def _room_lines(
                 nos=room.count,
                 status=Status.MISSING_INFO,
                 sources=[room.id],
-                notes=[
-                    f"Finish height unknown: set plaster_height_mm on room {room.id} "
-                    f"or level {level.id}."
-                ],
+                notes=[f"Finish height unknown: set {where}."],
             )
         ]
 
@@ -108,9 +128,14 @@ def _finish_zone(
 
     The top is None when no finish height is known.
     """
-    top = room.plaster_height_mm or level.plaster_height_mm
     bottom = 0
     refs: list[str] = []
+    if cat == "dado":
+        if rules.exclude_skirting_zone and room.skirting_height_mm:
+            bottom = room.skirting_height_mm
+            refs.append(f"{cat}.exclude_skirting_zone")
+        return room.dado_height_mm, bottom, refs
+    top = room.plaster_height_mm or level.plaster_height_mm
     if rules.exclude_dado_zone and room.dado_height_mm:
         bottom = max(bottom, room.dado_height_mm)
         refs.append(f"{cat}.exclude_dado_zone")

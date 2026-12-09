@@ -1,0 +1,18 @@
+id: buildmetric_pwd_default
+version: "0.1.0"
+name: BuildMetric PWD Default
+status: CONFIRMED
+source: BuildMetric standard measurement-sheet and PWD-style estimate layout
+description: >
+  The standard BuildMetric workbook layout: A4 paper, standard thousands grouping, Rs headers,
+  "SL No. / BOQ No. / Description of work / Nos / Length (m) / Width (m) / Height (m) /
+  Quantity / Unit" measurement columns, and "A > Level" headings.
+
+paper: A4
+header_fill: "#D9E1F2"
+money_grouping: standard
+currency: Rs
+level_prefix_style: letter
+subtotal_prefix: Total Qty.
+header_lines: []
+signoff_roles: []

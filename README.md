@@ -18,15 +18,29 @@ corrects; nothing uncertain is silently marked as verified.
     grid-relative description (e.g. "Grid no. - A/1 to 4"); each junction square is counted
     once, also where walls are drafted as overlapping rectangles;
   - the **rooms**, as the closed spaces between walls, with their area and any L-shaped
-    cut-outs;
+    cut-outs; a space open on one side (a corridor along a courtyard) is closed by the lines
+    of an edge layer (a cut-out outline) or by a boundary line you draw on the plan, and no
+    wall finish is measured along its open side;
   - each **opening**, with its host wall and the rooms on either side (also from the door and
     window layers, where the two jambs do not line up);
+  - the **external faces**: the outline of the outside faces of the walls, round the building
+    and round each courtyard, cut-out or duct open to the sky, with the openings in them;
   - the scale, title block and grid.
+
+  One plan can be cropped out of a sheet of several; the schedule and title block are still
+  read from the whole sheet. A PDF without CAD layers is read from its pens, dash patterns and
+  shapes. Text exported as lines (SHX fonts) is found, and read by the Tesseract OCR program if
+  it is installed on your computer; drawings are never sent anywhere to be read.
 
   It proposes model entries and never produces a quantity. Scanned drawings are not supported.
   If the scale it reads is wrong, you set it: type it, measure a dimension line, or (for a DXF)
   use the dimension text instead of the stated units.
-- **Local web app.** Upload drawings and check what was read on an overlay. Fill in what the
+- **Local web app.** Upload drawings and check what was read on an overlay. Click a room, wall
+  or opening on the drawing to see its model entries and measurement lines, and click a line
+  in the takeoff to see what it was measured from. Fix the reading on the drawing: name or
+  rename spaces, mark shafts as not rooms and ducts as open to the sky, retag one opening of
+  several (a D4 that is a D4P), remove what is not there, and draw missing walls, openings and
+  rooms; the edits are kept with the drawing. Fill in what the
   drawing does not say: finishes, heights, extra measurement lines. Import the BOQ from every
   sheet of the tender workbook (or the sheets you choose). Set wall heights in bulk. Confirm the
   rule set (by name and date); an edited rule set has its own name. Then run the takeoff,
@@ -39,7 +53,10 @@ corrects; nothing uncertain is silently marked as verified.
   suggestion is shown first and applied only when you tick it.
 - **Benchmark:** `buildmetric compare` checks a takeoff against a reference abstract or
   measurement sheet, item by item; with `--floor GF`, one floor against the lines under that
-  floor's sub-headings.
+  floor's sub-headings. With `--report out.md` it also compares the lines: lines of the same
+  size are grouped on each side, the sheet's own formulas (`Nos × (L + B) × H`,
+  `Nos × 2 × (L + B) × H`) are read as the faces they measure, and every group is listed as
+  the same or as differing in Nos, quantity or one dimension, or as found on one side only.
 
 See [docs/BUILDMETRIC_TECHNICAL_PLAN.md](docs/BUILDMETRIC_TECHNICAL_PLAN.md) and the
 [user guide](docs/USER_GUIDE.md).
@@ -49,9 +66,25 @@ Supported items:
 - skirting (m² or Rmt)
 - internal wall plaster
 - wall paint
-- ceiling plaster
+- wall tiles to a dado height (with the jambs of openings in the tiled zone)
+- ceiling plaster, with the sides of beams below the slab
+- external plaster on the outside faces, less openings by the rule set's area bands (with
+  reveals for large openings)
 - brickwork (m³ or m²)
-- manual items
+- doors and windows, by type: shutters (m², optionally inside a frame), frames (Rmt), and
+  counts of openings or of their leaves (Nos)
+- footings, from a footing schedule entered in the model: excavation with working space, the
+  PCC bed, footing concrete (pad, sloped top, pedestal) and its formwork
+- the frame: columns (rectangular or circular), beams (tie and plinth beams too), slabs with
+  their openings, and lintels over openings, in concrete and formwork, with configurable
+  junction rules
+- staircases (waist slabs with exact inclined lengths, steps, landings, landing beams), formed
+  edges in Rmt, and the extra for formwork propped higher than usual
+- manual items, and items derived from other items' totals (such as the filling of the
+  foundation trenches: excavation less the PCC and the footing concrete)
+
+One BOQ item can measure more than one thing, for example a floor and its skirting under one
+item number.
 
 Outputs:
 - the Excel workbook, with sheets Summary, Measurement, Abstract, Schedules and Review & Assumptions
@@ -72,13 +105,19 @@ From the command line:
 
 ```
 uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # read a drawing (PDF or DXF)
+uv run buildmetric extract fdn.pdf --structural --draft out/fdn.yaml --level FDN  # foundation/column plan
 uv run buildmetric extract plan.pdf --scale 1:100                        # when the scale read is wrong
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
+uv run buildmetric takeoff examples/sample_frame.yaml -o out/frame.xlsx      # footings
 uv run buildmetric compare out/sample.json reference.xlsx --sheet "Abstract"  # benchmark
 uv run buildmetric compare gf.yaml estimate.xlsx --sheet "Block A" --floor GF  # one floor
-uv run pytest
-uv run --with playwright pytest tests/test_e2e.py                        # browser test
+uv run buildmetric compare gf.yaml estimate.xlsx --sheet "Block A" --floor GF --report out/gf.md
+uv run pytest                     # all tests, the browser test included
 ```
+
+The browser test uses Playwright (a dev dependency). Without Playwright's own Chromium
+(`uv run playwright install chromium`) it uses Microsoft Edge or Chrome, and it is skipped only
+when no browser can be started.
 
 ### Workflow in the app
 
@@ -86,9 +125,12 @@ uv run --with playwright pytest tests/test_e2e.py                        # brows
    multi-page PDF, give the pages to read (e.g. `1,3-5` or `all`).
 2. Check what was read: rooms, walls, openings, schedule, tags and scale. Click a row to see
    it on the drawing.
-3. **Apply to model** on a level. This adds the opening types, one row per group of identical
-   rooms, each wall, and each opening with its host wall and rooms.
-4. Fill in what the drawing does not give: level heights, room finishes and BOQ items. You
+3. Fix what was read on the drawing where needed (name rooms, retag openings, draw what was
+   missed), then **Apply to model** on a level. This adds the opening types, one row per group
+   of identical rooms, each wall, each opening with its host wall and rooms, and the outlines
+   of the external faces.
+4. Fill in what the drawing does not give: level heights, room finishes, beams, the finishes
+   of the external faces, and BOQ items. You
    can import BOQ items from the tender's Excel/CSV, and optionally ask the AI helper for
    suggestions.
 5. **Run takeoff**, review the lines marked NEEDS REVIEW or MISSING INFO, verify the lines you
@@ -102,3 +144,11 @@ Conventions such as opening deductions, door sills and rounding live in rule set
 specification before the quantities are used for billing. In the app, the Project tab lists
 every rule. The engineer confirms them there by name and date, and the workbook records the
 confirmation. The workbook's Review sheet lists every rule each quantity depended on.
+
+## Licence
+
+BuildMetric's own code: Copyright (c) 2026 ayushprakash1010-jpg. All rights reserved (`LICENSE`).
+It runs on third-party packages under their own licences, listed with their texts in
+`THIRD_PARTY_LICENSES.md` (and on the app's **About** page). One of them, PyMuPDF, is under the
+GNU AGPL v3: running BuildMetric on your own computer asks nothing more, but read
+`LICENSING.md` before anyone else uses it over a network or is given a copy.

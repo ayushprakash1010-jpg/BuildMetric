@@ -12,8 +12,12 @@ drawn as if in millimetres and the scale must come from the dimension text, as f
 
 from __future__ import annotations
 
+import functools
 import io
 import math
+import os
+import re
+import statistics
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -27,6 +31,7 @@ PT_TO_PAPER_MM = 25.4 / 72
 #: Scales tried in turn until the drawing fits on an A0 sheet: 1:100 as plotted plans usually
 #: are, then smaller scales for large sites.
 _RATIOS = (100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000, 50000)
+_SMALL_RATIOS = (50, 25, 20, 10, 5, 2, 1)
 _MAX_PAGE_PT = 3370.0  # A0 long side
 _MARGIN_PT = 36.0
 _CAP_HEIGHT = 0.718  # Helvetica cap height / font size
@@ -145,10 +150,7 @@ def convert_dxf(data: bytes) -> tuple[bytes, DxfConversion]:
         ys += [t.y + t.height, t.y + math.sin(rad) * reach * (1 - t.fx)]
     x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
     span_mm = max(x1 - x0, y1 - y0, 1e-6) * factor
-    ratio = next(
-        (r for r in _RATIOS if span_mm / r / PT_TO_PAPER_MM <= _MAX_PAGE_PT - 2 * _MARGIN_PT),
-        float(_RATIOS[-1]),
-    )
+    ratio = _choose_ratio(span_mm, factor, texts)
     pt_per_unit = factor / ratio / PT_TO_PAPER_MM
     width = (x1 - x0) * pt_per_unit + 2 * _MARGIN_PT
     height = (y1 - y0) * pt_per_unit + 2 * _MARGIN_PT
@@ -176,12 +178,13 @@ def convert_dxf(data: bytes) -> tuple[bytes, DxfConversion]:
             shape.finish(color=(0, 0, 0), width=0.25, closePath=False, oc=ocg[name])
     shape.commit()
 
+    uni_registered = [False]
     for t in texts:
         size_pt = t.height * pt_per_unit / _CAP_HEIGHT
         if size_pt < 0.3:
             skipped["(text too small to print)"] += 1
             continue
-        _insert_text(page, t, to_page(t.x, t.y), size_pt, ocg[t.layer])
+        _insert_text(page, t, to_page(t.x, t.y), size_pt, ocg[t.layer], uni_registered)
 
     info = DxfConversion(
         ratio=float(ratio),
@@ -262,11 +265,58 @@ def _size(p) -> float:
     return max(max(xs) - min(xs), max(ys) - min(ys)) / 50
 
 
+_DXF_UNICODE_RE = re.compile(r"\\U\+([0-9a-fA-F]{4})")
+_DXF_CTRL_RE = re.compile(r"%%([uokdpc%])", re.I)
+_DXF_CTRL_MAP = {"d": "°", "p": "±", "c": "Ø", "%": "%"}
+
+
+def _decode_dxf_text(text: str) -> str:
+    """Decode AutoCAD %% formatting codes and \\U+XXXX escapes left in TEXT/MTEXT strings."""
+    text = _DXF_UNICODE_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    return _DXF_CTRL_RE.sub(lambda m: _DXF_CTRL_MAP.get(m.group(1).lower(), ""), text).strip()
+
+
+def _choose_ratio(span_mm: float, factor: float, texts: list[_Text]) -> float:
+    max_span_pt = _MAX_PAGE_PT - 2 * _MARGIN_PT
+    ratio = float(
+        next((r for r in _RATIOS if span_mm / r / PT_TO_PAPER_MM <= max_span_pt), _RATIOS[-1])
+    )
+    heights = [t.height for t in texts if t.height > 0]
+    med_h = statistics.median(heights) if heights else 0.0
+    med_pt = med_h * (factor / ratio / PT_TO_PAPER_MM) / _CAP_HEIGHT
+    if span_mm / ratio < 60.0 or (med_h > 0 and med_pt < 0.8):
+        for r in _SMALL_RATIOS:
+            if span_mm / r / PT_TO_PAPER_MM > max_span_pt:
+                continue
+            ratio = float(r)
+            med_pt = med_h * (factor / ratio / PT_TO_PAPER_MM) / _CAP_HEIGHT
+            if span_mm / ratio >= 120.0 and (med_h == 0 or med_pt >= 1.5):
+                break
+    return ratio
+
+
+@functools.lru_cache(maxsize=1)
+def _unicode_font() -> tuple[str, pymupdf.Font] | None:
+    """First available system TrueType font with wide Unicode coverage, or None."""
+    for path in (
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/tahoma.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+    ):
+        if os.path.isfile(path):
+            return path, pymupdf.Font(fontfile=path)
+    return None
+
+
 def _text(e, layer: str) -> list[_Text] | None:
     kind = e.dxftype()
     if kind == "MTEXT":
         height = e.dxf.get("char_height", 2.5)
-        lines = [ln for ln in e.plain_text(split=True) if ln.strip()]
+        lines = [decoded for ln in e.plain_text(split=True) if (decoded := _decode_dxf_text(ln))]
         if not lines:
             return None
         attach = e.dxf.get("attachment_point", 1)
@@ -283,7 +333,7 @@ def _text(e, layer: str) -> list[_Text] | None:
             out.append(
                 _Text(
                     layer,
-                    line.strip(),
+                    line,
                     ix + math.sin(rad) * down,
                     iy - math.cos(rad) * down,
                     height,
@@ -293,7 +343,7 @@ def _text(e, layer: str) -> list[_Text] | None:
                 )
             )
         return out
-    text = e.plain_text().strip()
+    text = _decode_dxf_text(e.plain_text())
     if not text:
         return None
     height = e.dxf.get("height", 2.5)
@@ -333,23 +383,46 @@ def _drop_far_away(lines: list[_Line], texts: list[_Text]) -> tuple[list[_Line],
     return kept_lines, kept_texts, dropped
 
 
-def _insert_text(page: pymupdf.Page, t: _Text, anchor: pymupdf.Point, size: float, oc: int):
-    width = pymupdf.get_text_length(t.text, fontname="helv", fontsize=size)
+def _insert_text(
+    page: pymupdf.Page,
+    t: _Text,
+    anchor: pymupdf.Point,
+    size: float,
+    oc: int,
+    uni_registered: list[bool],
+):
+    plain = plain_text(t.text)
+    fontname = "helv"
+    try:
+        plain.encode("cp1252")
+        text = plain
+        width = pymupdf.get_text_length(text, fontname="helv", fontsize=size)
+    except UnicodeEncodeError:
+        uni = _unicode_font()
+        if uni is not None:
+            fontfile, font = uni
+            if not uni_registered[0]:
+                page.insert_font(fontname="uni", fontfile=fontfile)
+                uni_registered[0] = True
+            fontname = "uni"
+            text = plain
+            width = font.text_length(text, fontsize=size)
+        else:
+            text = plain.encode("cp1252", "replace").decode("cp1252")
+            width = pymupdf.get_text_length(text, fontname="helv", fontsize=size)
     rad = math.radians(t.angle)
     along = pymupdf.Point(math.cos(rad), -math.sin(rad))  # page y points down
     up = pymupdf.Point(-math.sin(rad), -math.cos(rad))
     cap = size * _CAP_HEIGHT
     origin = anchor - along * (t.fx * width) - up * (t.fy * cap)
-    # The PDF font is Latin-1 based: plain forms first, so a prime stays a tag mark (W2').
-    text = plain_text(t.text).encode("cp1252", "replace").decode("cp1252")
     if abs(t.angle) % 360 < 0.01:
-        page.insert_text(origin, text, fontsize=size, fontname="helv", oc=oc)
+        page.insert_text(origin, text, fontsize=size, fontname=fontname, oc=oc)
     else:
         page.insert_text(
             origin,
             text,
             fontsize=size,
-            fontname="helv",
+            fontname=fontname,
             oc=oc,
             morph=(origin, pymupdf.Matrix(-t.angle)),
         )

@@ -64,6 +64,10 @@ class Segment:
     #: Pen width in points (0 when the PDF does not say). Cut wall faces are drawn heavier
     #: than lines seen beyond the cut.
     pen: float = 0.0
+    #: Drawn with a dash pattern (a hidden or centre line: something above or beyond the cut).
+    dashed: bool = False
+    #: A side of a filled path (a column drawn solid).
+    filled: bool = False
 
     @property
     def horizontal(self) -> bool:
@@ -75,15 +79,48 @@ class Segment:
 
 
 @dataclass(frozen=True)
+class SlopingLine:
+    """An oblique straight line with directed endpoints in page points."""
+
+    ax: float
+    ay: float
+    bx: float
+    by: float
+    layer: str
+    pen: float = 0.0
+    dashed: bool = False
+
+
+@dataclass(frozen=True)
 class Mark:
-    """The bounding box of one drawn path (a line, an arc, a polyline) and its layer. Door
-    swings and window symbols are found from these: arcs are not kept as segments."""
+    """The bounding box of one piece of a drawn path (a line, a curve, a rectangle) and its
+    layer. Door swings and window symbols are found from these: arcs are not kept as segments.
+    One mark per piece, not per path: a CAD program may draw every window of a layer as one
+    path, whose box would cover half the plan."""
 
     x0: float
     y0: float
     x1: float
     y1: float
     layer: str
+    #: The path has curves (a door swing is an arc).
+    curved: bool = False
+    #: The path ends where it starts (a circle or a rectangle; a door swing is open).
+    closed: bool = False
+    #: The path is filled (a column drawn solid).
+    filled: bool = False
+    #: Pen width of the path in points (0 when the PDF does not say).
+    pen: float = 0.0
+    #: A straight line that is neither horizontal nor vertical.
+    sloping: bool = False
+
+    @property
+    def cx(self) -> float:
+        return (self.x0 + self.x1) / 2
+
+    @property
+    def cy(self) -> float:
+        return (self.y0 + self.y1) / 2
 
 
 @dataclass
@@ -100,6 +137,8 @@ class PageContent:
     images: int = 0
     #: Every drawn path's bounding box, with its layer.
     marks: list[Mark] = field(default_factory=list)
+    #: Sloping straight lines with exact endpoints (used by elevation gable reading).
+    slopes: list[SlopingLine] = field(default_factory=list)
 
 
 def open_page(path: str | Path, page_index: int = 0) -> tuple[pymupdf.Document, pymupdf.Page]:
@@ -123,18 +162,24 @@ def open_page(path: str | Path, page_index: int = 0) -> tuple[pymupdf.Document, 
 def read_page(path: str | Path, page_index: int = 0) -> PageContent:
     doc, page = open_page(path, page_index)
     try:
-        layers = sorted({ocg["name"] for ocg in doc.get_ocgs().values()})
-        segments, oblique, marks = _segments(page)
+        spans = _merge_runs(_spans(page))
+        segments, oblique, marks, slopes = _segments(page)
+        layers = sorted(
+            {ocg["name"] for ocg in doc.get_ocgs().values()}
+            | {s.layer for s in spans if s.layer}
+            | {g.layer for g in segments if g.layer}
+        )
         return PageContent(
             width=page.rect.width,
             height=page.rect.height,
             page_count=doc.page_count,
             layers=layers,
-            spans=_merge_runs(_spans(page)),
+            spans=spans,
             segments=segments,
             oblique=oblique,
             images=len(page.get_images(full=False)),
             marks=marks,
+            slopes=slopes,
         )
     finally:
         doc.close()
@@ -210,30 +255,43 @@ def _merge_runs(spans: list[Span]) -> list[Span]:
     return merged
 
 
-def _segments(page: pymupdf.Page) -> tuple[list[Segment], dict[str, int], list[Mark]]:
+def _segments(
+    page: pymupdf.Page,
+) -> tuple[list[Segment], dict[str, int], list[Mark], list[SlopingLine]]:
     out: list[Segment] = []
     oblique: dict[str, int] = {}
     marks: list[Mark] = []
+    slopes: list[SlopingLine] = []
 
-    def add(ax: float, ay: float, bx: float, by: float, layer: str, pen: float) -> None:
+    def add(ax: float, ay: float, bx: float, by: float, layer: str, *style) -> bool:
+        """Keeps a horizontal or vertical line; True when the line is sloping. ``style`` is the
+        pen, dashed and filled."""
         if abs(bx - ax) + abs(by - ay) < _MIN_SEGMENT_PT:
-            return
+            return False
         if abs(ay - by) < _AXIS_TOL_PT or abs(ax - bx) < _AXIS_TOL_PT:
-            out.append(Segment(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by), layer, pen))
-        else:
-            oblique[layer] = oblique.get(layer, 0) + 1
+            out.append(Segment(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by), layer, *style))
+            return False
+        oblique[layer] = oblique.get(layer, 0) + 1
+        slopes.append(SlopingLine(ax, ay, bx, by, layer, style[0], style[1]))
+        return True
 
     for drawing in page.get_drawings():
         layer = drawing.get("layer") or ""
         pen = float(drawing.get("width") or 0.0)
-        rect = drawing["rect"]
-        marks.append(Mark(rect.x0, rect.y0, rect.x1, rect.y1, layer))
+        dashed = _is_dashed(drawing.get("dashes"))
+        filled = drawing.get("fill") is not None
+        closed = bool(drawing.get("closePath")) or _ends_where_it_starts(drawing["items"])
+        style = (pen, dashed, filled)
         for item in drawing["items"]:
             kind = item[0]
+            mark = _mark(item, layer, closed=closed, filled=filled, pen=pen)
             if kind == "l":
                 a, b = item[1], item[2]
-                add(a.x, a.y, b.x, b.y, layer, pen)
+                if add(a.x, a.y, b.x, b.y, layer, *style):
+                    mark = Mark(**{**mark.__dict__, "sloping": True})
+                marks.append(mark)
             elif kind == "re":
+                marks.append(Mark(**{**mark.__dict__, "closed": True}))
                 r = item[1]
                 for ax, ay, bx, by in (
                     (r.x0, r.y0, r.x1, r.y0),
@@ -241,11 +299,54 @@ def _segments(page: pymupdf.Page) -> tuple[list[Segment], dict[str, int], list[M
                     (r.x0, r.y1, r.x1, r.y1),
                     (r.x0, r.y0, r.x0, r.y1),
                 ):
-                    add(ax, ay, bx, by, layer, pen)
+                    add(ax, ay, bx, by, layer, *style)
             elif kind == "qu":
+                marks.append(Mark(**{**mark.__dict__, "closed": True}))
                 q = item[1]
                 corners = [q.ul, q.ur, q.lr, q.ll]
                 for i in range(4):
                     a, b = corners[i], corners[(i + 1) % 4]
-                    add(a.x, a.y, b.x, b.y, layer, pen)
-    return out, oblique, marks
+                    add(a.x, a.y, b.x, b.y, layer, *style)
+            else:
+                marks.append(mark)
+    return out, oblique, marks, slopes
+
+
+def _is_dashed(dashes: str | None) -> bool:
+    """pymupdf gives the dash pattern as "[on off ...] phase"; "[] 0" is a solid line."""
+    if not dashes:
+        return False
+    inside = dashes.strip().partition("]")[0].strip(" [")
+    return any(float(v) > 0 for v in inside.split() if _number(v))
+
+
+def _number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _ends_where_it_starts(items: list) -> bool:
+    points = [p for item in items if item[0] in ("l", "c") for p in (item[1], item[-1])]
+    if len(points) < 4:
+        return False
+    first, last = points[0], points[-1]
+    return abs(first.x - last.x) < 0.01 and abs(first.y - last.y) < 0.01
+
+
+def _mark(item: tuple, layer: str, **flags) -> Mark:
+    """The box of one path item: a line ("l"), a cubic curve ("c": the box of its control
+    points, which for an arc is the arc's own box), a rectangle ("re") or a quad ("qu")."""
+    kind = item[0]
+    if kind == "re":
+        r = item[1]
+        points = [(r.x0, r.y0), (r.x1, r.y1)]
+    elif kind == "qu":
+        q = item[1]
+        points = [(p.x, p.y) for p in (q.ul, q.ur, q.lr, q.ll)]
+    else:
+        points = [(p.x, p.y) for p in item[1:] if hasattr(p, "x")]
+    xs, ys = [x for x, _ in points], [y for _, y in points]
+    return Mark(min(xs), min(ys), max(xs), max(ys), layer, kind == "c", **flags)

@@ -9,6 +9,11 @@ from the wall bands, and each opening knows its host wall and the rooms on eithe
 it, rooms come from size labels and openings from tag counts, and a human assigns the rooms.
 Nothing read is dropped: labels outside every space and tags without an opening still become
 entries, with a note.
+
+Edits a person made on the drawing are part of the reading (a space named or marked open to the
+sky, an opening tagged D4P "like D4"). Applying a drawing again replaces the entries read from it
+before, but keeps what a person set on them (finishes, heights, materials, sill finishes) where
+the same entry is read again, by id or by its place on the drawing.
 """
 
 from __future__ import annotations
@@ -29,11 +34,52 @@ DRAWING_PROVENANCE = {
     Provenance.SCHEDULE_TABLE.value,
     Provenance.CAD_GEOMETRY.value,
 }
-_ENTITY_KEYS = ("rooms", "openings", "walls")
+#: Minimum thickness/width (page points) a thin or small entity box gets when matching
+#: across drawing revisions (~280 mm at 1:100), so hairline beams and openings still overlap
+#: after a small shift. A reading tolerance (not a measurement rule).
+PLACE_MIN_EXTENT_PT = 8.0
+#: Minimum box-set intersection-over-union for a shifted or resized entity to match the earlier
+#: one on re-apply.
+PLACE_OVERLAP_MIN = 0.30
+#: If a runner-up overlap score is within this share of the winner (below an exact match),
+#: refuse to guess.
+_PLACE_AMBIGUITY_RATIO = 0.85
+
+_ENTITY_KEYS = ("rooms", "openings", "walls", "external_faces")
+#: Fields a person sets on an entry read from a drawing, kept when the drawing is applied again.
+_KEPT_FIELDS = {
+    "rooms": (
+        "finishes",
+        "extra_lines",
+        "plaster_height_mm",
+        "skirting_height_mm",
+        "dado_height_mm",
+        "label",
+    ),
+    "walls": ("height_mm", "material", "count"),
+    "openings": ("sill_finish",),
+    "external_faces": (
+        "finish",
+        "paint_finish",
+        "height_mm",
+        "description",
+        "steps",
+        "gables",
+        "gable_only",
+    ),
+}
+#: Entries whose ids are numbered in reading order: on a revision the same id may be another one.
+_POSITIONAL_IDS = ("walls", "external_faces")
+#: Fields the drawing may leave empty, filled from the earlier entry when it had them.
+_FILLED_FIELDS = {"rooms": ("name",), "openings": ("type", "wall_thickness_mm")}
 #: Label and drawn size may differ by this much (mm) before the difference is pointed out.
 _SIZE_TOLERANCE = 30
 #: A size label this many times larger than its closed space probably names a group of rooms.
 _GROUP_LABEL_RATIO = 1.5
+#: mm: a notch in a space no deeper than this in one direction (a pier, a column, a cupboard, a
+#: wall offset) is a feature of its walls; one deeper in both directions is part of the space's
+#: shape (the missing corner of an L-shaped hall). As thick as the thickest wall read.
+_WALL_FEATURE_MM = 460
 
 
 class DraftConflict(ValueError):
@@ -49,9 +95,18 @@ class Draft:
 
 
 def apply_extraction(
-    model: dict[str, Any], ex: DrawingExtraction, level: str, *, replace: bool = False
+    model: dict[str, Any],
+    ex: DrawingExtraction,
+    level: str,
+    *,
+    replace: bool = False,
+    previous_evidence: dict[str, list[Box]] | None = None,
 ) -> Draft:
-    """Returns the updated model (a copy), notes for the reviewer and the evidence boxes."""
+    """Returns the updated model (a copy), notes for the reviewer and the evidence boxes.
+
+    ``previous_evidence`` (entry id -> page boxes, as stored when the drawing was applied
+    before) finds the earlier entry of an entry read again under another id (a room named on
+    the drawing since)."""
     if not level or not re.fullmatch(r"[A-Za-z0-9_.-]+", level):
         raise ValueError("level id must be letters, digits, '-', '_' or '.'")
     out = copy.deepcopy(model)
@@ -67,16 +122,19 @@ def apply_extraction(
     ]
     if previous and not replace:
         raise DraftConflict(
-            f"Level {level} already has {len(previous)} room/opening/wall entries read from a "
-            "drawing. Applying again replaces them, including any edits made to them."
+            f"Level {level} already has {len(previous)} entries (rooms, openings, walls, external "
+            "faces) read from a drawing. Applying again replaces them; finishes, heights and "
+            "other values set by hand are kept where the same entry is read again."
         )
+    earlier: dict[str, list[dict[str, Any]]] = {key: [] for key in _ENTITY_KEYS}
     if previous:
         for key in _ENTITY_KEYS:
-            out[key] = [
+            earlier[key] = [
                 e
                 for e in out[key]
-                if not (e.get("level") == level and e.get("provenance") in DRAWING_PROVENANCE)
+                if e.get("level") == level and e.get("provenance") in DRAWING_PROVENANCE
             ]
+            out[key] = [e for e in out[key] if not any(e is x for x in earlier[key])]
         notes.append(f"Replaced {len(previous)} entries read earlier from a drawing on {level}.")
 
     if level not in {lv.get("id") for lv in out["levels"]}:
@@ -86,15 +144,22 @@ def apply_extraction(
     evidence: dict[str, list[Box]] = {}
     notes += _merge_opening_types(out, ex, evidence)
     taken = {e.get("id") for key in _ENTITY_KEYS for e in out[key]}
+    notes += _like_types(out, ex)
     if ex.geometry is not None:
         built = _from_geometry(ex, level, taken, evidence)
     else:
         built = _from_labels(ex, level, taken, evidence)
-    rooms, openings, walls, more_notes = built
+    rooms, openings, walls, faces, more_notes = built
     out["rooms"] += rooms
     out["openings"] += openings
     out["walls"] += walls
+    out["external_faces"] += faces
     notes += more_notes
+    if previous:
+        new = {"rooms": rooms, "openings": openings, "walls": walls, "external_faces": faces}
+        notes += _carry_over(out, earlier, new, previous_evidence or {}, evidence)
+    if not out["external_faces"]:
+        del out["external_faces"]
 
     unnamed = sum(1 for r in rooms if r["name"] is None)
     if unnamed:
@@ -161,7 +226,7 @@ def _from_labels(ex: DrawingExtraction, level: str, taken: set[Any], evidence):
             "No wall geometry was read: for each opening, choose the room(s) on either side "
             "and the wall thickness; enter the walls for brickwork."
         )
-    return rooms, openings, [], notes
+    return rooms, openings, [], [], notes
 
 
 def _label_rooms(
@@ -191,8 +256,11 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
     # Rooms: one entry per group of identical spaces.
     groups: dict[tuple, list[SpaceGeom]] = {}
     shared: list[int] = []  # labels in a space with other labels
+    not_rooms = {s.id for s in g.spaces if s.kind != "room"}
     for space in g.spaces:
-        if len(space.labels) > 1:
+        if space.kind != "room":
+            continue
+        if len(space.labels) > 1 and not _named_by_hand(space):
             shared += space.labels
             continue
         groups.setdefault(_space_key(space, ex.rooms), []).append(space)
@@ -213,6 +281,11 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
 
     placed = {i for s in g.spaces for i in s.labels}
     loose = [lb for i, lb in enumerate(ex.rooms) if i not in placed or i in shared]
+    if not_rooms:
+        notes.append(
+            f"{len(not_rooms)} space(s) were marked on the drawing as not rooms (shafts, voids) "
+            "or open to the sky (ducts, light wells): they are not measured as rooms."
+        )
     if loose:
         label_rooms = _label_rooms(loose, level, taken, evidence)
         rooms += label_rooms
@@ -240,20 +313,26 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
     # Openings: grouped by type, rooms and host wall.
     opening_groups: dict[tuple, list] = {}
     unresolved = 0
+    faces_of: dict[str, tuple[str, ...]] = {}
+    for x in g.external:
+        for o_id in x.openings:
+            faces_of[o_id] = (*faces_of.get(o_id, ()), x.id)
     for o in g.openings:
-        ids = [entry_of.get(s) for s in o.spaces]
-        if None in ids or not ids:
+        # Spaces that are not rooms (a duct open to the sky) are not the opening's rooms.
+        ids = [entry_of.get(s) for s in o.spaces if s not in not_rooms]
+        if None in ids or (not ids and not (o.spaces or faces_of.get(o.id))):
             spaces: tuple[str, ...] = ()
             unresolved += 1
         else:
             # The same group on both sides (two identical rooms) is listed twice.
             spaces = tuple(sorted(ids))  # type: ignore[arg-type]
-        key = (o.tag, spaces, wall_id.get(o.wall) if o.wall else None, o.thickness_mm)
+        host = wall_id.get(o.wall) if o.wall else None
+        key = (o.tag, spaces, host, o.thickness_mm, faces_of.get(o.id, ()))
         opening_groups.setdefault(key, []).append(o)
     openings = []
-    matched = Counter(o.tag for o in g.openings if o.tag)
-    for (tag, spaces, host, thickness), members in sorted(
-        opening_groups.items(), key=lambda kv: (kv[0][0] or "~", kv[0][1], kv[0][2] or "")
+    opening_of: dict[str, str] = {}  # opening geometry id -> entry id
+    for (tag, spaces, host, thickness, _), members in sorted(
+        opening_groups.items(), key=lambda kv: (kv[0][0] or "~", kv[0][1], kv[0][2] or "", kv[0][4])
     ):
         entry = _opening_entry(
             _unique(f"{level}-{tag or 'UNTAGGED'}", taken),
@@ -269,17 +348,21 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
         boxes = [m.bbox for m in members]
         boxes += [ex.tags[m.tag_hit].bbox for m in members if m.tag_hit is not None]
         evidence[entry["id"]] = boxes
+        for m in members:
+            opening_of[m.id] = entry["id"]
 
-    # Tags with no opening found keep their count, without rooms.
-    for tag, count in ex.tag_counts().items():
-        left = count - matched.get(tag, 0)
+    # Tags with no opening found keep their count, without rooms. A tag given to an opening is
+    # placed, also where a person tagged the opening otherwise; so is the tag of an opening a
+    # person removed.
+    used = {o.tag_hit for o in g.openings if o.tag_hit is not None} | set(g.dismissed_tags)
+    left_over = Counter(h.tag for i, h in enumerate(ex.tags) if i not in used)
+    for tag, left in sorted(left_over.items(), key=lambda kv: _tag_order(kv[0])):
         if left > 0:
             entry = _opening_entry(
                 _unique(f"{level}-{tag}-UNPLACED", taken), tag, level, left, [], None
             )
             entry["provenance"] = Provenance.CAD_TEXT.value
             openings.append(entry)
-            used = {o.tag_hit for o in g.openings if o.tag_hit is not None}
             evidence[entry["id"]] = [
                 h.bbox for i, h in enumerate(ex.tags) if h.tag == tag and i not in used
             ]
@@ -287,6 +370,26 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
                 f"{left} {tag} tag(s) have no opening found in the walls; entry "
                 f"{entry['id']} needs its rooms and wall chosen by hand."
             )
+
+    faces = []
+    for x in g.external:
+        entry = {
+            "id": _unique(f"{level}-{x.id}", taken),
+            "level": level,
+            "description": "Outside faces" if x.kind == "outside" else f"Faces round {x.around}",
+            "length_mm": x.length_mm,
+            "openings": list(dict.fromkeys(opening_of[o] for o in x.openings if o in opening_of)),
+            "provenance": Provenance.CAD_GEOMETRY.value,
+        }
+        faces.append(entry)
+        evidence[entry["id"]] = [x.bbox]
+    if faces:
+        lengths = " + ".join(str(f["length_mm"]) for f in faces)
+        notes.append(
+            f"Added {len(faces)} external face outline(s) ({lengths} mm along the walls) with "
+            "the openings in them: give each the finish of an external plaster item, and the "
+            "level its external height."
+        )
 
     notes.insert(
         0,
@@ -303,28 +406,48 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
         "Check each wall's material and height, and set the finishes of each room. Walls are "
         "split at junctions as drawn; the corner squares go to the horizontal walls."
     )
-    return rooms, openings, walls, notes
+    return rooms, openings, walls, faces, notes
+
+
+def _named_by_hand(space: SpaceGeom) -> bool:
+    return any(n.startswith("Named ") and "by hand" in n for n in space.notes)
 
 
 def _label_is_outline(space: SpaceGeom, label: RoomLabel) -> bool:
     """The size label gives the whole outline of the space (e.g. an L-shaped hall's overall
-    size), rather than the clear size of its main rectangle."""
+    size), rather than the clear size of its main rectangle: it matches the overall size, and
+    the space lacks a part of it larger than a wall feature. A room notched only by piers,
+    columns or cupboards keeps its written size (its notches are pointed out)."""
+    shaped = space.cutouts_mm is None or any(
+        min(cutout) > _WALL_FEATURE_MM for cutout in space.cutouts_mm
+    )
     return (
-        abs(space.length_mm - label.length_mm) <= _SIZE_TOLERANCE
+        shaped
+        and abs(space.length_mm - label.length_mm) <= _SIZE_TOLERANCE
         and abs(space.breadth_mm - label.breadth_mm) <= _SIZE_TOLERANCE
     )
 
 
 def _space_key(space: SpaceGeom, labels: list[RoomLabel]) -> tuple:
+    # The space's name: its label's, or one a person gave it on the drawing.
     label = labels[space.label] if space.label is not None else None
+    if space.open_mm:
+        # Open on a side: measured as drawn, its wall lengths leaving the open stretches out.
+        return (
+            space.name,
+            space.length_mm,
+            space.breadth_mm,
+            tuple(space.edges_mm),
+            tuple(space.cutouts_mm or ()),
+        )
     if label is not None and (space.rectangular or not _label_is_outline(space, label)):
         # Written dimensions govern; differences (recesses, column notches) are noted.
-        return (label.name, label.length_mm, label.breadth_mm, (), ())
+        return (space.name, label.length_mm, label.breadth_mm, (), ())
     if space.rectangular:
-        return (None, space.length_mm, space.breadth_mm, (), ())
+        return (space.name, space.length_mm, space.breadth_mm, (), ())
     cutouts = tuple(space.cutouts_mm or ())
     return (
-        label.name if label else None,
+        space.name,
         space.length_mm,
         space.breadth_mm,
         tuple(space.edges_mm),
@@ -335,6 +458,13 @@ def _space_key(space: SpaceGeom, labels: list[RoomLabel]) -> tuple:
 def _room_notes(entry, members: list[SpaceGeom], labels: list[RoomLabel], notes: list[str]):
     first = members[0]
     label = labels[first.label] if first.label is not None else None
+    if first.open_mm:
+        notes.append(
+            f"{entry['id']} is open on {len(first.open_mm)} stretch(es) "
+            f"({' + '.join(str(v) for v in first.open_mm)} mm) along edge or boundary lines: "
+            "there is no wall there, so its wall lengths leave them out and no wall finish is "
+            "measured on them."
+        )
     if (
         first.rectangular
         and label is not None
@@ -359,7 +489,7 @@ def _room_notes(entry, members: list[SpaceGeom], labels: list[RoomLabel], notes:
             f"{entry['id']}: the label {label.length_mm} x {label.breadth_mm} "
             f"({label_m2:.3f} m2) was used. The closed space as drawn is not a plain rectangle "
             f"({first.length_mm} x {first.breadth_mm} overall, {first.area_m2:.3f} m2): check "
-            "for recesses, cupboards or column notches to add or deduct."
+            "for recesses, cupboards, piers or column notches to add or deduct."
         )
         return
     if not first.rectangular:
@@ -419,6 +549,291 @@ def _room_id(level: str, name: str | None, length: int, breadth: int, taken: set
 
 def _slug(text: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "-", text.upper()).strip("-") or "X"
+
+
+def _tag_order(tag: str) -> tuple[str, int, str]:
+    m = re.match(r"([A-Za-z]*)(\d*)(.*)", tag)
+    assert m is not None  # the pattern matches any string
+    return (m.group(1), int(m.group(2) or 0), m.group(3))
+
+
+def _like_types(model: dict[str, Any], ex: DrawingExtraction) -> list[str]:
+    """Opening types for tags given on the drawing "like" a schedule type (D4P like D4): the
+    same kind and size, entered by a person, until the schedule or a person says otherwise."""
+    notes = []
+    types = {t.get("tag"): t for t in model["opening_types"]}
+    for edit in ex.edits:
+        like = getattr(edit, "like", None)
+        tag = getattr(edit, "tag", None)
+        if not like or not tag or tag in types:
+            continue
+        source = types.get(like)
+        if source is None:
+            notes.append(f"Opening type {tag} was given like {like}, which is not a type yet.")
+            continue
+        entry = {k: v for k, v in source.items() if k not in ("tag", "provenance")}
+        entry = {"tag": tag, **entry, "provenance": Provenance.USER_INPUT.value}
+        model["opening_types"].append(entry)
+        types[tag] = entry
+        notes.append(
+            f"Added opening type {tag} with the size of {like} (tagged on the drawing, {edit.id}); "
+            "change its size if it differs."
+        )
+    return notes
+
+
+def _place_key(boxes: list[Box] | None) -> frozenset[tuple[float, float, float, float]] | None:
+    return frozenset(tuple(round(v, 1) for v in b) for b in boxes) if boxes else None
+
+
+def _effective_box(box: Box) -> Box:
+    x0, y0, x1, y1 = (
+        min(box[0], box[2]),
+        min(box[1], box[3]),
+        max(box[0], box[2]),
+        max(box[1], box[3]),
+    )
+    if x1 - x0 < PLACE_MIN_EXTENT_PT:
+        cx = (x0 + x1) / 2
+        x0, x1 = cx - PLACE_MIN_EXTENT_PT / 2, cx + PLACE_MIN_EXTENT_PT / 2
+    if y1 - y0 < PLACE_MIN_EXTENT_PT:
+        cy = (y0 + y1) / 2
+        y0, y1 = cy - PLACE_MIN_EXTENT_PT / 2, cy + PLACE_MIN_EXTENT_PT / 2
+    return (x0, y0, x1, y1)
+
+
+def _box_iou(a: Box, b: Box) -> float:
+    ax0, ay0, ax1, ay1 = _effective_box(a)
+    bx0, by0, bx1, by1 = _effective_box(b)
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    union = (ax1 - ax0) * (ay1 - ay0) + (bx1 - bx0) * (by1 - by0) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _set_overlap(old_boxes: list[Box], new_boxes: list[Box]) -> float:
+    """Average matched-box IoU across two entity box lists, 0.0 when no box pair meets the
+    overlap threshold."""
+    if not old_boxes or not new_boxes:
+        return 0.0
+    pairs = sorted(
+        (
+            (iou, i, j)
+            for i, a in enumerate(old_boxes)
+            for j, b in enumerate(new_boxes)
+            if (iou := _box_iou(a, b)) >= PLACE_OVERLAP_MIN
+        ),
+        key=lambda t: (-t[0], t[1], t[2]),
+    )
+    used_a: set[int] = set()
+    used_b: set[int] = set()
+    total = 0.0
+    for iou, i, j in pairs:
+        if i not in used_a and j not in used_b:
+            used_a.add(i)
+            used_b.add(j)
+            total += iou
+    return total / max(len(old_boxes), len(new_boxes))
+
+
+def _same_place(old_boxes: list[Box] | None, new_boxes: list[Box] | None) -> bool:
+    """Whether two entries are at the same place by their boxes: true when either has none."""
+    if not old_boxes or not new_boxes:
+        return True
+    if _place_key(old_boxes) == _place_key(new_boxes):
+        return True
+    return _set_overlap(old_boxes, new_boxes) >= PLACE_OVERLAP_MIN
+
+
+def _touching(old_boxes: list[Box] | None, new_boxes: list[Box] | None) -> bool:
+    """Whether any box of one overlaps any box of the other at all."""
+    return any(_box_iou(a, b) > 0 for a in old_boxes or [] for b in new_boxes or [])
+
+
+def match_by_place(
+    earlier: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    old_evidence: dict[str, list[Box]],
+    new_evidence: dict[str, list[Box]],
+    *,
+    positional_ids: bool = False,
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Pairs earlier draft entries with newly read entries one-to-one: first by exact id, then
+    by exact evidence boxes, then by unique overlap within the reading tolerance
+    (``PLACE_OVERLAP_MIN``) so slightly moved entities keep their user values across drawing
+    revisions without false-matching far or ambiguous moves.
+
+    ``positional_ids``: the ids are numbered in reading order (walls ``W3``, external faces
+    ``X2``), so on a revision the same id can name another entity. An id then pairs at once
+    only where the two places agree (or one has no boxes recorded); otherwise only when
+    neither entry was paired by place and their boxes still touch (a wall moved a little),
+    never across the drawing."""
+    matched: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    used_old: set[int] = set()
+    used_new: set[int] = set()
+    held: list[tuple[int, int]] = []  # positional ids at places that disagree
+
+    # 1. Exact id.
+    old_by_id = {e["id"]: idx for idx, e in enumerate(earlier) if e.get("id")}
+    for ni, entry in enumerate(entries):
+        oi = old_by_id.get(entry.get("id"))
+        if oi is None or oi in used_old:
+            continue
+        if positional_ids and not _same_place(
+            old_evidence.get(earlier[oi]["id"]), new_evidence.get(entry["id"])
+        ):
+            held.append((oi, ni))
+            continue
+        matched.append((earlier[oi], entry))
+        used_old.add(oi)
+        used_new.add(ni)
+
+    # 2. Exact box set (e.g. a room renamed at the same geometry).
+    by_place: dict[frozenset[tuple[float, float, float, float]], int | None] = {}
+    for oi, old in enumerate(earlier):
+        if oi in used_old:
+            continue
+        pk = _place_key(old_evidence.get(old.get("id", "")))
+        if pk is not None:
+            by_place[pk] = None if pk in by_place else oi
+    for ni, entry in enumerate(entries):
+        if ni in used_new:
+            continue
+        pk = _place_key(new_evidence.get(entry.get("id", "")))
+        oi = by_place.get(pk) if pk is not None else None
+        if oi is not None and oi not in used_old:
+            matched.append((earlier[oi], entry))
+            used_old.add(oi)
+            used_new.add(ni)
+
+    # 3. Overlap within reading tolerance (deterministic descending score, ambiguity check).
+    scores: dict[tuple[int, int], float] = {}
+    for oi, old in enumerate(earlier):
+        if oi in used_old:
+            continue
+        old_boxes = old_evidence.get(old.get("id", ""))
+        if not old_boxes:
+            continue
+        for ni, entry in enumerate(entries):
+            if ni in used_new:
+                continue
+            new_boxes = new_evidence.get(entry.get("id", ""))
+            if not new_boxes:
+                continue
+            score = _set_overlap(old_boxes, new_boxes)
+            if score >= PLACE_OVERLAP_MIN:
+                scores[(oi, ni)] = score
+
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))
+    for (oi, ni), best in ranked:
+        if oi in used_old or ni in used_new:
+            continue
+        if best < 0.99:
+            alt_old = max(
+                (
+                    s
+                    for (o2, n2), s in scores.items()
+                    if n2 == ni and o2 != oi and o2 not in used_old
+                ),
+                default=0.0,
+            )
+            alt_new = max(
+                (
+                    s
+                    for (o2, n2), s in scores.items()
+                    if o2 == oi and n2 != ni and n2 not in used_new
+                ),
+                default=0.0,
+            )
+            if max(alt_old, alt_new) >= _PLACE_AMBIGUITY_RATIO * best:
+                continue
+        matched.append((earlier[oi], entries[ni]))
+        used_old.add(oi)
+        used_new.add(ni)
+
+    # 4. A positional id whose place moved a little, where nothing else took either entry.
+    for oi, ni in held:
+        if oi in used_old or ni in used_new:
+            continue
+        if _touching(old_evidence.get(earlier[oi]["id"]), new_evidence.get(entries[ni]["id"])):
+            matched.append((earlier[oi], entries[ni]))
+            used_old.add(oi)
+            used_new.add(ni)
+
+    return matched
+
+
+def _carry_over(
+    model: dict[str, Any],
+    earlier: dict[str, list[dict[str, Any]]],
+    new: dict[str, list[dict[str, Any]]],
+    old_evidence: dict[str, list[Box]],
+    new_evidence: dict[str, list[Box]],
+) -> list[str]:
+    """Keeps what a person set on the entries read before (``_KEPT_FIELDS``) in the same entries
+    read again, found by id, exact boxes, or overlapping place on a revision; references to an
+    entry whose id changed are updated."""
+    renamed: dict[str, str] = {}
+    kept = 0
+    # Entries just read name each other by their new ids: only what was entered before (and
+    # steps carried from an earlier face, which name earlier openings) is renamed below.
+    fresh = {id(e) for entries in new.values() for e in entries}
+    carried_steps: list[dict[str, Any]] = []
+    for key, entries in new.items():
+        pairs = match_by_place(
+            earlier[key],
+            entries,
+            old_evidence,
+            new_evidence,
+            positional_ids=key in _POSITIONAL_IDS,
+        )
+        for old, entry in pairs:
+            if old["id"] != entry["id"]:
+                renamed[old["id"]] = entry["id"]
+            carried = False
+            for name in _KEPT_FIELDS[key]:
+                if old.get(name) not in (None, False, {}, []) and old.get(name) != entry.get(name):
+                    entry[name] = copy.deepcopy(old[name])
+                    carried = True
+                    if name == "steps":
+                        carried_steps += entry["steps"]
+            for name in _FILLED_FIELDS.get(key, ()):
+                if entry.get(name) is None and old.get(name) is not None:
+                    entry[name] = old[name]
+                    carried = True
+            kept += carried
+    for beam in model.get("beams", []):
+        beam["room"] = renamed.get(beam.get("room"), beam.get("room"))
+    for op in model.get("openings", []):
+        if id(op) in fresh:
+            continue
+        op["spaces"] = [renamed.get(s, s) for s in op.get("spaces", [])]
+        if op.get("wall"):
+            op["wall"] = renamed.get(op["wall"], op["wall"])
+    steps = list(carried_steps)
+    for face in model.get("external_faces", []):
+        if id(face) in fresh:
+            continue
+        face["openings"] = [renamed.get(o, o) for o in face.get("openings", [])]
+        steps += face.get("steps", [])
+    for step in steps:
+        step["openings"] = [renamed.get(o, o) for o in step.get("openings", [])]
+    notes = []
+    if kept:
+        notes.append(
+            f"Kept what was set by hand on {kept} entr(y/ies) read again (finishes, heights, "
+            "materials, sill finishes, names and tags left empty by the drawing); sizes and "
+            "counts come from the drawing."
+        )
+    if renamed:
+        notes.append(
+            f"{len(renamed)} entr(y/ies) were read again under a new id (e.g. a room named on "
+            "the drawing); references to them were updated."
+        )
+    return notes
 
 
 def _unique(base: str, taken: set[Any]) -> str:

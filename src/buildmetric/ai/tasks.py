@@ -11,8 +11,8 @@ from pydantic import BaseModel, Field
 from buildmetric.ai.provider import CachedModel
 from buildmetric.boq import normal_unit
 from buildmetric.drawing.layers import ROLES
-from buildmetric.model.building import ALLOWED_UNITS, ROOM_CALCULATORS
-from buildmetric.model.enums import Provenance
+from buildmetric.model.building import ALLOWED_UNITS, FINISH_CALCULATORS, ROOM_CALCULATORS
+from buildmetric.model.enums import OpeningKind, Provenance
 
 CALCULATORS = list(ALLOWED_UNITS)
 _FINISH_KEY = re.compile(r"[a-z][a-z0-9_]{0,23}")
@@ -27,6 +27,8 @@ class BoqSuggestion(BaseModel):
     finish: str | None = None
     material: str | None = None
     thickness_mm: list[int] | None = None
+    #: Door/window items: the kinds of opening the item covers.
+    kinds: list[str] | None = None
     confidence: float
     reason: str
     notes: list[str] = Field(default_factory=list)
@@ -52,17 +54,25 @@ quantities (BOQ) item to the BuildMetric calculator that measures it.
 
 Calculators:
 - flooring: floor finishes (tiles, stone, kota, IPS), measured in Sqm; includes door sills.
-- skirting: skirting or dado bands along walls, Sqm or Rmt.
+- skirting: skirting along walls, Sqm or Rmt.
+- dado: wall tiles or other dado on walls up to a dado height (toilets, kitchens), Sqm.
 - wall_plaster: plaster to internal walls, Sqm.
 - wall_paint: painting/distempering internal walls, Sqm.
 - ceiling_plaster: plaster to ceilings/soffits, Sqm.
+- external_plaster: plaster or other finish to the outside faces of external walls, Sqm.
+- external_paint: exterior painting/weatherproof coat to the outside faces of external walls, Sqm.
 - brickwork: brick or block masonry walls, Cum (or Sqm for half-brick walls).
-- none: anything else (earthwork, concrete, steel, doors, electrical, plumbing, ...).
+- openings: door and window items measured per opening: shutters, windows, ventilators or
+  glazing by area (Sqm), frames by length (Rmt), fittings counted per door or window (Nos).
+- none: anything else (earthwork, concrete, steel, electrical, plumbing, ...).
 
-For flooring, skirting, wall_plaster, wall_paint and ceiling_plaster also give a short finish key
-(lowercase letters/digits/underscore, e.g. vitrified, kota, ceramic, plaster12, emulsion) that will
-link rooms to the item; reuse one key for items describing the same material. For brickwork give
-the material (brick, block, ...) and the wall thickness in mm if the description states it.
+For flooring, skirting, dado, wall_plaster, wall_paint, ceiling_plaster, external_plaster and
+external_paint also give a short
+finish key (lowercase letters/digits/underscore, e.g. vitrified, kota, ceramic, plaster12,
+emulsion) that will link rooms to the item; reuse one key for items describing the same material.
+For brickwork give the material (brick, block, ...) and the wall thickness in mm if the
+description states it. For openings give the kinds of opening the item covers (door, window,
+ventilator, glazing, opening).
 Use only what each description says. Give a confidence from 0 to 1 and a one-sentence reason that
 quotes the words that decided it.
 {used}
@@ -141,6 +151,11 @@ def _boq_batch(model: CachedModel, items: list[dict[str, Any]], used: str) -> li
                             "items": {"type": "INTEGER"},
                             "nullable": True,
                         },
+                        "kinds": {
+                            "type": "ARRAY",
+                            "items": {"type": "STRING", "enum": [k.value for k in OpeningKind]},
+                            "nullable": True,
+                        },
                         "confidence": {"type": "NUMBER"},
                         "reason": {"type": "STRING"},
                     },
@@ -172,7 +187,7 @@ def _check_boq(raw: dict[str, Any], item: dict[str, Any]) -> BoqSuggestion:
     if calculator and unit and unit not in {u.value for u in ALLOWED_UNITS[calculator]}:
         notes.append(f"Unit {unit} does not suit {calculator}; check the item.")
     finish = raw.get("finish")
-    if calculator in ROOM_CALCULATORS:
+    if calculator in FINISH_CALCULATORS:
         finish = (finish or "").strip().lower()
         if not _FINISH_KEY.fullmatch(finish):
             notes.append("No usable finish key suggested; enter one.")
@@ -183,6 +198,14 @@ def _check_boq(raw: dict[str, Any], item: dict[str, Any]) -> BoqSuggestion:
     thickness = raw.get("thickness_mm") if calculator == "brickwork" else None
     if thickness is not None:
         thickness = [t for t in thickness if isinstance(t, int) and 50 <= t <= 1000] or None
+    kinds = None
+    if calculator == "openings":
+        valid = {k.value for k in OpeningKind}
+        kinds = [k for k in raw.get("kinds") or [] if k in valid] or None
+        if kinds is None:
+            # The item stays incomplete (the model lists it as a problem) until a person says
+            # which openings it measures.
+            notes.append("Which openings it measures is unclear: set its tags or kinds.")
     confidence = raw.get("confidence")
     return BoqSuggestion(
         code=str(item["code"]),
@@ -191,6 +214,7 @@ def _check_boq(raw: dict[str, Any], item: dict[str, Any]) -> BoqSuggestion:
         finish=finish,
         material=material,
         thickness_mm=thickness,
+        kinds=kinds,
         confidence=float(confidence) if isinstance(confidence, int | float) else 0.0,
         reason=str(raw.get("reason", ""))[:300],
         notes=notes,

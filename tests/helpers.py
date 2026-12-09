@@ -43,8 +43,17 @@ def room(
     }
 
 
-def opening_type(tag: str, kind: str, width: int, height: int, sill: int = 0) -> dict[str, Any]:
-    return {"tag": tag, "kind": kind, "width_mm": width, "height_mm": height, "sill_mm": sill}
+def opening_type(
+    tag: str, kind: str, width: int, height: int, sill: int = 0, **kw: Any
+) -> dict[str, Any]:
+    return {
+        "tag": tag,
+        "kind": kind,
+        "width_mm": width,
+        "height_mm": height,
+        "sill_mm": sill,
+        **kw,
+    }
 
 
 def opening(
@@ -90,7 +99,13 @@ def make_model(
     rooms: Iterable[dict[str, Any]] = (),
     openings: Iterable[dict[str, Any]] = (),
     walls: Iterable[dict[str, Any]] = (),
+    beams: Iterable[dict[str, Any]] = (),
+    external_faces: Iterable[dict[str, Any]] = (),
+    footing_types: Iterable[dict[str, Any]] = (),
+    footings: Iterable[dict[str, Any]] = (),
+    **sections: Iterable[dict[str, Any]],
 ) -> ProjectModel:
+    """``sections``: further lists of the model by their key (column_types, columns, ...)."""
     return ProjectModel.model_validate(
         {
             "project": {"name_of_work": "Synthetic test building", "building": "Block T"},
@@ -99,6 +114,11 @@ def make_model(
             "rooms": list(rooms),
             "openings": list(openings),
             "walls": list(walls),
+            "beams": list(beams),
+            "external_faces": list(external_faces),
+            "footing_types": list(footing_types),
+            "footings": list(footings),
+            **{key: list(entries) for key, entries in sections.items()},
             "boq_items": list(items),
         }
     )

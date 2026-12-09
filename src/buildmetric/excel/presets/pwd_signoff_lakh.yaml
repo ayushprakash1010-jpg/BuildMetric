@@ -1,0 +1,26 @@
+id: pwd_signoff_lakh
+version: "0.1.0"
+name: PWD Sign-Off & Lakh Draft
+status: DRAFT_UNCONFIRMED
+source: Configurable Indian lakh-grouping and signature-footer template — confirm headings and sign-off roles against department format
+description: >
+  Example configurable workbook profile using Indian lakh/crore number grouping, "INR"
+  headings, "Sr. No. / Item No. / Particulars" labels, level code headings, a department header
+  line, and Prepared/Checked/Engineer-in-Charge sign-off footers.
+
+paper: A4
+header_fill: "#E2EFDA"
+money_grouping: indian
+currency: INR
+level_prefix_style: code
+subtotal_prefix: Sub-total
+header_lines:
+  - "Template Profile: Confirm layout, headings and sign-off roles with the Engineer-in-Charge"
+signoff_roles:
+  - Prepared by
+  - Checked by
+  - Engineer-in-Charge
+labels:
+  sl_no: Sr. No.
+  boq_no: Item No.
+  description: Particulars

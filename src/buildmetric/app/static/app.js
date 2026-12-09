@@ -298,6 +298,7 @@ async function route() {
       if (parts[1] !== state.pid) {
         await flush();
         await leaveEstimate();
+        showLoading();
         await loadProject(parts[1]);
         state.result = null;
         state.evidence = null;
@@ -310,6 +311,7 @@ async function route() {
       if (parts[1] !== state.eid) {
         await flush();
         await leaveEstimate();
+        showLoading();
         Object.assign(state, { pid: null, meta: null, model: null, problems: [] });
         await loadEstimate(parts[1]);
       }
@@ -354,6 +356,13 @@ function go(tab, extra) {
   location.hash = `#/p/${encodeURIComponent(state.pid)}/${tab}${extra ? `/${encodeURIComponent(extra)}` : ""}`;
 }
 
+// While another project or estimate loads, the view left behind is taken away: its buttons
+// would act on what is no longer open (a slow store makes the wait long enough to click).
+function showLoading() {
+  renderSeq++; // a view still loading for the page left behind is dropped
+  document.getElementById("main").replaceChildren(h("p", { class: "muted" }, "Loading…"));
+}
+
 function showError(e) {
   const main = document.getElementById("main");
   main.replaceChildren(panel("Something went wrong", h("p", { class: "err" }, e.message || String(e))));
@@ -361,6 +370,10 @@ function showError(e) {
 
 // ---------------------------------------------------------------------------------------------
 // Layout
+
+// Views load asynchronously: one that resolves after a later render (a tab clicked meanwhile)
+// is dropped, or it would replace the page asked for last.
+let renderSeq = 0;
 
 function render() {
   const signedOut = needsSignIn();
@@ -417,14 +430,18 @@ function render() {
   };
   const main = document.getElementById("main");
   main.replaceChildren();
+  const seq = ++renderSeq;
   Promise.resolve(views[state.tab]())
     .then((content) => {
+      if (seq !== renderSeq) return; // a later render (another tab, a page loading) has the page
       main.replaceChildren(...[content].flat());
       // A row asked for from the drawing (or a takeoff line) is shown and marked.
       main.querySelector("tr.focus")?.scrollIntoView({ block: "center" });
       state.rowFocus = null;
     })
-    .catch(showError);
+    .catch((e) => {
+      if (seq === renderSeq) showError(e);
+    });
 }
 
 function renderProblems() {

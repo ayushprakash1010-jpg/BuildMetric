@@ -4,14 +4,17 @@ folder written before read as it always was."""
 
 import io
 import json
+import random
 import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
 from buildmetric.app import create_app
-from buildmetric.app.objects import LocalObjects, MemoryObjects
+from buildmetric.app import store as store_module
+from buildmetric.app.objects import LocalObjects, MemoryObjects, keys_under
 from buildmetric.app.store import _BLOB_KEY, NotFound, Store
 from tests.test_changes import BEFORE
 
@@ -108,14 +111,26 @@ def test_the_data_folder_keeps_its_layout(tmp_path):
     assert _pattern(files, ids) == LAYOUT
 
 
-def test_other_stores_keep_the_same_layout_with_files_apart_from_records(tmp_path):
-    docs, blobs = MemoryObjects(), MemoryObjects()
+def _all_keys(objects) -> list[str]:
+    return [k for top in ("auth", "estimates", "projects") for k in keys_under(objects, top)]
+
+
+@pytest.mark.parametrize("kind", ["memory", "hosted"])
+def test_other_stores_keep_the_same_layout_with_files_apart_from_records(tmp_path, request, kind):
+    if kind == "memory":
+        docs, blobs = MemoryObjects(), MemoryObjects()
+    else:  # PostgreSQL and S3 (M10d), on the hosted test stack
+        stack = request.getfixturevalue("hosted_stack")
+        docs, blobs = stack.postgres(), stack.s3()
     client = TestClient(create_app(tmp_path / "data", store=Store(docs=docs, blobs=blobs)))
     ids = _walk(client, tmp_path)
-    assert _pattern(docs.all_keys() + blobs.all_keys(), ids) == LAYOUT
+    doc_keys, blob_keys = _all_keys(docs), _all_keys(blobs)
+    if kind == "memory":
+        assert sorted(doc_keys + blob_keys) == sorted(docs.all_keys() + blobs.all_keys())
+    assert _pattern(doc_keys + blob_keys, ids) == LAYOUT
     # Drawings, what is made from them and workbooks are files; the rest are records.
-    assert blobs.all_keys() and all(_BLOB_KEY.match(k) for k in blobs.all_keys())
-    assert docs.all_keys() and not any(_BLOB_KEY.match(k) for k in docs.all_keys())
+    assert blob_keys and all(_BLOB_KEY.match(k) for k in blob_keys)
+    assert doc_keys and not any(_BLOB_KEY.match(k) for k in doc_keys)
     # Nothing was written to the data folder: it holds no projects at all.
     assert not (tmp_path / "data" / "projects").exists()
 
@@ -188,3 +203,97 @@ def test_a_store_needs_somewhere_to_keep_things(tmp_path):
         Store(docs=MemoryObjects())
     # A data folder with only one of the two given keeps the other there.
     assert isinstance(Store(tmp_path / "data", docs=MemoryObjects()).blobs, LocalObjects)
+
+
+# -- the audit log only grows (M10d): autosaves are folded when read, as they were when written ---
+
+
+def _old_audit(lines: list[str], entry: dict, merge: bool) -> None:
+    """``Store.audit`` before M10d, on the log's lines: a merge rewrote the last line."""
+    if merge and lines:
+        last = json.loads(lines[-1])
+        if (
+            last["action"] == entry["action"]
+            and last.get("by") == entry.get("by")
+            and store_module._seconds_between(last["time"], entry["time"])
+            <= store_module.AUDIT_MERGE_S
+        ):
+            last["detail"] = list(dict.fromkeys(last["detail"] + entry["detail"]))[-30:]
+            last["time"] = entry["time"]
+            lines[-1] = json.dumps(last, ensure_ascii=False)
+            return
+    lines.append(json.dumps(entry, ensure_ascii=False))
+
+
+def _old_log(lines: list[str], limit: int) -> list[dict]:
+    """``_log`` before M10d."""
+    return [json.loads(line) for line in reversed(lines[-limit:]) if line.strip()]
+
+
+def _events(seed: int, count: int) -> list[tuple[int, str, list[str], bool, str | None]]:
+    """Synthetic audit calls: (seconds after the last, action, details, merge, by). The gaps
+    straddle the 120 s merge window; long detail lists reach the 30-detail cap."""
+    rng = random.Random(seed)
+    names = [f"rooms: changed R{n}" for n in range(45)]
+    out = []
+    for _ in range(count):
+        action = rng.choice(["edit", "edit", "edit", "import", "drawing uploaded"])
+        out.append(
+            (
+                rng.choice([0, 1, 30, 119, 120, 121, 600]),
+                action,
+                rng.sample(names, rng.randint(0, 9)),
+                rng.random() < 0.7,
+                rng.choice([None, None, "olive", "esha"]),
+            )
+        )
+    return out
+
+
+@pytest.mark.parametrize("kind", ["local", "memory"])
+@pytest.mark.parametrize("seed", range(12))
+def test_audit_log_reads_as_the_old_merge_wrote_it(tmp_path, monkeypatch, kind, seed):
+    """New lines folded on reading give ``audit_log(limit)`` exactly as merging on writing did,
+    for any limit: on a new log, on an old one (lines merged when written), and on an old one
+    continued now (the first new lines fold into the last old entry as the old merge did)."""
+    store = (
+        Store(tmp_path / "data")
+        if kind == "local"
+        else Store(docs=MemoryObjects(), blobs=MemoryObjects())
+    )
+    clock = datetime(2026, 12, 9, 8, 0, tzinfo=UTC)
+    monkeypatch.setattr(store_module, "_now", lambda: clock.isoformat())
+    events = _events(seed, 90)
+    old_lines: list[str] = []
+    new_pid = store.create_project("New log")["id"]
+    mixed_pid = store.create_project("Old log continued")["id"]
+    old_pid = store.create_project("Old log")["id"]
+    for n, (gap, action, details, merge, by) in enumerate(events):
+        clock += timedelta(seconds=gap)
+        token = store_module.ACTOR.set(by)
+        try:
+            store.audit(new_pid, action, details, merge=merge)
+            if n >= 45:
+                store.audit(mixed_pid, action, details, merge=merge)
+            entry = store_module._entry(action, list(details))
+            _old_audit(old_lines, entry, merge)
+        finally:
+            store_module.ACTOR.reset(token)
+        if n == 44:  # the log as the old code had written it after 45 calls
+            store.docs.append(f"projects/{mixed_pid}/audit.jsonl", _text(old_lines))
+    store.docs.append(f"projects/{old_pid}/audit.jsonl", _text(old_lines, "\r\n"))
+
+    assert len(old_lines) < len(events), "the events must exercise the merge"
+    for limit in (1, 2, 5, 17, 44, 300, 1000):
+        expected = _old_log(old_lines, limit)
+        assert store.audit_log(new_pid, limit) == expected, (seed, limit)
+        assert store.audit_log(mixed_pid, limit) == expected, (seed, limit)
+        assert store.audit_log(old_pid, limit) == expected, (seed, limit)
+    # The log itself only grew: one line per call, the autosaves marked.
+    raw = store.docs.get(f"projects/{new_pid}/audit.jsonl").decode().splitlines()
+    assert len(raw) == len(events)
+    assert [json.loads(line).get("merge", False) for line in raw] == [e[3] for e in events]
+
+
+def _text(lines: list[str], end: str = "\n") -> bytes:
+    return "".join(line + end for line in lines).encode("utf-8")

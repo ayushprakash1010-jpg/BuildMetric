@@ -1752,11 +1752,12 @@ def test_template_profile_picker_export_journey(server, browser, tmp_path):
 
     # Selected profile stays picked when exporting from an estimate tab too.
     page.goto(f"{server}/#/e/{eid}/abstract")
+    # The estimate's own view: the takeoff's picker is the same select until it has loaded.
+    page.get_by_role("button", name="Run estimate").wait_for(timeout=30000)
     est_sel = page.locator("select.profile-select")
-    est_sel.wait_for(timeout=30000)
     assert est_sel.input_value() == "pwd_signoff_lakh"
     with page.expect_download() as dl2:
-        page.get_by_role("button", name="Export Excel").click()
+        page.get_by_role("button", name="Export Excel", exact=True).click()
     est_xlsx = tmp_path / "e2e_prof_est.xlsx"
     dl2.value.save_as(est_xlsx)
     est_wb = openpyxl.load_workbook(est_xlsx, data_only=True)

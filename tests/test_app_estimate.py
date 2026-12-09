@@ -13,6 +13,7 @@ import yaml
 from fastapi.testclient import TestClient
 
 from buildmetric.app import create_app
+from buildmetric.app.objects import KeyRuleError
 from tests.helpers import make_model
 from tests.test_app import _complete_floor, _floor, _upload
 from tests.test_estimate import BLOCK_A, BLOCK_B, pit
@@ -209,10 +210,12 @@ def test_a_project_removed_by_hand_is_reported_by_its_block(client):
     a = _project(client, "Kept", BLOCK_A)
     gone = _project(client, "Removed later", BLOCK_B)
     eid = _estimate(client, ("A", a), ("B", gone))
-    # The app has no delete: a project folder removed by hand.
+    # The app has no delete: a project folder removed by hand. Its audit log is never deleted
+    # through the store (M10d), so the test removes what a project is found by: its meta.json.
     store = client.app.state.store
-    for objects in (store.docs, store.blobs):
-        objects.delete_prefix(f"projects/{gone}")
+    with pytest.raises(KeyRuleError):
+        store.docs.delete_prefix(f"projects/{gone}")
+    store.docs.delete(f"projects/{gone}/meta.json")
 
     states = {s["id"]: s for s in client.get(f"/api/estimates/{eid}").json()["blocks"]}
     assert states["B"]["missing"] is True

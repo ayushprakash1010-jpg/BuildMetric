@@ -69,7 +69,7 @@ _BLOB_KEY = re.compile(r"(?:projects/[^/]+/(?:drawings|exports)|estimates/[^/]+/
 MAX_SNAPSHOTS = 200
 #: Autosaves within this many seconds of the last snapshot do not take a new one.
 SNAPSHOT_INTERVAL_S = 600
-#: Audit entries for edits within this many seconds of each other are merged.
+#: Audit entries for edits within this many seconds of each other are shown as one (``_log``).
 AUDIT_MERGE_S = 120
 
 
@@ -232,24 +232,13 @@ class Store:
     def audit(
         self, pid: str, action: str, detail: list[str] | str | None = None, *, merge=False
     ) -> None:
+        """Adds a line to the project's audit log, which only grows. A ``merge`` line (an
+        autosave) is shown folded into the entry before it when they match (``_log``)."""
         key = f"{self._project(pid)}/audit.jsonl"
         details = [detail] if isinstance(detail, str) else list(detail or [])
         entry = _entry(action, details)
-        raw = self._get(key) if merge else None
-        if raw is not None:
-            lines = raw.decode("utf-8").splitlines()
-            last = json.loads(lines[-1]) if lines else None
-            if (
-                last
-                and last["action"] == action
-                and last.get("by") == entry.get("by")
-                and _seconds_between(last["time"], entry["time"]) <= AUDIT_MERGE_S
-            ):
-                last["detail"] = list(dict.fromkeys(last["detail"] + details))[-30:]
-                last["time"] = entry["time"]
-                lines[-1] = json.dumps(last, ensure_ascii=False)
-                self._put(key, ("\n".join(lines) + "\n").encode("utf-8"))
-                return
+        if merge:
+            entry["merge"] = True
         self._append_line(key, entry)
 
     def audit_log(self, pid: str, limit: int = 300) -> list[dict[str, Any]]:
@@ -668,10 +657,31 @@ def _export_name(filename: str) -> str:
 
 
 def _log(raw: bytes | None, limit: int) -> list[dict[str, Any]]:
+    """The last ``limit`` entries of an audit log, newest first. A line written with ``merge``
+    is folded into the entry before it when it is the same action by the same person within
+    ``AUDIT_MERGE_S`` of that entry's (latest) time: its details join that entry's (each once,
+    the last 30) and its time becomes the entry's. Logs written before M10d were folded when
+    written (the last line was rewritten); they have no ``merge`` line and read as they did."""
     if raw is None:
         return []
-    lines = raw.decode("utf-8").splitlines()[-limit:]
-    return [json.loads(line) for line in reversed(lines) if line.strip()]
+    folded: list[dict[str, Any]] = []
+    for line in raw.decode("utf-8").splitlines():
+        if not line.strip():
+            continue
+        entry = json.loads(line)
+        last = folded[-1] if folded else None
+        if (
+            entry.pop("merge", False)
+            and last is not None
+            and last["action"] == entry["action"]
+            and last.get("by") == entry.get("by")
+            and _seconds_between(last["time"], entry["time"]) <= AUDIT_MERGE_S
+        ):
+            last["detail"] = list(dict.fromkeys(last["detail"] + entry["detail"]))[-30:]
+            last["time"] = entry["time"]
+            continue
+        folded.append(entry)
+    return list(reversed(folded[-limit:]))
 
 
 def _baseline_entry(bid: str, baseline: Baseline) -> dict[str, Any]:

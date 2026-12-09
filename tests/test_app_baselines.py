@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from buildmetric.app import create_app
+from buildmetric.app.objects import KeyRuleError
 from tests.test_app_estimate import _estimate, _project
 from tests.test_changes import AFTER, BEFORE
 from tests.test_estimate import BLOCK_A, BLOCK_B
@@ -108,13 +109,19 @@ def test_baselines_refuse_what_they_cannot_be(client):
     )
     assert client.get(f"/api/projects/{pid}/baselines/nope/changes").status_code == 404
     bid = client.post(f"/api/projects/{pid}/baselines", json={"label": "T"}).json()["id"]
-    # A file broken by hand is reported, never read as a baseline.
-    key = f"projects/{pid}/baselines/{bid}.json"
-    client.app.state.store.docs.put(key, b'{"kind": "project"}')
-    broken = client.get(f"/api/projects/{pid}/baselines/{bid}/changes")
+    # A baseline is never written over, even through the store (M10d)...
+    docs, key = client.app.state.store.docs, f"projects/{pid}/baselines/{bid}.json"
+    with pytest.raises(KeyRuleError):
+        docs.put(key, b'{"kind": "project"}')
+    # ...but a file that does not read as a baseline (put there by hand) is reported, never read.
+    odd = f"{bid}-9"
+    assert docs.create(f"projects/{pid}/baselines/{odd}.json", b'{"kind": "project"}')
+    broken = client.get(f"/api/projects/{pid}/baselines/{odd}/changes")
     assert broken.status_code == 422
     assert "is not readable" in broken.json()["detail"]["message"]
-    assert "broken" in client.get(f"/api/projects/{pid}/baselines").json()[0]
+    listed = {b["id"]: b for b in client.get(f"/api/projects/{pid}/baselines").json()}
+    assert set(listed) == {odd, bid}
+    assert "broken" in listed[odd] and "broken" not in listed[bid]
     # A model not complete cannot be frozen.
     draft = client.post("/api/projects", json={"name": "Draft"}).json()["id"]
     assert client.post(f"/api/projects/{draft}/baselines", json={"label": "T"}).status_code == 422

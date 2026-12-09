@@ -151,6 +151,9 @@ tr.focus td input, tr.focus td select { background: #fff3c4; }
 .ov-slab-opening { fill: rgba(179, 38, 30, .12); stroke: #b3261e; stroke-width: 1.2; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
 .ov-footing.untagged, .ov-column.untagged, .ov-beam.untagged, .ov-slab.untagged { fill: rgba(179, 38, 30, .18); stroke: #b3261e; }
 .ov-beam-line.untagged { stroke: #b3261e; }
+.ov-elev-bay { fill: rgba(142, 36, 170, .10); stroke: #8e24aa; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.ov-elev-gable { fill: rgba(239, 108, 0, .18); stroke: #ef6c00; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.ov-elev-datum { fill: rgba(0, 131, 143, .12); stroke: #00838f; stroke-width: 1; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; }
 
 /* Reinforcement: bar shapes (thumbnails and the large sketch lettered a..f) and the editor. */
 svg.bar-thumb { width: 60px; height: 34px; display: block; }

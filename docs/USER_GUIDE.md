@@ -319,7 +319,10 @@ The banner at the top lists what is still missing.
   identical outlines (three ducts alike). Use **External face steps & gables** below the table
   to replace uniform height with stepped horizontal bays (each with its own height and optional
   openings) and/or add triangular **gable** peaks (`0.5 × base × rise`), or mark a face
-  **Gable only**. An outline or finish no item measures is reported.
+  **Gable only**, or review and apply proposals read from an **Elevation drawing** (under
+  **Drawings** -> set kind to Elevation drawing -> inspect bays/gables/datums -> click **Apply
+  selected proposals**; reading an elevation never changes the model automatically). An outline or
+  finish no item measures is reported.
 - **BOQ items**: import them from the tender's Excel or CSV file. A preview is shown first, and
   you tick the rows to add.
   - Every sheet is read. An item that appears again on another sheet (in the abstract or a
@@ -920,8 +923,9 @@ committed.
 - Scanned drawings: they would need OCR of the whole sheet. Only text drawn as lines on a
   vector PDF is read with OCR, and only by Tesseract on this computer.
 - Sloping or curved walls, and rooms that are not built from rectangles.
-- Automatic reading of sections and elevations: wall face heights, steps, and gable triangles
-  are entered by hand (`M7g-2` will read elevation drawings).
+- Automatic wall/opening takeoff from section drawings (elevation drawings propose exterior wall
+  heights, stepped bays, gable peaks, and level datums for explicit confirmation before
+  applying).
 - Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster (with
   beam sides), external plaster & external paint, brickwork, door and window shutters, frames and fittings, and
   footings (excavation, PCC bed, concrete, formwork), the frame (columns, beams, slabs and
@@ -939,4 +943,4 @@ committed.
   stepped roof) comes from what you enter.
 - Raw drawing-to-drawing overlay comparisons are not drawn yet: upload a revision (keeping
   your settings and edits) and compare the takeoff with a frozen baseline on the **Changes** tab
-  (section 7). Automatic reading of elevation drawings (`M7g-2`) is not built yet.
+  (section 7).

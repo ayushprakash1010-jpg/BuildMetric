@@ -28,6 +28,7 @@ from buildmetric.drawing.structural_schedule import find_structural_schedules
 from buildmetric.drawing.titleblock import read_title_block
 from buildmetric.drawing.unlayered import is_unlayered, sort_lines
 from buildmetric.geometry.edits import apply_edits, apply_structure_edits
+from buildmetric.geometry.elevation import read_elevation
 from buildmetric.geometry.exterior import external_faces
 from buildmetric.geometry.floor import read_floor
 from buildmetric.geometry.models import AddWall, DrawingEdit, RemoveOpening, RemoveWall
@@ -59,6 +60,8 @@ _STRUCTURAL_TITLE = (
     "ROOF SLAB",
     "STRUCTURAL LAYOUT",
 )
+#: Sheet titles of architectural elevation drawings.
+_ELEVATION_TITLE = ("ELEVATION", "FACADE", "FAÇADE")
 
 
 def extract_drawing(
@@ -145,12 +148,21 @@ def extract_drawing(
         spans = [s for s in sheet if _inside(s.cx, s.cy, region)]
         segments = _clip(content.segments, region)
         marks = [m for m in content.marks if _inside(m.cx, m.cy, region)]
+        slopes = [
+            sl for sl in content.slopes if _inside((sl.ax + sl.bx) / 2, (sl.ay + sl.by) / 2, region)
+        ]
         oblique = dict(Counter(m.layer for m in marks if m.sloping))
     else:
-        spans, segments, marks, oblique = sheet, content.segments, content.marks, content.oblique
+        spans, segments, marks, slopes, oblique = (
+            sheet,
+            content.segments,
+            content.marks,
+            content.slopes,
+            content.oblique,
+        )
     schedule_tags = {row.tag for row in schedule_rows}
-    if kind == "structural":
-        tags, rooms = [], []  # marks are read with the footings and columns
+    if kind in ("structural", "elevation"):
+        tags, rooms = [], []  # marks are read with members or elevation datums
     else:
         tags = find_tags(spans, schedule_tags, exclude)
         rooms = find_room_labels(spans, exclude)
@@ -228,6 +240,17 @@ def extract_drawing(
                 extraction.edit_results = apply_structure_edits(
                     extraction.structure, extraction.edits
                 )
+    elif kind == "elevation":
+        if scale.mm_per_pt:
+            extraction.elevation = read_elevation(
+                segments=segments,
+                slopes=slopes,
+                spans=spans,
+                profile=roles,
+                mm_per_pt=scale.mm_per_pt,
+            )
+        if edits:
+            extraction.edits = list(edits)
     elif scale.mm_per_pt and layers_with(roles, "wall"):
         widths = {row.tag: row.width_mm for row in schedule_rows}
         extraction.geometry = read_floor(
@@ -270,6 +293,7 @@ def extract_drawing(
     if edits and (
         (kind == "architectural" and extraction.geometry is None)
         or (kind == "structural" and extraction.structure is None)
+        or (kind == "elevation" and extraction.elevation is None)
     ):
         notes.append(
             f"{len(edits)} edit(s) made on the drawing were not applied: no geometry was read "
@@ -357,9 +381,8 @@ def _suggest_kind(
     sheet: list[Span],
     structural: list[StructuralSchedule],
 ) -> DrawingKind:
-    """Structural when the sheet has a footing or column schedule, a structural title, or lines
-    on footing or slab layers (or on beam layers with no walls). A beam layer on an
-    architectural plan (beams shown above the cut) does not make it structural."""
+    """Structural when the sheet has structural schedules/titles/layers; elevation when its title
+    names an elevation/facade (without structural items); architectural otherwise."""
     if structural:
         return "structural"
     if any(title in s.text.upper() for s in sheet for title in _STRUCTURAL_TITLE):
@@ -369,7 +392,37 @@ def _suggest_kind(
     )
     if lines["footing"] or lines["slab"] or (lines["beam"] and not lines["wall"]):
         return "structural"
+    if any(title in s.text.upper() for s in sheet for title in _ELEVATION_TITLE):
+        return "elevation"
     return "architectural"
+
+
+def _elevation_issues(ex: DrawingExtraction) -> list[str]:
+    issues: list[str] = []
+    if ex.text_spans == 0 and ex.vector_lines == 0:
+        what = "like a scan or an image" if ex.images else "empty"
+        issues.append(
+            f"This page has no text and no lines: it looks {what}. BuildMetric reads vector "
+            "PDFs exported from CAD (or DXF files); ask for the CAD export of this drawing."
+        )
+        return issues
+    if ex.scale.ratio is None:
+        issues.append(f"Scale not calibrated: {ex.scale.note}")
+    if ex.elevation is None:
+        issues.append(
+            "Elevation heights and gables were not read (the scale is not calibrated): set the "
+            "scale, or enter heights on Walls manually."
+        )
+        return issues
+    el = ex.elevation
+    issues.extend(f"Elevation: {issue}" for issue in el.issues)
+    for datum in el.datums:
+        if datum.needs_review and datum.notes:
+            issues.append(f"Datum {datum.label}: {'; '.join(datum.notes)}")
+    for gable in el.gables:
+        if gable.needs_review and gable.notes:
+            issues.append(f"Gable {gable.description}: {'; '.join(gable.notes)}")
+    return issues
 
 
 def _structural_issues(ex: DrawingExtraction) -> list[str]:
@@ -424,6 +477,8 @@ def _structural_issues(ex: DrawingExtraction) -> list[str]:
 def _issues(ex: DrawingExtraction) -> list[str]:
     if ex.kind == "structural":
         return _structural_issues(ex)
+    if ex.kind == "elevation":
+        return _elevation_issues(ex)
     issues: list[str] = []
     if ex.text_spans == 0 and ex.vector_lines == 0:
         what = "like a scan or an image" if ex.images else "empty"

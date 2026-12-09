@@ -1372,7 +1372,16 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       carry-over & `step.openings` remapping; Walls UI paint finish + steps/gables editor;
       tests in `test_external.py`, `test_rules.py`, and `test_external_gables_steps_and_paint_journey`
       in `test_e2e.py`).
-    - **M7g-2 (next):** elevation drawing reader proposals.
+    - **M7g-2 (built):** elevation drawing reader proposals: `drawing/pdf.py` (`SlopingLine` with
+      directed endpoints), `geometry/models.py` (`ElevationDatum`, `ProposedStep`, `ProposedGable`,
+      `ElevationGeometry`), and `geometry/elevation.py:read_elevation` (reads datum annotations
+      with scaled cross-check, horizontal facade steps/uniform bays, and paired pitched or
+      `NEEDS_REVIEW` mono-pitch gables); `DrawingKind` adds `"elevation"` (`drawing/extract.py`
+      `_suggest_kind` + `_elevation_issues`, CLI `extract --elevation`); API
+      `POST /api/projects/{pid}/drawings/{did}/elevation/apply` (`ApplyElevationProposal`) and
+      SVG overlays + **Elevation proposals (review before applying)** UI panel in `app.js`
+      (proposals only: reading never mutates `external_faces` until explicitly applied); tests in
+      `tests/test_elevation.py` and `test_elevation_proposals_review_journey` in `tests/test_e2e.py`.
 - **Decisions** (2026-12-09):
   - an estimate groups blocks, and each block is an ordinary building model (in the app, one project);
   - every block is measured by the same rules (`RuleSet.same_rules`), and an unconfirmed rule set in any block is shown on the estimate's sheets;

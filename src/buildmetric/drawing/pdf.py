@@ -79,6 +79,19 @@ class Segment:
 
 
 @dataclass(frozen=True)
+class SlopingLine:
+    """An oblique straight line with directed endpoints in page points."""
+
+    ax: float
+    ay: float
+    bx: float
+    by: float
+    layer: str
+    pen: float = 0.0
+    dashed: bool = False
+
+
+@dataclass(frozen=True)
 class Mark:
     """The bounding box of one piece of a drawn path (a line, a curve, a rectangle) and its
     layer. Door swings and window symbols are found from these: arcs are not kept as segments.
@@ -124,6 +137,8 @@ class PageContent:
     images: int = 0
     #: Every drawn path's bounding box, with its layer.
     marks: list[Mark] = field(default_factory=list)
+    #: Sloping straight lines with exact endpoints (used by elevation gable reading).
+    slopes: list[SlopingLine] = field(default_factory=list)
 
 
 def open_page(path: str | Path, page_index: int = 0) -> tuple[pymupdf.Document, pymupdf.Page]:
@@ -148,7 +163,7 @@ def read_page(path: str | Path, page_index: int = 0) -> PageContent:
     doc, page = open_page(path, page_index)
     try:
         spans = _merge_runs(_spans(page))
-        segments, oblique, marks = _segments(page)
+        segments, oblique, marks, slopes = _segments(page)
         layers = sorted(
             {ocg["name"] for ocg in doc.get_ocgs().values()}
             | {s.layer for s in spans if s.layer}
@@ -164,6 +179,7 @@ def read_page(path: str | Path, page_index: int = 0) -> PageContent:
             oblique=oblique,
             images=len(page.get_images(full=False)),
             marks=marks,
+            slopes=slopes,
         )
     finally:
         doc.close()
@@ -239,10 +255,13 @@ def _merge_runs(spans: list[Span]) -> list[Span]:
     return merged
 
 
-def _segments(page: pymupdf.Page) -> tuple[list[Segment], dict[str, int], list[Mark]]:
+def _segments(
+    page: pymupdf.Page,
+) -> tuple[list[Segment], dict[str, int], list[Mark], list[SlopingLine]]:
     out: list[Segment] = []
     oblique: dict[str, int] = {}
     marks: list[Mark] = []
+    slopes: list[SlopingLine] = []
 
     def add(ax: float, ay: float, bx: float, by: float, layer: str, *style) -> bool:
         """Keeps a horizontal or vertical line; True when the line is sloping. ``style`` is the
@@ -253,6 +272,7 @@ def _segments(page: pymupdf.Page) -> tuple[list[Segment], dict[str, int], list[M
             out.append(Segment(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by), layer, *style))
             return False
         oblique[layer] = oblique.get(layer, 0) + 1
+        slopes.append(SlopingLine(ax, ay, bx, by, layer, style[0], style[1]))
         return True
 
     for drawing in page.get_drawings():
@@ -289,7 +309,7 @@ def _segments(page: pymupdf.Page) -> tuple[list[Segment], dict[str, int], list[M
                     add(a.x, a.y, b.x, b.y, layer, *style)
             else:
                 marks.append(mark)
-    return out, oblique, marks
+    return out, oblique, marks, slopes
 
 
 def _is_dashed(dashes: str | None) -> bool:

@@ -9,6 +9,7 @@ between the store, the drawing reader, the AI helper and the engine.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 import tempfile
@@ -51,8 +52,9 @@ from buildmetric.excel import (
 from buildmetric.geometry.edits import describe as describe_edit
 from buildmetric.geometry.models import DrawingEdit
 from buildmetric.inputs import describe_errors, validate_model_data
+from buildmetric.model.building import ExternalFace
 from buildmetric.model.changes import Baseline
-from buildmetric.model.enums import Severity, Status, Unit
+from buildmetric.model.enums import Provenance, Severity, Status, Unit
 from buildmetric.model.estimate import Estimate
 from buildmetric.model.results import BlockResult, EstimateResult, Issue, TakeoffResult
 from buildmetric.rules import RuleSet, list_presets, load_ruleset
@@ -116,8 +118,38 @@ class ReadOptions(BaseModel):
     #: The part of the page to read (x0, y0, x1, y1 in page points): one plan cropped out of a
     #: sheet of several. An empty list reads the whole page again; None keeps the stored one.
     region: list[_Finite] | None = Field(default=None, max_length=4)
-    #: How to read the drawing (architectural or structural); None keeps the stored kind.
-    kind: Literal["architectural", "structural"] | None = None
+    #: How to read the drawing (architectural, structural, or elevation);
+    #: None keeps the stored kind.
+    kind: Literal["architectural", "structural", "elevation"] | None = None
+
+
+class ElevationStepInput(BaseModel):
+    description: str = Field(default="Step", min_length=1, max_length=120)
+    length_mm: int = Field(gt=0)
+    height_mm: int = Field(gt=0)
+    count: int = Field(default=1, gt=0)
+
+
+class ElevationGableInput(BaseModel):
+    description: str = Field(default="Gable", min_length=1, max_length=120)
+    base_mm: int = Field(gt=0)
+    height_mm: int = Field(gt=0)
+    count: int = Field(default=1, gt=0)
+
+
+class ApplyElevationProposal(BaseModel):
+    """Explicitly reviewed elevation proposals applied to an ExternalFace (and/or level height)."""
+
+    level: str = Field(min_length=1)
+    target_face_id: str | None = None
+    description: str | None = None
+    length_mm: int | None = Field(default=None, gt=0)
+    height_mm: int | None = Field(default=None, gt=0)
+    steps: list[ElevationStepInput] = Field(default_factory=list)
+    gables: list[ElevationGableInput] = Field(default_factory=list)
+    gable_only: bool = False
+    set_level_external_height_mm: int | None = Field(default=None, gt=0)
+    evidence_boxes: list[tuple[_Finite, _Finite, _Finite, _Finite]] = Field(default_factory=list)
 
 
 class ConfirmRules(BaseModel):
@@ -739,6 +771,12 @@ def create_app(data_dir: str | Path) -> FastAPI:
     def apply_drawing(pid: str, did: str, body: ApplyDrawing) -> dict[str, Any]:
         entry = store.drawing_entry(pid, did)
         extraction = store.extraction(pid, did)
+        if extraction.kind == "elevation":
+            raise HTTPException(
+                400,
+                "Elevation drawings provide height, step, and gable proposals only: review and "
+                "apply them via the Elevation proposals panel.",
+            )
         before = {
             k: [tuple(b) for b in v.get("boxes", [])]
             for k, v in store.evidence(pid).items()
@@ -775,6 +813,111 @@ def create_app(data_dir: str | Path) -> FastAPI:
         store.save_evidence(pid, evidence)
         _, problems = validate_model_data(draft.model)
         return {"model": draft.model, "notes": draft.notes, "problems": problems}
+
+    @app.post("/api/projects/{pid}/drawings/{did}/elevation/apply")
+    def apply_elevation_proposal(
+        pid: str, did: str, body: ApplyElevationProposal
+    ) -> dict[str, Any]:
+        """Applies user-reviewed elevation proposals (uniform height, horizontal steps, gable
+        triangles, or level external height) onto one ExternalFace without overwriting anything
+        until explicitly confirmed."""
+        entry = store.drawing_entry(pid, did)
+        extraction = store.extraction(pid, did)
+        if extraction.kind != "elevation":
+            raise HTTPException(400, "this drawing is not read as an elevation")
+        if body.steps and body.height_mm is not None:
+            raise HTTPException(400, "give uniform height_mm or steps, not both")
+        if body.gable_only and (body.steps or body.height_mm is not None or not body.gables):
+            raise HTTPException(400, "gable_only requires gables and no height_mm or steps")
+
+        model = copy.deepcopy(store.model(pid))
+        levels = {lv["id"]: lv for lv in model.get("levels", [])}
+        if body.level not in levels:
+            raise HTTPException(400, f"unknown level '{body.level}'")
+
+        faces = model.setdefault("external_faces", [])
+        notes: list[str] = []
+        if body.target_face_id is not None:
+            target = next((f for f in faces if f["id"] == body.target_face_id), None)
+            if target is None:
+                raise NotFound(f"external face '{body.target_face_id}'")
+            if target["level"] != body.level:
+                raise HTTPException(
+                    400, f"external face {target['id']} is on {target['level']}, not {body.level}"
+                )
+            if body.description:
+                target["description"] = body.description.strip()
+            if body.length_mm is not None:
+                target["length_mm"] = body.length_mm
+            notes.append(f"Updated external face {target['id']}")
+        else:
+            length = body.length_mm
+            if length is None and body.steps:
+                length = sum(s.length_mm * s.count for s in body.steps)
+            if length is None and body.gables:
+                length = body.gables[0].base_mm
+            if length is None:
+                raise HTTPException(
+                    400, "give length_mm or steps when creating a new external face"
+                )
+            taken = {f["id"] for f in faces}
+            n = 1
+            while f"{body.level}-EL{n}" in taken:
+                n += 1
+            target = {
+                "id": f"{body.level}-EL{n}",
+                "level": body.level,
+                "description": (body.description or f"{entry['filename']} elevation").strip(),
+                "length_mm": length,
+                "openings": [],
+                "provenance": Provenance.CAD_GEOMETRY.value,
+            }
+            faces.append(target)
+            notes.append(f"Added external face {target['id']} on {body.level}")
+
+        if body.steps:
+            target["steps"] = [s.model_dump(mode="json") for s in body.steps]
+            target.pop("height_mm", None)
+            target.pop("gable_only", None)
+            notes.append(f"Applied {len(body.steps)} step(s)")
+        elif body.height_mm is not None:
+            target["height_mm"] = body.height_mm
+            target.pop("steps", None)
+            target.pop("gable_only", None)
+            notes.append(f"Set face height to {body.height_mm} mm")
+
+        if body.gable_only:
+            target["gable_only"] = True
+            target.pop("height_mm", None)
+            target.pop("steps", None)
+
+        if body.gables:
+            target["gables"] = [g.model_dump(mode="json") for g in body.gables]
+            notes.append(f"Applied {len(body.gables)} gable peak(s)")
+
+        try:
+            ExternalFace.model_validate(target)
+        except ValidationError as exc:
+            raise HTTPException(422, describe_errors(exc)) from exc
+
+        if body.set_level_external_height_mm is not None:
+            levels[body.level]["external_height_mm"] = body.set_level_external_height_mm
+            notes.append(
+                f"Set {body.level} external height to {body.set_level_external_height_mm} mm"
+            )
+
+        store.save_model(pid, model, reason=f"elevation proposals applied from {entry['filename']}")
+        store.update_drawing(pid, did, level=body.level)
+        if body.evidence_boxes:
+            ev = dict(store.evidence(pid))
+            ev[target["id"]] = {
+                "drawing": did,
+                "page": entry.get("page", 0),
+                "boxes": [list(b) for b in body.evidence_boxes],
+            }
+            store.save_evidence(pid, ev)
+        _, problems = validate_model_data(model)
+        return {"model": model, "notes": notes, "problems": problems}
 
     @app.get("/api/projects/{pid}/evidence")
     def evidence(pid: str) -> dict[str, Any]:
@@ -1567,6 +1710,9 @@ def _entry_reading_fields(page: int, extraction: DrawingExtraction) -> dict[str,
         "columns": len(extraction.structure.columns) if extraction.structure else None,
         "beams": len(extraction.structure.beams) if extraction.structure else None,
         "slabs": len(extraction.structure.slabs) if extraction.structure else None,
+        "elevation_bays": len(extraction.elevation.steps) if extraction.elevation else None,
+        "elevation_gables": len(extraction.elevation.gables) if extraction.elevation else None,
+        "elevation_datums": len(extraction.elevation.datums) if extraction.elevation else None,
     }
 
 

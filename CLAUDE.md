@@ -251,10 +251,22 @@ Built:
       `drawing/draft.py`: `_KEPT_FIELDS["external_faces"]` carries `paint_finish`, `steps`,
       `gables`, `gable_only` across revisions & remaps `step["openings"]`;
     - Walls UI **Paint finish** column/bulk setter + **External face steps & gables** editor.
+  - Elevation drawing reader proposals (M7g-2):
+    - `geometry/models.py` (`ElevationDatum`, `ProposedStep`, `ProposedGable`, `ElevationGeometry`)
+      and `drawing/pdf.py` (`SlopingLine` with directed endpoints preserved for gable roofs);
+    - `geometry/elevation.py:read_elevation` reads datum labels (`GL`/`FFL`/`EAVE`/`RIDGE` with
+      scaled height cross-check -> `NEEDS_REVIEW` on disagreement), uniform/stepped horizontal
+      wall bays, and paired symmetric or `NEEDS_REVIEW` mono-pitch roof gables;
+    - `DrawingKind` adds `"elevation"` (`drawing/extract.py`: `_suggest_kind` from elevation
+      titles, `extract --elevation` in `cli.py`);
+    - API `POST /api/projects/{pid}/drawings/{did}/elevation/apply` (`ApplyElevationProposal`)
+      and viewer overlays (`.ov-elev-bay`, `.ov-elev-gable`, `.ov-elev-datum`) + **Elevation
+      proposals (review before applying)** panel in `app.js` (proposals only — uploading/reading
+      never overwrites `external_faces` until explicitly applied).
 
-Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
-elevations (face heights/steps/gables are entered); reinforcement read from sections or plans
-(only schedules are read); elevation drawing reader (`M7g-2`).
+Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
+from sections or plans (only schedules are read), and production hosting/auth/DB migration
+(Phase 10).
 
 ## Non-negotiable engineering rules
 

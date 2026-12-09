@@ -94,5 +94,8 @@ commercial licence from Artifex. Until that is decided, do not give copies away.
 - `buildmetric storage migrate` copies a whole data folder, drawings included, into the hosted
   stores. It shows what it would copy and copies nothing without `--yes`: run it only on a data
   folder whose drawings may leave your computer.
+- A backup (`buildmetric storage backup`) holds client drawings, estimates and workbooks; a full
+  one also holds every user account with its password hash, and the audit logs. Keep backups
+  where the data itself may be kept, never in the repository or anywhere shared.
 - The optional AI helper sends only short texts (BOQ descriptions, room names, layer names), only
   when you click, and never drawings or quantities.

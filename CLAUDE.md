@@ -325,9 +325,12 @@ Built:
       `BUILDMETRIC_TEST_STORE=hosted` runs the tests on it (`tests/hosted_env.py`).
   - Hosting & deployment kit (M10f):
     - app hardening: `BUILDMETRIC_BOOTSTRAP_OWNER` (`_PASSWORD`, `_PASSWORD_FILE`, active-owner
-      idempotency & non-owner refusal, audit `"(bootstrap)"`), `BUILDMETRIC_DEMO_BANNER`
+      idempotency & non-owner refusal, a password containing `REPLACE` refused as the published
+      example's placeholder, audit `"(bootstrap)"`), `BUILDMETRIC_DEMO_BANNER`
       (plain text across sign-in & drawing upload), `BUILDMETRIC_AI=off`,
-      `BUILDMETRIC_SOURCE_URL`, `BUILDMETRIC_MAX_UPLOAD_MB` pre-parse ASGI limit (`BodyLimitMiddleware`),
+      `BUILDMETRIC_SOURCE_URL` (refused by `serve` and `doctor` unless http(s)),
+      `BUILDMETRIC_MAX_UPLOAD_MB` ASGI limit (`BodyLimitMiddleware`: 413 from `Content-Length`
+      before parsing, or once a streamed body passes the limit, then also a 413 through FastAPI),
       `SecurityAndLogMiddleware` (CSP `script-src 'self'` + `style-src-attr 'unsafe-inline'` +
       `img-src 'self' data:`, `nosniff`, `DENY`, `no-referrer`, HTTPS-only HSTS; clean JSON
       request logs), `/healthz` (process-only) and `/readyz` (bare 503 on store failure), `PORT`
@@ -336,20 +339,25 @@ Built:
       regenerates Linux `THIRD_PARTY_LICENSES.md`, `ARG INSTALL_OCR=0`, non-root UID 10001,
       `/healthz` healthcheck), allow-list `.dockerignore`, and `deploy/demo/` (`compose.yaml` with
       read-only rootfs, `/tmp` tmpfs, dropped caps, no published app port, pinned
-      `cloudflared:2026.3.0` quick & named tunnel profiles; placeholder `.env.example`; `README.md`
-      for Neon + R2 + Render/Koyeb).
+      `cloudflared:2026.3.0` quick & named tunnel profiles; placeholder `.env.example` with the
+      bootstrap password left blank; `README.md` for Neon + R2 + Render/Koyeb).
   - Backups, stored-schema migrations and diagnostics (M10g):
     - `model/migrations.py`: `CURRENT_MODEL_SCHEMA = "0.1"`, `CURRENT_ESTIMATE_SCHEMA = "0.1"`,
       `SchemaVersionError` (refuses newer/unknown `schema_version` across `inputs.py`, `store.py`,
-      `api.py` HTTP 400, and archive preflight); deterministic `upgrade_model_data` /
-      `upgrade_estimate_data`; `Store.check_schemas()` & `Store.upgrade_schemas()` (refuses
-      atomically if any item fails, snapshots projects before upgrading on disk, logs audit lines);
+      `api.py` HTTP 400, and archive preflight); `upgrade_model_data` / `upgrade_estimate_data`
+      stamp a missing or `"0.0"` version `"0.1"` and change nothing else (a `null` list stays
+      `null` and validation refuses it); `Store.check_schemas()` & `Store.upgrade_schemas()`
+      (checks every item first and writes nothing if one fails, then writes them one by one,
+      snapshotting each project and logging audit lines);
     - `app/backup.py`: `buildmetric-backup-v1` single-file `.zip` backup and verified restore
       across local folders and PostgreSQL + S3 (`--project`/`--estimate` selective or full store,
       excludes `auth/sessions/` & `settings.json`, blocks zip-slip & duplicate/unlisted entries,
-      checks sizes & SHA-256 on create and restore, verifies restored bytes & Postgres `digest()`);
-    - CLI `buildmetric storage backup|restore|upgrade-schemas` and `buildmetric doctor` (`--json`),
-      plus `BuildMetric.bat` polish (`.venv` runner fallback, `BUILDMETRIC_DATA`, `doctor`).
+      checks sizes & SHA-256 on create and restore, verifies restored bytes & Postgres `digest()`;
+      a full backup holds the accounts, password hashes included: keep it private);
+    - CLI `buildmetric storage backup|restore|upgrade-schemas` and `buildmetric doctor` (`--json`;
+      reads `BUILDMETRIC_AUTH` as `serve` does, reports runtime settings `serve` would refuse),
+      plus `BuildMetric.bat` (`uv run` first, else `.venv` as it is; `BUILDMETRIC_DATA`; `doctor`
+      with its exit code; no `( )` blocks, so any folder name works; CRLF line ends).
   - Optional external DWG converters (M10h):
     - `drawing/dwg.py`: local-only optional subprocess support for ODA File Converter and GNU
       LibreDWG (`dwg2dxf`) via `BUILDMETRIC_DWG_CONVERTER` (neither binary bundled; zero network
@@ -359,7 +367,9 @@ Built:
       (`accept=".pdf,.dxf,.dwg"` + `DWG` badge), and `licences.EXTERNAL` (`Tesseract OCR` first,
       followed by ODA File Converter and GNU LibreDWG).
   - Assisted raster / scanned drawings & on-demand local crop OCR (M10i):
-    - `drawing/raster.py`: validates PNG/JPEG/TIFF magic bytes (blocks decompression bombs) and
+    - `drawing/raster.py`: validates PNG/JPEG/TIFF magic bytes, refuses more than
+      `MAX_RASTER_PIXELS` real pixels (all frames, read from the headers by `image_pixels` before
+      anything is decoded; the page size alone is pixels x 72 / DPI) and
       wraps images losslessly into 1-page PDFs via PyMuPDF; `DrawingExtraction.is_raster` detects
       image-only scanned pages cleanly (`images > 0`, `spans == 0`, `vector_lines == 0`);
     - `drawing/extract.py`: allows calibrated `AddRoom`/`AddWall`/`AddOpening` and structural
@@ -367,11 +377,13 @@ Built:
     - `drawing/ocr.py`: `read_crop` & `TesseractReader.read_region` run local Tesseract OCR on
       user-cropped page boxes (~300 DPI grayscale), flag `< 80%` confidence, and return room/schedule
       **proposals only** via `POST /api/projects/{pid}/drawings/{did}/ocr` (`need("project.edit")`);
-    - UI (`app.js`): accepts scanned images, shows `scan` pill, enables draw tools on calibrated
-      non-elevation scans, adds `ocr` crop tool + `Crop OCR proposals` review panel.
+    - UI (`app.js`): accepts scanned images, shows `scan` pill, offers the draw tools where walls
+      or structure were read, or on a calibrated non-elevation scan (`ex.is_raster`) only, adds
+      `ocr` crop tool + `Crop OCR proposals` review panel.
 
 Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
-read from sections or plans (only schedules are read). All Phase 10 milestones (M10a–M10i) are now built.
+read from sections or plans (only schedules are read). Phase 10 is built: M10a and M10c–M10i;
+M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applies.
 
 ## Non-negotiable engineering rules
 

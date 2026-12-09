@@ -73,6 +73,14 @@ def test_dockerfile_and_compose_hardening_and_env_example():
 
     env_example = (KIT_DIR / ".env.example").read_text(encoding="utf-8")
     assert "REPLACE_" in env_example
+    # The bootstrap password is blank (audit 2026-12-10): a placeholder copied unchanged would be
+    # a known owner password; the app refuses a blank one and any containing "REPLACE".
+    settings = dict(
+        line.split("=", 1)
+        for line in env_example.splitlines()
+        if "=" in line and not line.lstrip().startswith("#")
+    )
+    assert settings["BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD"] == ""
     assert "BUILDMETRIC_DATABASE_URL=" in env_example
     assert "BUILDMETRIC_ALLOWED_HOSTS=.trycloudflare.com" in env_example
     assert "AIza" not in env_example

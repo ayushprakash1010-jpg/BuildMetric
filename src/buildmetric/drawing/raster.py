@@ -13,7 +13,10 @@ from pathlib import Path
 import pymupdf
 
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".tif", ".tiff"})
-#: Guard against malformed decompression-bomb images (width * height pixels).
+#: The most pixels (width x height, every frame of the file together) an image may have. Checked
+#: from the image headers before anything is decoded: a small file can declare a huge image (a
+#: decompression bomb), and the page size alone does not show it, since an image declaring a high
+#: DPI makes a small page (points = pixels x 72 / DPI).
 MAX_RASTER_PIXELS = 80_000_000
 
 
@@ -47,6 +50,25 @@ def is_image(filename: str, data: bytes) -> str | None:
     return None
 
 
+def image_pixels(src: pymupdf.Document) -> tuple[int, int, int]:
+    """(width, height) in pixels of the largest frame of an opened image file, and the pixels of
+    all its frames together, read from the image headers: nothing is decoded."""
+    largest = (0, 0)
+    total = 0
+    for page in src:
+        infos = page.get_image_info()
+        if not infos:
+            raise RasterError("an image frame holds no picture")
+        for info in infos:
+            width, height = int(info["width"]), int(info["height"])
+            if width <= 0 or height <= 0:
+                raise RasterError("an image frame has no pixels")
+            total += width * height
+            if width * height > largest[0] * largest[1]:
+                largest = (width, height)
+    return largest[0], largest[1], total
+
+
 def image_to_pdf(data: bytes, filename: str = "scan.png") -> tuple[bytes, str]:
     """Validates and wraps PNG/JPEG/TIFF bytes as a single-page PDF.
 
@@ -67,10 +89,12 @@ def image_to_pdf(data: bytes, filename: str = "scan.png") -> tuple[bytes, str]:
         rect = src[0].rect
         if rect.width <= 0 or rect.height <= 0:
             raise RasterError(f"image {filename} has empty bounds")
-        if rect.width * rect.height > MAX_RASTER_PIXELS:
+        width, height, total = image_pixels(src)
+        if total > MAX_RASTER_PIXELS:
             raise RasterError(
-                f"image {filename} exceeds maximum supported resolution "
-                f"({int(rect.width)}x{int(rect.height)} px)"
+                f"image {filename} has {width}x{height} pixels"
+                + (f" ({total:,} in all frames)" if total != width * height else "")
+                + f"; the largest image accepted has {MAX_RASTER_PIXELS:,} pixels"
             )
         pdf_bytes = src.convert_to_pdf()
     except RasterError:

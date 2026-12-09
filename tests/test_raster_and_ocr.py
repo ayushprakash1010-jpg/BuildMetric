@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import struct
+import zlib
+
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
@@ -37,6 +40,84 @@ def test_raster_image_wrapping_and_corrupt_refusal():
 
     with pytest.raises(raster.RasterError, match="unsupported or corrupted"):
         raster.image_to_pdf(b"not-a-real-png", "bad.png")
+
+
+def _image_at_dpi(fmt: str, width: int, height: int, dpi: int) -> bytes:
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, width, height), False)
+    pix.clear_with(250)
+    pix.set_dpi(dpi, dpi)
+    return pix.tobytes(fmt)
+
+
+def _png_header_only(width: int, height: int, dpi: int) -> bytes:
+    """A tiny PNG whose header declares ``width`` x ``height`` RGB pixels at ``dpi``: what a
+    decompression bomb looks like before anything is decoded."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        crc = struct.pack(">I", zlib.crc32(kind + data))
+        return struct.pack(">I", len(data)) + kind + data + crc
+
+    per_metre = round(dpi / 0.0254)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+        + chunk(b"pHYs", struct.pack(">IIB", per_metre, per_metre, 1))
+        + chunk(b"IDAT", zlib.compress(b"\x00" * 16))
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_pixel_limit_counts_pixels_not_page_points(monkeypatch, tmp_path, capsys):
+    """Audit 2026-12-10: MAX_RASTER_PIXELS was compared with the page size in points
+    (pixels x 72 / DPI), so an image declaring a high DPI passed whatever its pixels."""
+    png = _image_at_dpi("png", 4000, 3000, 600)
+    # 4000 x 3000 = 12,000,000 pixels; the page is 4000 x 72 / 600 = 480 pt by
+    # 3000 x 72 / 600 = 360 pt, 172,800 "points squared": what the old check compared.
+    doc = pymupdf.open(stream=png, filetype="png")
+    assert (doc[0].rect.width, doc[0].rect.height) == (480, 360)
+    assert raster.image_pixels(doc) == (4000, 3000, 12_000_000)
+    doc.close()
+
+    monkeypatch.setattr(raster, "MAX_RASTER_PIXELS", 5_000_000)
+    with pytest.raises(raster.RasterError, match=r"4000x3000 pixels; the largest .* 5,000,000"):
+        raster.image_to_pdf(png, "scan.png")
+    monkeypatch.setattr(raster, "MAX_RASTER_PIXELS", 12_000_000)  # exactly at the limit: taken
+    assert raster.image_to_pdf(png, "scan.png")[0].startswith(b"%PDF")
+
+    # JPEG: 1200 x 900 = 1,080,000 pixels at 300 DPI (a 288 x 216 pt page).
+    jpg = _image_at_dpi("jpg", 1200, 900, 300)
+    monkeypatch.setattr(raster, "MAX_RASTER_PIXELS", 1_000_000)
+    with pytest.raises(raster.RasterError, match="1200x900 pixels"):
+        raster.image_to_pdf(jpg, "photo.jpg")
+
+    # The upload route and the CLI refuse it the same way, storing nothing.
+    client = TestClient(create_app(tmp_path / "data"))
+    pid = client.post("/api/projects", json={"name": "Big scan"}).json()["id"]
+    resp = client.post(
+        f"/api/projects/{pid}/drawings", files={"file": ("scan.png", png, "image/png")}
+    )
+    assert resp.status_code == 400 and "4000x3000 pixels" in resp.json()["detail"]
+    assert client.get(f"/api/projects/{pid}").json()["meta"].get("drawings", []) == []
+    image = tmp_path / "scan.png"
+    image.write_bytes(png)
+    assert main(["extract", str(image)]) != 0
+    assert "4000x3000 pixels" in capsys.readouterr().err
+    assert not (tmp_path / "scan.scan.pdf").exists()
+
+
+def test_a_decompression_bomb_is_refused_from_its_header_before_decoding(monkeypatch):
+    """A 200-byte PNG declaring 20,000 x 20,000 pixels at 1200 DPI: 400,000,000 pixels (1.2 GB
+    decoded as RGB) on a page of only 1200 x 1200 pt. Refused under the default limit
+    (80,000,000) from the header, before any conversion is attempted."""
+    bomb = _png_header_only(20_000, 20_000, 1200)
+    assert len(bomb) < 300
+
+    def never(*_a, **_k):
+        raise AssertionError("the image must not be converted (decoded)")
+
+    monkeypatch.setattr(pymupdf.Document, "convert_to_pdf", never)
+    with pytest.raises(raster.RasterError, match=r"20000x20000 pixels; .* 80,000,000"):
+        raster.image_to_pdf(bomb, "bomb.png")
 
 
 def test_scanned_pdf_assisted_tracing_without_automatic_takeoff(tmp_path):

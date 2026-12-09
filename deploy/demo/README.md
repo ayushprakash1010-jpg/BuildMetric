@@ -39,6 +39,11 @@ Copy placeholders and fill in your credentials (never commit `deploy/demo/.env`)
 cp deploy/demo/.env.example deploy/demo/.env
 ```
 
+Set `BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD` to a passphrase of your own (10 characters or more). It
+is blank in the example on purpose: the container refuses to start without it, and refuses any
+password containing `REPLACE` (the placeholders of this public example file), so a copied example
+can never become a known owner password on a public URL.
+
 Load those variables in your shell (PowerShell example):
 
 ```powershell

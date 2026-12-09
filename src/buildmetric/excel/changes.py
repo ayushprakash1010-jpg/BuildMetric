@@ -57,7 +57,13 @@ def changes_width(changes: TakeoffChanges) -> int:
 
 
 def write_changes(
-    ws: Worksheet, styles: Styles, row: int, changes: TakeoffChanges, cells: Cells
+    ws: Worksheet,
+    styles: Styles,
+    row: int,
+    changes: TakeoffChanges,
+    cells: Cells,
+    *,
+    paper_code: int = 9,
 ) -> None:
     """Writes the sheet from ``row`` (below its title rows)."""
     b = 1 if changes.kind == "estimate" else 0
@@ -99,7 +105,7 @@ def write_changes(
     row += 1
     _lines(ws, styles, row, b, changes, cells)
     ws.set_landscape()
-    ws.set_paper(9)
+    ws.set_paper(paper_code)
     ws.fit_to_pages(1, 0)
 
 

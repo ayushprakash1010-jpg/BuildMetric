@@ -12,8 +12,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass, fields
+from typing import TYPE_CHECKING
 
 from xlsxwriter.utility import quote_sheetname
+
+if TYPE_CHECKING:
+    from buildmetric.excel.profile import ProfileSheets
 
 MAX_SHEET_NAME = 31
 
@@ -31,6 +35,13 @@ class SheetNames:
     @classmethod
     def for_prefix(cls, prefix: str) -> SheetNames:
         return cls(**{f.name: f"{prefix} {f.default}" for f in fields(cls)})
+
+    @classmethod
+    def from_sheets(cls, sheets: ProfileSheets, prefix: str | None = None) -> SheetNames:
+        base = {f.name: getattr(sheets, f.name) for f in fields(cls)}
+        if prefix is None:
+            return cls(**base)
+        return cls(**{k: f"{prefix} {v}" for k, v in base.items()})
 
     @property
     def measurement_ref(self) -> str:
@@ -54,20 +65,26 @@ def sheet_ref(name: str) -> str:
     return quote_sheetname(name)
 
 
-def block_prefixes(ids: Iterable[str], reserved: Iterable[str] = ()) -> dict[str, str]:
-    """Block id -> the prefix of its sheets' names: the id, cut to ``MAX_PREFIX`` characters,
+def block_prefixes(
+    ids: Iterable[str],
+    reserved: Iterable[str] = (),
+    suffixes: Iterable[str] = BLOCK_SUFFIXES,
+) -> dict[str, str]:
+    """Block id -> the prefix of its sheets' names: the id, cut to the longest safe prefix,
     and "~n" where its sheets would take a name already taken (``reserved``, or an earlier
     block's sheet, ignoring case). Every block keeps the names of all its possible sheets, so
     the prefixes do not change when a block gains a bar bending schedule."""
+    suffix_list = tuple(suffixes)
+    max_prefix = MAX_SHEET_NAME - max(len(s) for s in suffix_list)
     taken = {name.casefold() for name in reserved}
     prefixes: dict[str, str] = {}
     for block_id in ids:
-        base = block_id[:MAX_PREFIX].rstrip()
+        base = block_id[:max_prefix].rstrip()
         prefix, n = base, 1
-        while any(f"{prefix}{suffix}".casefold() in taken for suffix in BLOCK_SUFFIXES):
+        while any(f"{prefix}{suffix}".casefold() in taken for suffix in suffix_list):
             n += 1
             tag = f"~{n}"
-            prefix = base[: MAX_PREFIX - len(tag)].rstrip() + tag
-        taken |= {f"{prefix}{suffix}".casefold() for suffix in BLOCK_SUFFIXES}
+            prefix = base[: max_prefix - len(tag)].rstrip() + tag
+        taken |= {f"{prefix}{suffix}".casefold() for suffix in suffix_list}
         prefixes[block_id] = prefix
     return prefixes

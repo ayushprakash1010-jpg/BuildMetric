@@ -840,6 +840,12 @@ charge and total is the server's.
   consumption** computes combined and per-block quantities on the server (uncited coefficients
   are flagged `NEEDS_REVIEW`; zero default coefficients are assumed). **Export Excel** adds the
   **Materials Consumption** sheet linked directly to each block's measurement sheet.
+- **Workbook template profiles.** Choose a packaged template profile beside **Export Excel** (or
+  with `--profile` on the command line; list them with `buildmetric profiles`) to switch column
+  labels (`Sr. No. / Item No. / Particulars`), paper size (`A4`/`A3`), header colours/lines,
+  Indian lakh/crore number grouping (`pwd_signoff_lakh`), currency labels (`INR`), renamed
+  tabs, and sign-off footers. Custom unconfirmed templates add a warning banner at the top of
+  each sheet so draft layouts are verified against department requirements before issuing.
 - **Abstract.** With an agreement or extra items, the **Abstract of cost** comes first: each
   agreement item under its heading with its agreement quantity, rate and amount and its measured
   quantity and amount, the totals, each charge and the totals with the charges; the extra items
@@ -927,4 +933,4 @@ committed.
   stepped roof) comes from what you enter.
 - Raw drawing-to-drawing overlay comparisons are not drawn yet: upload a revision (keeping
   your settings and edits) and compare the takeoff with a frozen baseline on the **Changes** tab
-  (section 7). Department template profiles are not built yet.
+  (section 7). External faces and painting from elevations (`M7g`) are not built yet.

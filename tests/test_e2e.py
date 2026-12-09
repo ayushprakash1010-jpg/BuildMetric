@@ -1692,3 +1692,56 @@ def test_materials_consumption_journey(server, browser, tmp_path):
     dl.value.save_as(out_xlsx)
     assert "Materials Consumption" in openpyxl.load_workbook(out_xlsx, read_only=True).sheetnames
     assert errors == []
+
+
+def test_template_profile_picker_export_journey(server, browser, tmp_path):
+    """Selecting PWD Sign-Off & Lakh Draft from the template picker exports workbooks with
+    Sr. No. headings, Indian grouping, sign-off blocks, and the profile banner."""
+    from tests.test_app_estimate import BLOCK_A
+
+    created = _send(server, "/api/projects", "POST", {"name": "E2E Profile Block"})
+    pid = created["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", BLOCK_A.model_dump(mode="json"))
+    est = _send(
+        server,
+        "/api/estimates",
+        "POST",
+        {
+            "info": {"name_of_work": "E2E Profile Estimate"},
+            "blocks": [{"id": "A", "name": "Main", "project": pid}],
+        },
+    )
+    eid = est["meta"]["id"]
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+
+    page.goto(f"{server}/#/p/{pid}/takeoff")
+    sel = page.locator("select.profile-select")
+    sel.wait_for(timeout=30000)
+    sel.select_option("pwd_signoff_lakh")
+    page.get_by_role("button", name="Export Excel…").click()
+    with page.expect_download() as dl:
+        page.get_by_role("button", name="Download Excel").click()
+    proj_xlsx = tmp_path / "e2e_prof_proj.xlsx"
+    dl.value.save_as(proj_xlsx)
+    proj_wb = openpyxl.load_workbook(proj_xlsx, data_only=True)
+    meas_vals = [v for row in proj_wb["Measurement"].iter_rows(values_only=True) for v in row if v]
+    assert "Sr. No." in meas_vals
+    assert "Sign-off" in meas_vals
+
+    # Selected profile stays picked when exporting from an estimate tab too.
+    page.goto(f"{server}/#/e/{eid}/abstract")
+    est_sel = page.locator("select.profile-select")
+    est_sel.wait_for(timeout=30000)
+    assert est_sel.input_value() == "pwd_signoff_lakh"
+    with page.expect_download() as dl2:
+        page.get_by_role("button", name="Export Excel").click()
+    est_xlsx = tmp_path / "e2e_prof_est.xlsx"
+    dl2.value.save_as(est_xlsx)
+    est_wb = openpyxl.load_workbook(est_xlsx, data_only=True)
+    sum_vals = [v for row in est_wb["Summary"].iter_rows(values_only=True) for v in row if v]
+    assert any("pwd_signoff_lakh: DRAFT_UNCONFIRMED" in str(v) for v in sum_vals)
+    assert errors == []

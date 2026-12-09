@@ -934,3 +934,45 @@ def test_materials_consumption_api_and_export_flow(client):
         "Materials Consumption"
         in openpyxl.load_workbook(io.BytesIO(xlsx), read_only=True).sheetnames
     )
+
+
+def test_template_profiles_api_and_export(client):
+    a = _project(client, "Prof A", BLOCK_A)
+    b = _project(client, "Prof B", BLOCK_B)
+    eid = _estimate(client, ("A", a), ("B", b))
+
+    info = client.get("/api/info").json()
+    assert info["profiles"] == ["buildmetric_pwd_default", "pwd_signoff_lakh"]
+    profiles = client.get("/api/profiles").json()
+    assert [p["id"] for p in profiles] == ["buildmetric_pwd_default", "pwd_signoff_lakh"]
+    assert profiles[0]["status"] == "CONFIRMED"
+    assert profiles[1]["status"] == "DRAFT_UNCONFIRMED"
+
+    # Unknown or arbitrary filesystem profile path is rejected cleanly with 400.
+    assert client.get(f"/api/projects/{a}/export.xlsx?profile=no_such_profile").status_code == 400
+    assert client.get(f"/api/projects/{a}/export.xlsx?profile=secrets.yaml").status_code == 400
+    assert (
+        client.get(f"/api/estimates/{eid}/export.xlsx?profile=no_such_profile").status_code == 400
+    )
+
+    # Project export with pwd_signoff_lakh applies labels, sign-off footer, and Summary row.
+    proj_res = client.get(f"/api/projects/{a}/export.xlsx?profile=pwd_signoff_lakh")
+    assert proj_res.status_code == 200
+    proj_wb = openpyxl.load_workbook(io.BytesIO(proj_res.content), data_only=True)
+    proj_meas_vals = [
+        v for row in proj_wb["Measurement"].iter_rows(values_only=True) for v in row if v
+    ]
+    assert "Sr. No." in proj_meas_vals
+    assert "Sign-off" in proj_meas_vals
+    proj_sum_vals = [v for row in proj_wb["Summary"].iter_rows(values_only=True) for v in row if v]
+    assert any("pwd_signoff_lakh: DRAFT_UNCONFIRMED" in str(v) for v in proj_sum_vals)
+
+    # Estimate export with pwd_signoff_lakh applies profile on Summary, Abstract, and blocks.
+    est_res = client.get(f"/api/estimates/{eid}/export.xlsx?profile=pwd_signoff_lakh")
+    assert est_res.status_code == 200
+    est_wb = openpyxl.load_workbook(io.BytesIO(est_res.content), data_only=True)
+    est_abs_vals = [v for row in est_wb["Abstract"].iter_rows(values_only=True) for v in row if v]
+    assert "Sr. No." in est_abs_vals
+    assert "Prepared by: ________________________" in est_abs_vals
+    est_log = client.get(f"/api/estimates/{eid}/audit").json()
+    assert any("profile pwd_signoff_lakh" in str(e["detail"]) for e in est_log)

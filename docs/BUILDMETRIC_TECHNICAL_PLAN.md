@@ -1347,7 +1347,21 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       measurement sheets and `Summary`); `cli.py:_print_consumption`; `Materials` UI tab in
       `app.js` (seed BOQ items, zero JS math). Tests in `test_consumption.py`,
       `test_app_estimate.py`, and `test_materials_consumption_journey` in `test_e2e.py`.
-  - M7f: template profiles;
+  - M7f: template profiles:
+    - **M7f (built):** `excel/profile.py` (`TemplateProfile`, `ProfileLabels`, `ProfileSheets`,
+      `list_profiles`, `load_profile`, `resolve_profile`) + YAML presets under
+      `excel/presets/` (`buildmetric_pwd_default` default & `CONFIRMED`, preserving single-project
+      and estimate workbooks cell-for-cell; `pwd_signoff_lakh` `DRAFT_UNCONFIRMED` with Indian
+      lakh/crore grouping, `INR` currency, `Sr. No. / Item No. / Particulars`, level code
+      headings, header lines, and `Prepared by / Checked by / Engineer-in-Charge` sign-off
+      footers); `names.py` (`SheetNames.from_sheets`), `styles.py` (`apply_print_setup`,
+      `write_signoff_footer`, custom fill/font/lakh number format), threaded cleanly through
+      `writer.py`, `changes.py`, `deviation.py`, and `consumption.py` (all cross-sheet formulas
+      via `sheet_ref(...)`); CLI `buildmetric profiles` and `--profile` on `takeoff`/`estimate`;
+      API `GET /api/profiles` and `?profile=` on `/export.xlsx` (restricted to packaged presets);
+      UI template picker beside Export buttons; `tests/test_profiles.py` (including full
+      `excel_eval` recalculation across custom-renamed sheets), `tests/test_app_estimate.py`,
+      and `test_template_profile_picker_export_journey` in `test_e2e.py`.
   - M7g-1 and M7g-2: elevations.
 - **Decisions** (2026-12-09):
   - an estimate groups blocks, and each block is an ordinary building model (in the app, one project);

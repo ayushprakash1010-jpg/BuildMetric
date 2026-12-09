@@ -1284,7 +1284,29 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
 - **Delivered as milestone M7**, in steps, in this order:
   - M7a-1 and M7a-2: estimates of several blocks (engine, CLI and workbook; then the app);
   - M7b-1 and M7b-2: the agreement BOQ with rates, amounts, charges and extra items;
-  - M7c-1 and M7c-2: baselines, the takeoff diff and drawing revisions;
+  - M7c-1 and M7c-2: baselines, the takeoff diff and drawing revisions:
+    - **M7c-1 (built):** `model/changes.py` (`Baseline`, frozen and strict: every line with
+      its stable key, dimensions, quantity, status and Ref, every item total, the rule sets and
+      engine version; `TakeoffChanges`); `takeoff/changes.py`: `line_keys` (a key from what a
+      line measures: block, item, level, the model entities it comes from, group, form, bar
+      diameter, manual and derived source, or its location and description when it has no
+      entity; never `nos`, L, B, H or the quantity; lines alike numbered `#n` in order, so
+      pairing is one to one), `freeze` (a `TakeoffResult` or an `EstimateResult`) and `compare`
+      (pairs by key, then by text, preferring the same values, text, sources and order; lines
+      added, removed, changed (what changed, in words) or changed in status only; item totals
+      then and now with Decimal differences; a VERIFIED line changed or removed since is
+      `verification_lapsed`, with `VERIFICATION_LAPSED_SINCE_BASELINE` per item; issues for a
+      block added or removed, another rule set or engine, an item in another unit (no
+      difference)). `app/review.py:fingerprint` is unchanged. The workbook's `Changes` sheet
+      (before the Review; a project's or an estimate's): items and lines that changed, the
+      quantity now linked to the Measurement sheet, `=now-baseline` and `=SUM` of the
+      differences with cached values, lapsed verifications marked, Refs linked to their rows.
+      CLI `baseline` (never overwrites) and `--baseline` on `takeoff` and `estimate`. App:
+      `data/projects/<pid>/baselines/<id>.json` and `data/estimates/<eid>/baselines/`, written
+      once (`open("xb")`) with no route to change or delete them; `GET/POST .../baselines`,
+      `GET .../baselines/{bid}/changes`, `export.xlsx?baseline=`; the **Changes** tab of a
+      project and of an estimate (freeze, compare, **Check again** opening the line in the
+      takeoff, export).
   - M7d: progress and the deviation statement;
   - M7e: materials consumption;
   - M7f: template profiles;

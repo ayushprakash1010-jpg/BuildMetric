@@ -169,10 +169,23 @@ Built:
   - the **Agreement**, **Extra items** and **Charges** tabs and the Abstract's **Abstract of
     cost**. Figures stay strings in JS (the API sends Decimals as strings); the JS does no
     arithmetic on them, and every amount shown is the server's.
+- baselines and changes (M7c-1):
+  - `Baseline` (`model/changes.py`, frozen, strict): a takeoff's or an estimate's lines with a
+    stable key (`takeoff/changes.py:line_keys`: block, item, level, source entities, group,
+    form, bar diameter, manual and derived source, or the text when no entity; never the
+    dimensions or quantity; `#n` for lines alike), quantities, statuses and item totals;
+    `freeze` and `compare` (Decimal differences, pairing one to one, `verification_lapsed`
+    for a VERIFIED line changed or removed, `VERIFICATION_LAPSED_SINCE_BASELINE`,
+    `BASELINE_*` issues). `app/review.py:fingerprint` is untouched;
+  - the `Changes` sheet (`excel/changes.py`, before the Review) with links to the Measurement
+    sheet and `=F-E`, `=SUM` formulas; CLI `baseline` and `--baseline`;
+  - the app stores baselines under `baselines/` of a project or an estimate, written once and
+    never changed; routes `.../baselines`, `.../baselines/{bid}/changes`,
+    `export.xlsx?baseline=`; the **Changes** tab (projects and estimates) with **Check again**.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read); contract data: baselines and revisions (M7c), progress and deviation
+schedules are read); contract data: drawing revisions (M7c-2), progress and deviation
 statements (M7d), materials consumption (M7e); department template profiles (M7f).
 
 ## Non-negotiable engineering rules
@@ -243,11 +256,12 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
   for columns, beams, slabs and lintels, stairs for staircases, edges and the extra for
   height, bbs for the bar bending schedule, reinforcement for steel items by weight, steel
   for the steel abstract), checks,
-  schedules, the engine, estimate for estimates of several blocks, and amounts for a priced
-  estimate's amounts and charges.
+  schedules, the engine, estimate for estimates of several blocks, amounts for a priced
+  estimate's amounts and charges, and changes for baselines and the takeoff diff.
 - `src/buildmetric/excel/`: workbook writer (XlsxWriter); the BBS sheet only with bar groups,
   the Steel Abstract only with steel items too (`sheet_names`); the estimate workbook
-  (`estimate_sheet_names`) and sheet names and quoting (`names.py`).
+  (`estimate_sheet_names`), sheet names and quoting (`names.py`), and the Changes sheet
+  (`changes.py`).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;
   - schedule; tags and room labels (`labels.py`);

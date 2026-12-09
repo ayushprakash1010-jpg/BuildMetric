@@ -1,8 +1,12 @@
 """Command line interface.
 
 buildmetric takeoff MODEL.yaml -o OUT.xlsx [--rules RULES] [--json OUT.json] [--strict]
+                    [--baseline BASELINE.json]
 buildmetric check MODEL.yaml|ESTIMATE.yaml [--rules RULES]
 buildmetric estimate ESTIMATE.yaml -o OUT.xlsx [--rules RULES] [--json OUT.json] [--strict]
+                    [--baseline BASELINE.json]
+buildmetric baseline MODEL.yaml|ESTIMATE.yaml -o BASELINE.json --label LABEL [--note TEXT]
+                    [--rules RULES]
 buildmetric rules
 buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draft OUT.yaml]
                     [--level GF] [--scale 1:100] [--dimension-scale] [--structural]
@@ -16,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -25,10 +30,13 @@ from pydantic import ValidationError
 from buildmetric import __version__
 from buildmetric.excel import write_estimate_workbook, write_workbook
 from buildmetric.inputs import is_estimate_file, load_estimate, load_model
+from buildmetric.model.changes import Baseline, TakeoffChanges
 from buildmetric.model.enums import Severity, Status
 from buildmetric.model.results import EstimateAmounts, EstimateResult, TakeoffResult
 from buildmetric.rules import list_presets, load_ruleset
 from buildmetric.takeoff import run_estimate, run_takeoff
+from buildmetric.takeoff.changes import compare as changes_since
+from buildmetric.takeoff.changes import freeze
 
 if TYPE_CHECKING:  # the drawing package loads the PDF library: only when reading
     from buildmetric.drawing.models import DrawingExtraction
@@ -54,6 +62,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="exit with code 2 if any line has missing information or any ERROR issue exists",
     )
+    take.add_argument(
+        "--baseline", type=Path, help="a baseline (JSON): write the Changes sheet against it"
+    )
 
     check = sub.add_parser(
         "check", help="validate a model (or an estimate) and print totals and issues"
@@ -78,6 +89,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="exit with code 2 if any line has missing information or any ERROR issue exists",
     )
+    estimate.add_argument(
+        "--baseline", type=Path, help="a baseline (JSON): write the Changes sheet against it"
+    )
+
+    baseline = sub.add_parser(
+        "baseline",
+        help="freeze the takeoff of a model (or an estimate) as a baseline to compare with later",
+    )
+    baseline.add_argument("model", type=Path, help="building model or estimate YAML")
+    baseline.add_argument(
+        "-o", "--output", type=Path, required=True, help="the baseline (.json), a new file"
+    )
+    baseline.add_argument("--label", required=True, help='what it is, e.g. "Tender drawings"')
+    baseline.add_argument("--note", help="a remark kept with it")
+    baseline.add_argument("--rules", help="rule-set preset name or YAML path")
 
     sub.add_parser("rules", help="list packaged rule-set presets")
 
@@ -157,6 +183,8 @@ def main(argv: list[str] | None = None) -> int:
         return _compare(args)
     if args.command == "estimate":
         return _estimate(args.estimate, args, write=True)
+    if args.command == "baseline":
+        return _baseline(args)
     if args.command == "check" and args.model.is_file() and is_estimate_file(args.model):
         return _estimate(args.model, args, write=False)
 
@@ -174,7 +202,15 @@ def main(argv: list[str] | None = None) -> int:
     _print_report(result)
 
     if args.command == "takeoff":
-        write_workbook(result, args.output)
+        changes = None
+        if args.baseline:
+            try:
+                changes = changes_since(_read_baseline(args.baseline), result)
+            except (OSError, ValidationError, ValueError) as exc:
+                print(f"error: baseline {args.baseline}: {exc}", file=sys.stderr)
+                return EXIT_INPUT_ERROR
+            _print_changes(changes)
+        write_workbook(result, args.output, changes=changes)
         print(f"\nWrote {args.output}")
         if args.json:
             args.json.parent.mkdir(parents=True, exist_ok=True)
@@ -200,7 +236,15 @@ def _estimate(path: Path, args: argparse.Namespace, *, write: bool) -> int:
     _print_estimate_report(result)
     if not write:
         return EXIT_OK
-    write_estimate_workbook(result, args.output)
+    changes = None
+    if args.baseline:
+        try:
+            changes = changes_since(_read_baseline(args.baseline), result)
+        except (OSError, ValidationError, ValueError) as exc:
+            print(f"error: baseline {args.baseline}: {exc}", file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        _print_changes(changes)
+    write_estimate_workbook(result, args.output, changes=changes)
     print(f"\nWrote {args.output}")
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
@@ -213,6 +257,67 @@ def _estimate(path: Path, args: argparse.Namespace, *, write: bool) -> int:
         print("strict: missing information or errors present", file=sys.stderr)
         return EXIT_STRICT
     return EXIT_OK
+
+
+def _baseline(args: argparse.Namespace) -> int:
+    """Freezes the takeoff as it is: written once, never overwritten."""
+    if args.output.exists():
+        print(
+            f"error: {args.output} exists: a baseline is never overwritten; choose a new file",
+            file=sys.stderr,
+        )
+        return EXIT_INPUT_ERROR
+    result: TakeoffResult | EstimateResult
+    try:
+        if is_estimate_file(args.model):
+            estimate, sha256, blocks = load_estimate(args.model, args.rules)
+            result = run_estimate(estimate, blocks, input_sha256=sha256)
+        else:
+            model, sha256 = load_model(args.model)
+            result = run_takeoff(
+                model, load_ruleset(args.rules or model.ruleset), input_sha256=sha256
+            )
+    except FileNotFoundError as exc:
+        print(f"error: file not found: {exc.filename}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    except (ValidationError, ValueError, yaml.YAMLError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    when = datetime.now().replace(microsecond=0)
+    frozen = freeze(result, label=args.label, created_at=when, note=args.note)
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    with args.output.open("x", encoding="utf-8") as handle:  # never over another file
+        handle.write(frozen.model_dump_json(indent=1))
+    print(
+        f"Baseline '{frozen.label}': {len(frozen.items)} item(s), {len(frozen.lines)} line(s) "
+        f"({sum(ln.status == Status.VERIFIED for ln in frozen.lines)} verified)"
+    )
+    print(f"Wrote {args.output}")
+    return EXIT_OK
+
+
+def _read_baseline(path: Path) -> Baseline:
+    return Baseline.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def _print_changes(changes: TakeoffChanges) -> None:
+    c = changes.counts
+    print(
+        f"\nChanges since baseline '{changes.baseline_label}': {c['added']} line(s) added, "
+        f"{c['removed']} removed, {c['changed']} changed, {c['status']} with another status; "
+        f"{c['items_changed']} item(s) changed; {c['verifications_lapsed']} verification(s) "
+        "lapsed"
+    )
+    for item in changes.items:
+        if item.change == "unchanged":
+            continue
+        block = f"{item.block} " if item.block else ""
+        difference = "units differ" if item.difference is None else f"{item.difference:+}"
+        before = "-" if item.baseline_total is None else item.baseline_total
+        now = "-" if item.total is None else item.total
+        print(f"  {block}{item.code}: {before} -> {now} {item.unit.value} ({difference})")
+    for issue in changes.issues:
+        print(f"  {issue.severity.value} {issue.code}: {issue.message}")
 
 
 def _extract(args: argparse.Namespace) -> int:

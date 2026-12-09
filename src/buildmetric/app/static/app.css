@@ -181,3 +181,4 @@ p.notice { background: #eaf4ec; border: 1px solid #b9dcc0; padding: 6px 10px; bo
 .row.add-form { margin-top: 10px; align-items: flex-end; }
 table.edit td.to-check { max-width: 44ch; }
 table.amounts td.num { white-space: nowrap; }
+tr.lapsed td { background: #ffe699; }

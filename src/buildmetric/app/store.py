@@ -11,12 +11,14 @@
         audit.jsonl            what was done, when (no drawing content)
         evidence.json          model entity id -> where on which drawing it was read
         review.json            measurement lines a human has verified
+        baselines/<id>.json    frozen takeoffs (written once, never changed)
         exports/               generated workbooks
 
     <data>/estimates/<estimate id>/
         meta.json              name, timestamps, number of blocks
         estimate.yaml          the estimate: its information and its blocks (app projects)
         audit.jsonl            what was done, when
+        baselines/<id>.json    frozen takeoffs of all its blocks (written once)
         exports/               generated workbooks
 
 Drafts are stored as plain data so an incomplete model can be saved and finished later; the
@@ -36,13 +38,17 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
 
 from buildmetric.drawing.models import DrawingExtraction
+from buildmetric.model.changes import Baseline
+from buildmetric.model.enums import Status
 from buildmetric.model.estimate import Estimate
 from buildmetric.rules import RuleSet, load_ruleset
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
 _HISTORY_RE = re.compile(r"\d{8}T\d{6}-\d{3}-[a-z0-9-]{1,40}")
+_BASELINE_RE = re.compile(r"\d{8}T\d{6}-[a-z0-9-]{1,48}")
 #: Snapshots kept per project; the oldest are removed beyond this.
 MAX_SNAPSHOTS = 200
 #: Autosaves within this many seconds of the last snapshot do not take a new one.
@@ -396,6 +402,53 @@ class Store:
         folder.mkdir(exist_ok=True)
         return folder
 
+    # -- baselines: frozen takeoffs of a project or an estimate, written once ----------------
+
+    def _baseline_folder(self, owner: str, oid: str) -> Path:
+        folder = self._folder(oid) if owner == "project" else self._estimate_folder(oid)
+        return folder / "baselines"
+
+    def save_baseline(self, owner: str, oid: str, baseline: Baseline) -> dict[str, Any]:
+        """Stores a new baseline under a new id; an existing file is never written over."""
+        folder = self._baseline_folder(owner, oid)
+        folder.mkdir(exist_ok=True)
+        slug = re.sub(r"[^a-z0-9]+", "-", baseline.label.lower()).strip("-")[:40] or "baseline"
+        stem = f"{baseline.created_at:%Y%m%dT%H%M%S}-{slug}"
+        data = baseline.model_dump_json(indent=1).encode("utf-8")
+        for n in range(1, 1000):
+            bid = stem if n == 1 else f"{stem}-{n}"
+            try:
+                with (folder / f"{bid}.json").open("xb") as handle:
+                    handle.write(data)
+            except FileExistsError:
+                continue
+            return _baseline_entry(bid, baseline)
+        raise RuntimeError("no free baseline id")  # pragma: no cover
+
+    def list_baselines(self, owner: str, oid: str) -> list[dict[str, Any]]:
+        """Newest first; a file that no longer reads as a baseline is listed as broken."""
+        folder = self._baseline_folder(owner, oid)
+        out = []
+        for path in sorted(folder.glob("*.json"), reverse=True) if folder.is_dir() else []:
+            if not _BASELINE_RE.fullmatch(path.stem):
+                continue
+            try:
+                out.append(_baseline_entry(path.stem, self.baseline(owner, oid, path.stem)))
+            except ValueError as exc:
+                out.append({"id": path.stem, "broken": str(exc)})
+        return out
+
+    def baseline(self, owner: str, oid: str, bid: str) -> Baseline:
+        path = self._baseline_folder(owner, oid) / f"{bid}.json"
+        if not _BASELINE_RE.fullmatch(bid) or not path.is_file():
+            raise NotFound(f"baseline {bid}")
+        try:
+            return Baseline.model_validate_json(path.read_bytes())
+        except ValidationError as exc:
+            raise ValueError(
+                f"baseline {bid} is not readable: {exc.error_count()} problem(s)"
+            ) from exc
+
     # -- helpers -------------------------------------------------------------------------------
 
     def _folder(self, pid: str) -> Path:
@@ -413,6 +466,22 @@ class Store:
         if not (folder / "meta.json").is_file():
             raise NotFound(f"estimate {eid}")
         return folder
+
+
+def _baseline_entry(bid: str, baseline: Baseline) -> dict[str, Any]:
+    return {
+        "id": bid,
+        "label": baseline.label,
+        "note": baseline.note,
+        "created_at": baseline.created_at.isoformat(),
+        "kind": baseline.kind,
+        "engine_version": baseline.engine_version,
+        "rulesets": baseline.rulesets,
+        "blocks": baseline.blocks,
+        "items": len(baseline.items),
+        "lines": len(baseline.lines),
+        "verified": sum(line.status == Status.VERIFIED for line in baseline.lines),
+    }
 
 
 def _now() -> str:

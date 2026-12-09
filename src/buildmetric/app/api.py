@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -36,6 +36,7 @@ from buildmetric.excel import estimate_block_prefixes, write_estimate_workbook, 
 from buildmetric.geometry.edits import describe as describe_edit
 from buildmetric.geometry.models import DrawingEdit
 from buildmetric.inputs import describe_errors, validate_model_data
+from buildmetric.model.changes import Baseline
 from buildmetric.model.enums import Severity, Status, Unit
 from buildmetric.model.estimate import Estimate
 from buildmetric.model.results import BlockResult, EstimateResult, Issue, TakeoffResult
@@ -43,6 +44,7 @@ from buildmetric.rules import RuleSet, list_presets, load_ruleset
 from buildmetric.rules.ruleset import AmountRules
 from buildmetric.takeoff import combine_blocks, run_takeoff
 from buildmetric.takeoff.amounts import amount_rules_of, imported_amount
+from buildmetric.takeoff.changes import compare, freeze
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -120,6 +122,14 @@ class VerifyLines(BaseModel):
     fingerprints: list[str]
     verified: bool = True
     note: str = ""
+
+
+class NewBaseline(BaseModel):
+    """A baseline to freeze: what it is (the drawings of the tender, a revision...)."""
+
+    model_config = {"extra": "forbid"}
+    label: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    note: str | None = Field(None, max_length=500)
 
 
 class AiItems(BaseModel):
@@ -619,18 +629,48 @@ def create_app(data_dir: str | Path) -> FastAPI:
         return {**_bbs_summary(result), "message": None, "problems": []}
 
     @app.get("/api/projects/{pid}/export.xlsx")
-    def export(pid: str) -> FileResponse:
+    def export(pid: str, baseline: str | None = None) -> FileResponse:
+        """The workbook; with ``baseline``, a Changes sheet against that baseline too."""
         result, _ = apply_review(_run(store, pid), store.review(pid))
+        changes = None
+        if baseline is not None:
+            changes = compare(_stored_baseline(store, "project", pid, baseline), result)
         name = _safe_name(store.meta(pid)["name"])
         path = write_workbook(
-            result, store.export_dir(pid) / f"{name}-measurement.xlsx", where=_where(store, pid)
+            result,
+            store.export_dir(pid) / f"{name}-measurement.xlsx",
+            where=_where(store, pid),
+            changes=changes,
         )
-        store.audit(pid, "workbook exported", path.name)
+        since = f" with the changes since baseline '{changes.baseline_label}'" if changes else ""
+        store.audit(pid, "workbook exported", f"{path.name}{since}")
         return FileResponse(
             path,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             filename=path.name,
         )
+
+    # -- baselines: the takeoff frozen, and what changed since -----------------------------
+
+    @app.get("/api/projects/{pid}/baselines")
+    def project_baselines(pid: str) -> list[dict[str, Any]]:
+        return store.list_baselines("project", pid)
+
+    @app.post("/api/projects/{pid}/baselines", status_code=201)
+    def freeze_project(pid: str, body: NewBaseline) -> dict[str, Any]:
+        """Freezes the takeoff as it is now, with the lines its reviewers verified."""
+        result, _ = apply_review(_run(store, pid), store.review(pid))
+        frozen = freeze(result, label=body.label.strip(), created_at=_now(), note=body.note)
+        entry = store.save_baseline("project", pid, frozen)
+        store.audit(pid, "baseline frozen", _baseline_detail(entry))
+        return entry
+
+    @app.get("/api/projects/{pid}/baselines/{bid}/changes")
+    def project_changes(pid: str, bid: str) -> dict[str, Any]:
+        """The takeoff now (reviewed) against the baseline, computed by the engine."""
+        baseline = _stored_baseline(store, "project", pid, bid)
+        result, _ = apply_review(_run(store, pid), store.review(pid))
+        return {"baseline": bid, **compare(baseline, result).model_dump(mode="json")}
 
     @app.get("/api/projects/{pid}/markup.pdf")
     def markup(pid: str) -> FileResponse:
@@ -822,14 +862,22 @@ def create_app(data_dir: str | Path) -> FastAPI:
         return _estimate_result_view(_run_estimate(store, eid))
 
     @app.get("/api/estimates/{eid}/export.xlsx")
-    def export_estimate(eid: str) -> FileResponse:
+    def export_estimate(eid: str, baseline: str | None = None) -> FileResponse:
+        """The workbook of all blocks; with ``baseline``, a Changes sheet against it too."""
         result = _run_estimate(store, eid)
+        changes = None
+        if baseline is not None:
+            changes = compare(_stored_baseline(store, "estimate", eid, baseline), result)
         where = {block.id: _where(store, block.project or "") for block in result.estimate.blocks}
         name = _safe_name(store.estimate_meta(eid)["name"])
         path = write_estimate_workbook(
-            result, store.estimate_export_dir(eid) / f"{name}-estimate.xlsx", where=where
+            result,
+            store.estimate_export_dir(eid) / f"{name}-estimate.xlsx",
+            where=where,
+            changes=changes,
         )
-        store.estimate_audit(eid, "workbook exported", path.name)
+        since = f" with the changes since baseline '{changes.baseline_label}'" if changes else ""
+        store.estimate_audit(eid, "workbook exported", f"{path.name}{since}")
         return FileResponse(
             path,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -996,6 +1044,25 @@ def create_app(data_dir: str | Path) -> FastAPI:
             "skipped": skipped,
             "estimate": estimate_view(eid),
         }
+
+    @app.get("/api/estimates/{eid}/baselines")
+    def estimate_baselines(eid: str) -> list[dict[str, Any]]:
+        return store.list_baselines("estimate", eid)
+
+    @app.post("/api/estimates/{eid}/baselines", status_code=201)
+    def freeze_estimate(eid: str, body: NewBaseline) -> dict[str, Any]:
+        """Freezes every block's takeoff as it is now, each with its project's verified lines."""
+        result = _run_estimate(store, eid)
+        frozen = freeze(result, label=body.label.strip(), created_at=_now(), note=body.note)
+        entry = store.save_baseline("estimate", eid, frozen)
+        store.estimate_audit(eid, "baseline frozen", _baseline_detail(entry))
+        return entry
+
+    @app.get("/api/estimates/{eid}/baselines/{bid}/changes")
+    def estimate_changes(eid: str, bid: str) -> dict[str, Any]:
+        baseline = _stored_baseline(store, "estimate", eid, bid)
+        changes = compare(baseline, _run_estimate(store, eid))
+        return {"baseline": bid, **changes.model_dump(mode="json")}
 
     @app.get("/api/estimates/{eid}/audit")
     def estimate_audit(
@@ -1319,6 +1386,31 @@ def _block_state(store: Store, block_id: str, pid: str | None) -> dict[str, Any]
     else:
         found["ruleset"] = {"ref": rules.ref, "status": rules.status}
     return found
+
+
+def _now() -> datetime:
+    return datetime.now().replace(microsecond=0)
+
+
+def _stored_baseline(store: Store, owner: str, oid: str, bid: str) -> Baseline:
+    """A stored baseline of this project (or estimate); a 422 when the file no longer reads
+    as one (edited by hand) or is another kind's."""
+    try:
+        baseline = store.baseline(owner, oid, bid)
+    except ValueError as exc:
+        raise HTTPException(422, {"message": str(exc), "problems": [str(exc)]}) from exc
+    if baseline.kind != owner:
+        frozen_from = "an estimate" if baseline.kind == "estimate" else "a project"
+        message = f"baseline {bid} was frozen from {frozen_from}, not this {owner}"
+        raise HTTPException(422, {"message": message, "problems": [message]})
+    return baseline
+
+
+def _baseline_detail(entry: dict[str, Any]) -> str:
+    return (
+        f"{entry['label']}: {entry['items']} item(s), {entry['lines']} line(s), "
+        f"{entry['verified']} verified"
+    )
 
 
 def _estimate_amount_rules(

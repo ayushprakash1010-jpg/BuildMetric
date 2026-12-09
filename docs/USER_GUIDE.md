@@ -535,6 +535,51 @@ drawing applied, before every accepted suggestion, and every 10 minutes while yo
 **View** to look at a version, or **Restore** to go back to it. The current state is saved
 first, so a restore can itself be undone. The activity list shows what was changed, and when.
 
+## 7. Baselines and changes
+
+A baseline freezes the takeoff as it stands: every line with its dimensions, quantity and status
+(VERIFIED where you verified it), and every item's total, with the rule set and the BuildMetric
+version that measured them. It is written once and never changed; there is no way to edit or
+delete it in the app.
+
+On the **Changes** tab of a project, give the baseline a label (for example "Tender drawings")
+and an optional note, and press **Freeze a baseline**. The model must be complete. Later, after
+the drawings or the model change, press **Compare** on a baseline to see:
+
+- the counts: lines added, removed, changed, changed in status only, and unchanged;
+- each BOQ item that changed: its total then and now, and the difference;
+- each line that changed: its quantity then and now, the difference, and what changed (for
+  example `L 3.6 -> 3.8`, a description, or the item a derived line takes its length from);
+- every line that was VERIFIED in the baseline and has changed since, or is no longer measured,
+  marked in yellow. **Check again** opens the line in the takeoff, highlighted, so you can check
+  it and verify it again.
+
+A line is followed by what it measures (the room, wall or opening it comes from), not by its
+quantity, so a room that grew is "changed", not "removed" and "added". A room renamed is still
+the same line. Lines that are otherwise alike are paired in their order. Another rule set, or
+another BuildMetric version, is named at the top. An item measured in another unit than in the
+baseline gets no difference.
+
+**Export Excel with the Changes sheet** writes the workbook with a **Changes** sheet before the
+Review: the items, then the lines that changed, with the quantity now linked to the Measurement
+sheet, the difference as a formula (now − baseline) and the sum of the differences. A line's
+Ref links to its row on the Measurement sheet.
+
+An estimate has a **Changes** tab too: its baseline holds every block, and the changes are
+listed block by block (a block added or removed since is named). A line's Ref opens that
+block's project at the takeoff.
+
+On the command line:
+
+```
+uv run buildmetric baseline model.yaml -o tender.baseline.json --label "Tender drawings"
+uv run buildmetric takeoff model.yaml -o out/now.xlsx --baseline tender.baseline.json
+uv run buildmetric estimate estimate.yaml -o out/now.xlsx --baseline tender.baseline.json
+```
+
+`baseline` refuses to overwrite a file that exists. With `--baseline`, the workbook gets the
+Changes sheet and the changes of each item are printed.
+
 ## AI helper (optional)
 
 Under **Settings** you can enter a Google Gemini API key. You can get one free from Google AI
@@ -852,5 +897,6 @@ committed.
   bars in zones, cranked and extra bars, and helical bars are left for you to enter.
 - External faces are read from the plan only: the height of each face (a parapet, a plinth, a
   stepped roof) comes from what you enter.
-- Estimates of several blocks add up quantities only. Rates and amounts, work done, deviation
-  statements, materials consumption and extra items are not worked out yet.
+- Drawing revisions are not compared drawing to drawing yet: compare the takeoff with a
+  baseline instead (section 7). Work done, deviation statements and materials consumption are
+  not worked out yet.

@@ -1267,3 +1267,124 @@ def test_priced_estimate_journey(server, browser, tmp_path):
     two = panel("Abstract of cost").locator("table.agreement-amounts tr[data-item='2']")
     two.locator("td[data-col='measured-qty']").get_by_text("missing").wait_for(timeout=60000)
     assert errors == []
+
+
+def test_baselines_journey(server, browser, tmp_path):
+    """A project's takeoff verified, frozen as a baseline, its model changed, then compared: the
+    verified lines that changed are flagged, one opens in the takeoff to be checked again, and
+    the workbook is exported with the Changes sheet. Then an estimate's baseline, block by
+    block. Every figure shown is the server's."""
+    from tests.test_changes import AFTER, BEFORE
+    from tests.test_estimate import BLOCK_A, BLOCK_B
+
+    def project(name, model):
+        pid = _send(server, "/api/projects", "POST", {"name": name})["id"]
+        put(pid, model)
+        return pid
+
+    def put(pid, model):
+        body = model.model_dump(mode="json", exclude_none=True)
+        assert _send(server, f"/api/projects/{pid}/model", "PUT", body)["problems"] == []
+
+    pid = project("E2E baseline hall", BEFORE)
+    result = _send(server, f"/api/projects/{pid}/takeoff", "POST", {})
+    marks = [ln["fingerprint"] for item in result["items"] for ln in item["lines"]]
+    _send(server, f"/api/projects/{pid}/review", "POST", {"fingerprints": marks})
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def cell(row, col):
+        return row.locator(f"td[data-col='{col}']").inner_text().strip()
+
+    # -- frozen with both lines verified ----------------------------------------------------
+    page.goto(f"{server}/#/p/{pid}/changes")
+    baselines = panel("Baselines")
+    baselines.get_by_text("No baseline yet.").wait_for()
+    baselines.locator("label.field", has_text="Label").locator("input").fill("Tender drawings")
+    baselines.get_by_role("button", name="Freeze a baseline").click()
+    changes = panel("Changes since 'Tender drawings'")
+    changes.get_by_text("Lines: 0 added, 0 removed, 0 changed").wait_for()
+    changes.get_by_text("No verification lapsed.").wait_for()
+    row = baselines.locator("tbody tr")
+    assert row.count() == 1
+    # 1 item, 2 lines, 2 verified.
+    assert [t.strip() for t in row.locator("td.num").all_inner_texts()] == ["1", "2", "2"]
+
+    # -- the model changes (R1 3600 -> 3800, R2 removed, R3 added), then compared ---------
+    put(pid, AFTER)
+    page.reload()
+    baselines = panel("Baselines")
+    baselines.get_by_role("button", name="Compare").click()
+    changes = panel("Changes since 'Tender drawings'")
+    changes.get_by_text("Lines: 1 added, 1 removed, 1 changed").wait_for()
+    changes.get_by_text("Verifications lapsed: 2.").wait_for()
+    item = changes.locator("table.change-items tr[data-item='1']")
+    # 35.520 -> 17.160 = -18.360.
+    assert (cell(item, "baseline"), cell(item, "now"), cell(item, "difference")) == (
+        "35.520",
+        "17.160",
+        "-18.360",
+    )
+    lapsed = changes.locator("table.change-lines tr.lapsed")
+    assert lapsed.count() == 2
+    # R1: 3.6 x 3.2 = 11.520 -> 3.8 x 3.2 = 12.160: +0.640; R2 (2 x 4.0 x 3.0 = 24.000) removed.
+    assert cell(lapsed.nth(0), "difference") == "0.640"
+    assert "verified, changed since" in lapsed.nth(0).inner_text()
+    assert "verified, no longer measured" in lapsed.nth(1).inner_text()
+    assert lapsed.nth(1).get_by_text("was ML-").count() == 1
+    assert lapsed.nth(1).get_by_role("button", name="Check again").count() == 0
+
+    # -- the workbook with the Changes sheet ------------------------------------------------
+    with page.expect_download() as download:
+        changes.get_by_role("button", name="Export Excel with the Changes sheet").click()
+    path = tmp_path / "changes.xlsx"
+    download.value.save_as(path)
+    book = openpyxl.load_workbook(path)
+    assert book.sheetnames[-3:] == ["Changes", "Review", "Trace"]
+
+    # -- a lapsed line opens in the takeoff, focused ----------------------------------------
+    lapsed.nth(0).get_by_role("button", name="Check again").click()
+    page.wait_for_function("state.tab === 'takeoff'")
+    focused = page.locator("#main tr.focus")
+    focused.wait_for()
+    assert focused.count() == 1 and "Hall" in focused.inner_text()
+
+    # -- an estimate's baseline, block by block ---------------------------------------------
+    a = project("E2E baseline block A", BLOCK_A)
+    b = project("E2E baseline block B", BLOCK_B)
+    body = {
+        "info": {"name_of_work": "E2E baseline campus"},
+        "blocks": [{"id": i, "name": f"Block {i}", "project": p} for i, p in (("A", a), ("B", b))],
+    }
+    eid = _send(server, "/api/estimates", "POST", body)["meta"]["id"]
+    page.goto(f"{server}/#/e/{eid}/changes")
+    baselines = panel("Baselines")
+    baselines.locator("label.field", has_text="Label").locator("input").fill("Estimate tender")
+    baselines.get_by_role("button", name="Freeze a baseline").click()
+    panel("Changes since 'Estimate tender'").get_by_text("No item changed.").wait_for()
+    # Block B's B-R2 grows from 2500 to 3000 long.
+    model = BLOCK_B.model_dump(mode="json", exclude_none=True)
+    model["rooms"][1]["length_mm"] = 3000
+    assert _send(server, f"/api/projects/{b}/model", "PUT", model)["problems"] == []
+    page.reload()
+    panel("Baselines").get_by_role("button", name="Compare").click()
+    changes = panel("Changes since 'Estimate tender'")
+    item = changes.locator("table.change-items tr[data-item='2'][data-block='B']")
+    item.wait_for()
+    # 2.5 x 2.0 = 5.000 -> 3.0 x 2.0 = 6.000: +1.000.
+    assert cell(item, "difference") == "1.000"
+    line = changes.locator("table.change-lines tbody tr")
+    assert line.count() == 1
+    line.get_by_role("link", name=re.compile(r"^ML-")).click()
+    page.wait_for_function(f"state.pid === {json.dumps(b)} && state.tab === 'takeoff'")
+    page.locator("#main tr.focus").wait_for()
+    assert errors == []

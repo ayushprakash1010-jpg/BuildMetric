@@ -16,8 +16,10 @@ import xlsxwriter
 from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
+from buildmetric.excel.changes import CHANGES, Cells, changes_width, write_changes
 from buildmetric.excel.names import SheetNames, block_prefixes, sheet_ref
 from buildmetric.excel.styles import FILL_FOR_SEVERITY, FILL_FOR_STATUS, Styles
+from buildmetric.model.changes import TakeoffChanges
 from buildmetric.model.enums import (
     LineForm,
     Provenance,
@@ -57,10 +59,11 @@ assert (PROJECT_SHEETS.measurement, PROJECT_SHEETS.bbs, PROJECT_SHEETS.steel) ==
 )
 
 
-def sheet_names(result: TakeoffResult) -> tuple[str, ...]:
+def sheet_names(result: TakeoffResult, *, changes: bool = False) -> tuple[str, ...]:
     """The workbook's sheets, in order: the BBS sheet only with a bar bending schedule, the
-    Steel Abstract only with steel items weighing it."""
-    return ("Summary", *_building_sheets(result, PROJECT_SHEETS), "Review", "Trace")
+    Steel Abstract only with steel items weighing it, the Changes only against a baseline."""
+    since = (CHANGES,) if changes else ()
+    return ("Summary", *_building_sheets(result, PROJECT_SHEETS), *since, "Review", "Trace")
 
 
 def _building_sheets(result: TakeoffResult, names: SheetNames) -> tuple[str, ...]:
@@ -74,19 +77,21 @@ def _building_sheets(result: TakeoffResult, names: SheetNames) -> tuple[str, ...
 #: The sheet of a priced estimate's extra items.
 EXTRA_ITEMS = "Extra Items"
 #: An estimate's own sheets; each block's come between its Abstract (or its Extra Items) and
-#: its Review.
-ESTIMATE_SHEETS = ("Summary", "Abstract", EXTRA_ITEMS, "Review", "Trace")
+#: the Changes (against a baseline) or the Review.
+ESTIMATE_SHEETS = ("Summary", "Abstract", EXTRA_ITEMS, CHANGES, "Review", "Trace")
 
 
-def estimate_sheet_names(result: EstimateResult) -> tuple[str, ...]:
+def estimate_sheet_names(result: EstimateResult, *, changes: bool = False) -> tuple[str, ...]:
     """The estimate workbook's sheets, in order: the Summary and the Abstract of all blocks
     (priced, when the estimate has an agreement or extra items), the Extra Items when it has
     them, each block's sheets (a project's, their names begun by the block's prefix: "A
-    Measurement"), then the Review and the Trace of all blocks."""
+    Measurement"), the Changes against a baseline, then the Review and the Trace of all
+    blocks."""
     blocks = (name for block in result.blocks for name in _block_sheets(result)[block.id][1])
     amounts = result.amounts
     extra = (EXTRA_ITEMS,) if amounts is not None and amounts.extra is not None else ()
-    return ("Summary", "Abstract", *extra, *blocks, "Review", "Trace")
+    since = (CHANGES,) if changes else ()
+    return ("Summary", "Abstract", *extra, *blocks, *since, "Review", "Trace")
 
 
 def estimate_block_prefixes(block_ids: list[str]) -> dict[str, str]:
@@ -130,9 +135,13 @@ def write_workbook(
     *,
     generated_at: datetime | None = None,
     where: dict[str, str] | None = None,
+    changes: TakeoffChanges | None = None,
 ) -> Path:
     """``where``: model entity id -> where on the drawings it was read (e.g. "plan.pdf p.1"),
-    for the Trace sheet."""
+    for the Trace sheet. ``changes``: the takeoff against a baseline (``takeoff.changes``),
+    written on a Changes sheet."""
+    if changes is not None and changes.kind != "project":
+        raise ValueError("the changes of an estimate go in the estimate's workbook")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     when = generated_at or datetime.now().replace(microsecond=0)
@@ -153,9 +162,15 @@ def write_workbook(
             }
         )
         styles = Styles(workbook, places)
-        sheets = {name: workbook.add_worksheet(name) for name in sheet_names(result)}
+        named = sheet_names(result, changes=changes is not None)
+        sheets = {name: workbook.add_worksheet(name) for name in named}
         part = _Part(result, PROJECT_SHEETS, None, where or {})
-        _building(sheets, styles, part)
+        totals = _building(sheets, styles, part)
+        if changes is not None:
+            ws = sheets[CHANGES]
+            subtitle = f"Changes since baseline '{changes.baseline_label}'"
+            row = _title(ws, styles, result, subtitle, changes_width(changes))
+            write_changes(ws, styles, row, changes, {None: (part.line_cells, totals)})
         review = sheets["Review"]
         _review(review, styles, _title(review, styles, result, "Review & Assumptions", 6), [part])
         trace = sheets["Trace"]
@@ -175,11 +190,14 @@ def write_estimate_workbook(
     *,
     generated_at: datetime | None = None,
     where: dict[str, dict[str, str]] | None = None,
+    changes: TakeoffChanges | None = None,
 ) -> Path:
     """The workbook of an estimate: its Summary; the Abstract of all blocks (each block's item
     total linked from its own measurement sheet, and their sum); each block's sheets, as a
-    project's; then the Review and the Trace of all blocks. ``where``: block id -> model
-    entity id -> where on the drawings it was read."""
+    project's; the Changes against a baseline (``changes``); then the Review and the Trace of
+    all blocks. ``where``: block id -> model entity id -> where on the drawings it was read."""
+    if changes is not None and changes.kind != "estimate":
+        raise ValueError("the changes of a project go in the project's workbook")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     when = generated_at or datetime.now().replace(microsecond=0)
@@ -199,13 +217,20 @@ def write_estimate_workbook(
             }
         )
         styles = Styles(workbook, places)
-        sheets = {name: workbook.add_worksheet(name) for name in estimate_sheet_names(result)}
+        named_sheets = estimate_sheet_names(result, changes=changes is not None)
+        sheets = {name: workbook.add_worksheet(name) for name in named_sheets}
         named = _block_sheets(result)
         parts = [
             _Part(block.result, named[block.id][0], block.id, (where or {}).get(block.id, {}))
             for block in result.blocks
         ]
         totals = {part.block: _building(sheets, styles, part) for part in parts}
+        if changes is not None:
+            ws = sheets[CHANGES]
+            subtitle = f"Changes since baseline '{changes.baseline_label}' - all blocks"
+            row = _estimate_heading(ws, styles, result, subtitle, changes_width(changes))
+            cells: Cells = {part.block: (part.line_cells, totals[part.block]) for part in parts}
+            write_changes(ws, styles, row, changes, cells)
         grand: list[tuple[str, str | None, Decimal | None, Status | None]] = []
         if result.amounts is None:
             _estimate_abstract(sheets["Abstract"], styles, result, parts, totals, places)
@@ -1042,6 +1067,9 @@ class _Part:
     block: str | None = None
     #: Model entity id -> where on the drawings it was read (the Trace sheet).
     where: dict[str, str] = field(default_factory=dict)
+    #: Line Ref -> the absolute cell of its quantity on the measurement sheet (filled as the
+    #: sheet is written; the Changes sheet links to them).
+    line_cells: dict[str, str] = field(default_factory=dict)
 
 
 def _building(sheets: dict[str, Worksheet], styles: Styles, part: _Part) -> dict[str, str]:
@@ -1054,7 +1082,7 @@ def _building(sheets: dict[str, Worksheet], styles: Styles, part: _Part) -> dict
     if result.bbs is not None:
         weight_cells, dia_cells = _bbs(sheets[names.bbs], styles, result, result.bbs, names)
     total_cells = _measurement(
-        sheets[names.measurement], styles, result, places, weight_cells, names
+        sheets[names.measurement], styles, result, places, weight_cells, names, part.line_cells
     )
     _abstract(sheets[names.abstract], styles, result, total_cells, places, names)
     if result.steel is not None:
@@ -1096,10 +1124,11 @@ def _measurement(
     places: int,
     weight_cells: dict[tuple[str, int], tuple[str, str]],
     names: SheetNames,
+    line_cells: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Writes the detailed measurement sheet; returns BOQ code -> absolute total cell reference.
     ``weight_cells``: (level, diameter) -> the BBS sheet's (kg, MT) cells reinforcement lines
-    take their L from."""
+    take their L from. ``line_cells`` gets each line's Ref -> the cell of its quantity."""
     project = result.model.project
     for col, width in enumerate((6, 8, 46, 7, 10, 10, 10, 11, 7, 10, 14, 40)):
         ws.set_column(col, col, width)
@@ -1167,6 +1196,8 @@ def _measurement(
                     styles.get("dim", FILL_FOR_STATUS.get(line.status)),
                     float(line.length_m),
                 )
+            if line_cells is not None and line.quantity is not None:
+                line_cells[line.id] = f"{names.measurement_ref}!$H${excel_row}"
             ws.write_string(row, COL_ITEM, item.code)
             ws.write_string(row, COL_LEVEL, line.level)
             if line.bar_dia_mm is not None:

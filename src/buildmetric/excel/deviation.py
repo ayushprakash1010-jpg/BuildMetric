@@ -13,7 +13,13 @@ from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
 from buildmetric.excel.names import sheet_ref
-from buildmetric.excel.styles import FILL_FOR_STATUS, Styles
+from buildmetric.excel.profile import DEFAULT_PROFILE, TemplateProfile
+from buildmetric.excel.styles import (
+    FILL_FOR_STATUS,
+    Styles,
+    apply_print_setup,
+    write_signoff_footer,
+)
 from buildmetric.model.enums import Status, worst_status
 from buildmetric.model.estimate import Charge
 from buildmetric.model.results import (
@@ -53,13 +59,6 @@ def _charge_label(charge: Charge) -> str:
 
 def _block_header(block: BlockResult) -> str:
     return block.name if block.name == block.id else f"{block.name} ({block.id})"
-
-
-def _print_setup(ws: Worksheet) -> None:
-    ws.set_paper(9)
-    ws.set_landscape()
-    ws.fit_to_pages(1, 0)
-    ws.set_footer("&L&A&CPage &P of &N&RBuildMetric")
 
 
 def _money(
@@ -262,8 +261,13 @@ def write_revised_abstract(
     result: EstimateResult,
     totals: dict[str | None, dict[str, str]],
     places: int,
+    *,
+    profile: TemplateProfile | None = None,
 ) -> RevisedRefs:
     """Writes the ``Revised Abstract`` sheet and returns cell locations for linking."""
+    prof = profile or DEFAULT_PROFILE
+    lbl = prof.labels
+    cur = prof.currency
     dev = result.deviation
     assert dev is not None
     rules = dev.rules
@@ -282,17 +286,17 @@ def write_revised_abstract(
     status_col = rev_qty_col + 6
     remark_col = rev_qty_col + 7
 
-    headers = ["SL No.", "BOQ No.", "Description of work", "Unit", "Agreement qty", "Rate (Rs)"]
-    headers += ["Agreement amount (Rs)"]
+    headers = [lbl.sl_no, lbl.boq_no, lbl.description, lbl.unit, "Agreement qty", f"Rate ({cur})"]
+    headers += [f"Agreement amount ({cur})"]
     headers += [_block_header(b) for b in result.blocks]
     headers += [
         "Revised qty",
-        "Revised amount (Rs)",
+        f"Revised amount ({cur})",
         "Work done qty",
-        "Work done amount (Rs)",
+        f"Work done amount ({cur})",
         "To be done qty",
-        "To be done amount (Rs)",
-        "Status",
+        f"To be done amount ({cur})",
+        lbl.status,
         "Remark",
     ]
     for col, text in enumerate(headers):
@@ -586,7 +590,8 @@ def write_revised_abstract(
         "done qty (negatives kept where executed work exceeds the revised estimate).",
         styles.get("value"),
     )
-    _print_setup(ws)
+    write_signoff_footer(ws, styles, row + 3, prof.signoff_roles)
+    apply_print_setup(ws, landscape=True, paper_code=prof.paper_code)
     return RevisedRefs(rows=item_rows, rev_col=rq_let, done_col=dq_let, tbd_col=tq_let)
 
 
@@ -596,12 +601,17 @@ def write_comparative_statement(
     start_row: int,
     result: EstimateResult,
     rev_refs: RevisedRefs,
+    *,
+    profile: TemplateProfile | None = None,
 ) -> list[tuple[str, str | None, Decimal | None, Status | None]]:
     """Writes the ``Comparative Statement`` sheet (Original T.S., Agreement, Work Done,
     To be Done, Saving, Excess, Revised, Section C adjustments and comparative totals).
 
     Returns Summary links ``(label, abs_cell, value, status)``.
     """
+    prof = profile or DEFAULT_PROFILE
+    lbl = prof.labels
+    cur = prof.currency
     dev = result.deviation
     assert dev is not None
     rules = dev.rules
@@ -609,7 +619,7 @@ def write_comparative_statement(
     money = rules.item_decimals if rules else 2
     charge_places = rules.charge_decimals if rules else 2
     total_places = rules.total_decimals if rules else 0
-    rev_sheet = sheet_ref(REVISED_ABSTRACT)
+    rev_sheet = sheet_ref(prof.sheets.revised_abstract)
 
     c_sl, c_code, c_desc, c_unit = 0, 1, 2, 3
     c_oq, c_or, c_oa = 4, 5, 6
@@ -622,10 +632,10 @@ def write_comparative_statement(
     c_status, c_remark = 20, 21
 
     headers = [
-        "SL No.",
-        "BOQ No.",
-        "Description of work",
-        "Unit",
+        lbl.sl_no,
+        lbl.boq_no,
+        lbl.description,
+        lbl.unit,
         "Original T.S. qty",
         "Original T.S. rate",
         "Original T.S. amount",
@@ -642,7 +652,7 @@ def write_comparative_statement(
         "Excess amount",
         "Revised qty",
         "Revised amount",
-        "Status",
+        lbl.status,
         "Remark",
     ]
     for col, text in enumerate(headers):
@@ -934,9 +944,9 @@ def write_comparative_statement(
         )
         row += 2
 
-        comp_ref = sheet_ref(COMPARATIVE)
+        comp_ref = sheet_ref(prof.sheets.comparative)
         bill_label = f"Work done (up to {dev.latest_bill})" if dev.latest_bill else "Work done"
-        for lbl, col_idx, val in (
+        for lbl_text, col_idx, val in (
             ("Original T.S. total", c_oa, dev.original_total),
             (bill_label, c_da, dev.done_total),
             ("Work to be done", c_ta, dev.to_be_done_total),
@@ -946,11 +956,11 @@ def write_comparative_statement(
         ):
             if val is not None:
                 summary_links.append(
-                    (lbl, f"{comp_ref}!${xl_col_to_name(col_idx)}${grand_r}", val, dev.status)
+                    (lbl_text, f"{comp_ref}!${xl_col_to_name(col_idx)}${grand_r}", val, dev.status)
                 )
 
         ws.write_string(row, c_desc, "Comparative summary", styles.get("section"))
-        ws.write_string(row, c_oq, "Amount diff (Rs)", styles.get("header"))
+        ws.write_string(row, c_oq, f"Amount diff ({cur})", styles.get("header"))
         ws.write_string(row, c_or, "% Deviation", styles.get("header"))
         row += 1
         for title, left_let, right_let, diff_val, pct_val in (
@@ -1006,5 +1016,6 @@ def write_comparative_statement(
         "0). Each section carries its own ordered charge chain.",
         styles.get("value"),
     )
-    _print_setup(ws)
+    write_signoff_footer(ws, styles, row + 2, prof.signoff_roles)
+    apply_print_setup(ws, landscape=True, paper_code=prof.paper_code)
     return summary_links

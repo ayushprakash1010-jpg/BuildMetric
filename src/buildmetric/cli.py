@@ -1,13 +1,14 @@
 """Command line interface.
 
 buildmetric takeoff MODEL.yaml -o OUT.xlsx [--rules RULES] [--json OUT.json] [--strict]
-                    [--baseline BASELINE.json]
+                    [--baseline BASELINE.json] [--profile PROFILE]
 buildmetric check MODEL.yaml|ESTIMATE.yaml [--rules RULES]
 buildmetric estimate ESTIMATE.yaml -o OUT.xlsx [--rules RULES] [--json OUT.json] [--strict]
-                    [--baseline BASELINE.json]
+                    [--baseline BASELINE.json] [--profile PROFILE]
 buildmetric baseline MODEL.yaml|ESTIMATE.yaml -o BASELINE.json --label LABEL [--note TEXT]
                     [--rules RULES]
 buildmetric rules
+buildmetric profiles
 buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draft OUT.yaml]
                     [--level GF] [--scale 1:100] [--dimension-scale] [--structural]
                     [--no-bars]
@@ -28,7 +29,12 @@ import yaml
 from pydantic import ValidationError
 
 from buildmetric import __version__
-from buildmetric.excel import write_estimate_workbook, write_workbook
+from buildmetric.excel import (
+    list_profiles,
+    load_profile,
+    write_estimate_workbook,
+    write_workbook,
+)
 from buildmetric.inputs import is_estimate_file, load_estimate, load_model
 from buildmetric.model.changes import Baseline, TakeoffChanges
 from buildmetric.model.enums import Severity, Status
@@ -71,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
     take.add_argument(
         "--baseline", type=Path, help="a baseline (JSON): write the Changes sheet against it"
     )
+    take.add_argument("--profile", help="workbook template profile name or YAML path")
 
     check = sub.add_parser(
         "check", help="validate a model (or an estimate) and print totals and issues"
@@ -98,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     estimate.add_argument(
         "--baseline", type=Path, help="a baseline (JSON): write the Changes sheet against it"
     )
+    estimate.add_argument("--profile", help="workbook template profile name or YAML path")
 
     baseline = sub.add_parser(
         "baseline",
@@ -112,6 +120,7 @@ def main(argv: list[str] | None = None) -> int:
     baseline.add_argument("--rules", help="rule-set preset name or YAML path")
 
     sub.add_parser("rules", help="list packaged rule-set presets")
+    sub.add_parser("profiles", help="list packaged workbook template profiles")
 
     extract = sub.add_parser(
         "extract", help="read a drawing (PDF or DXF): schedule, tags, rooms, walls and scale"
@@ -181,6 +190,10 @@ def main(argv: list[str] | None = None) -> int:
         for name in list_presets():
             print(name)
         return EXIT_OK
+    if args.command == "profiles":
+        for name in list_profiles():
+            print(name)
+        return EXIT_OK
     if args.command == "extract":
         return _extract(args)
     if args.command == "serve":
@@ -197,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         model, sha256 = load_model(args.model)
         rules = load_ruleset(args.rules or model.ruleset)
+        profile = load_profile(args.profile) if args.command == "takeoff" else None
     except FileNotFoundError as exc:
         print(f"error: file not found: {exc.filename}", file=sys.stderr)
         return EXIT_INPUT_ERROR
@@ -216,8 +230,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: baseline {args.baseline}: {exc}", file=sys.stderr)
                 return EXIT_INPUT_ERROR
             _print_changes(changes)
-        write_workbook(result, args.output, changes=changes)
+        write_workbook(result, args.output, changes=changes, profile=profile)
         print(f"\nWrote {args.output}")
+        if profile is not None and not profile.is_default:
+            print(f"Template profile: {profile.name} ({profile.id}: {profile.status})")
         if args.json:
             args.json.parent.mkdir(parents=True, exist_ok=True)
             args.json.write_text(result.model_dump_json(indent=2), encoding="utf-8")
@@ -231,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
 def _estimate(path: Path, args: argparse.Namespace, *, write: bool) -> int:
     try:
         estimate, sha256, blocks = load_estimate(path, args.rules)
+        profile = load_profile(args.profile) if write else None
     except FileNotFoundError as exc:
         print(f"error: file not found: {exc.filename}", file=sys.stderr)
         return EXIT_INPUT_ERROR
@@ -250,8 +267,10 @@ def _estimate(path: Path, args: argparse.Namespace, *, write: bool) -> int:
             print(f"error: baseline {args.baseline}: {exc}", file=sys.stderr)
             return EXIT_INPUT_ERROR
         _print_changes(changes)
-    write_estimate_workbook(result, args.output, changes=changes)
+    write_estimate_workbook(result, args.output, changes=changes, profile=profile)
     print(f"\nWrote {args.output}")
+    if profile is not None and not profile.is_default:
+        print(f"Template profile: {profile.name} ({profile.id}: {profile.status})")
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(result.model_dump_json(indent=2), encoding="utf-8")

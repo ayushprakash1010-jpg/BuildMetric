@@ -224,10 +224,21 @@ Built:
       per-block tables linking Measurement cells and `=ROUND(qty*coeff, dec)` / `=SUM(...)` /
       reporting-unit conversion, linked to `Summary`); `cli.py:_print_consumption`; UI
       **Materials** tab (all calculations on server).
+  - Template profiles (M7f): `excel/profile.py` (`TemplateProfile`, `ProfileLabels`,
+    `ProfileSheets`, `list_profiles`, `load_profile`) + YAML presets under `excel/presets/`
+    (`buildmetric_pwd_default` default & `CONFIRMED`, preserving existing workbooks identically;
+    `pwd_signoff_lakh` `DRAFT_UNCONFIRMED` with Indian lakh/crore grouping, `INR` headers,
+    `Sr. No. / Item No. / Particulars`, level code prefixes, header lines, and sign-off footers);
+    `names.py` (`SheetNames.from_sheets`), `styles.py` (`apply_print_setup`, `write_signoff_footer`,
+    custom colours/fonts/lakh number format), threaded cleanly through `writer.py`, `changes.py`,
+    `deviation.py`, and `consumption.py` (all cross-sheet links via `sheet_ref(...)`); CLI
+    `buildmetric profiles` and `--profile` on `takeoff`/`estimate`; API `GET /api/profiles` and
+    `?profile=` on `/export.xlsx` (restricted to packaged presets); UI template picker beside
+    Excel export buttons.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read); department template profiles (M7f).
+schedules are read); external plaster & painting from elevations (M7g).
 
 ## Non-negotiable engineering rules
 

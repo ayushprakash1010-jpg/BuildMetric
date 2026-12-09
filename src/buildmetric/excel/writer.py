@@ -7,7 +7,7 @@ This module performs no quantity arithmetic: all numbers come from the TakeoffRe
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -29,7 +29,14 @@ from buildmetric.excel.deviation import (
     write_revised_abstract,
 )
 from buildmetric.excel.names import SheetNames, block_prefixes, sheet_ref
-from buildmetric.excel.styles import FILL_FOR_SEVERITY, FILL_FOR_STATUS, Styles
+from buildmetric.excel.profile import DEFAULT_PROFILE, TemplateProfile, resolve_profile
+from buildmetric.excel.styles import (
+    FILL_FOR_SEVERITY,
+    FILL_FOR_STATUS,
+    Styles,
+    apply_print_setup,
+    write_signoff_footer,
+)
 from buildmetric.model.changes import TakeoffChanges
 from buildmetric.model.enums import (
     LineForm,
@@ -70,11 +77,24 @@ assert (PROJECT_SHEETS.measurement, PROJECT_SHEETS.bbs, PROJECT_SHEETS.steel) ==
 )
 
 
-def sheet_names(result: TakeoffResult, *, changes: bool = False) -> tuple[str, ...]:
+def sheet_names(
+    result: TakeoffResult,
+    *,
+    changes: bool = False,
+    profile: TemplateProfile | str | Path | None = None,
+) -> tuple[str, ...]:
     """The workbook's sheets, in order: the BBS sheet only with a bar bending schedule, the
     Steel Abstract only with steel items weighing it, the Changes only against a baseline."""
-    since = (CHANGES,) if changes else ()
-    return ("Summary", *_building_sheets(result, PROJECT_SHEETS), *since, "Review", "Trace")
+    prof = resolve_profile(profile)
+    s = prof.sheets
+    since = (s.changes,) if changes else ()
+    return (
+        s.summary,
+        *_building_sheets(result, SheetNames.from_sheets(s)),
+        *since,
+        s.review,
+        s.trace,
+    )
 
 
 def _building_sheets(result: TakeoffResult, names: SheetNames) -> tuple[str, ...]:
@@ -102,33 +122,63 @@ ESTIMATE_SHEETS = (
 )
 
 
-def estimate_sheet_names(result: EstimateResult, *, changes: bool = False) -> tuple[str, ...]:
+def _reserved_estimate_sheets(prof: TemplateProfile) -> tuple[str, ...]:
+    s = prof.sheets
+    return (
+        s.summary,
+        s.comparative,
+        s.revised_abstract,
+        s.abstract,
+        s.extra_items,
+        s.consumption,
+        s.changes,
+        s.review,
+        s.trace,
+    )
+
+
+def estimate_sheet_names(
+    result: EstimateResult,
+    *,
+    changes: bool = False,
+    profile: TemplateProfile | str | Path | None = None,
+) -> tuple[str, ...]:
     """The estimate workbook's sheets, in order: the Summary, the Comparative Statement and
     Revised Abstract (when progress, original T.S. or adjustments are given), the Abstract of
     all blocks (priced, when the estimate has an agreement or extra items), the Extra Items when
     it has them, Materials Consumption when tracked, each block's sheets (a project's, their
     names begun by the block's prefix: "A Measurement"), the Changes against a baseline, then the
     Review and the Trace of all blocks."""
-    blocks = (name for block in result.blocks for name in _block_sheets(result)[block.id][1])
+    prof = resolve_profile(profile)
+    s = prof.sheets
+    b_sheets = _block_sheets(result, prof)
+    blocks = (name for block in result.blocks for name in b_sheets[block.id][1])
     amounts = result.amounts
-    extra = (EXTRA_ITEMS,) if amounts is not None and amounts.extra is not None else ()
-    cons = (CONSUMPTION,) if result.consumption is not None else ()
-    since = (CHANGES,) if changes else ()
-    dev = (COMPARATIVE, REVISED_ABSTRACT) if result.deviation is not None else ()
-    return ("Summary", *dev, "Abstract", *extra, *cons, *blocks, *since, "Review", "Trace")
+    extra = (s.extra_items,) if amounts is not None and amounts.extra is not None else ()
+    cons = (s.consumption,) if result.consumption is not None else ()
+    since = (s.changes,) if changes else ()
+    dev = (s.comparative, s.revised_abstract) if result.deviation is not None else ()
+    return (s.summary, *dev, s.abstract, *extra, *cons, *blocks, *since, s.review, s.trace)
 
 
-def estimate_block_prefixes(block_ids: list[str]) -> dict[str, str]:
+def estimate_block_prefixes(
+    block_ids: list[str], *, profile: TemplateProfile | str | Path | None = None
+) -> dict[str, str]:
     """Block id -> the prefix its sheets' names begin with in the estimate workbook."""
-    return block_prefixes(block_ids, reserved=ESTIMATE_SHEETS)
+    prof = resolve_profile(profile)
+    s = prof.sheets
+    suffixes = tuple(f" {getattr(s, f.name)}" for f in fields(SheetNames))
+    return block_prefixes(block_ids, reserved=_reserved_estimate_sheets(prof), suffixes=suffixes)
 
 
-def _block_sheets(result: EstimateResult) -> dict[str, tuple[SheetNames, tuple[str, ...]]]:
+def _block_sheets(
+    result: EstimateResult, prof: TemplateProfile = DEFAULT_PROFILE
+) -> dict[str, tuple[SheetNames, tuple[str, ...]]]:
     """Block id -> the names of its sheets, and those it has, in order."""
-    prefixes = estimate_block_prefixes([b.id for b in result.blocks])
+    prefixes = estimate_block_prefixes([b.id for b in result.blocks], profile=prof)
     out: dict[str, tuple[SheetNames, tuple[str, ...]]] = {}
     for block in result.blocks:
-        names = SheetNames.for_prefix(prefixes[block.id])
+        names = SheetNames.from_sheets(prof.sheets, prefixes[block.id])
         out[block.id] = (names, _building_sheets(block.result, names))
     return out
 
@@ -160,12 +210,15 @@ def write_workbook(
     generated_at: datetime | None = None,
     where: dict[str, str] | None = None,
     changes: TakeoffChanges | None = None,
+    profile: TemplateProfile | str | Path | None = None,
 ) -> Path:
     """``where``: model entity id -> where on the drawings it was read (e.g. "plan.pdf p.1"),
     for the Trace sheet. ``changes``: the takeoff against a baseline (``takeoff.changes``),
-    written on a Changes sheet."""
+    written on a Changes sheet. ``profile``: workbook template profile."""
     if changes is not None and changes.kind != "project":
         raise ValueError("the changes of an estimate go in the estimate's workbook")
+    prof = resolve_profile(profile)
+    s = prof.sheets
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     when = generated_at or datetime.now().replace(microsecond=0)
@@ -185,24 +238,41 @@ def write_workbook(
                 "created": when,
             }
         )
-        styles = Styles(workbook, places)
-        named = sheet_names(result, changes=changes is not None)
+        styles = Styles(workbook, places, profile=prof)
+        named = sheet_names(result, changes=changes is not None, profile=prof)
         sheets = {name: workbook.add_worksheet(name) for name in named}
-        part = _Part(result, PROJECT_SHEETS, None, where or {})
-        totals = _building(sheets, styles, part)
+        part = _Part(result, SheetNames.from_sheets(s), None, where or {})
+        totals = _building(sheets, styles, part, prof)
         if changes is not None:
-            ws = sheets[CHANGES]
+            ws = sheets[s.changes]
             subtitle = f"Changes since baseline '{changes.baseline_label}'"
-            row = _title(ws, styles, result, subtitle, changes_width(changes))
-            write_changes(ws, styles, row, changes, {None: (part.line_cells, totals)})
-        review = sheets["Review"]
-        _review(review, styles, _title(review, styles, result, "Review & Assumptions", 6), [part])
-        trace = sheets["Trace"]
-        _trace(
-            trace, styles, _title(trace, styles, result, TRACE_TITLE, len(TRACE_COLUMNS)), [part]
+            row = _title(ws, styles, result, subtitle, changes_width(changes), prof)
+            write_changes(
+                ws,
+                styles,
+                row,
+                changes,
+                {None: (part.line_cells, totals)},
+                paper_code=prof.paper_code,
+            )
+        review = sheets[s.review]
+        _review(
+            review,
+            styles,
+            _title(review, styles, result, "Review & Assumptions", 6, prof),
+            [part],
+            profile=prof,
         )
-        _summary(sheets["Summary"], styles, result, when)
-        sheets["Summary"].activate()
+        trace = sheets[s.trace]
+        _trace(
+            trace,
+            styles,
+            _title(trace, styles, result, TRACE_TITLE, len(TRACE_COLUMNS), prof),
+            [part],
+            profile=prof,
+        )
+        _summary(sheets[s.summary], styles, result, when, prof)
+        sheets[s.summary].activate()
     finally:
         workbook.close()
     return path
@@ -215,6 +285,7 @@ def write_estimate_workbook(
     generated_at: datetime | None = None,
     where: dict[str, dict[str, str]] | None = None,
     changes: TakeoffChanges | None = None,
+    profile: TemplateProfile | str | Path | None = None,
 ) -> Path:
     """The workbook of an estimate: its Summary; the Abstract of all blocks (each block's item
     total linked from its own measurement sheet, and their sum); each block's sheets, as a
@@ -222,6 +293,8 @@ def write_estimate_workbook(
     all blocks. ``where``: block id -> model entity id -> where on the drawings it was read."""
     if changes is not None and changes.kind != "estimate":
         raise ValueError("the changes of a project go in the project's workbook")
+    prof = resolve_profile(profile)
+    s = prof.sheets
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     when = generated_at or datetime.now().replace(microsecond=0)
@@ -240,32 +313,47 @@ def write_estimate_workbook(
                 "created": when,
             }
         )
-        styles = Styles(workbook, places)
-        named_sheets = estimate_sheet_names(result, changes=changes is not None)
+        styles = Styles(workbook, places, profile=prof)
+        named_sheets = estimate_sheet_names(result, changes=changes is not None, profile=prof)
         sheets = {name: workbook.add_worksheet(name) for name in named_sheets}
-        named = _block_sheets(result)
+        named = _block_sheets(result, prof)
         parts = [
             _Part(block.result, named[block.id][0], block.id, (where or {}).get(block.id, {}))
             for block in result.blocks
         ]
-        totals = {part.block: _building(sheets, styles, part) for part in parts}
+        totals = {part.block: _building(sheets, styles, part, prof) for part in parts}
         if changes is not None:
-            ws = sheets[CHANGES]
+            ws = sheets[s.changes]
             subtitle = f"Changes since baseline '{changes.baseline_label}' - all blocks"
-            row = _estimate_heading(ws, styles, result, subtitle, changes_width(changes))
+            row = _estimate_heading(ws, styles, result, subtitle, changes_width(changes), prof)
             cells: Cells = {part.block: (part.line_cells, totals[part.block]) for part in parts}
-            write_changes(ws, styles, row, changes, cells)
+            write_changes(ws, styles, row, changes, cells, paper_code=prof.paper_code)
         grand: list[tuple[str, str | None, Decimal | None, Status | None]] = []
         if result.amounts is None:
-            _estimate_abstract(sheets["Abstract"], styles, result, parts, totals, places)
+            _estimate_abstract(sheets[s.abstract], styles, result, parts, totals, places, prof)
         else:
             extra = None
             if result.amounts.extra is not None:
                 extra = _extra_items(
-                    sheets[EXTRA_ITEMS], styles, result, result.amounts, parts, totals, places
+                    sheets[s.extra_items],
+                    styles,
+                    result,
+                    result.amounts,
+                    parts,
+                    totals,
+                    places,
+                    prof,
                 )
             grand = _priced_abstract(
-                sheets["Abstract"], styles, result, result.amounts, parts, totals, places, extra
+                sheets[s.abstract],
+                styles,
+                result,
+                result.amounts,
+                parts,
+                totals,
+                places,
+                extra,
+                prof,
             )
         if result.deviation is not None:
             dev = result.deviation
@@ -275,14 +363,20 @@ def write_estimate_workbook(
                 else "Revised Bill Abstract - all blocks"
             )
             rev_refs = write_revised_abstract(
-                sheets[REVISED_ABSTRACT],
+                sheets[s.revised_abstract],
                 styles,
                 _estimate_heading(
-                    sheets[REVISED_ABSTRACT], styles, result, rev_subtitle, 15 + len(parts)
+                    sheets[s.revised_abstract],
+                    styles,
+                    result,
+                    rev_subtitle,
+                    15 + len(parts),
+                    prof,
                 ),
                 result,
                 totals,
                 places,
+                profile=prof,
             )
             comp_subtitle = (
                 f"Comparative Statement - up to {dev.latest_bill}"
@@ -290,68 +384,92 @@ def write_estimate_workbook(
                 else "Comparative Statement - all blocks"
             )
             grand += write_comparative_statement(
-                sheets[COMPARATIVE],
+                sheets[s.comparative],
                 styles,
-                _estimate_heading(sheets[COMPARATIVE], styles, result, comp_subtitle, 22),
+                _estimate_heading(sheets[s.comparative], styles, result, comp_subtitle, 22, prof),
                 result,
                 rev_refs,
+                profile=prof,
             )
         mat_summary: list[tuple[str, str, Decimal | None, Status]] = []
         if result.consumption is not None:
             mat_summary = write_consumption_sheet(
-                sheets[CONSUMPTION],
+                sheets[s.consumption],
                 styles,
                 _estimate_heading(
-                    sheets[CONSUMPTION],
+                    sheets[s.consumption],
                     styles,
                     result,
                     "Materials Consumption Statement - all blocks",
                     consumption_sheet_width(result),
+                    prof,
                 ),
                 result,
                 totals,
+                profile=prof,
             )
-        review = sheets["Review"]
+        review = sheets[s.review]
         subtitle = "Review & Assumptions - all blocks"
         _review(
             review,
             styles,
-            _estimate_heading(review, styles, result, subtitle, 7),
+            _estimate_heading(review, styles, result, subtitle, 7, prof),
             parts,
             result.issues,
             result.amounts,
+            profile=prof,
         )
-        trace = sheets["Trace"]
+        trace = sheets[s.trace]
         subtitle = f"{TRACE_TITLE} - all blocks"
         width = len(TRACE_COLUMNS) + 1
-        _trace(trace, styles, _estimate_heading(trace, styles, result, subtitle, width), parts)
-        _estimate_summary(sheets["Summary"], styles, result, parts, when, grand, mat_summary)
-        sheets["Summary"].activate()
+        _trace(
+            trace,
+            styles,
+            _estimate_heading(trace, styles, result, subtitle, width, prof),
+            parts,
+            profile=prof,
+        )
+        _estimate_summary(
+            sheets[s.summary], styles, result, parts, when, grand, mat_summary, profile=prof
+        )
+        sheets[s.summary].activate()
     finally:
         workbook.close()
     return path
 
 
 def _estimate_heading(
-    ws: Worksheet, styles: Styles, result: EstimateResult, subtitle: str, width: int
+    ws: Worksheet,
+    styles: Styles,
+    result: EstimateResult,
+    subtitle: str,
+    width: int,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> int:
-    """The estimate's title rows, warning while any block's rule set is not confirmed."""
+    """The estimate's title rows, warning while any block's rule set or the template profile is
+    not confirmed."""
     pending: dict[str, list[str]] = {}
     for block in result.blocks:
         rules = block.result.ruleset
         if rules.status != "CONFIRMED":
             pending.setdefault(f"{rules.ref} is {rules.status}", []).append(block.id)
-    warning = None
+    warnings: list[str] = []
     if pending:
         which = "; ".join(
             f"rule set {text} in block(s) {', '.join(ids)}" for text, ids in pending.items()
         )
-        warning = (
+        warnings.append(
             f"Not confirmed: {which}. Measurement conventions must be confirmed by the "
             "engineer-in-charge. See the Review sheet."
         )
+    if profile.status != "CONFIRMED":
+        warnings.append(
+            f"Template profile {profile.id} is {profile.status}: confirm headings and format."
+        )
     name = result.estimate.info.name_of_work
-    return _heading(ws, styles, name, subtitle, width, warning)
+    return _heading(
+        ws, styles, name, subtitle, width, " ".join(warnings) or None, profile.header_lines
+    )
 
 
 def _estimate_abstract(
@@ -361,18 +479,20 @@ def _estimate_abstract(
     parts: list[_Part],
     totals: dict[str | None, dict[str, str]],
     places: int,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> None:
     """For each BOQ item, each block's total as its measurement sheet gives it (a link to that
     cell; blank where the block does not measure the item) and their sum, with the item's
     status (the worst of its blocks', NEEDS_REVIEW where they cannot be added up)."""
+    lbl = profile.labels
     total_col = 4 + len(parts)
     row = _estimate_heading(
-        ws, styles, result, "Abstract of Quantities - all blocks", total_col + 2
+        ws, styles, result, "Abstract of Quantities - all blocks", total_col + 2, profile
     )
     blocks = {block.id: block for block in result.blocks}
-    headers = ["SL No.", "BOQ No.", "Description of work", "Unit"]
+    headers = [lbl.sl_no, lbl.boq_no, lbl.description, lbl.unit]
     headers += [_block_header(blocks[part.block or ""]) for part in parts]
-    headers += ["Total", "Status"]
+    headers += ["Total", lbl.status]
     for col, text in enumerate(headers):
         ws.write_string(row, col, text, styles.get("header"))
     ws.set_column(0, 1, 8)
@@ -416,7 +536,8 @@ def _estimate_abstract(
         "rule set says; the total adds them up.",
         styles.get("value"),
     )
-    _print_setup(ws, landscape=True)
+    write_signoff_footer(ws, styles, row + 2, profile.signoff_roles)
+    _print_setup(ws, landscape=True, profile=profile)
 
 
 #: An amount the engine could not work out (a missing rate, quantity or rule).
@@ -587,10 +708,13 @@ def _extra_items(
     parts: list[_Part],
     totals: dict[str | None, dict[str, str]],
     places: int,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> tuple[str, Decimal | None]:
     """The Extra Items sheet: each extra item's blocks' quantities (links), their total, its
     rate and amount, rate source and approval; the total, the extra items' charges and the
     total with them. Returns that last cell (absolute, with its sheet) and its value."""
+    lbl = profile.labels
+    cur = profile.currency
     section = amounts.extra
     assert section is not None
     rules = amounts.rules
@@ -599,17 +723,19 @@ def _extra_items(
     qty_col = 5 + len(parts)
     rate_col, amount_col = qty_col + 1, qty_col + 2
     source_col, approval_col, status_col, remark_col = range(qty_col + 3, qty_col + 7)
-    row = _estimate_heading(ws, styles, result, "Extra Items - all blocks", remark_col + 1)
+    row = _estimate_heading(
+        ws, styles, result, f"{profile.sheets.extra_items} - all blocks", remark_col + 1, profile
+    )
     blocks = {block.id: block for block in result.blocks}
-    headers = ["SL No.", "BOQ No.", "Reference", "Description of work", "Unit"]
+    headers = [lbl.sl_no, lbl.boq_no, "Reference", lbl.description, lbl.unit]
     headers += [_block_header(blocks[part.block or ""]) for part in parts]
     headers += [
-        "Quantity",
-        "Rate (Rs)",
-        "Amount (Rs)",
+        lbl.quantity,
+        f"Rate ({cur})",
+        f"Amount ({cur})",
         "Rate source",
         "Approval",
-        "Status",
+        lbl.status,
         "Remark",
     ]
     for col, text in enumerate(headers):
@@ -696,8 +822,8 @@ def _extra_items(
         "Review sheet).",
         styles.get("value"),
     )
-    _print_setup(ws, landscape=True)
-    cell = f"{sheet_ref(EXTRA_ITEMS)}!${a}${with_row}"
+    _print_setup(ws, landscape=True, profile=profile)
+    cell = f"{sheet_ref(profile.sheets.extra_items)}!${a}${with_row}"
     return cell, section.measured_with_charges
 
 
@@ -715,12 +841,16 @@ def _priced_abstract(
     totals: dict[str | None, dict[str, str]],
     places: int,
     extra: tuple[str, Decimal | None] | None,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> list[tuple[str, str | None, Decimal | None, Status | None]]:
     """The Abstract of a priced estimate: A, each agreement item (under its headings) with its
     agreement quantity, rate and amount, each block's quantity (links), their total and its
     amount; the total, the charges and the total with them. B, the extra items with their
     charges (from the Extra Items sheet). C, items measured that have no rate. Then the grand
     totals. Returns the grand totals (label, cell, value, status) for the Summary."""
+    lbl = profile.labels
+    cur = profile.currency
+    abs_ref = sheet_ref(profile.sheets.abstract)
     rules = amounts.rules
     money = rules.item_decimals if rules else 2
     charge_places = rules.charge_decimals if rules else 2
@@ -729,12 +859,14 @@ def _priced_abstract(
     aq_col, rate_col, aa_col = 4, 5, 6
     qty_col = 7 + n
     ma_col, status_col, remark_col = qty_col + 1, qty_col + 2, qty_col + 3
-    row = _estimate_heading(ws, styles, result, "Abstract of Cost - all blocks", remark_col + 1)
+    row = _estimate_heading(
+        ws, styles, result, "Abstract of Cost - all blocks", remark_col + 1, profile
+    )
     blocks = {block.id: block for block in result.blocks}
-    headers = ["SL No.", "BOQ No.", "Description of work", "Unit", "Agreement qty", "Rate (Rs)"]
-    headers += ["Agreement amount (Rs)"]
+    headers = [lbl.sl_no, lbl.boq_no, lbl.description, lbl.unit, "Agreement qty", f"Rate ({cur})"]
+    headers += [f"Agreement amount ({cur})"]
     headers += [_block_header(blocks[part.block or ""]) for part in parts]
-    headers += ["Measured qty", "Measured amount (Rs)", "Status", "Remark"]
+    headers += ["Measured qty", f"Measured amount ({cur})", lbl.status, "Remark"]
     for col, text in enumerate(headers):
         ws.write_string(row, col, text, styles.get("header"))
     ws.set_column(0, 1, 8)
@@ -857,7 +989,10 @@ def _priced_abstract(
         )
         row += 1
         ws.write_string(
-            row, 2, f"The extra items with their charges (sheet {EXTRA_ITEMS})", styles.get("text")
+            row,
+            2,
+            f"The extra items with their charges (sheet {profile.sheets.extra_items})",
+            styles.get("text"),
         )
         cell, value = extra
         extra_fill = FILL_FOR_STATUS.get(amounts.extra.measured_status)
@@ -919,7 +1054,7 @@ def _priced_abstract(
         grand.append(
             (
                 "Value of the agreement",
-                f"Abstract!${g}${row + 1}",
+                f"{abs_ref}!${g}${row + 1}",
                 amounts.agreement_grand_total,
                 amounts.agreement_grand_status,
             )
@@ -947,7 +1082,7 @@ def _priced_abstract(
     grand.append(
         (
             "Measured work priced",
-            f"Abstract!${m}${row + 1}",
+            f"{abs_ref}!${m}${row + 1}",
             amounts.measured_grand_total,
             amounts.measured_grand_status,
         )
@@ -963,7 +1098,8 @@ def _priced_abstract(
         "Review sheet).",
         styles.get("value"),
     )
-    _print_setup(ws, landscape=True)
+    write_signoff_footer(ws, styles, row + 2, profile.signoff_roles)
+    _print_setup(ws, landscape=True, profile=profile)
     return grand
 
 
@@ -995,9 +1131,11 @@ def _estimate_summary(
     when: datetime,
     grand: list[tuple[str, str | None, Decimal | None, Status | None]],
     mat_summary: list[tuple[str, str, Decimal | None, Status]] = (),
+    *,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> None:
     info = result.estimate.info
-    row = _estimate_heading(ws, styles, result, "Estimate Summary", 4)
+    row = _estimate_heading(ws, styles, result, "Estimate Summary", 4, profile)
     for col, width in enumerate((26, 60, 18, 18, 14, 14, 12, 14, 44, 50, 66)):
         ws.set_column(col, col, width)
 
@@ -1014,6 +1152,11 @@ def _estimate_summary(
         ("Rule set", _per_block(result, _ruleset_status)),
         ("Rounding", _per_block(result, _rounding)),
         ("Engine", f"BuildMetric {result.engine_version}"),
+        *(
+            [("Template profile", f"{profile.name} ({profile.id}: {profile.status})")]
+            if not profile.is_default
+            else []
+        ),
         ("Estimate file SHA-256", result.input_sha256 or "(not recorded)"),
         ("Generated", when.isoformat(sep=" ")),
         ("BOQ items", str(len(result.items))),
@@ -1143,7 +1286,8 @@ def _estimate_summary(
                 else:
                     ws.write_number(row, col, value, styles.get("int"))
             row += 1
-    _print_setup(ws, landscape=True)
+    write_signoff_footer(ws, styles, row, profile.signoff_roles)
+    _print_setup(ws, landscape=True, profile=profile)
 
 
 @dataclass
@@ -1162,7 +1306,12 @@ class _Part:
     line_cells: dict[str, str] = field(default_factory=dict)
 
 
-def _building(sheets: dict[str, Worksheet], styles: Styles, part: _Part) -> dict[str, str]:
+def _building(
+    sheets: dict[str, Worksheet],
+    styles: Styles,
+    part: _Part,
+    profile: TemplateProfile = DEFAULT_PROFILE,
+) -> dict[str, str]:
     """The sheets of one building: Measurement, Abstract, the BBS and the Steel Abstract when it
     has them, Schedules. Returns BOQ code -> the absolute cell of its total."""
     result, names = part.result, part.names
@@ -1170,41 +1319,89 @@ def _building(sheets: dict[str, Worksheet], styles: Styles, part: _Part) -> dict
     weight_cells: dict[tuple[str, int], tuple[str, str]] = {}
     dia_cells: dict[int, tuple[str, str, str, str]] = {}
     if result.bbs is not None:
-        weight_cells, dia_cells = _bbs(sheets[names.bbs], styles, result, result.bbs, names)
+        weight_cells, dia_cells = _bbs(
+            sheets[names.bbs], styles, result, result.bbs, names, profile
+        )
     total_cells = _measurement(
-        sheets[names.measurement], styles, result, places, weight_cells, names, part.line_cells
+        sheets[names.measurement],
+        styles,
+        result,
+        places,
+        weight_cells,
+        names,
+        part.line_cells,
+        profile,
     )
-    _abstract(sheets[names.abstract], styles, result, total_cells, places, names)
+    _abstract(sheets[names.abstract], styles, result, total_cells, places, names, profile)
     if result.steel is not None:
-        _steel(sheets[names.steel], styles, result, total_cells, dia_cells, names)
-    _schedules(sheets[names.schedules], styles, result)
+        _steel(sheets[names.steel], styles, result, total_cells, dia_cells, names, profile)
+    _schedules(sheets[names.schedules], styles, result, profile)
     return total_cells
 
 
-def _title(ws: Worksheet, styles: Styles, result: TakeoffResult, subtitle: str, width: int) -> int:
+def _title(
+    ws: Worksheet,
+    styles: Styles,
+    result: TakeoffResult,
+    subtitle: str,
+    width: int,
+    profile: TemplateProfile = DEFAULT_PROFILE,
+) -> int:
     """Writes title rows; returns the next free row."""
-    warning = None
+    warnings: list[str] = []
     if result.ruleset.status != "CONFIRMED":
-        warning = (
+        warnings.append(
             f"Rule set {result.ruleset.ref} is {result.ruleset.status}: measurement conventions "
             "must be confirmed by the engineer-in-charge. See the Review sheet."
         )
-    return _heading(ws, styles, result.model.project.name_of_work, subtitle, width, warning)
+    if profile.status != "CONFIRMED":
+        warnings.append(
+            f"Template profile {profile.id} is {profile.status}: confirm headings and format."
+        )
+    return _heading(
+        ws,
+        styles,
+        result.model.project.name_of_work,
+        subtitle,
+        width,
+        " ".join(warnings) or None,
+        profile.header_lines,
+    )
 
 
 def _heading(
-    ws: Worksheet, styles: Styles, title: str, subtitle: str, width: int, warning: str | None
+    ws: Worksheet,
+    styles: Styles,
+    title: str,
+    subtitle: str,
+    width: int,
+    warning: str | None,
+    header_lines: list[str] | tuple[str, ...] = (),
 ) -> int:
-    """The title, the subtitle and a warning (an unconfirmed rule set) across ``width``
-    columns; returns the next free row."""
-    ws.merge_range(0, 0, 0, width - 1, title, styles.get("title"))
-    ws.merge_range(1, 0, 1, width - 1, subtitle, styles.get("subtitle"))
-    row = 2
+    """Optional department/client header lines, the title, the subtitle and a warning (an
+    unconfirmed rule set or profile) across ``width`` columns; returns the next free row."""
+    row = 0
+    for line in header_lines:
+        ws.merge_range(row, 0, row, width - 1, line, styles.get("subtitle"))
+        row += 1
+    ws.merge_range(row, 0, row, width - 1, title, styles.get("title"))
+    row += 1
+    ws.merge_range(row, 0, row, width - 1, subtitle, styles.get("subtitle"))
+    row += 1
     if warning is not None:
         ws.merge_range(row, 0, row, width - 1, warning, styles.get("warn"))
         ws.set_row(row, 30)
         row += 1
     return row + 1
+
+
+def _level_prefix(index: int, level_id: str, name: str, style: str) -> str:
+    if style == "name_only":
+        return name
+    if style == "code":
+        return f"{level_id} - {name}"
+    letter = chr(ord("A") + index) if index < 26 else str(index + 1)
+    return f"{letter} > {name}"
 
 
 def _measurement(
@@ -1215,24 +1412,42 @@ def _measurement(
     weight_cells: dict[tuple[str, int], tuple[str, str]],
     names: SheetNames,
     line_cells: dict[str, str] | None = None,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> dict[str, str]:
     """Writes the detailed measurement sheet; returns BOQ code -> absolute total cell reference.
     ``weight_cells``: (level, diameter) -> the BBS sheet's (kg, MT) cells reinforcement lines
     take their L from. ``line_cells`` gets each line's Ref -> the cell of its quantity."""
     project = result.model.project
+    lbl = profile.labels
     for col, width in enumerate((6, 8, 46, 7, 10, 10, 10, 11, 7, 10, 14, 40)):
         ws.set_column(col, col, width)
     ws.set_column(COL_ITEM, COL_STEEL_UNIT, 8, None, {"hidden": True})
 
-    header_row = _title(ws, styles, result, f"Detailed Measurement - {project.building}", 9)
-    for col, text in enumerate(MEAS_HEADERS):
+    header_row = _title(
+        ws, styles, result, f"Detailed Measurement - {project.building}", 9, profile
+    )
+    meas_headers = (
+        lbl.sl_no,
+        lbl.boq_no,
+        lbl.description,
+        lbl.nos,
+        lbl.length,
+        lbl.breadth,
+        lbl.height,
+        lbl.quantity,
+        lbl.unit,
+        lbl.ref,
+        lbl.status,
+        lbl.notes,
+    )
+    for col, text in enumerate(meas_headers):
         ws.write_string(header_row, col, text, styles.get("header"))
     ws.freeze_panes(header_row + 1, 0)
     ws.repeat_rows(header_row)
 
     levels = result.model.levels
     level_label = {
-        lv.id: f"{chr(ord('A') + i) if i < 26 else i + 1} > {lv.name}"
+        lv.id: _level_prefix(i, lv.id, lv.name, profile.level_prefix_style)
         for i, lv in enumerate(levels)
     }
     totals: dict[str, str] = {}
@@ -1313,7 +1528,7 @@ def _measurement(
         last_row = row - 1
         for col in range(COL_SL, COL_NOTES + 1):
             ws.write_blank(row, col, None, styles.get("text"))
-        ws.write_string(row, COL_DESC, "Total Qty.", styles.get("total_label"))
+        ws.write_string(row, COL_DESC, profile.subtotal_prefix, styles.get("total_label"))
         if lines:
             # Group totals sit among the lines: then only the line cells are added up.
             summed = _ranges(line_rows) if group_rows else f"H{first_row + 1}:H{last_row + 1}"
@@ -1341,8 +1556,9 @@ def _measurement(
         )
         ws.write_formula(at, COL_L, f"={cell}", styles.get("dim", fill), float(line.length_m))
 
-    ws.print_area(0, 0, row, COL_UNIT)
-    _print_setup(ws, landscape=False)
+    end_row = write_signoff_footer(ws, styles, row, profile.signoff_roles)
+    ws.print_area(0, 0, end_row, COL_UNIT)
+    _print_setup(ws, landscape=False, profile=profile)
     return totals
 
 
@@ -1373,7 +1589,12 @@ BBS_HEADERS = (
 
 
 def _bbs(
-    ws: Worksheet, styles: Styles, result: TakeoffResult, schedule: BarSchedule, names: SheetNames
+    ws: Worksheet,
+    styles: Styles,
+    result: TakeoffResult,
+    schedule: BarSchedule,
+    names: SheetNames,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> tuple[dict[tuple[str, int], tuple[str, str]], dict[int, tuple[str, str, str, str]]]:
     """Writes the bar bending schedule: one row per bar group, then by diameter the metres,
     the nominal mass, the kilograms (ROUND(metres x kg/m, bbs.kg_decimals)) and the tonnes, of
@@ -1381,6 +1602,7 @@ def _bbs(
     absolute (kg, MT) cells reinforcement lines refer to, and diameter -> the absolute
     (metres, unit weight, kg, MT) cells of all levels (the Steel Abstract's)."""
     rules = result.ruleset.bbs
+    lbl = profile.labels
     dias = sorted({ln.dia_mm for ln in schedule.lines if ln.dia_mm is not None})
     col_of = {dia: B_MATRIX + i for i, dia in enumerate(dias)}
     c_status = B_MATRIX + len(dias)
@@ -1388,16 +1610,21 @@ def _bbs(
     width = c_notes + 1
 
     header_row = _title(
-        ws, styles, result, f"Bar Bending Schedule - {result.model.project.building}", width
+        ws,
+        styles,
+        result,
+        f"Bar Bending Schedule - {result.model.project.building}",
+        width,
+        profile,
     )
     for col, (text, size) in enumerate(BBS_HEADERS):
-        ws.write_string(header_row, col, text, styles.get("header"))
+        ws.write_string(header_row, col, lbl.ref if col == B_REF else text, styles.get("header"))
         ws.set_column(col, col, size)
     for dia in dias:
         ws.write_number(header_row, col_of[dia], dia, styles.get("dia_header"))
         ws.set_column(col_of[dia], col_of[dia], 11)
-    ws.write_string(header_row, c_status, "Status", styles.get("header"))
-    ws.write_string(header_row, c_notes, "Notes", styles.get("header"))
+    ws.write_string(header_row, c_status, lbl.status, styles.get("header"))
+    ws.write_string(header_row, c_notes, lbl.notes, styles.get("header"))
     ws.set_column(c_status, c_status, 14)
     ws.set_column(c_notes, c_notes, 50)
     ws.freeze_panes(header_row + 1, 3)
@@ -1511,8 +1738,9 @@ def _bbs(
         )
         for dia in dias
     }
-    ws.print_area(0, 0, mt_row, c_notes)
-    _print_setup(ws, landscape=True)
+    end_row = write_signoff_footer(ws, styles, mt_row + 1, profile.signoff_roles)
+    ws.print_area(0, 0, end_row if profile.signoff_roles else mt_row, c_notes)
+    _print_setup(ws, landscape=True, profile=profile)
     return out, whole
 
 
@@ -1523,6 +1751,7 @@ def _steel(
     totals: dict[str, str],
     dia_cells: dict[int, tuple[str, str, str, str]],
     names: SheetNames,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> None:
     """The steel abstract: by diameter, the BBS sheet's metres, unit weight, kg and MT against
     what the steel items' lines bill (from the Measurement sheet, by SUMIFS of its hidden
@@ -1530,6 +1759,7 @@ def _steel(
     the schedule. Every number is the engine's, cached with its formula."""
     steel = result.steel
     assert steel is not None
+    lbl = profile.labels
     headers = (
         ("Dia (mm)", 9),
         ("Length on BBS (m)", 13),
@@ -1540,10 +1770,15 @@ def _steel(
         ("Billed (MT)", 12),
         ("Billed - BBS (kg)", 12),
         ("Steel items", 22),
-        ("Status", 14),
+        (lbl.status, 14),
     )
     row = _title(
-        ws, styles, result, f"Steel Abstract - {result.model.project.building}", len(headers)
+        ws,
+        styles,
+        result,
+        f"Steel Abstract - {result.model.project.building}",
+        len(headers),
+        profile,
     )
     for col, (_, width) in enumerate(headers):
         ws.set_column(col, col, width)
@@ -1652,7 +1887,8 @@ def _steel(
         "by no item, or by two (see the Review sheet).",
         styles.get("value"),
     )
-    _print_setup(ws, landscape=True)
+    write_signoff_footer(ws, styles, row + 2, profile.signoff_roles)
+    _print_setup(ws, landscape=True, profile=profile)
 
 
 def _bbs_row(
@@ -1838,14 +2074,21 @@ def _abstract(
     totals: dict[str, str],
     places: int,
     names: SheetNames,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> None:
     levels = result.model.levels
+    lbl = profile.labels
     meas = names.measurement_ref
     n_cols = 4 + len(levels) + 2
     header_row = _title(
-        ws, styles, result, f"Abstract of Quantities - {result.model.project.building}", n_cols
+        ws,
+        styles,
+        result,
+        f"Abstract of Quantities - {result.model.project.building}",
+        n_cols,
+        profile,
     )
-    headers = ["SL No.", "BOQ No.", "Description of work", "Unit"]
+    headers = [lbl.sl_no, lbl.boq_no, lbl.description, lbl.unit]
     headers += [lv.name for lv in levels] + ["Total", "Check (must be 0)"]
     for col, text in enumerate(headers):
         ws.write_string(header_row, col, text, styles.get("header"))
@@ -1885,14 +2128,22 @@ def _abstract(
             0.0,
         )
         row += 1
-    _print_setup(ws, landscape=True)
+    write_signoff_footer(ws, styles, row, profile.signoff_roles)
+    _print_setup(ws, landscape=True, profile=profile)
 
 
-def _schedules(ws: Worksheet, styles: Styles, result: TakeoffResult) -> None:
+def _schedules(
+    ws: Worksheet,
+    styles: Styles,
+    result: TakeoffResult,
+    profile: TemplateProfile = DEFAULT_PROFILE,
+) -> None:
     levels = result.model.levels
     headers = ["Tag", "Kind", "Width (mm)", "Height (mm)", "Sill (mm)", "Top (mm)", "Area (m2)"]
     headers += [lv.name for lv in levels] + ["Total"]
-    row = _title(ws, styles, result, "Door / Window Schedule and Room Schedule", len(headers))
+    row = _title(
+        ws, styles, result, "Door / Window Schedule and Room Schedule", len(headers), profile
+    )
     ws.set_column(0, 0, 14)
     ws.set_column(1, len(headers) - 1, 12)
     ws.set_column(2, 2, 30)
@@ -1942,7 +2193,7 @@ def _schedules(ws: Worksheet, styles: Styles, result: TakeoffResult) -> None:
         for j, key in enumerate(finish_keys):
             ws.write(row, 7 + j, room.finishes.get(key) or None, styles.get("text"))
         row += 1
-    _print_setup(ws, landscape=True)
+    _print_setup(ws, landscape=True, profile=profile)
 
 
 def _review(
@@ -1952,6 +2203,8 @@ def _review(
     parts: list[_Part],
     own_issues: list[Issue] | None = None,
     amounts: EstimateAmounts | None = None,
+    *,
+    profile: TemplateProfile = DEFAULT_PROFILE,
 ) -> None:
     """Issues, the lines needing attention and the measurement rules used, below the title rows
     (``row``: the first free row), and a priced estimate's amount rules. In an estimate (parts
@@ -2074,7 +2327,7 @@ def _review(
                 citation = amounts.citations.get(ref, "(no citation)")
                 put(row, None, (first.status, ref, str(value), citation), fill)
                 row += 1
-    _print_setup(ws, landscape=True)
+    _print_setup(ws, landscape=True, profile=profile)
 
 
 def _bbs_summary(schedule: BarSchedule) -> str:
@@ -2114,9 +2367,15 @@ def _rounding(result: TakeoffResult) -> str:
     return text
 
 
-def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetime) -> None:
+def _summary(
+    ws: Worksheet,
+    styles: Styles,
+    result: TakeoffResult,
+    when: datetime,
+    profile: TemplateProfile = DEFAULT_PROFILE,
+) -> None:
     project = result.model.project
-    row = _title(ws, styles, result, "Project Summary", 4)
+    row = _title(ws, styles, result, "Project Summary", 4, profile)
     ws.set_column(0, 0, 26)
     ws.set_column(1, 1, 60)
     ws.set_column(2, 3, 18)
@@ -2133,6 +2392,11 @@ def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetim
         ("Rule set", _ruleset_status(result)),
         ("Rounding", _rounding(result)),
         ("Engine", f"BuildMetric {result.engine_version}"),
+        *(
+            [("Template profile", f"{profile.name} ({profile.id}: {profile.status})")]
+            if not profile.is_default
+            else []
+        ),
         ("Input model SHA-256", result.input_sha256 or "(not recorded)"),
         ("Generated", when.isoformat(sep=" ")),
         ("BOQ items", str(len(result.items))),
@@ -2166,7 +2430,8 @@ def _summary(ws: Worksheet, styles: Styles, result: TakeoffResult, when: datetim
             else:
                 ws.write_number(row, col, value, styles.get("int"))
         row += 1
-    _print_setup(ws, landscape=False)
+    write_signoff_footer(ws, styles, row, profile.signoff_roles)
+    _print_setup(ws, landscape=False, profile=profile)
 
 
 TRACE_TITLE = "Trace of every measurement line"
@@ -2183,7 +2448,14 @@ TRACE_COLUMNS = (
 )
 
 
-def _trace(ws: Worksheet, styles: Styles, row: int, parts: list[_Part]) -> None:
+def _trace(
+    ws: Worksheet,
+    styles: Styles,
+    row: int,
+    parts: list[_Part],
+    *,
+    profile: TemplateProfile = DEFAULT_PROFILE,
+) -> None:
     """Each measurement line (by its Ref) and what it was measured from: the model entities,
     how each was obtained (read from the drawing text or geometry, or entered by a person) and
     where on the drawings it was read, and the measurement rules applied. In an estimate a
@@ -2260,7 +2532,7 @@ def _trace(ws: Worksheet, styles: Styles, row: int, parts: list[_Part]) -> None:
             for col, text in enumerate(cells):
                 ws.write_string(row, col, text, styles.get("text", fill))
             row += 1
-    _print_setup(ws, landscape=True)
+    _print_setup(ws, landscape=True, profile=profile)
 
 
 def _source_name(source: str) -> str:
@@ -2271,11 +2543,7 @@ def _source_name(source: str) -> str:
     return source
 
 
-def _print_setup(ws: Worksheet, *, landscape: bool) -> None:
-    ws.set_paper(9)  # A4
-    if landscape:
-        ws.set_landscape()
-    else:
-        ws.set_portrait()
-    ws.fit_to_pages(1, 0)
-    ws.set_footer("&L&A&CPage &P of &N&RBuildMetric")
+def _print_setup(
+    ws: Worksheet, *, landscape: bool, profile: TemplateProfile = DEFAULT_PROFILE
+) -> None:
+    apply_print_setup(ws, landscape=landscape, paper_code=profile.paper_code)

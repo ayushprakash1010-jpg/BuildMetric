@@ -12,7 +12,13 @@ from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
 from buildmetric.excel.names import sheet_ref
-from buildmetric.excel.styles import FILL_FOR_STATUS, Styles
+from buildmetric.excel.profile import DEFAULT_PROFILE, TemplateProfile
+from buildmetric.excel.styles import (
+    FILL_FOR_STATUS,
+    Styles,
+    apply_print_setup,
+    write_signoff_footer,
+)
 from buildmetric.model.enums import Status
 from buildmetric.model.results import (
     ConsumptionItemLine,
@@ -28,13 +34,6 @@ def _num_str(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
 
-def _print_setup(ws: Worksheet) -> None:
-    ws.set_paper(9)
-    ws.set_landscape()
-    ws.fit_to_pages(1, 0)
-    ws.set_footer("&L&A&CPage &P of &N&RBuildMetric")
-
-
 def _write_table(
     ws: Worksheet,
     styles: Styles,
@@ -44,6 +43,8 @@ def _write_table(
     totals: list[MaterialTotal],
     default_decimals: int,
     qty_formula_for: object,
+    sheet_name: str,
+    profile: TemplateProfile,
 ) -> tuple[int, dict[str, tuple[str, MaterialTotal]]]:
     """Writes one material consumption table (either combined or a single block).
 
@@ -55,10 +56,11 @@ def _write_table(
     ws.write_string(row, 1, heading, styles.get("section"))
     row += 1
 
-    headers = ["BOQ No.", "Description of work", "Unit", "Quantity"]
+    lbl = profile.labels
+    headers = [lbl.boq_no, lbl.description, lbl.unit, lbl.quantity]
     for mt in totals:
         headers += [f"{mt.name}\nCoeff", f"{mt.name}\n({mt.unit})"]
-    headers += ["Status", "Remark"]
+    headers += [lbl.status, "Remark"]
     for col, text in enumerate(headers):
         ws.write_string(row, col, text, styles.get("header"))
     row += 1
@@ -113,7 +115,7 @@ def _write_table(
     last = row
     total_r = row + 1
     ws.write_string(row, 1, "Total material required", styles.get("total_label"))
-    sheet_q = sheet_ref(CONSUMPTION)
+    sheet_q = sheet_ref(sheet_name)
     reported: dict[str, tuple[str, MaterialTotal]] = {}
     has_converted = any(mt.display_unit is not None for mt in totals)
 
@@ -189,9 +191,13 @@ def write_consumption_sheet(
     start_row: int,
     result: EstimateResult,
     totals: dict[str | None, dict[str, str]],
+    *,
+    profile: TemplateProfile | None = None,
 ) -> list[tuple[str, str, Decimal | None, Status]]:
     """Writes the ``Materials Consumption`` sheet and returns Summary rows
     ``(label_with_unit, abs_cell, value, status)``."""
+    prof = profile or DEFAULT_PROFILE
+    sheet_name = prof.sheets.consumption
     cons = result.consumption
     assert cons is not None
     n_mats = len(cons.materials)
@@ -225,6 +231,8 @@ def write_consumption_sheet(
         cons.materials,
         cons.default_decimals,
         combined_qty_formula,
+        sheet_name,
+        prof,
     )
 
     for bc in cons.blocks:
@@ -243,6 +251,8 @@ def write_consumption_sheet(
             bc.totals,
             cons.default_decimals,
             block_qty_formula,
+            sheet_name,
+            prof,
         )
 
     ws.write_string(
@@ -253,7 +263,8 @@ def write_consumption_sheet(
         "(such as cement when covered separately), are excluded.",
         styles.get("value"),
     )
-    _print_setup(ws)
+    write_signoff_footer(ws, styles, row + 2, prof.signoff_roles)
+    apply_print_setup(ws, landscape=True, paper_code=prof.paper_code)
 
     summary_rows: list[tuple[str, str, Decimal | None, Status]] = []
     for mt in cons.materials:

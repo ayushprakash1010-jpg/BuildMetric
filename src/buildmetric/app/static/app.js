@@ -49,6 +49,8 @@ const state = {
   estimateNotice: null, // what an import or a copy did, shown once by the next view
   revisionNotice: null, // what uploading a drawing revision carried over, and edits that stopped matching
   progressBillIndex: null, // active bill index in the Progress tab
+  profiles: null, // packaged workbook template profiles from GET /api/profiles
+  profileId: "", // selected workbook template profile id for Excel export ("" = default)
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -251,6 +253,13 @@ async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   try {
     if (!state.info) state.info = await api("GET", "/api/info");
+    if (!state.profiles) {
+      try {
+        state.profiles = await api("GET", "/api/profiles");
+      } catch {
+        state.profiles = (state.info?.profiles || []).map((id) => ({ id, name: id, status: "DRAFT_UNCONFIRMED" }));
+      }
+    }
     if (parts[0] === "p" && parts[1]) {
       if (parts[1] !== state.pid) {
         await flush();
@@ -3796,7 +3805,7 @@ async function viewTakeoff() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   };
-  const download = () => fetchFile("/export.xlsx", "measurement.xlsx");
+  const download = () => fetchFile(`/export.xlsx${exportProfileQuery()}`, "measurement.xlsx");
   const exportCheck = async () => {
     await flush();
     const p = await api("GET", projectUrl("/preflight"));
@@ -3815,7 +3824,7 @@ async function viewTakeoff() {
     panel(
       "Takeoff",
       h("p", { class: "hint" }, "Quantities are computed by the takeoff engine from the model, using the rule set. Lines marked NEEDS REVIEW or MISSING INFO say why; MISSING INFO lines are left out of the totals until the input is given. Tick lines you have checked against the drawing and verify them; a verification lapses if the line changes."),
-      h("div", { class: "row" }, h("button", { class: "primary", onclick: run }, "Run takeoff"), h("button", { onclick: exportCheck }, "Export Excel…"), h("button", { onclick: () => fetchFile("/markup.pdf", "markup.pdf"), title: "The drawings with every room, wall and opening read from them outlined and labelled with the Refs of the lines that use it" }, "Marked-up drawing (PDF)"), h("a", { class: "button", href: projectUrl("/model.yaml") }, "Download model.yaml")),
+      h("div", { class: "row" }, h("button", { class: "primary", onclick: run }, "Run takeoff"), profilePicker(), h("button", { onclick: exportCheck }, "Export Excel…"), h("button", { onclick: () => fetchFile("/markup.pdf", "markup.pdf"), title: "The drawings with every room, wall and opening read from them outlined and labelled with the Refs of the lines that use it" }, "Marked-up drawing (PDF)"), h("a", { class: "button", href: projectUrl("/model.yaml") }, "Download model.yaml")),
       failed,
     ),
     pre,
@@ -4146,7 +4155,7 @@ async function viewEstimateAbstract() {
   const download = async () => {
     failed.textContent = "";
     await saveEstimate();
-    const res = await fetch(estimateUrl("/export.xlsx"));
+    const res = await fetch(estimateUrl(`/export.xlsx${exportProfileQuery()}`));
     if (!res.ok) {
       let detail = "";
       try {
@@ -4168,7 +4177,7 @@ async function viewEstimateAbstract() {
     panel(
       "Estimate",
       h("p", { class: "hint" }, "Each block is measured from its project by the takeoff engine, with the lines its reviewers verified; the estimate adds up the blocks' item totals, each rounded as its rule set says. With an agreement or extra items, the server prices them and applies the charges; every amount shown is the server's. A block's total opens that block's takeoff."),
-      h("div", { class: "row" }, h("button", { class: "primary", onclick: run }, "Run estimate"), h("button", { onclick: download }, "Export Excel")),
+      h("div", { class: "row" }, h("button", { class: "primary", onclick: run }, "Run estimate"), profilePicker(), h("button", { onclick: download }, "Export Excel")),
       failed,
     ),
     out,
@@ -4869,6 +4878,33 @@ route();
 // Baselines and changes: the takeoff frozen (written once by the server, never changed), and the
 // takeoff now against it. Every quantity and difference is the server's (takeoff/changes.py).
 
+function exportProfileQuery(prefix = "?") {
+  return state.profileId ? `${prefix}profile=${encodeURIComponent(state.profileId)}` : "";
+}
+
+function profilePicker() {
+  const list = state.profiles || [];
+  if (list.length <= 1) return null;
+  const sel = h(
+    "select",
+    {
+      class: "profile-select",
+      "aria-label": "Workbook template profile",
+      title: "Choose workbook layout / template profile for Excel export",
+      onchange: (e) => {
+        state.profileId = e.target.value;
+      },
+    },
+    list.map((p) => {
+      const val = p.id === "buildmetric_pwd_default" ? "" : p.id;
+      const label = p.status === "CONFIRMED" ? p.name : `${p.name} (draft template)`;
+      return h("option", { value: val, selected: (state.profileId || "") === val }, label);
+    }),
+  );
+  sel.value = state.profileId || "";
+  return h("label", { class: "row", style: "gap:6px" }, h("span", { class: "muted" }, "Template:"), sel);
+}
+
 // A file from the server (a workbook), or why not in `failed`.
 async function downloadFrom(url, fallback, failed) {
   failed.textContent = "";
@@ -4999,7 +5035,7 @@ function changesPanel(c, b, on, failed) {
     h("p", { class: "notes" }, `Frozen ${new Date(b.created_at).toLocaleString()} by BuildMetric ${c.baseline_engine_version}; now ${c.engine_version}.`),
     h("p", { class: "change-counts" }, `Lines: ${n.added} added, ${n.removed} removed, ${n.changed} changed, ${n.status} with another status only, ${n.unchanged} unchanged. Items changed: ${n.items_changed}. `, n.verifications_lapsed ? h("span", { class: "warn" }, `Verifications lapsed: ${n.verifications_lapsed}.`) : "No verification lapsed."),
     issues.length ? h("ul", { class: "issues" }, issues.map((i) => h("li", {}, badge(i.severity), ` ${i.code}: ${i.message}`))) : null,
-    h("div", { class: "row" }, h("button", { onclick: () => downloadFrom(on.url(`/export.xlsx?baseline=${encodeURIComponent(b.id)}`), on.workbook, failed) }, "Export Excel with the Changes sheet")),
+    h("div", { class: "row" }, profilePicker(), h("button", { onclick: () => downloadFrom(on.url(`/export.xlsx?baseline=${encodeURIComponent(b.id)}${exportProfileQuery("&")}`), on.workbook, failed) }, "Export Excel with the Changes sheet")),
     h("h3", {}, "Items"),
     c.items.length
       ? h("div", { class: "table-wrap" }, table([...block, "BOQ no.", "Description", "Unit", "Change", "Baseline", "Now", "Difference", "Lines changed", "Verifications lapsed"], items, { class: "change-items", num: ["Baseline", "Now", "Difference", "Lines changed", "Verifications lapsed"] }))
@@ -5433,7 +5469,8 @@ async function viewDeviation() {
       errors,
       h("div", { class: "row" },
         h("button", { class: "primary", onclick: runDeviation }, "Run deviation"),
-        h("button", { onclick: () => downloadFrom(estimateUrl("/export.xlsx"), "estimate.xlsx", failed) }, "Export Excel (Revised Abstract & Comparative)")),
+        profilePicker(),
+        h("button", { onclick: () => downloadFrom(estimateUrl(`/export.xlsx${exportProfileQuery()}`), "estimate.xlsx", failed) }, "Export Excel (Revised Abstract & Comparative)")),
       failed,
     ),
     out,
@@ -5857,7 +5894,8 @@ async function viewMaterials() {
       errors,
       h("div", { class: "row" },
         h("button", { class: "primary", onclick: runCons }, "Run materials consumption"),
-        h("button", { onclick: () => downloadFrom(estimateUrl("/export.xlsx"), "estimate.xlsx", failed) }, "Export Excel (Materials Consumption)")),
+        profilePicker(),
+        h("button", { onclick: () => downloadFrom(estimateUrl(`/export.xlsx${exportProfileQuery()}`), "estimate.xlsx", failed) }, "Export Excel (Materials Consumption)")),
       failed,
     ),
     out,

@@ -40,7 +40,14 @@ from buildmetric.drawing.dxf import DxfError, convert_dxf
 from buildmetric.drawing.layers import ROLES
 from buildmetric.drawing.pdf import open_page
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, check_ratio, ratio_from_points
-from buildmetric.excel import estimate_block_prefixes, write_estimate_workbook, write_workbook
+from buildmetric.excel import (
+    TemplateProfile,
+    estimate_block_prefixes,
+    list_profiles,
+    load_profile,
+    write_estimate_workbook,
+    write_workbook,
+)
 from buildmetric.geometry.edits import describe as describe_edit
 from buildmetric.geometry.models import DrawingEdit
 from buildmetric.inputs import describe_errors, validate_model_data
@@ -167,7 +174,29 @@ def create_app(data_dir: str | Path) -> FastAPI:
 
     @app.get("/api/info")
     def info() -> dict[str, Any]:
-        return {"version": __version__, "rulesets": list_presets(), "layer_roles": list(ROLES)}
+        return {
+            "version": __version__,
+            "rulesets": list_presets(),
+            "profiles": list_profiles(),
+            "layer_roles": list(ROLES),
+        }
+
+    @app.get("/api/profiles")
+    def profiles() -> list[dict[str, Any]]:
+        """Packaged workbook template profiles with their confirmation status."""
+        out: list[dict[str, Any]] = []
+        for name in list_profiles():
+            prof = load_profile(name)
+            out.append(
+                {
+                    "id": prof.id,
+                    "name": prof.name,
+                    "status": prof.status,
+                    "source": prof.source,
+                    "description": prof.description,
+                }
+            )
+        return out
 
     @app.get("/api/projects")
     def projects() -> list[dict[str, Any]]:
@@ -815,8 +844,9 @@ def create_app(data_dir: str | Path) -> FastAPI:
         return {**_bbs_summary(result), "message": None, "problems": []}
 
     @app.get("/api/projects/{pid}/export.xlsx")
-    def export(pid: str, baseline: str | None = None) -> FileResponse:
+    def export(pid: str, baseline: str | None = None, profile: str | None = None) -> FileResponse:
         """The workbook; with ``baseline``, a Changes sheet against that baseline too."""
+        prof = _packaged_profile(profile)
         result, _ = apply_review(_run(store, pid), store.review(pid))
         changes = None
         if baseline is not None:
@@ -827,9 +857,11 @@ def create_app(data_dir: str | Path) -> FastAPI:
             store.export_dir(pid) / f"{name}-measurement.xlsx",
             where=_where(store, pid),
             changes=changes,
+            profile=prof,
         )
         since = f" with the changes since baseline '{changes.baseline_label}'" if changes else ""
-        store.audit(pid, "workbook exported", f"{path.name}{since}")
+        prof_note = "" if prof.is_default else f" (profile {prof.id})"
+        store.audit(pid, "workbook exported", f"{path.name}{since}{prof_note}")
         return FileResponse(
             path,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1048,8 +1080,11 @@ def create_app(data_dir: str | Path) -> FastAPI:
         return _estimate_result_view(_run_estimate(store, eid))
 
     @app.get("/api/estimates/{eid}/export.xlsx")
-    def export_estimate(eid: str, baseline: str | None = None) -> FileResponse:
+    def export_estimate(
+        eid: str, baseline: str | None = None, profile: str | None = None
+    ) -> FileResponse:
         """The workbook of all blocks; with ``baseline``, a Changes sheet against it too."""
+        prof = _packaged_profile(profile)
         result = _run_estimate(store, eid)
         changes = None
         if baseline is not None:
@@ -1061,9 +1096,11 @@ def create_app(data_dir: str | Path) -> FastAPI:
             store.estimate_export_dir(eid) / f"{name}-estimate.xlsx",
             where=where,
             changes=changes,
+            profile=prof,
         )
         since = f" with the changes since baseline '{changes.baseline_label}'" if changes else ""
-        store.estimate_audit(eid, "workbook exported", f"{path.name}{since}")
+        prof_note = "" if prof.is_default else f" (profile {prof.id})"
+        store.estimate_audit(eid, "workbook exported", f"{path.name}{since}{prof_note}")
         return FileResponse(
             path,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1595,6 +1632,18 @@ def _preset(store: Store, pid: str) -> str:
             },
         )
     return str(name)
+
+
+def _packaged_profile(name: str | None) -> TemplateProfile:
+    """Packs only a packaged profile by id (never lets an HTTP request read a path on disk)."""
+    if name is None:
+        return load_profile(None)
+    available = list_profiles()
+    if name not in available:
+        raise HTTPException(
+            400, f"unknown template profile '{name}' (available: {', '.join(available)})"
+        )
+    return load_profile(name)
 
 
 # -- estimates -----------------------------------------------------------------------------------

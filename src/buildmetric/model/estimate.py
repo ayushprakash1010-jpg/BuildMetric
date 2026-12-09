@@ -196,6 +196,46 @@ class Adjustment(_Strict):
     citation: str | None = None
 
 
+class MaterialSpec(_Strict):
+    """One material tracked in the Materials Consumption Statement (e.g. Bricks, Sand,
+    Aggregate, Cement), with optional unit conversion for totals (e.g. Nos -> Thousand)."""
+
+    id: str = Field(min_length=1, max_length=40, pattern=r"[A-Za-z0-9_-]+")
+    name: str = Field(min_length=1)
+    unit: str = Field(min_length=1)
+    display_unit: str | None = None
+    divisor: Dec | None = Field(None, gt=0)
+    decimals: int | None = Field(None, ge=0, le=6)
+    display_decimals: int | None = Field(None, ge=0, le=6)
+    citation: str | None = None
+
+    @model_validator(mode="after")
+    def _display_pair(self) -> MaterialSpec:
+        if (self.display_unit is None) != (self.divisor is None):
+            raise ValueError("give both display_unit and divisor, or neither")
+        return self
+
+
+class ConsumptionRule(_Strict):
+    """Material consumption coefficients for one BOQ item (material qty per BOQ unit)."""
+
+    code: BoqCode
+    #: Optional expected BOQ unit (verified against measured items; mismatch blocks multiply).
+    unit: Unit | None = None
+    #: material id -> non-negative Decimal coefficient.
+    coefficients: dict[str, Dec] = Field(default_factory=dict)
+    citation: str | None = None
+    review_note: str | None = None
+
+    @field_validator("coefficients")
+    @classmethod
+    def _non_negative_coeffs(cls, value: dict[str, Dec]) -> dict[str, Dec]:
+        bad = sorted(k for k, v in value.items() if v < 0)
+        if bad:
+            raise ValueError(f"consumption coefficients must be 0 or more ({', '.join(bad)})")
+        return value
+
+
 class Estimate(_Strict):
     schema_version: Literal["0.1"] = "0.1"
     info: EstimateInfo
@@ -209,6 +249,9 @@ class Estimate(_Strict):
     original: list[OriginalItem] = Field(default_factory=list)
     progress: list[ProgressBill] = Field(default_factory=list)
     adjustments: list[Adjustment] = Field(default_factory=list)
+    #: Materials tracked and explicit cited consumption coefficients (M7e).
+    materials: list[MaterialSpec] = Field(default_factory=list)
+    consumption: list[ConsumptionRule] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _unique_blocks(self) -> Estimate:
@@ -263,6 +306,25 @@ class Estimate(_Strict):
             raise ValueError(
                 "original, progress and adjustments require agreement items or extra_items"
             )
+        seen_mats: dict[str, str] = {}
+        for mat in self.materials:
+            key = mat.id.casefold()
+            if key in seen_mats:
+                raise ValueError(
+                    f"materials: ids '{seen_mats[key]}' and '{mat.id}' are the same ignoring case"
+                )
+            seen_mats[key] = mat.id
+        mat_ids = {mat.id for mat in self.materials}
+        cons_codes = [rule.code for rule in self.consumption]
+        twice_cons = sorted({c for c in cons_codes if cons_codes.count(c) > 1})
+        if twice_cons:
+            raise ValueError(f"consumption: BOQ item(s) {', '.join(twice_cons)} are given twice")
+        for rule in self.consumption:
+            unknown = sorted(set(rule.coefficients) - mat_ids)
+            if unknown:
+                raise ValueError(
+                    f"consumption item {rule.code}: unknown material id(s) {', '.join(unknown)}"
+                )
         return self
 
     @property
@@ -274,6 +336,11 @@ class Estimate(_Strict):
     def has_deviation(self) -> bool:
         """The estimate tracks progress / original TS / comparative deviations (M7d)."""
         return bool(self.original or self.progress or self.adjustments)
+
+    @property
+    def has_consumption(self) -> bool:
+        """The estimate tracks material consumption coefficients (M7e)."""
+        return bool(self.materials or self.consumption)
 
     def block(self, block_id: str) -> Block:
         return next(b for b in self.blocks if b.id == block_id)

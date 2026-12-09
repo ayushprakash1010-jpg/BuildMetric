@@ -25,6 +25,7 @@ from buildmetric.model.results import (
 )
 from buildmetric.rules.ruleset import RuleSet
 from buildmetric.takeoff.amounts import price_estimate
+from buildmetric.takeoff.consumption import consume_estimate
 from buildmetric.takeoff.deviation import deviate_estimate
 from buildmetric.takeoff.engine import run_takeoff
 
@@ -61,12 +62,16 @@ def combine_blocks(
     items = _items(blocks, issues, rules_differ=bool(rule_issues))
     amounts = None
     deviation = None
+    consumption = None
     if estimate.priced:
         amounts, amount_issues = price_estimate(estimate, blocks, items)
         issues += amount_issues
         if estimate.has_deviation:
             deviation, deviation_issues = deviate_estimate(estimate, amounts)
             issues += deviation_issues
+    if estimate.has_consumption:
+        consumption, cons_issues = consume_estimate(estimate, blocks, items)
+        issues += cons_issues
     return EstimateResult(
         engine_version=__version__,
         estimate=estimate,
@@ -76,6 +81,7 @@ def combine_blocks(
         input_sha256=input_sha256,
         amounts=amounts,
         deviation=deviation,
+        consumption=consumption,
     )
 
 

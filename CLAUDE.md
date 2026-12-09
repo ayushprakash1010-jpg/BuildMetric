@@ -214,9 +214,20 @@ Built:
     estimate takeoff JSON; **Progress** and **Deviation** tabs in the app (all numbers computed
     by the server).
 
+  - **Materials** tab (`materials`, `consumption`) and `POST /api/estimates/{eid}/takeoff`:
+    - `MaterialSpec` (`model/estimate.py`: `id`, `name`, `unit`, optional paired `display_unit` /
+      `divisor`, `decimals`, `display_decimals`, `citation`) and `ConsumptionRule` (`code`, optional
+      expected `unit`, non-negative `coefficients` per material id, `citation`, `review_note`);
+    - `takeoff/consumption.py:consume_estimate` (Decimal only; zero default coefficients; uncited
+      sources or `review_note` flag `NEEDS_REVIEW`; `CONSUMPTION_UNIT_MISMATCH` refuses
+      multiplying); `excel/consumption.py` writes **Materials Consumption** sheet (combined +
+      per-block tables linking Measurement cells and `=ROUND(qty*coeff, dec)` / `=SUM(...)` /
+      reporting-unit conversion, linked to `Summary`); `cli.py:_print_consumption`; UI
+      **Materials** tab (all calculations on server).
+
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read); materials consumption (M7e); department template profiles (M7f).
+schedules are read); department template profiles (M7f).
 
 ## Non-negotiable engineering rules
 

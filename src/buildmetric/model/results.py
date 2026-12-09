@@ -468,6 +468,55 @@ class EstimateDeviation(BaseModel):
     status: Status
 
 
+class ConsumptionMaterialValue(BaseModel):
+    material_id: str
+    coefficient: Decimal | None = None
+    qty: Decimal | None = None
+    status: Status = Status.CALCULATED
+
+
+class ConsumptionItemLine(BaseModel):
+    code: str
+    description: str
+    unit: Unit | None = None
+    quantity: Decimal | None = None
+    values: dict[str, ConsumptionMaterialValue] = Field(default_factory=dict)
+    status: Status
+    remark: str | None = None
+
+
+class MaterialTotal(BaseModel):
+    material_id: str
+    name: str
+    unit: str
+    total: Decimal | None = None
+    display_unit: str | None = None
+    divisor: Decimal | None = None
+    display_total: Decimal | None = None
+    decimals: int
+    display_decimals: int
+    status: Status
+    citation: str | None = None
+
+
+class BlockConsumption(BaseModel):
+    block_id: str
+    block_name: str
+    lines: list[ConsumptionItemLine]
+    totals: list[MaterialTotal]
+    status: Status
+
+
+class EstimateConsumption(BaseModel):
+    """Materials consumption calculated from measured quantities and cited coefficients (M7e)."""
+
+    default_decimals: int
+    materials: list[MaterialTotal]
+    lines: list[ConsumptionItemLine]
+    blocks: list[BlockConsumption]
+    status: Status
+
+
 class EstimateResult(BaseModel):
     engine_version: str
     estimate: Estimate
@@ -480,6 +529,8 @@ class EstimateResult(BaseModel):
     amounts: EstimateAmounts | None = None
     #: Deviation & progress statement, when original, progress or adjustments are set.
     deviation: EstimateDeviation | None = None
+    #: Materials consumption statement, when materials or consumption coefficients are set.
+    consumption: EstimateConsumption | None = None
 
     def all_issues(self) -> Iterator[tuple[str | None, Issue]]:
         """(block id, issue): the estimate's own (block None), then each block's."""

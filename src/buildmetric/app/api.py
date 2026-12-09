@@ -1918,6 +1918,8 @@ def _estimate_changes(old: Estimate | None, new: Estimate) -> list[str]:
         ("original T.S.", old.original, new.original),
         ("progress", old.progress, new.progress),
         ("adjustments", old.adjustments, new.adjustments),
+        ("materials", old.materials, new.materials),
+        ("materials consumption", old.consumption, new.consumption),
     ):
         if was_part != now_part:
             out.append(f"{name} changed")
@@ -2031,6 +2033,10 @@ def _estimate_result_view(result: EstimateResult) -> dict[str, Any]:
         "amounts": None if result.amounts is None else result.amounts.model_dump(mode="json"),
         # Progress and comparative deviation statement (None until original/progress/adjustments).
         "deviation": None if result.deviation is None else result.deviation.model_dump(mode="json"),
+        # Materials consumption statement (None until materials/consumption coefficients are set).
+        "consumption": None
+        if result.consumption is None
+        else result.consumption.model_dump(mode="json"),
     }
 
 

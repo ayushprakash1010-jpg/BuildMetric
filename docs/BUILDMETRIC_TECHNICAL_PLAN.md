@@ -1335,7 +1335,18 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       **Deviation** tabs in the app (all Decimal numbers from the server; zero JS math). Tests in
       `test_deviation.py`, `test_boq.py`, `test_app_estimate.py`, and
       `test_progress_and_deviation_journey` in `test_e2e.py`.
-  - M7e: materials consumption;
+    - **M7e (built):** `model/estimate.py` (`MaterialSpec`, `ConsumptionRule`,
+      `Estimate.has_consumption`) and `model/results.py` (`ConsumptionMaterialValue`,
+      `ConsumptionItemLine`, `MaterialTotal`, `BlockConsumption`, `EstimateConsumption`);
+      `takeoff/consumption.py`: `consume_estimate` (Decimal only; explicit cited coefficients
+      with zero unverified defaults; uncited sources / `review_note` flag `NEEDS_REVIEW`;
+      `CONSUMPTION_UNIT_MISMATCH`, `CONSUMPTION_ITEM_UNITS_DIFFER`, `CONSUMPTION_UNKNOWN_ITEM`,
+      `CONSUMPTION_ITEM_NOT_MEASURED`; combined across all blocks plus per-block breakdown and
+      reporting-unit divisor conversion); `excel/consumption.py`: **Materials Consumption**
+      sheet (`=ROUND(qty*coeff, dec)`, `=SUM(...)`, reporting-unit conversion rows, linked to
+      measurement sheets and `Summary`); `cli.py:_print_consumption`; `Materials` UI tab in
+      `app.js` (seed BOQ items, zero JS math). Tests in `test_consumption.py`,
+      `test_app_estimate.py`, and `test_materials_consumption_journey` in `test_e2e.py`.
   - M7f: template profiles;
   - M7g-1 and M7g-2: elevations.
 - **Decisions** (2026-12-09):

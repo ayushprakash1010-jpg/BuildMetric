@@ -874,3 +874,63 @@ def test_original_import_progress_adjustments_and_deviation_api_flow(client):
     wb = openpyxl.load_workbook(io.BytesIO(wb_res.content), read_only=True)
     assert "Comparative Statement" in wb.sheetnames
     assert "Revised Abstract" in wb.sheetnames
+
+
+def test_materials_consumption_api_and_export_flow(client):
+    a = _project(client, "Mat A", BLOCK_A)
+    b = _project(client, "Mat B", BLOCK_B)
+    eid = _estimate(client, ("A", a), ("B", b))
+    shown = client.get(f"/api/estimates/{eid}").json()["estimate"]
+
+    # Unknown material id is strictly refused by PUT with nothing stored.
+    bad = {
+        **shown,
+        "materials": [{"id": "sand", "name": "Sand", "unit": "Cum", "citation": "DAR"}],
+        "consumption": [{"code": "1", "coefficients": {"bricks": "52"}, "citation": "DAR"}],
+    }
+    assert client.put(f"/api/estimates/{eid}", json=bad).status_code == 422
+
+    # Valid materials + cited coefficients (Block A 11.520 + Block B 24.000 = 35.520 Sqm).
+    good = {
+        **shown,
+        "materials": [
+            {
+                "id": "bricks",
+                "name": "Bricks",
+                "unit": "Nos",
+                "display_unit": "Thousand",
+                "divisor": "1000",
+                "decimals": 0,
+                "display_decimals": 3,
+                "citation": "CPWD DAR",
+            },
+            {"id": "sand", "name": "Sand", "unit": "Cum", "citation": "CPWD DAR"},
+        ],
+        "consumption": [
+            {
+                "code": "1",
+                "unit": "Sqm",
+                "coefficients": {"bricks": "52", "sand": "0.034"},
+                "citation": "CPWD DAR",
+            }
+        ],
+    }
+    assert client.put(f"/api/estimates/{eid}", json=good).status_code == 200
+    log = client.get(f"/api/estimates/{eid}/audit").json()
+    assert any("materials changed" in e["detail"] for e in log)
+    assert any("materials consumption changed" in e["detail"] for e in log)
+
+    res = client.post(f"/api/estimates/{eid}/takeoff").json()
+    cons = res["consumption"]
+    assert cons is not None
+    # 35.520 * 52 = 1847.04 -> 1847 Nos (1.847 Thousand); 35.520 * 0.034 = 1.20768 -> 1.208 Cum
+    by_mat = {m["material_id"]: m for m in cons["materials"]}
+    assert (by_mat["bricks"]["total"], by_mat["bricks"]["display_total"]) == ("1847", "1.847")
+    assert by_mat["sand"]["total"] == "1.208"
+    assert [blk["block_id"] for blk in cons["blocks"]] == ["A", "B"]
+
+    xlsx = client.get(f"/api/estimates/{eid}/export.xlsx").content
+    assert (
+        "Materials Consumption"
+        in openpyxl.load_workbook(io.BytesIO(xlsx), read_only=True).sheetnames
+    )

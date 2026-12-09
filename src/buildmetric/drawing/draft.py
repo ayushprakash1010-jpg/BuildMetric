@@ -34,6 +34,17 @@ DRAWING_PROVENANCE = {
     Provenance.SCHEDULE_TABLE.value,
     Provenance.CAD_GEOMETRY.value,
 }
+#: Minimum thickness/width (page points) a thin or small entity box gets when matching
+#: across drawing revisions (~280 mm at 1:100), so hairline beams and openings still overlap
+#: after a small shift. A reading tolerance (not a measurement rule).
+PLACE_MIN_EXTENT_PT = 8.0
+#: Minimum box-set intersection-over-union for a shifted or resized entity to match the earlier
+#: one on re-apply.
+PLACE_OVERLAP_MIN = 0.30
+#: If a runner-up overlap score is within this share of the winner (below an exact match),
+#: refuse to guess.
+_PLACE_AMBIGUITY_RATIO = 0.85
+
 _ENTITY_KEYS = ("rooms", "openings", "walls", "external_faces")
 #: Fields a person sets on an entry read from a drawing, kept when the drawing is applied again.
 _KEPT_FIELDS = {
@@ -561,6 +572,152 @@ def _like_types(model: dict[str, Any], ex: DrawingExtraction) -> list[str]:
     return notes
 
 
+def _place_key(boxes: list[Box] | None) -> frozenset[tuple[float, float, float, float]] | None:
+    return frozenset(tuple(round(v, 1) for v in b) for b in boxes) if boxes else None
+
+
+def _effective_box(box: Box) -> Box:
+    x0, y0, x1, y1 = (
+        min(box[0], box[2]),
+        min(box[1], box[3]),
+        max(box[0], box[2]),
+        max(box[1], box[3]),
+    )
+    if x1 - x0 < PLACE_MIN_EXTENT_PT:
+        cx = (x0 + x1) / 2
+        x0, x1 = cx - PLACE_MIN_EXTENT_PT / 2, cx + PLACE_MIN_EXTENT_PT / 2
+    if y1 - y0 < PLACE_MIN_EXTENT_PT:
+        cy = (y0 + y1) / 2
+        y0, y1 = cy - PLACE_MIN_EXTENT_PT / 2, cy + PLACE_MIN_EXTENT_PT / 2
+    return (x0, y0, x1, y1)
+
+
+def _box_iou(a: Box, b: Box) -> float:
+    ax0, ay0, ax1, ay1 = _effective_box(a)
+    bx0, by0, bx1, by1 = _effective_box(b)
+    ix0, iy0 = max(ax0, bx0), max(ay0, by0)
+    ix1, iy1 = min(ax1, bx1), min(ay1, by1)
+    if ix1 <= ix0 or iy1 <= iy0:
+        return 0.0
+    inter = (ix1 - ix0) * (iy1 - iy0)
+    union = (ax1 - ax0) * (ay1 - ay0) + (bx1 - bx0) * (by1 - by0) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _set_overlap(old_boxes: list[Box], new_boxes: list[Box]) -> float:
+    """Average matched-box IoU across two entity box lists, 0.0 when no box pair meets the
+    overlap threshold."""
+    if not old_boxes or not new_boxes:
+        return 0.0
+    pairs = sorted(
+        (
+            (iou, i, j)
+            for i, a in enumerate(old_boxes)
+            for j, b in enumerate(new_boxes)
+            if (iou := _box_iou(a, b)) >= PLACE_OVERLAP_MIN
+        ),
+        key=lambda t: (-t[0], t[1], t[2]),
+    )
+    used_a: set[int] = set()
+    used_b: set[int] = set()
+    total = 0.0
+    for iou, i, j in pairs:
+        if i not in used_a and j not in used_b:
+            used_a.add(i)
+            used_b.add(j)
+            total += iou
+    return total / max(len(old_boxes), len(new_boxes))
+
+
+def match_by_place(
+    earlier: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    old_evidence: dict[str, list[Box]],
+    new_evidence: dict[str, list[Box]],
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Pairs earlier draft entries with newly read entries one-to-one: first by exact id, then
+    by exact evidence boxes, then by unique overlap within the reading tolerance
+    (``PLACE_OVERLAP_MIN``) so slightly moved entities keep their user values across drawing
+    revisions without false-matching far or ambiguous moves."""
+    matched: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    used_old: set[int] = set()
+    used_new: set[int] = set()
+
+    # 1. Exact id.
+    old_by_id = {e["id"]: idx for idx, e in enumerate(earlier) if e.get("id")}
+    for ni, entry in enumerate(entries):
+        oi = old_by_id.get(entry.get("id"))
+        if oi is not None and oi not in used_old:
+            matched.append((earlier[oi], entry))
+            used_old.add(oi)
+            used_new.add(ni)
+
+    # 2. Exact box set (e.g. a room renamed at the same geometry).
+    by_place: dict[frozenset[tuple[float, float, float, float]], int | None] = {}
+    for oi, old in enumerate(earlier):
+        if oi in used_old:
+            continue
+        pk = _place_key(old_evidence.get(old.get("id", "")))
+        if pk is not None:
+            by_place[pk] = None if pk in by_place else oi
+    for ni, entry in enumerate(entries):
+        if ni in used_new:
+            continue
+        pk = _place_key(new_evidence.get(entry.get("id", "")))
+        oi = by_place.get(pk) if pk is not None else None
+        if oi is not None and oi not in used_old:
+            matched.append((earlier[oi], entry))
+            used_old.add(oi)
+            used_new.add(ni)
+
+    # 3. Overlap within reading tolerance (deterministic descending score, ambiguity check).
+    scores: dict[tuple[int, int], float] = {}
+    for oi, old in enumerate(earlier):
+        if oi in used_old:
+            continue
+        old_boxes = old_evidence.get(old.get("id", ""))
+        if not old_boxes:
+            continue
+        for ni, entry in enumerate(entries):
+            if ni in used_new:
+                continue
+            new_boxes = new_evidence.get(entry.get("id", ""))
+            if not new_boxes:
+                continue
+            score = _set_overlap(old_boxes, new_boxes)
+            if score >= PLACE_OVERLAP_MIN:
+                scores[(oi, ni)] = score
+
+    ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0][0], kv[0][1]))
+    for (oi, ni), best in ranked:
+        if oi in used_old or ni in used_new:
+            continue
+        if best < 0.99:
+            alt_old = max(
+                (
+                    s
+                    for (o2, n2), s in scores.items()
+                    if n2 == ni and o2 != oi and o2 not in used_old
+                ),
+                default=0.0,
+            )
+            alt_new = max(
+                (
+                    s
+                    for (o2, n2), s in scores.items()
+                    if o2 == oi and n2 != ni and n2 not in used_new
+                ),
+                default=0.0,
+            )
+            if max(alt_old, alt_new) >= _PLACE_AMBIGUITY_RATIO * best:
+                continue
+        matched.append((earlier[oi], entries[ni]))
+        used_old.add(oi)
+        used_new.add(ni)
+
+    return matched
+
+
 def _carry_over(
     model: dict[str, Any],
     earlier: dict[str, list[dict[str, Any]]],
@@ -569,22 +726,12 @@ def _carry_over(
     new_evidence: dict[str, list[Box]],
 ) -> list[str]:
     """Keeps what a person set on the entries read before (``_KEPT_FIELDS``) in the same entries
-    read again, found by id or else by the same boxes on the drawing; references to an entry
-    whose id changed are updated."""
-
-    def place(boxes: list[Box] | None) -> frozenset | None:
-        return frozenset(tuple(round(v, 1) for v in b) for b in boxes) if boxes else None
-
+    read again, found by id, exact boxes, or overlapping place on a revision; references to an
+    entry whose id changed are updated."""
     renamed: dict[str, str] = {}
     kept = 0
     for key, entries in new.items():
-        by_id = {e["id"]: e for e in earlier[key]}
-        by_place = {place(old_evidence.get(e["id"])): e for e in earlier[key]}
-        by_place.pop(None, None)
-        for entry in entries:
-            old = by_id.get(entry["id"]) or by_place.get(place(new_evidence.get(entry["id"])))
-            if old is None:
-                continue
+        for old, entry in match_by_place(earlier[key], entries, old_evidence, new_evidence):
             if old["id"] != entry["id"]:
                 renamed[old["id"]] = entry["id"]
             carried = False

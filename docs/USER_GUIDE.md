@@ -190,10 +190,19 @@ or another plan region. An edit that finds nothing (the drawing changed) is show
 never moved to another shape. Remove an edit to undo it. Edits are dropped when the drawing's
 page changes, because they are kept at their place on the page.
 
-Apply the drawing to the model again to use the edits. What you set by hand on the entries
-read again is kept: finishes, heights, materials, sill finishes, and names and tags you entered
-where the drawing gave none. This holds also for a room whose id changed because it was named
-on the drawing; the beams and openings that refer to it are updated.
+Apply the drawing to the model again to use the edits, or after uploading a drawing revision.
+What you set by hand on the entries read again is kept: finishes, heights, materials, sill
+finishes, and names and tags you entered where the drawing gave none — also when a wall or room
+shifted slightly or grew on a revision. This holds also for a room whose id changed because it
+was named or resized on the drawing; the beams, openings and bar groups that refer to it are
+updated.
+
+- **Uploading a drawing revision:** open the drawing and use the **Revision** panel. The
+  previous PDF or DXF is archived (available to inspect or download), while your level, drawing
+  kind, layer roles, scale, plan region, boundary lines and edits are carried over automatically.
+  Any edit that no longer matches a shape on the new sheet is pointed out so you can remove or
+  re-pick it before pressing **Apply to model**. When a baseline exists, re-applying shows the
+  net changes and lapsed verifications with a link to the **Changes** tab.
 
 ## 3. Apply to the model
 
@@ -897,6 +906,6 @@ committed.
   bars in zones, cranked and extra bars, and helical bars are left for you to enter.
 - External faces are read from the plan only: the height of each face (a parapet, a plinth, a
   stepped roof) comes from what you enter.
-- Drawing revisions are not compared drawing to drawing yet: compare the takeoff with a
-  baseline instead (section 7). Work done, deviation statements and materials consumption are
-  not worked out yet.
+- Raw drawing-to-drawing overlay comparisons are not drawn yet: upload a revision (keeping
+  your settings and edits) and compare the takeoff with a frozen baseline on the **Changes** tab
+  (section 7). Work done, deviation statements and materials consumption are not worked out yet.

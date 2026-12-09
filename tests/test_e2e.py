@@ -1388,3 +1388,101 @@ def test_baselines_journey(server, browser, tmp_path):
     page.wait_for_function(f"state.pid === {json.dumps(b)} && state.tab === 'takeoff'")
     page.locator("#main tr.focus").wait_for()
     assert errors == []
+
+
+def test_drawing_revisions_journey(server, browser, tmp_path):
+    """Upload Rev 1, apply to GF with finishes, freeze baseline, then upload Rev 2 with a moved
+    and widened room and a lost edit: settings and edits carry over, lost edits are surfaced and
+    removed, re-apply keeps finishes via overlap matching and jumps straight to baseline diff."""
+    from tests.test_revisions import build_two_room_floor
+
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E drawing revisions"})["id"]
+    rev1 = build_two_room_floor(tmp_path / "rev1.pdf", title="GF REV 1")
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    page.goto(f"{server}/#/p/{pid}/drawings")
+    page.locator("input[type=file]").first.set_input_files(str(rev1))
+    page.get_by_role("button", name="Upload and read").click()
+    page.get_by_role("heading", name="Rooms found (2)").wait_for(timeout=60000)
+
+    did = page.evaluate("state.drawingId")
+    ex1 = _api(server, f"/api/projects/{pid}/drawings/{did}")["extraction"]
+    annexe = next(s for s in ex1["geometry"]["spaces"] if s["name"] is None)
+    _send(
+        server,
+        f"/api/projects/{pid}/drawings/{did}/edits",
+        "POST",
+        {"action": "name_space", "at": [list(annexe["point"])], "name": "ANNEXE"},
+    )
+    _send(server, f"/api/projects/{pid}/drawings/{did}/apply", "POST", {"level": "GF"})
+    model = _api(server, f"/api/projects/{pid}")["model"]
+    model["levels"] = [
+        {"id": "GF", "name": "Ground", "plaster_height_mm": 3000, "brick_height_mm": 2800}
+    ]
+    for r in model["rooms"]:
+        r["finishes"] = {"flooring": "vitrified"}
+    model["boq_items"] = [
+        {
+            "code": "1",
+            "description": "Vitrified flooring",
+            "unit": "Sqm",
+            "calculator": "flooring",
+            "finish": "vitrified",
+        }
+    ]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model)
+    res1 = _send(server, f"/api/projects/{pid}/takeoff", "POST", {})
+    marks = [ln["fingerprint"] for it in res1["items"] for ln in it["lines"]]
+    _send(server, f"/api/projects/{pid}/review", "POST", {"fingerprints": marks})
+    _send(server, f"/api/projects/{pid}/baselines", "POST", {"label": "Rev 1"})
+
+    # Reload drawing, upload Rev 2 (wider shifted HALL, ANNEXE dropped -> E1 no longer applies).
+    page.reload()
+    rev2 = build_two_room_floor(
+        tmp_path / "rev2.pdf",
+        hall_x1_mm=4300,
+        hall_shift_mm=150,
+        with_annexe=False,
+        title="GF REV 2",
+    )
+    rev_panel = panel("Revision (1)")
+    rev_panel.wait_for(timeout=30000)
+    rev_panel.locator("input[type=file]").set_input_files(str(rev2))
+    rev_panel.locator("input[placeholder^='e.g. Rev 2']").fill("Widened hall")
+    rev_panel.get_by_role("button", name="Upload revision").click()
+
+    rev2_panel = panel("Revision (2)")
+    rev2_panel.wait_for(timeout=60000)
+    rev2_panel.get_by_text("1 edit(s) no longer apply on this revision:").wait_for()
+    rev2_panel.get_by_text("E1: 1 space(s) named ANNEXE (0 of 1)").wait_for()
+    rev2_panel.get_by_text("Earlier revisions (1)").click()
+    rev2_panel.get_by_text("rev1.pdf").wait_for()
+
+    # Remove the stale edit, re-apply to GF (accepting replace), and jump to Changes.
+    edits = panel("Edits on the drawing (1)")
+    edits.get_by_role("button", name="Remove").click()
+    panel("Edits on the drawing (0)").wait_for(timeout=30000)
+
+    use = panel("Use in the model")
+    use.get_by_role("button", name="Apply to model").click()
+    use.get_by_role("button", name="Compare on Changes tab").wait_for(timeout=30000)
+    use.get_by_role("button", name="Compare on Changes tab").click()
+    page.wait_for_function("state.tab === 'changes'")
+    panel("Changes since 'Rev 1'").get_by_text("Verifications lapsed: 2.").wait_for(timeout=30000)
+
+    # Confirm the widened/shifted HALL kept its vitrified finish via overlap matching.
+    after_model = _api(server, f"/api/projects/{pid}")["model"]
+    assert len(after_model["rooms"]) == 1
+    assert after_model["rooms"][0]["finishes"] == {"flooring": "vitrified"}
+    # The single 409 log is the deliberate replace-confirmation check on re-applying GF.
+    assert len(errors) == 1 and "409 (Conflict)" in errors[0], errors

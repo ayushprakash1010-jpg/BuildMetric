@@ -1307,6 +1307,18 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       `GET .../baselines/{bid}/changes`, `export.xlsx?baseline=`; the **Changes** tab of a
       project and of an estimate (freeze, compare, **Check again** opening the line in the
       takeoff, export).
+    - **M7c-2 (built):** `drawing/draft.py:match_by_place` (shared with `drawing/draft_structure.py`:
+      deterministic reading overlap/proximity tolerance `PLACE_OVERLAP_MIN` and
+      `PLACE_MIN_EXTENT_PT`, strictly in `drawing/`, not `RuleSet`) carries manual settings and
+      member/bar-group references across slightly moved or resized entities on re-apply (refusing
+      far or ambiguous matches). `Store.revise_drawing` archives superseded PDF/DXF/extraction
+      files under `drawings/revisions/<did>/rN.*` non-destructively (preserving sibling shared
+      files); `POST /api/projects/{pid}/drawings/{did}/revision` validates and reads atomically
+      before replacing, carries `level`, `kind`, `profile`, `scale`, `region` (when inside the
+      revised page), `boundaries` and `edits`, and reports `lost_edits` (`found < of`);
+      `GET .../revisions/{rev}[/file]`. UI **Revision** panel in Drawings review and post-apply
+      baseline diff summary jumping directly to **Changes**. Also suppresses `LineChange.difference`
+      when item units differ between baseline and current takeoff.
   - M7d: progress and the deviation statement;
   - M7e: materials consumption;
   - M7f: template profiles;

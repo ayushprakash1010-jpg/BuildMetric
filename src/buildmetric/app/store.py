@@ -32,6 +32,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +48,7 @@ from buildmetric.model.estimate import Estimate
 from buildmetric.rules import RuleSet, load_ruleset
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
+_DRAWING_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")
 _HISTORY_RE = re.compile(r"\d{8}T\d{6}-\d{3}-[a-z0-9-]{1,40}")
 _BASELINE_RE = re.compile(r"\d{8}T\d{6}-[a-z0-9-]{1,48}")
 #: Snapshots kept per project; the oldest are removed beyond this.
@@ -313,7 +315,127 @@ class Store:
             else:
                 for suffix in (".pdf", ".dxf"):
                     (folder / f"{did}{suffix}").unlink(missing_ok=True)
+        shutil.rmtree(self._revision_folder(pid, did), ignore_errors=True)
         self._save_meta(pid, meta)
+
+    def _revision_folder(self, pid: str, did: str) -> Path:
+        if not _DRAWING_RE.fullmatch(did):
+            raise NotFound(f"drawing {did}")
+        return self._folder(pid) / "drawings" / "revisions" / did
+
+    def revise_drawing(
+        self,
+        pid: str,
+        did: str,
+        filename: str,
+        data: bytes,
+        *,
+        source: bytes | None = None,
+        extraction: DrawingExtraction,
+        updates: dict[str, Any],
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        """Replaces an existing drawing with a new revision while archiving its superseded file
+        and extraction under ``drawings/revisions/<did>/``. Settings, edits and level assignment
+        stay on the entry; another drawing sharing the old file keeps its copy untouched."""
+        if not _DRAWING_RE.fullmatch(did):
+            raise NotFound(f"drawing {did}")
+        meta = self.meta(pid)
+        entry = next((d for d in meta["drawings"] if d["id"] == did), None)
+        if entry is None:
+            raise NotFound(f"drawing {did}")
+        folder = self._folder(pid) / "drawings"
+        rev_num = max(1, int(entry.get("revision", 1)))
+        rev_dir = self._revision_folder(pid, did)
+        rev_dir.mkdir(parents=True, exist_ok=True)
+        while (rev_dir / f"r{rev_num}.pdf").exists():
+            rev_num += 1
+
+        old_pdf = self.drawing_path(pid, did, ".pdf")
+        if old_pdf.is_file():
+            _write_bytes(rev_dir / f"r{rev_num}.pdf", old_pdf.read_bytes())
+        old_dxf = self.drawing_path(pid, did, ".dxf")
+        if old_dxf.is_file():
+            _write_bytes(rev_dir / f"r{rev_num}.dxf", old_dxf.read_bytes())
+        old_sha256: str | None = None
+        old_json = self.drawing_path(pid, did, ".json")
+        if old_json.is_file():
+            raw_json = old_json.read_bytes()
+            _write_bytes(rev_dir / f"r{rev_num}.json", raw_json)
+            try:
+                old_sha256 = json.loads(raw_json).get("sha256")
+            except ValueError:
+                old_sha256 = None
+
+        # Siblings sharing this drawing's old file keep the old PDF/DXF.
+        if "file" not in entry:
+            users = [d for d in meta["drawings"] if d.get("file") == did]
+            if users:
+                heir = users[0]
+                for suffix in (".pdf", ".dxf"):
+                    if (folder / f"{did}{suffix}").is_file():
+                        os.replace(folder / f"{did}{suffix}", folder / f"{heir['id']}{suffix}")
+                del heir["file"]
+                for other in users[1:]:
+                    other["file"] = heir["id"]
+        else:
+            del entry["file"]
+
+        _write_bytes(folder / f"{did}.pdf", data)
+        if source is not None:
+            _write_bytes(folder / f"{did}.dxf", source)
+        else:
+            (folder / f"{did}.dxf").unlink(missing_ok=True)
+        (folder / f"{did}.png").unlink(missing_ok=True)
+        _write_bytes(folder / f"{did}.json", extraction.model_dump_json(indent=1).encode("utf-8"))
+
+        archived: dict[str, Any] = {
+            "revision": rev_num,
+            "filename": entry["filename"],
+            "uploaded": entry["uploaded"],
+            "archived_at": _now(),
+            "page": entry.get("page", 0),
+            "title": entry.get("title"),
+            "suggested_level": entry.get("suggested_level"),
+            "spaces": entry.get("spaces"),
+            "walls": entry.get("walls"),
+            "tags": entry.get("tags"),
+            "issues": entry.get("issues"),
+        }
+        if old_sha256:
+            archived["sha256"] = old_sha256
+        if entry.get("format"):
+            archived["format"] = entry["format"]
+        if entry.get("rev_note"):
+            archived["note"] = entry["rev_note"]
+
+        for stale in ("format", "dxf", "known_ratio"):
+            entry.pop(stale, None)
+        entry["filename"] = Path(filename).name or "drawing.pdf"
+        entry["uploaded"] = _now()
+        entry["revision"] = rev_num + 1
+        if note:
+            entry["rev_note"] = note
+        else:
+            entry.pop("rev_note", None)
+        entry.setdefault("revisions", []).append(archived)
+        entry.update(updates)
+        self._save_meta(pid, meta)
+        return entry
+
+    def revision_path(self, pid: str, did: str, rev: int, suffix: str = ".pdf") -> Path:
+        if rev < 1 or suffix not in (".pdf", ".dxf", ".json"):
+            raise NotFound(f"revision {rev} of drawing {did}")
+        self.drawing_entry(pid, did)
+        path = self._revision_folder(pid, did) / f"r{rev}{suffix}"
+        if not path.is_file():
+            raise NotFound(f"revision {rev} of drawing {did}")
+        return path
+
+    def revision_extraction(self, pid: str, did: str, rev: int) -> DrawingExtraction:
+        return DrawingExtraction.model_validate_json(
+            self.revision_path(pid, did, rev, ".json").read_bytes()
+        )
 
     def drawing_path(self, pid: str, did: str, suffix: str = ".pdf") -> Path:
         entry = self.drawing_entry(pid, did)

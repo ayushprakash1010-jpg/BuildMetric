@@ -30,6 +30,10 @@ On the **Drawings** tab, upload either of these:
   CAD layers reads best; one without layers is read from its pens (see below).
 - **A DXF file**: model space is read. If the file states its drawing units, the scale is
   exact. If not, the scale is worked out from the dimension text.
+- **A DWG file (optional local converter)**: converted on this computer only if you have installed
+  **ODA File Converter** or **GNU LibreDWG** (`dwg2dxf`) and then read like a DXF. BuildMetric
+  includes neither program; set `BUILDMETRIC_DWG_CONVERTER` to the program's path (`off` disables
+  it, `oda` or `libredwg` chooses which) if not found automatically.
 
 For a PDF with several sheets, enter the pages to read: `1`, `1,3-5` or `all`. Each page is
 read on its own.

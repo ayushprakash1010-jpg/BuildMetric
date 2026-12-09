@@ -350,9 +350,17 @@ Built:
       checks sizes & SHA-256 on create and restore, verifies restored bytes & Postgres `digest()`);
     - CLI `buildmetric storage backup|restore|upgrade-schemas` and `buildmetric doctor` (`--json`),
       plus `BuildMetric.bat` polish (`.venv` runner fallback, `BUILDMETRIC_DATA`, `doctor`).
+  - Optional external DWG converters (M10h):
+    - `drawing/dwg.py`: local-only optional subprocess support for ODA File Converter and GNU
+      LibreDWG (`dwg2dxf`) via `BUILDMETRIC_DWG_CONVERTER` (neither binary bundled; zero network
+      imports; checks `AC10xx` binary DWG magic header before spawning a subprocess; uses fixed
+      temp filenames in an isolated `TemporaryDirectory`; feeds DXF through `drawing/dxf.py`);
+    - wired into CLI `extract`, `doctor`, API drawing upload/revision/copy, `app.js`
+      (`accept=".pdf,.dxf,.dwg"` + `DWG` badge), and `licences.EXTERNAL` (`Tesseract OCR` first,
+      followed by ODA File Converter and GNU LibreDWG).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
-from sections or plans (only schedules are read), and what follows M10g in Phase 10 (M10h external DWG converters, M10i assisted raster).
+from sections or plans (only schedules are read), and what follows M10h in Phase 10 (M10i assisted raster).
 
 ## Non-negotiable engineering rules
 
@@ -456,6 +464,8 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
   - schedule; tags and room labels (`labels.py`);
   - scale calibration; title block; layer roles;
   - `dxf.py`: DXF converted to a layered PDF, with an exact scale when the units are stated;
+  - `dwg.py`: optional local external DWG -> DXF converters (ODA File Converter / LibreDWG
+    `dwg2dxf`, never bundled, zero network calls);
   - `markup.py`: the marked-up drawing PDF (draws only);
   - `unlayered.py`: lines of a PDF without layers sorted into "(no layer) ..." groups;
   - `strokes.py` and `ocr.py`: text drawn as lines, and reading it with Tesseract run locally

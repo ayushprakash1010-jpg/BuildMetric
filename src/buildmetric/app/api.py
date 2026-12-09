@@ -62,6 +62,7 @@ from buildmetric.drawing import (
     render_png,
 )
 from buildmetric.drawing.draft_structure import apply_structure
+from buildmetric.drawing.dwg import DwgError, dwg_to_pdf, is_dwg
 from buildmetric.drawing.dxf import DxfError, convert_dxf
 from buildmetric.drawing.layers import ROLES
 from buildmetric.drawing.pdf import open_page
@@ -823,8 +824,12 @@ def create_app(
         filename = file.filename or "drawing"
         if _is_dxf(filename, data):
             return _upload_dxf(store, pid, filename, data)
+        if is_dwg(filename, data):
+            return _upload_dwg(store, pid, filename, data)
         if not data.startswith(b"%PDF"):
-            raise HTTPException(400, "upload a vector PDF exported from CAD, or a DXF file")
+            raise HTTPException(
+                400, "upload a vector PDF exported from CAD, a DXF file, or a DWG file"
+            )
         did = store.add_drawing(pid, filename, data)
         wanted = (pages or str(page)).strip().lower()
         try:
@@ -1000,8 +1005,11 @@ def create_app(
         data = _read_upload(file)
         filename = file.filename or "drawing"
         is_dxf = _is_dxf(filename, data)
-        if not is_dxf and not data.startswith(b"%PDF"):
-            raise HTTPException(400, "upload a vector PDF exported from CAD, or a DXF file")
+        dwg_file = (not is_dxf) and is_dwg(filename, data)
+        if not is_dxf and not dwg_file and not data.startswith(b"%PDF"):
+            raise HTTPException(
+                400, "upload a vector PDF exported from CAD, a DXF file, or a DWG file"
+            )
 
         with tempfile.TemporaryDirectory() as tmpdir:
             tmp_pdf = Path(tmpdir) / "revision.pdf"
@@ -1018,6 +1026,22 @@ def create_app(
                 source_bytes = data
                 known_ratio = info.ratio if info.exact else None
                 extra_meta = {"format": "dxf", "known_ratio": known_ratio, "dxf": info.model_dump()}
+                target_page = 0
+            elif dwg_file:
+                if page is not None and page != 1:
+                    raise HTTPException(400, "a DWG converts to 1 page")
+                try:
+                    pdf_bytes, dxf_bytes, info, conv_name = dwg_to_pdf(data, filename)
+                except (DwgError, DxfError) as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                source_bytes = dxf_bytes
+                known_ratio = info.ratio if info.exact else None
+                extra_meta = {
+                    "format": "dwg",
+                    "converter": conv_name,
+                    "known_ratio": known_ratio,
+                    "dxf": info.model_dump(),
+                }
                 target_page = 0
             else:
                 pdf_bytes = data
@@ -2157,8 +2181,32 @@ def _upload_dxf(store: Store, pid: str, filename: str, data: bytes) -> dict[str,
     return {**first, "added": [first["entry"]], "failed": []}
 
 
+def _upload_dwg(store: Store, pid: str, filename: str, data: bytes) -> dict[str, Any]:
+    try:
+        pdf, dxf_bytes, info, conv_name = dwg_to_pdf(data, filename)
+    except (DwgError, DxfError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    did = store.add_drawing(
+        pid,
+        filename,
+        pdf,
+        source=dxf_bytes,
+        format="dwg",
+        converter=conv_name,
+        known_ratio=info.ratio if info.exact else None,
+        dxf=info.model_dump(),
+    )
+    try:
+        first = _read_drawing(store, pid, did, 0)
+    except (ValueError, RuntimeError) as exc:
+        store.delete_drawing(pid, did)
+        raise HTTPException(400, f"could not read the converted DWG: {exc}") from exc
+    store.audit(pid, "drawing uploaded", f"{filename} (DWG via {conv_name}, 1:{info.ratio:g})")
+    return {**first, "added": [first["entry"]], "failed": []}
+
+
 #: What a copy of a drawing keeps: how to read the file, not what was drawn on it.
-_COPIED_FIELDS = ("page", "pages", "format", "known_ratio", "dxf", "profile", "scale")
+_COPIED_FIELDS = ("page", "pages", "format", "converter", "known_ratio", "dxf", "profile", "scale")
 #: The smallest plan region (page points a side, about 7 mm).
 MIN_REGION_PT = 20.0
 

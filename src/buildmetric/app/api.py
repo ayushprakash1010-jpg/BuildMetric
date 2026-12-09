@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import tempfile
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -27,10 +28,17 @@ from buildmetric import __version__
 from buildmetric.app.review import apply_block_reviews, apply_review, fingerprint, record
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import BoqImport, BoqRow, read_boq
-from buildmetric.drawing import DraftConflict, apply_extraction, extract_drawing, render_png
+from buildmetric.drawing import (
+    DraftConflict,
+    DrawingExtraction,
+    apply_extraction,
+    extract_drawing,
+    render_png,
+)
 from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.dxf import DxfError, convert_dxf
 from buildmetric.drawing.layers import ROLES
+from buildmetric.drawing.pdf import open_page
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, check_ratio, ratio_from_points
 from buildmetric.excel import estimate_block_prefixes, write_estimate_workbook, write_workbook
 from buildmetric.geometry.edits import describe as describe_edit
@@ -511,6 +519,184 @@ def create_app(data_dir: str | Path) -> FastAPI:
             "entry": store.drawing_entry(pid, did),
             "extraction": store.extraction(pid, did).model_dump(mode="json"),
         }
+
+    @app.post("/api/projects/{pid}/drawings/{did}/revision")
+    def upload_drawing_revision(
+        pid: str,
+        did: str,
+        file: Annotated[UploadFile, File()],
+        page: Annotated[int | None, Form()] = None,
+        note: Annotated[str | None, Form()] = None,
+    ) -> dict[str, Any]:
+        """Uploads a revised PDF or DXF for an existing drawing. Archives the previous revision
+        non-destructively, carries over level, kind, layer roles, scale, region, boundaries and
+        edits, reads the new file before changing anything stored (so an invalid file never drops
+        the current drawing), and reports which edits no longer match."""
+        entry = store.drawing_entry(pid, did)
+        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "file larger than 200 MB")
+        filename = file.filename or "drawing"
+        is_dxf = _is_dxf(filename, data)
+        if not is_dxf and not data.startswith(b"%PDF"):
+            raise HTTPException(400, "upload a vector PDF exported from CAD, or a DXF file")
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_pdf = Path(tmpdir) / "revision.pdf"
+            source_bytes: bytes | None = None
+            extra_meta: dict[str, Any] = {}
+            known_ratio: float | None = None
+            if is_dxf:
+                if page is not None and page != 1:
+                    raise HTTPException(400, "a DXF converts to 1 page")
+                try:
+                    pdf_bytes, info = convert_dxf(data)
+                except DxfError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                source_bytes = data
+                known_ratio = info.ratio if info.exact else None
+                extra_meta = {"format": "dxf", "known_ratio": known_ratio, "dxf": info.model_dump()}
+                target_page = 0
+            else:
+                pdf_bytes = data
+                target_page = -1
+            tmp_pdf.write_bytes(pdf_bytes)
+
+            try:
+                doc, _ = open_page(tmp_pdf, 0)
+            except (ValueError, RuntimeError) as exc:
+                raise HTTPException(400, f"could not read the PDF: {exc}") from exc
+            try:
+                page_count = doc.page_count
+            finally:
+                doc.close()
+
+            if target_page < 0:
+                if page is not None:
+                    if not 1 <= page <= page_count:
+                        raise HTTPException(
+                            400, f"page {page} does not exist (the PDF has {page_count} page(s))"
+                        )
+                    target_page = page - 1
+                else:
+                    old_page = int(entry.get("page", 0))
+                    if old_page < page_count:
+                        target_page = old_page
+                    elif page_count == 1:
+                        target_page = 0
+                    else:
+                        raise HTTPException(
+                            400,
+                            f"page {old_page + 1} does not exist (the PDF has {page_count} "
+                            "page(s)); pass page= to choose one",
+                        )
+
+            try:
+                doc, pg = open_page(tmp_pdf, target_page)
+                try:
+                    width_pt, height_pt = pg.rect.width, pg.rect.height
+                finally:
+                    doc.close()
+            except (ValueError, RuntimeError) as exc:
+                raise HTTPException(400, f"could not read the PDF: {exc}") from exc
+
+            region = entry.get("region")
+            boundaries = entry.get("boundaries")
+            region_dropped = False
+            if region is not None:
+                x0, x1 = sorted(
+                    (max(0.0, min(region[0], width_pt)), max(0.0, min(region[2], width_pt)))
+                )
+                y0, y1 = sorted(
+                    (max(0.0, min(region[1], height_pt)), max(0.0, min(region[3], height_pt)))
+                )
+                if x1 - x0 < MIN_REGION_PT or y1 - y0 < MIN_REGION_PT:
+                    region = None
+                    boundaries = []
+                    region_dropped = True
+                else:
+                    region = [round(v, 2) for v in (x0, y0, x1, y1)]
+
+            try:
+                extraction = _extract_with_entry(
+                    tmp_pdf,
+                    entry,
+                    target_page,
+                    filename=filename,
+                    known_ratio=known_ratio,
+                    region=region,
+                    boundaries=boundaries,
+                )
+            except (ValueError, RuntimeError) as exc:
+                raise HTTPException(400, f"could not read the drawing: {exc}") from exc
+
+        updates = {**extra_meta, **_entry_reading_fields(target_page, extraction)}
+        if region_dropped:
+            updates["region"] = None
+            updates["boundaries"] = []
+        elif region is not None:
+            updates["region"] = region
+        updated = store.revise_drawing(
+            pid,
+            did,
+            filename,
+            pdf_bytes,
+            source=source_bytes,
+            extraction=extraction,
+            updates=updates,
+            note=(note.strip()[:300] if note and note.strip() else None),
+        )
+        results = extraction.edit_results
+        lost = [r.model_dump(mode="json") for r in results if r.found < r.of]
+        profile = entry.get("profile") or {}
+        carried = {
+            "kind": extraction.kind,
+            "scale": _describe(entry.get("scale")),
+            "profile_layers": sum(1 for k in profile if k in extraction.layer_profile),
+            "region": region is not None,
+            "region_dropped": region_dropped,
+            "boundaries": len(boundaries or []),
+            "level": updated.get("level"),
+            "edits_total": len(results),
+            "edits_applied": sum(1 for r in results if r.found >= r.of),
+            "lost_edits": lost,
+        }
+        old_rev = len(updated.get("revisions") or [])
+        details = [f"rev {old_rev} -> rev {updated['revision']}: {updated['filename']}"]
+        if updated.get("level"):
+            details.append(f"applied before to {updated['level']} (apply again to update model)")
+        if lost:
+            details.append(
+                f"{len(lost)} edit(s) no longer apply: {', '.join(r['id'] for r in lost)}"
+            )
+        if region_dropped:
+            details.append("plan region dropped (outside the revised sheet size)")
+        store.audit(pid, "drawing revision uploaded", details)
+        return {
+            "entry": updated,
+            "extraction": extraction.model_dump(mode="json"),
+            "carried": carried,
+        }
+
+    @app.get("/api/projects/{pid}/drawings/{did}/revisions/{rev}")
+    def drawing_revision(pid: str, did: str, rev: int) -> dict[str, Any]:
+        entry = store.drawing_entry(pid, did)
+        archived = next((r for r in entry.get("revisions") or [] if r.get("revision") == rev), None)
+        if archived is None:
+            raise NotFound(f"revision {rev} of drawing {did}")
+        return {
+            "revision": archived,
+            "extraction": store.revision_extraction(pid, did, rev).model_dump(mode="json"),
+        }
+
+    @app.get("/api/projects/{pid}/drawings/{did}/revisions/{rev}/file")
+    def drawing_revision_file(pid: str, did: str, rev: int) -> FileResponse:
+        entry = store.drawing_entry(pid, did)
+        archived = next((r for r in entry.get("revisions") or [] if r.get("revision") == rev), None)
+        if archived is None:
+            raise NotFound(f"revision {rev} of drawing {did}")
+        path = store.revision_path(pid, did, rev, ".pdf")
+        return FileResponse(path, media_type="application/pdf", filename=archived["filename"])
 
     @app.get("/api/projects/{pid}/drawings/{did}/page.png")
     def drawing_image(pid: str, did: str) -> Response:
@@ -1207,8 +1393,19 @@ def _describe(choice: dict[str, Any] | None) -> str:
     )
 
 
-def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]:
-    entry = store.drawing_entry(pid, did)
+_UNSET = object()
+
+
+def _extract_with_entry(
+    path: Path,
+    entry: dict[str, Any],
+    page: int,
+    *,
+    filename: str | None = None,
+    known_ratio: Any = _UNSET,
+    region: Any = _UNSET,
+    boundaries: Any = _UNSET,
+) -> DrawingExtraction:
     choice = entry.get("scale") or {}
     manual = choice.get("source") in ("points", "ratio")
     how = (
@@ -1216,42 +1413,52 @@ def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]
         if choice.get("source") == "points"
         else "typed"
     )
-    extraction = extract_drawing(
-        store.drawing_path(pid, did),
+    ratio_val = entry.get("known_ratio") if known_ratio is _UNSET else known_ratio
+    region_val = entry.get("region") if region is _UNSET else region
+    bounds_val = entry.get("boundaries") if boundaries is _UNSET else boundaries
+    return extract_drawing(
+        path,
         page,
-        source=entry["filename"],
+        source=filename or entry["filename"],
         profile=entry.get("profile"),
-        known_ratio=None if choice.get("source") == "dimensions" else entry.get("known_ratio"),
+        known_ratio=None if choice.get("source") == "dimensions" else ratio_val,
         manual_ratio=choice["ratio"] if manual else None,
         manual_note=how if manual else "",
-        boundaries=[(x0, y0, x1, y1) for x0, y0, x1, y1 in entry.get("boundaries") or []],
-        region=tuple(entry["region"]) if entry.get("region") else None,
+        boundaries=[(x0, y0, x1, y1) for x0, y0, x1, y1 in bounds_val or []],
+        region=tuple(region_val) if region_val else None,
         edits=[_EDIT.validate_python(e) for e in entry.get("edits") or []],
         kind=entry.get("kind", "architectural"),
     )
+
+
+def _entry_reading_fields(page: int, extraction: DrawingExtraction) -> dict[str, Any]:
+    geometry = extraction.geometry
+    return {
+        "page": page,
+        "pages": extraction.page_count,
+        "schedule_rows": len(extraction.schedule_rows),
+        "tags": len(extraction.tags),
+        "rooms": len(extraction.rooms),
+        "spaces": len(geometry.spaces) if geometry else None,
+        "walls": len(geometry.walls) if geometry else None,
+        "issues": len(extraction.issues),
+        "title": extraction.title_block.title,
+        "suggested_level": extraction.title_block.level,
+        "kind": extraction.kind,
+        "suggested_kind": extraction.suggested_kind,
+        "footings": len(extraction.structure.footings) if extraction.structure else None,
+        "columns": len(extraction.structure.columns) if extraction.structure else None,
+        "beams": len(extraction.structure.beams) if extraction.structure else None,
+        "slabs": len(extraction.structure.slabs) if extraction.structure else None,
+    }
+
+
+def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]:
+    entry = store.drawing_entry(pid, did)
+    extraction = _extract_with_entry(store.drawing_path(pid, did), entry, page)
     store.save_extraction(pid, did, extraction)
     store.drawing_path(pid, did, ".png").unlink(missing_ok=True)
-    geometry = extraction.geometry
-    entry = store.update_drawing(
-        pid,
-        did,
-        page=page,
-        pages=extraction.page_count,
-        schedule_rows=len(extraction.schedule_rows),
-        tags=len(extraction.tags),
-        rooms=len(extraction.rooms),
-        spaces=len(geometry.spaces) if geometry else None,
-        walls=len(geometry.walls) if geometry else None,
-        issues=len(extraction.issues),
-        title=extraction.title_block.title,
-        suggested_level=extraction.title_block.level,
-        kind=extraction.kind,
-        suggested_kind=extraction.suggested_kind,
-        footings=len(extraction.structure.footings) if extraction.structure else None,
-        columns=len(extraction.structure.columns) if extraction.structure else None,
-        beams=len(extraction.structure.beams) if extraction.structure else None,
-        slabs=len(extraction.structure.slabs) if extraction.structure else None,
-    )
+    entry = store.update_drawing(pid, did, **_entry_reading_fields(page, extraction))
     return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
 
 

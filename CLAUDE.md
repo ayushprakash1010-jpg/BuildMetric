@@ -176,17 +176,30 @@ Built:
     dimensions or quantity; `#n` for lines alike), quantities, statuses and item totals;
     `freeze` and `compare` (Decimal differences, pairing one to one, `verification_lapsed`
     for a VERIFIED line changed or removed, `VERIFICATION_LAPSED_SINCE_BASELINE`,
-    `BASELINE_*` issues). `app/review.py:fingerprint` is untouched;
+    `BASELINE_*` issues; unit-changed items suppress line differences). `app/review.py:fingerprint`
+    is untouched;
   - the `Changes` sheet (`excel/changes.py`, before the Review) with links to the Measurement
     sheet and `=F-E`, `=SUM` formulas; CLI `baseline` and `--baseline`;
   - the app stores baselines under `baselines/` of a project or an estimate, written once and
     never changed; routes `.../baselines`, `.../baselines/{bid}/changes`,
     `export.xlsx?baseline=`; the **Changes** tab (projects and estimates) with **Check again**.
+- drawing revisions (M7c-2):
+  - `drawing/draft.py:match_by_place` (shared with `drawing/draft_structure.py`: exact id,
+    exact boxes, then unique bounding-box overlap `PLACE_OVERLAP_MIN` with thin-box padding
+    `PLACE_MIN_EXTENT_PT`, strictly a reading tolerance in `drawing/`, not in `RuleSet`),
+    carrying manual finishes, heights, materials, sill finishes and bar-group member links over
+    when an entity shifts or resizes on a revision;
+  - non-destructive revision archiving (`Store.revise_drawing`, `drawings/revisions/<did>/rN.*`,
+    preserving sibling `file` shares, atomic validation before overwriting); `POST
+    .../drawings/{did}/revision` (carries `level`, `kind`, `profile`, `scale`, `region`,
+    `boundaries`, `edits`, and reports `lost_edits`), `GET .../revisions/{rev}[/file]`;
+  - UI **Revision** panel in Drawings review (upload, note, carried summary, lost-edit warnings,
+    archived downloads) and post-apply baseline diff link to **Changes**.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read); contract data: drawing revisions (M7c-2), progress and deviation
-statements (M7d), materials consumption (M7e); department template profiles (M7f).
+schedules are read); contract data: progress and deviation statements (M7d), materials
+consumption (M7e); department template profiles (M7f).
 
 ## Non-negotiable engineering rules
 

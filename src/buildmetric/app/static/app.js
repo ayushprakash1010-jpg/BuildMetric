@@ -47,6 +47,7 @@ const state = {
   estimateTimer: null,
   estimateResult: null,
   estimateNotice: null, // what an import or a copy did, shown once by the next view
+  revisionNotice: null, // what uploading a drawing revision carried over, and edits that stopped matching
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -256,6 +257,7 @@ async function route() {
         await loadProject(parts[1]);
         state.result = null;
         state.evidence = null;
+        state.revisionNotice = null;
         state.selected.clear();
       }
       state.tab = TABS.includes(parts[2]) ? parts[2] : "project";
@@ -852,7 +854,7 @@ async function viewDrawings() {
           drawings.map((d) => h(
             "tr",
             { class: d.id === state.drawingId ? "sub" : null },
-            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
+            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.revision > 1 ? h("span", { class: "prov", title: `Revision ${d.revision}` }, ` rev ${d.revision}`) : null, d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
             h("td", { class: "nowrap" }, d.page === undefined ? "" : `${d.page + 1} of ${d.pages}`),
             h("td", {}, fmt(d.title)),
             h("td", { class: "num" }, fmt(d.schedule_rows)),
@@ -1115,6 +1117,38 @@ function drawingReview(entry, ex) {
     ],
   );
   const notes = h("ul", { class: "issues" });
+  const diffBox = h("div", { class: "notes", style: "margin-top:8px" });
+  const refreshDiff = async (afterApply = false) => {
+    try {
+      const list = await api("GET", projectUrl("/baselines"));
+      const latest = list.find((b) => !b.broken);
+      if (!latest) return diffBox.replaceChildren();
+      const openChanges = () => {
+        state.changesBaseline = latest.id;
+        go("changes");
+      };
+      if (afterApply && !state.problems.length) {
+        try {
+          const c = await api("GET", projectUrl(`/baselines/${encodeURIComponent(latest.id)}/changes`));
+          const n = c.counts;
+          return diffBox.replaceChildren(
+            h(
+              "div",
+              { class: "row" },
+              h("span", { class: n.verifications_lapsed ? "warn" : "notes" }, `Since '${latest.label}': ${n.added} added, ${n.removed} removed, ${n.changed} changed (${n.items_changed} item(s); ${n.verifications_lapsed} verification(s) lapsed).`),
+              h("button", { class: "small", onclick: openChanges }, "Compare on Changes tab"),
+            ),
+          );
+        } catch (_) {}
+      }
+      diffBox.replaceChildren(
+        h("div", { class: "row" }, h("span", {}, `Baseline '${latest.label}' is saved.`), h("button", { class: "small", onclick: openChanges }, "Compare changes")),
+      );
+    } catch (_) {
+      diffBox.replaceChildren();
+    }
+  };
+  refreshDiff(false);
   const apply = async (replace = false) => {
     await flush();
     try {
@@ -1130,6 +1164,7 @@ function drawingReview(entry, ex) {
       state.meta = (await api("GET", projectUrl())).meta;
       await evidence();
       drawSelection();
+      await refreshDiff(true);
     } catch (e) {
       if (e.status === 409 && confirm(`${e.message}\n\nReplace them? The current model is kept in the history.`)) return apply(true);
       if (e.status !== 409) alert(e.message);
@@ -1149,10 +1184,13 @@ function drawingReview(entry, ex) {
       ex.kind === "structural" ? h("p", { class: "hint" }, "Adds the footing, column, beam and slab schedules and the members drawn on this level (upper framing plans skip columns unless you pick a lower storey below; repeat columns across storeys from the Structure tab). What you set by hand is kept when reading again; schedule conflicts are marked NEEDS REVIEW.") : h("p", { class: "hint" }, g
         ? "Adds the schedule as opening types, each closed space as a room (identical rooms grouped), each wall for brickwork, each opening with its host wall and the rooms on either side, and the outlines of the external faces. Then set the finishes of the rooms and check the walls. Applying again after edits keeps what you set by hand on the entries read again."
         : "Adds the schedule as opening types, the room labels as rooms (identical rooms grouped) and one opening group per tag. No walls were read, so assign the rooms of each opening by hand."),
+      entry.level ? h("p", { class: "notes" }, `Applied to ${entry.level}.${state.revisionNotice?.did === entry.id ? " Revision uploaded: review findings and edits below, then apply again to update the model." : ""}`) : null,
       datalist("dl-levels", (state.model.levels || []).map((l) => l.id)),
       h("div", { class: "row" }, field(tb.level ? `Level (the title says ${tb.level})` : "Level", level), isFramingWithCols ? field("Framing-plan columns", colsLevelSelect) : null, h("button", { class: "primary", onclick: () => apply(false) }, "Apply to model")),
       notes,
+      diffBox,
     ),
+    revisionPanel(entry),
     panel(
       `Findings (${ex.issues.length + (entry.dxf?.notes?.length || 0)})`,
       entry.dxf ? h("p", { class: "notes" }, `Converted from DXF (units: ${entry.dxf.units}), drawn at 1:${entry.dxf.ratio}. `, entry.dxf.notes.join(" ")) : null,
@@ -1249,11 +1287,89 @@ function kindPanel(entry, ex) {
   );
 }
 
+function revisionPanel(entry) {
+  const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf" });
+  const note = h("input", { placeholder: "e.g. Rev 2, shifted corridor wall", style: "width:220px" });
+  const status = h("span", { class: "muted" });
+  const upload = async () => {
+    if (!file.files.length) return alert("Choose a revised PDF or DXF first.");
+    const form = new FormData();
+    form.append("file", file.files[0]);
+    if (note.value.trim()) form.append("note", note.value.trim());
+    status.textContent = "Reading the revised drawing…";
+    try {
+      const r = await api("POST", projectUrl(`/drawings/${entry.id}/revision`), form, true);
+      state.revisionNotice = { did: entry.id, carried: r.carried };
+      await loadProject(state.pid);
+      state.evidence = null;
+      await evidence();
+      render();
+    } catch (e) {
+      status.textContent = "";
+      alert(e.message);
+    }
+  };
+  const notice = state.revisionNotice?.did === entry.id ? state.revisionNotice.carried : null;
+  const past = [...(entry.revisions || [])].reverse();
+  const rev = entry.revision || 1;
+  return panel(
+    `Revision (${rev})`,
+    h("p", { class: "hint" }, "Upload a revised PDF or DXF of this drawing. The current file is kept in revision history; layer roles, scale, region, boundaries, edits and level are carried over, and any edit that no longer matches is pointed out."),
+    entry.rev_note ? h("p", { class: "notes" }, `Current note: ${entry.rev_note}`) : null,
+    notice
+      ? h(
+          "div",
+          { class: "revision-summary", style: "margin-bottom:8px" },
+          h("p", { class: "notes" }, `Carried over: ${notice.kind}, scale (${notice.scale}), ${notice.profile_layers} layer override(s), ${notice.boundaries} boundary line(s), ${notice.edits_applied} of ${notice.edits_total} edit(s)${notice.level ? `, level ${notice.level}` : ""}.`),
+          notice.region_dropped ? h("p", { class: "warn-text" }, "Plan region was cleared because it fell outside the revised sheet size.") : null,
+          notice.lost_edits.length
+            ? h(
+                "div",
+                {},
+                h("p", { class: "err" }, `${notice.lost_edits.length} edit(s) no longer apply on this revision:`),
+                h("ul", { class: "issues" }, notice.lost_edits.map((e) => h("li", {}, `${e.id}: ${e.text} (${e.found} of ${e.of}${e.note ? ` — ${e.note}` : ""})`))),
+              )
+            : null,
+        )
+      : null,
+    h("div", { class: "row" }, field("Revised PDF or DXF", file), field("Revision note", note), h("button", { onclick: upload }, "Upload revision"), status),
+    past.length
+      ? h(
+          "details",
+          { style: "margin-top:8px" },
+          h("summary", {}, `Earlier revisions (${past.length})`),
+          h(
+            "div",
+            { class: "table-wrap", style: "margin-top:6px" },
+            table(
+              ["Rev", "File", "Archived", "Note", ""],
+              past.map((r) => h(
+                "tr",
+                {},
+                h("td", {}, `Rev ${r.revision}`),
+                h("td", {}, r.filename),
+                h("td", { class: "nowrap" }, new Date(r.archived_at).toLocaleString()),
+                h("td", { class: "notes" }, r.note || ""),
+                h("td", {}, h("a", { class: "button small", href: projectUrl(`/drawings/${entry.id}/revisions/${r.revision}/file`), target: "_blank" }, "Download")),
+              )),
+            ),
+          ),
+        )
+      : null,
+  );
+}
+
 function editsPanel(entry, ex, view) {
   const edits = entry.edits || [];
   const results = new Map((ex.edit_results || []).map((r) => [r.id, r]));
+  const lost = (ex.edit_results || []).filter((r) => r.found < r.of);
   const g = ex.geometry;
-  const boxOf = (id) => g && [...g.spaces, ...g.walls, ...g.openings].find((x) => x.id === id)?.bbox;
+  const st = ex.structure;
+  const shapes = [
+    ...(g ? [...g.spaces, ...g.walls, ...g.openings] : []),
+    ...(st ? [...st.footings, ...st.columns, ...st.beams, ...st.slabs] : []),
+  ];
+  const boxOf = (id) => shapes.find((x) => x.id === id)?.bbox;
   const remove = async (id) => {
     try {
       await api("DELETE", projectUrl(`/drawings/${entry.id}/edits/${encodeURIComponent(id)}`));
@@ -1266,6 +1382,7 @@ function editsPanel(entry, ex, view) {
   return panel(
     `Edits on the drawing (${edits.length})`,
     h("p", { class: "hint" }, "Changes made on the drawing: rooms named, spaces marked as not rooms or open to the sky, openings tagged, removed or added, walls removed or drawn, rooms drawn. They are kept with the drawing and applied every time it is read (also with other layer roles or another scale), until removed. Apply the drawing to the model again to use them."),
+    lost.length ? h("p", { class: "err" }, `${lost.length} edit(s) found nothing at some places on this reading (${lost.map((r) => r.id).join(", ")}). Remove edits that no longer belong to the drawing.`) : null,
     edits.length
       ? table(["Edit", "What", "Found", ""], edits.map((e) => {
           const r = results.get(e.id);

@@ -38,7 +38,7 @@ from buildmetric.model.changes import (
     LineChange,
     TakeoffChanges,
 )
-from buildmetric.model.enums import Severity, Status
+from buildmetric.model.enums import Severity, Status, Unit
 from buildmetric.model.results import EstimateResult, Issue, MeasurementLine, TakeoffResult
 
 _ZERO = Decimal(0)
@@ -154,7 +154,20 @@ def compare(baseline: Baseline, result: TakeoffResult | EstimateResult) -> Takeo
         )
     issues = _context_issues(baseline, now)
     pairs = _pair(baseline.lines, now.lines)
-    changes = [c for c in (_line_change(old, new) for old, new in pairs) if c is not None]
+    old_units = {(i.block, i.code): i.unit for i in baseline.items}
+    new_units = {(i.block, i.code): i.unit for i in now.items}
+    diff_units = {
+        key: (old_units[key], new_units[key])
+        for key in set(old_units) & set(new_units)
+        if old_units[key] != new_units[key]
+    }
+    changes = [
+        c
+        for c in (
+            _line_change(old, new, diff_units.get(_item_of((old, new)))) for old, new in pairs
+        )
+        if c is not None
+    ]
     unchanged = len(pairs) - len(changes)
     items = _item_changes(baseline, now, changes, issues)
     for item in items:
@@ -278,9 +291,18 @@ def _show(value: Decimal | None) -> str:
     return "-" if value is None else str(value)
 
 
-def _line_change(old: BaselineLine | None, new: BaselineLine | None) -> LineChange | None:
+def _line_change(
+    old: BaselineLine | None,
+    new: BaselineLine | None,
+    units_differ: tuple[Unit, Unit] | None = None,
+) -> LineChange | None:
     line = new or old
     assert line is not None
+    unit_note = (
+        f"unit {units_differ[0].value} -> {units_differ[1].value} (not compared)"
+        if units_differ
+        else None
+    )
     common = {
         "key": line.key,
         "block": line.block,
@@ -297,18 +319,21 @@ def _line_change(old: BaselineLine | None, new: BaselineLine | None) -> LineChan
     }
     if old is None:
         assert new is not None
+        what = ["not in the baseline"] + ([unit_note] if unit_note else [])
         return LineChange(
             **common,
             change="added",
-            difference=new.quantity,
-            what=["not in the baseline"],
+            difference=None if units_differ else new.quantity,
+            what=what,
         )
     if new is None:
+        what = ["no longer measured"] + ([unit_note] if unit_note else [])
+        diff = None if (old.quantity is None or units_differ) else -old.quantity
         return LineChange(
             **common,
             change="removed",
-            difference=None if old.quantity is None else -old.quantity,
-            what=["no longer measured"],
+            difference=diff,
+            what=what,
             verification_lapsed=old.status == Status.VERIFIED,
         )
     what = [
@@ -325,8 +350,10 @@ def _line_change(old: BaselineLine | None, new: BaselineLine | None) -> LineChan
         what.append(f"location '{old.location}' -> '{new.location}'")
     if old.sources != new.sources:
         what.append(f"from {', '.join(new.sources) or '-'} (was {', '.join(old.sources) or '-'})")
+    if unit_note:
+        what.append(unit_note)
     difference = None
-    if old.quantity is not None and new.quantity is not None:
+    if not units_differ and old.quantity is not None and new.quantity is not None:
         difference = new.quantity - old.quantity
     if what:
         lapsed = old.status == Status.VERIFIED and new.status != Status.VERIFIED

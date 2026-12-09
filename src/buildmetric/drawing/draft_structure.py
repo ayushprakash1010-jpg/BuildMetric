@@ -22,7 +22,7 @@ import re
 from collections import defaultdict
 from typing import Any
 
-from buildmetric.drawing.draft import DRAWING_PROVENANCE, Draft, DraftConflict
+from buildmetric.drawing.draft import DRAWING_PROVENANCE, Draft, DraftConflict, match_by_place
 from buildmetric.drawing.draft_bars import draft_bar_groups, earlier_groups, starts_with_level
 from buildmetric.drawing.models import (
     BeamScheduleRow,
@@ -154,7 +154,7 @@ def apply_structure(
         "frame_beams": beams,
         "slabs": slabs,
     }
-    notes += _carry_over(earlier, new, previous_evidence or {}, evidence, auto_desc)
+    notes += _carry_over(out, earlier, new, previous_evidence or {}, evidence, auto_desc)
     for key in _INSTANCE_KEYS:
         out[key] += new[key]
     if bars:
@@ -690,25 +690,20 @@ def _slabs(
 
 
 def _carry_over(
+    model: dict[str, Any],
     earlier: dict[str, list[dict[str, Any]]],
     new: dict[str, list[dict[str, Any]]],
     old_evidence: dict[str, list[Box]],
     new_evidence: dict[str, list[Box]],
     auto_desc: dict[str, str] | None = None,
 ) -> list[str]:
-    def place(boxes: list[Box] | None) -> frozenset | None:
-        return frozenset(tuple(round(v, 1) for v in b) for b in boxes) if boxes else None
-
     auto_desc = auto_desc or {}
+    renamed: dict[str, str] = {}
     kept = 0
     for key, entries in new.items():
-        by_id = {e["id"]: e for e in earlier[key]}
-        by_place = {place(old_evidence.get(e["id"])): e for e in earlier[key]}
-        by_place.pop(None, None)
-        for entry in entries:
-            old = by_id.get(entry["id"]) or by_place.get(place(new_evidence.get(entry["id"])))
-            if old is None:
-                continue
+        for old, entry in match_by_place(earlier[key], entries, old_evidence, new_evidence):
+            if old["id"] != entry["id"]:
+                renamed[old["id"]] = entry["id"]
             carried = False
             for name in _KEPT[key]:
                 if name in ("on_ground", "landing"):
@@ -735,6 +730,12 @@ def _carry_over(
                 entry["type"] = old["type"]
                 carried = True
             kept += carried
+    if renamed:
+        for group in model.get("bar_groups") or []:
+            if group.get("member") in renamed:
+                group["member"] = renamed[group["member"]]
+            if group.get("members"):
+                group["members"] = [renamed.get(m, m) for m in group["members"]]
     if kept:
         return [
             f"Kept what was set by hand on {kept} structural member(s) read again "

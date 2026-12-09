@@ -209,20 +209,30 @@ def test_a_line_whose_entities_changed_is_paired_by_its_text():
     assert pit_line.what == ["Nos 1 -> 2", "Qty 2.000 -> 4.000"]
 
 
-def test_another_unit_or_rule_set_is_reported_not_compared():
+def test_another_unit_or_rule_set_is_reported_not_compared(tmp_path):
     before = make_model(items=[pit("P", "Cum", 2000, 1000, 500)])
     after = make_model(items=[pit("P", "Sqm", 2000, 1000)])
     baseline = freeze(takeoff(before), label="Tender", created_at=WHEN)
     other = rules().model_copy(update={"version": "9.9.9"})
-    changes = compare(baseline, run_takeoff(after, other))
+    now = run_takeoff(after, other)
+    changes = compare(baseline, now)
     [p] = changes.items
     assert (p.change, p.difference) == ("changed", None)
+    assert (p.line_difference, p.line_difference_status) == (D("0"), Status.MISSING_INFO)
+    [line] = changes.lines
+    assert line.difference is None
+    assert "unit Cum -> Sqm (not compared)" in line.what
     codes = [(i.severity, i.code) for i in changes.issues]
     assert codes == [
         (Severity.WARNING, "BASELINE_RULESET_DIFFERS"),
         (Severity.WARNING, "BASELINE_UNIT_DIFFERS"),
     ]
     assert "india_pwd_default@0.7.0 then, india_pwd_default@9.9.9 now" in changes.issues[0].message
+    out = write_workbook(now, tmp_path / "unit_diff.xlsx", generated_at=WHEN, changes=changes)
+    ws = openpyxl.load_workbook(out)["Changes"]
+    pit_row = next(r for r in range(1, ws.max_row + 1) if ws.cell(r, 1).value == "P")
+    assert ws.cell(pit_row, 7).value == "units differ"
+    assert _recalculated(out) > 0
 
 
 def test_a_baseline_is_frozen_strict_and_read_back_as_written():

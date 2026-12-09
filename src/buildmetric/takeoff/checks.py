@@ -157,11 +157,16 @@ def check_model(ctx: Context) -> list[Issue]:
                 if len(unique) > 1
                 else f"BOQ item {unique[0]} measures twice"
             )
+            what = (
+                "external faces"
+                if calculator in ("external_plaster", "external_paint")
+                else "rooms"
+            )
             issues.append(
                 Issue(
                     severity=Severity.WARNING,
                     code="ITEMS_OVERLAP",
-                    message=f"{who} {calculator} finish '{finish}', so the same rooms are "
+                    message=f"{who} {calculator} finish '{finish}', so the same {what} are "
                     "measured more than once.",
                     entities=[f"boq:{code}" for code in unique],
                 )
@@ -223,21 +228,41 @@ def check_model(ctx: Context) -> list[Issue]:
                 )
 
     for face in model.external_faces:
-        if not face.finish:
-            reason = "has no finish"
-        elif not measured("external_plaster", face.finish, face.level):
-            reason = f"has finish '{face.finish}', which no external_plaster BOQ item measures"
+        if face.steps:
+            step_sum = sum(s.length_mm * s.count for s in face.steps)
+            if step_sum != face.length_mm:
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FACE_STEPS_LENGTH_MISMATCH",
+                        message=f"External face {face.id} ({face.description}): step lengths sum "
+                        f"to {step_sum} mm, which differs from face length {face.length_mm} mm.",
+                        entities=[face.id],
+                    )
+                )
+        reasons: list[str] = []
+        if not face.finish and not face.paint_finish:
+            reasons.append("has no finish or paint_finish")
         else:
-            continue
-        issues.append(
-            Issue(
-                severity=Severity.WARNING,
-                code="FACE_NOT_MEASURED",
-                message=f"External face {face.id} ({face.description}, {face.length_mm} mm) "
-                f"{reason}, so it is not measured.",
-                entities=[face.id],
+            if face.finish and not measured("external_plaster", face.finish, face.level):
+                reasons.append(
+                    f"has finish '{face.finish}', which no external_plaster BOQ item measures"
+                )
+            if face.paint_finish and not measured("external_paint", face.paint_finish, face.level):
+                reasons.append(
+                    f"has paint_finish '{face.paint_finish}', which no external_paint BOQ item "
+                    "measures"
+                )
+        for reason in reasons:
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="FACE_NOT_MEASURED",
+                    message=f"External face {face.id} ({face.description}, {face.length_mm} mm) "
+                    f"{reason}, so it is not measured.",
+                    entities=[face.id],
+                )
             )
-        )
     for beam in model.beams:
         room = ctx.rooms[beam.room]
         if not room.finishes.get("ceiling_plaster"):

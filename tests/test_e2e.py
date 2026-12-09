@@ -1745,3 +1745,90 @@ def test_template_profile_picker_export_journey(server, browser, tmp_path):
     sum_vals = [v for row in est_wb["Summary"].iter_rows(values_only=True) for v in row if v]
     assert any("pwd_signoff_lakh: DRAFT_UNCONFIRMED" in str(v) for v in sum_vals)
     assert errors == []
+
+
+def test_external_gables_steps_and_paint_journey(server, browser, tmp_path):
+    """Add external_plaster and external_paint BOQ items, enter an external face with steps
+    and a gable peak on the Walls tab, run takeoff and export Excel with exact engine totals."""
+    from tests.helpers import item, make_model
+
+    model = make_model(
+        items=[
+            item("92", "external_plaster", finish="ext"),
+            item("93", "external_paint", finish="apex"),
+        ]
+    )
+    created = _send(server, "/api/projects", "POST", {"name": "E2E External Gable"})
+    pid = created["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+
+    page.goto(f"{server}/#/p/{pid}/walls")
+    faces = panel("External faces")
+    faces.wait_for(timeout=30000)
+    faces.get_by_role("button", name="Add external face").click()
+    face_row = faces.locator("tbody tr").first
+    face_inputs = face_row.locator("input")
+    face_inputs.nth(1).fill("West gable facade")  # Description
+    face_inputs.nth(2).fill("10000")  # Length (mm)
+    face_inputs.nth(5).fill("ext")  # Finish (plaster)
+    face_inputs.nth(6).fill("apex")  # Paint finish
+    face_inputs.nth(6).press("Tab")
+    saved()
+
+    # Reload hash/tab so External face steps & gables refreshes its selector with X1.
+    page.locator("#tabs a[data-tab=boq]").click()
+    page.locator("#tabs a[data-tab=walls]").click()
+    shapes = panel("External face steps & gables")
+    shapes.wait_for(timeout=30000)
+
+    # Add two steps summing to 10,000 mm: 6.000 x 3.000 (=18.000) + 4.000 x 1.500 (=6.000).
+    shapes.get_by_role("button", name="Add step").click()
+    steps_tbl = shapes.locator("table.edit").nth(0)
+    s1 = steps_tbl.locator("tbody tr").nth(0).locator("input")
+    s1.nth(1).fill("6000")
+    s1.nth(2).fill("3000")
+    shapes.get_by_role("button", name="Add step").click()
+    s2 = steps_tbl.locator("tbody tr").nth(1).locator("input")
+    s2.nth(1).fill("4000")
+    s2.nth(2).fill("1500")
+    s2.nth(2).press("Tab")
+    saved()
+
+    # Add a gable peak: 0.5 x 6.000 x 1.000 = 3.000 -> total 18 + 6 + 3 = 27.000 Sqm each.
+    shapes.get_by_role("button", name="Add gable").click()
+    gables_tbl = shapes.locator("table.edit").nth(1)
+    g1 = gables_tbl.locator("tbody tr").nth(0).locator("input")
+    g1.nth(1).fill("6000")
+    g1.nth(2).fill("1000")
+    g1.nth(2).press("Tab")
+    saved()
+
+    page.locator("#tabs a[data-tab=takeoff]").click()
+    page.get_by_role("button", name="Run takeoff").click()
+    page.get_by_text("27.000").first.wait_for(timeout=30000)
+    # Both external_plaster (92) and external_paint (93) measure 27.000 Sqm cleanly.
+    res = _api(server, f"/api/projects/{pid}/takeoff", "POST")
+    totals = {i["code"]: i["total"] for i in res["items"]}
+    assert totals == {"92": "27.000", "93": "27.000"}
+    assert [i["code"] for i in res["issues"]] == ["RULESET_UNCONFIRMED"]
+
+    page.get_by_role("button", name="Export Excel…").click()
+    with page.expect_download() as dl:
+        page.get_by_role("button", name="Download Excel").click()
+    out_xlsx = tmp_path / "e2e_ext.xlsx"
+    dl.value.save_as(out_xlsx)
+    assert "Measurement" in openpyxl.load_workbook(out_xlsx, read_only=True).sheetnames
+    assert errors == []

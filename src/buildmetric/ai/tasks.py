@@ -60,13 +60,14 @@ Calculators:
 - wall_paint: painting/distempering internal walls, Sqm.
 - ceiling_plaster: plaster to ceilings/soffits, Sqm.
 - external_plaster: plaster or other finish to the outside faces of external walls, Sqm.
+- external_paint: exterior painting/weatherproof coat to the outside faces of external walls, Sqm.
 - brickwork: brick or block masonry walls, Cum (or Sqm for half-brick walls).
 - openings: door and window items measured per opening: shutters, windows, ventilators or
   glazing by area (Sqm), frames by length (Rmt), fittings counted per door or window (Nos).
 - none: anything else (earthwork, concrete, steel, electrical, plumbing, ...).
 
-For flooring, skirting, dado, wall_plaster, wall_paint, ceiling_plaster and external_plaster
-also give a short
+For flooring, skirting, dado, wall_plaster, wall_paint, ceiling_plaster, external_plaster and
+external_paint also give a short
 finish key (lowercase letters/digits/underscore, e.g. vitrified, kota, ceramic, plaster12,
 emulsion) that will link rooms to the item; reuse one key for items describing the same material.
 For brickwork give the material (brick, block, ...) and the wall thickness in mm if the

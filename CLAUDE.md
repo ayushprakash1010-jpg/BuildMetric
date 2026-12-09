@@ -235,10 +235,26 @@ Built:
     `buildmetric profiles` and `--profile` on `takeoff`/`estimate`; API `GET /api/profiles` and
     `?profile=` on `/export.xlsx` (restricted to packaged presets); UI template picker beside
     Excel export buttons.
+  - External faces with gables/steps and external painting (M7g-1):
+    - `ExternalStep`, `ExternalGable`, `ExternalFace.paint_finish` / `steps` / `gables` /
+      `gable_only` (`model/building.py`, strict mutual-exclusion and opening-uniqueness
+      validation), `calculator: external_paint` in `FINISH_CALCULATORS` (`Sqm`);
+    - `RuleSet.external_paint` (`ExternalPaintRules` extending `ExternalFinishRules` with
+      `surface_factor > 0`, optional for pre-0.8.0 compatibility; preset `india_pwd_default`
+      `0.8.0` sets flat `1.0` and mirrors `external_plaster` bands as a `DRAFT_UNCONFIRMED`
+      starting point, never inventing unverified rough/corrugated coefficients or Part 15
+      bands);
+    - `takeoff/external.py` (`external_plaster` & `external_paint` sharing `_external_finish`:
+      stepped wall lines + per-step or whole-face openings, `0.5 x base x height` gable peaks,
+      `surface_factor` applied uniformly to `Nos` for Excel formula parity);
+    - `takeoff/checks.py`: `FACE_STEPS_LENGTH_MISMATCH` and `FACE_NOT_MEASURED` on `paint_finish`;
+      `drawing/draft.py`: `_KEPT_FIELDS["external_faces"]` carries `paint_finish`, `steps`,
+      `gables`, `gable_only` across revisions & remaps `step["openings"]`;
+    - Walls UI **Paint finish** column/bulk setter + **External face steps & gables** editor.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
-elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read); external plaster & painting from elevations (M7g).
+elevations (face heights/steps/gables are entered); reinforcement read from sections or plans
+(only schedules are read); elevation drawing reader (`M7g-2`).
 
 ## Non-negotiable engineering rules
 

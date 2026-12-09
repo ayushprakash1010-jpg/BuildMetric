@@ -94,9 +94,12 @@ class Context:
         ]
 
     def faces_for(self, item: BoqItem, level_id: str) -> list[ExternalFace]:
-        """External faces on a level whose finish matches the item."""
+        """External faces on a level whose finish (or paint_finish) matches the item."""
+        attr = "paint_finish" if item.calculator == "external_paint" else "finish"
         return [
-            f for f in self.model.external_faces if f.level == level_id and f.finish == item.finish
+            f
+            for f in self.model.external_faces
+            if f.level == level_id and getattr(f, attr) == item.finish
         ]
 
     @staticmethod

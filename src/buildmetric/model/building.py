@@ -31,6 +31,7 @@ CalculatorName = Literal[
     "wall_paint",
     "ceiling_plaster",
     "external_plaster",
+    "external_paint",
     "brickwork",
     "openings",
     "excavation",
@@ -105,6 +106,7 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "wall_paint": frozenset({Unit.SQM}),
     "ceiling_plaster": frozenset({Unit.SQM}),
     "external_plaster": frozenset({Unit.SQM}),
+    "external_paint": frozenset({Unit.SQM}),
     "brickwork": frozenset({Unit.CUM, Unit.SQM}),
     #: Sqm: width x height (of the shutter, with frame_mm); Nos: openings or leaves; Rmt: frame.
     "openings": frozenset({Unit.SQM, Unit.NOS, Unit.RMT}),
@@ -135,7 +137,7 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
 #: Calculator -> units it can produce.
 ALLOWED_UNITS = _ALLOWED_UNITS
 #: Calculators that measure what opts in by a finish key (rooms, external faces).
-FINISH_CALCULATORS: tuple[str, ...] = (*ROOM_CALCULATORS, "external_plaster")
+FINISH_CALCULATORS: tuple[str, ...] = (*ROOM_CALCULATORS, "external_plaster", "external_paint")
 
 
 def _code_to_str(value: object) -> object:
@@ -825,24 +827,63 @@ class LintelRule(_Strict):
         return bool(self.kinds and otype is not None and otype.kind in self.kinds)
 
 
+class ExternalStep(_Strict):
+    """One horizontal bay/step of a stepped exterior wall or parapet."""
+
+    description: str = "Step"
+    length_mm: PositiveInt
+    height_mm: PositiveInt
+    count: PositiveInt = 1
+    openings: list[str] = Field(default_factory=list)
+
+
+class ExternalGable(_Strict):
+    """A triangular gable wall peak above eaves: area = 1/2 x base x height."""
+
+    description: str = "Gable"
+    base_mm: PositiveInt
+    height_mm: PositiveInt
+    count: PositiveInt = 1
+
+
 class ExternalFace(_Strict):
     """The outside faces of walls along one outline: round the building, or round a courtyard,
-    duct or light well inside it. Measured by external finish items through ``finish``."""
+    duct or light well inside it, with optional horizontal height steps and triangular gable
+    peaks. Measured by external plaster and external paint items through ``finish`` and
+    ``paint_finish``."""
 
     id: str
     level: str
     description: str
     #: Length of the faces along the walls (openings included; open stretches left out).
     length_mm: PositiveInt
-    #: Overrides the level's external height.
+    #: Overrides the level's external height (leave None when giving steps or gable_only).
     height_mm: PositiveInt | None = None
     #: Number of identical outlines this entry represents (e.g. 3 ducts alike).
     count: PositiveInt = 1
-    #: Finish key measured by an external_plaster item; None: not measured (reported).
+    #: Finish key measured by an external_plaster item; None: not plastered.
     finish: str | None = None
+    #: Finish key measured by an external_paint item; None: not painted.
+    paint_finish: str | None = None
+    #: Horizontal height steps replacing a uniform height (length_mm should match the face).
+    steps: list[ExternalStep] = Field(default_factory=list)
+    #: Triangular gable peaks added above the wall body (each 1/2 x base x height).
+    gables: list[ExternalGable] = Field(default_factory=list)
+    #: Standalone gable peak(s) without a rectangular wall body beneath them.
+    gable_only: bool = False
     #: Opening entries in these faces (each with its whole count), deducted by the rule set.
     openings: list[str] = Field(default_factory=list)
     provenance: Provenance = Provenance.USER_INPUT
+
+    @model_validator(mode="after")
+    def _shape_consistent(self) -> ExternalFace:
+        if self.steps and self.height_mm is not None:
+            raise ValueError(f"external face {self.id}: give height_mm or steps, not both")
+        if self.gable_only and (self.steps or self.height_mm is not None or not self.gables):
+            raise ValueError(
+                f"external face {self.id}: gable_only requires gables and no height_mm or steps"
+            )
+        return self
 
 
 class ItemPart(_Strict):
@@ -1094,8 +1135,13 @@ class ProjectModel(_Strict):
         for face in self.external_faces:
             if face.level not in level_ids:
                 problems.append(f"external face {face.id}: unknown level '{face.level}'")
-            _require_unique(problems, f"opening in external face {face.id}", face.openings)
-            for op_id in face.openings:
+            step_ops = [op_id for step in face.steps for op_id in step.openings]
+            _require_unique(
+                problems,
+                f"opening in external face {face.id}",
+                [*face.openings, *step_ops],
+            )
+            for op_id in (*face.openings, *step_ops):
                 op = openings.get(op_id)
                 if op is None:
                     problems.append(f"external face {face.id}: unknown opening '{op_id}'")

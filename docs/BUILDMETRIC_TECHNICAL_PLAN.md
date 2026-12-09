@@ -1362,7 +1362,17 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       UI template picker beside Export buttons; `tests/test_profiles.py` (including full
       `excel_eval` recalculation across custom-renamed sheets), `tests/test_app_estimate.py`,
       and `test_template_profile_picker_export_journey` in `test_e2e.py`.
-  - M7g-1 and M7g-2: elevations.
+  - M7g-1 and M7g-2: elevations:
+    - **M7g-1 (built):** manual horizontal wall **steps**, triangular **gables** (`0.5 x base x height`
+      or `gable_only`), and **`external_paint`** (`ExternalStep`, `ExternalGable`,
+      `ExternalFace.paint_finish` / `steps` / `gables` / `gable_only`; `ExternalPaintRules` with
+      `surface_factor > 0`, optional for pre-`0.8.0` rule sets; preset `india_pwd_default@0.8.0`
+      sets `surface_factor: 1.0` and mirrors `external_plaster` bands with `DRAFT_UNCONFIRMED`
+      citations; `takeoff/external.py`, `checks.py` `FACE_STEPS_LENGTH_MISMATCH`, `draft.py`
+      carry-over & `step.openings` remapping; Walls UI paint finish + steps/gables editor;
+      tests in `test_external.py`, `test_rules.py`, and `test_external_gables_steps_and_paint_journey`
+      in `test_e2e.py`).
+    - **M7g-2 (next):** elevation drawing reader proposals.
 - **Decisions** (2026-12-09):
   - an estimate groups blocks, and each block is an ordinary building model (in the app, one project);
   - every block is measured by the same rules (`RuleSet.same_rules`), and an unconfirmed rule set in any block is shown on the estimate's sheets;

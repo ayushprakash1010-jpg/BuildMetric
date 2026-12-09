@@ -92,6 +92,14 @@ class ExternalFinishRules(_Strict):
         return _band_for(self.bands, area_m2)
 
 
+class ExternalPaintRules(ExternalFinishRules):
+    """Rules for finishes painted on outside wall faces (external paint). Inherits the band,
+    one-face, reveal and sill settings and adds ``surface_factor`` for textured/corrugated faces
+    when the contract or IS 1200 Part 15 specifies one (1.0 for flat smooth surfaces)."""
+
+    surface_factor: Dec = Field(default=Decimal("1.0"), gt=0)
+
+
 def _check_bands(bands: list[OpeningBand]) -> None:
     if bands[-1].max_area_m2 is not None:
         raise ValueError("the last opening band must have max_area_m2: null (no upper limit)")
@@ -301,6 +309,8 @@ class RuleSet(_Strict):
     #: (see dado).
     ceiling: CeilingRules | None = None
     external_plaster: ExternalFinishRules | None = None
+    #: External painting; None in rule sets written before it existed (0.7.0 and older).
+    external_paint: ExternalPaintRules | None = None
     brickwork: BrickworkRules
     #: Door and window items; None in rule sets written before they existed (see dado).
     openings: OpeningsRules | None = None

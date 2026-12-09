@@ -8,13 +8,13 @@
 # NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
 # against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.7.0
+version: 0.8.0
 status: DRAFT_UNCONFIRMED
 description: >
   Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling, external
-  plaster, masonry, door/window items, structural excavation, concrete and formwork, bar
-  bending schedules, and the amounts of a priced estimate. Quantities in m / m2 / m3, 3
-  decimals; amounts in rupees, 2 decimals, the grand total to the rupee.
+  plaster and external paint, masonry, door/window items, structural excavation, concrete and
+  formwork, bar bending schedules, and the amounts of a priced estimate. Quantities in m / m2 /
+  m3, 3 decimals; amounts in rupees, 2 decimals, the grand total to the rupee.
 
 rounding:
   quantity_decimals: 3
@@ -73,6 +73,16 @@ external_plaster:
   one_face_factor: 0.5
   reveal_depth_share: 0.5
   sill_surface_kinds: [window, ventilator, glazing]
+
+external_paint:
+  bands:
+    - {max_area_m2: 0.5, mode: none}
+    - {max_area_m2: 3.0, mode: one_face}
+    - {max_area_m2: null, mode: all_faces, add_jambs: true}
+  one_face_factor: 0.5
+  reveal_depth_share: 0.5
+  sill_surface_kinds: [window, ventilator, glazing]
+  surface_factor: 1.0
 
 brickwork:
   min_deductible_opening_m2: 0.1
@@ -159,6 +169,11 @@ citations:
   external_plaster.one_face_factor: "IS 1200 (Part 12):1976 cl. 3.8.1(b)(2): faces plastered differently (outside plaster, inside plaster) with equal reveals, 50 percent of the opening deducted from each face; observed in a state PWD measurement sheet (-0.5 per external opening) - confirm"
   external_plaster.reveal_depth_share: "Assumption: frames set in the middle of the wall, so the outside reveal is half the wall thickness; IS 1200 (Part 12):1976 cl. 3.8.2 measures reveals as laid - confirm against the drawings"
   external_plaster.sill_surface_kinds: "IS 1200 (Part 12):1976 cl. 3.8.2 measures sills of openings over 3 m2; doors have no sill surface - confirm"
+  external_paint.bands: "Mirrors IS 1200 (Part 12):1976 plaster bands as a draft starting point; IS 1200 (Part 15):1987 states painting opening deductions separately - confirm"
+  external_paint.one_face_factor: "Mirrors external_plaster.one_face_factor (0.5) as a draft starting point - confirm against IS 1200 (Part 15) and contract"
+  external_paint.reveal_depth_share: "Mirrors external_plaster.reveal_depth_share (0.5) as a draft starting point - confirm against drawings, contract and IS 1200 (Part 15)"
+  external_paint.sill_surface_kinds: "Mirrors external_plaster.sill_surface_kinds (check against IS 1200 (Part 15)) - confirm"
+  external_paint.surface_factor: "Flat external wall surface coefficient 1.0 (no unverified multiplying factor); set per contract or IS 1200 (Part 15) for roughcast, sand-faced or corrugated finishes - confirm"
   brickwork.min_deductible_opening_m2: "IS 1200 (Part 3):1976 cl. 4.1.4(b): no deduction for openings up to 0.1 m2 in area"
   openings.frame_sill_kinds: "Observed in a state PWD measurement sheet: door frames and frame fasteners measured as 2 x height + width per door (no sill member); windows and ventilators framed on four sides - confirm"
   excavation.working_space_mm: "Observed in a state PWD measurement sheet: footing excavation 300 mm beyond the PCC bed on every side. IS 1200 (Part 1):1992 cl. 4.2.5 and 4.2.5.1: for work which requires formwork, the quantity on the authorised working space or the quantity actually excavated, whichever is less; where the working space is not specified, 600 mm from the face of the substructure at its lowest level - confirm"

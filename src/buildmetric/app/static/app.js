@@ -4,7 +4,7 @@
 // nodes, never as HTML.
 
 const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster"];
-const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "reinforcement", "manual", "derived"];
+const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_paint", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "reinforcement", "manual", "derived"];
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "changes", "history"];
@@ -51,6 +51,7 @@ const state = {
   progressBillIndex: null, // active bill index in the Progress tab
   profiles: null, // packaged workbook template profiles from GET /api/profiles
   profileId: "", // selected workbook template profile id for Excel export ("" = default)
+  selectedFaceId: null, // active ExternalFace id in the Walls steps & gables editor
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -2359,7 +2360,15 @@ async function viewWalls() {
       addLabel: "Add wall",
       focus: (w) => w.id,
     }),
-  ), facesPanel()];
+  ), facesPanel(), faceShapesPanel()];
+}
+
+function faceShapeSummary(f) {
+  const parts = [];
+  if (f.steps?.length) parts.push(`${f.steps.length} step(s)`);
+  if (f.gables?.length) parts.push(`${f.gables.length} gable(s)`);
+  if (f.gable_only) parts.push("gable only");
+  return parts.length ? parts.join(", ") : "rect";
 }
 
 function facesPanel() {
@@ -2367,6 +2376,7 @@ function facesPanel() {
   m.external_faces = m.external_faces || [];
   const faces = m.external_faces;
   const finish = h("input", { list: "fin-external_plaster", placeholder: "finish key", style: "width:140px" });
+  const paintFinish = h("input", { list: "fin-external_paint", placeholder: "paint key", style: "width:140px" });
   const setAll = () => {
     for (const f of faces) {
       if (finish.value.trim()) f.finish = finish.value.trim();
@@ -2375,33 +2385,123 @@ function facesPanel() {
     changed();
     render();
   };
+  const setAllPaint = () => {
+    for (const f of faces) {
+      if (paintFinish.value.trim()) f.paint_finish = paintFinish.value.trim();
+      else delete f.paint_finish;
+    }
+    changed();
+    render();
+  };
   return panel(
     "External faces",
-    h("p", { class: "hint" }, "The outside faces of the walls along each outline: round the building, and round each courtyard, duct or light well (mark a duct open to the sky on the drawing). Read from the drawing as the purple outline; check them there with ◎. An external plaster item measures the faces whose finish is its finish key: length × height (the face's, else the level's external height), less the openings listed, by the rule set's opening bands."),
+    h("p", { class: "hint" }, "The outside faces of the walls along each outline: round the building, and round each courtyard, duct or light well (mark a duct open to the sky on the drawing). Read from the drawing as the purple outline; check them there with ◎. An external_plaster item measures faces by Finish and an external_paint item measures faces by Paint finish: rectangular height (the face's, else the level's external height) or horizontal steps, plus any gable peaks below, less the openings listed."),
     datalist("fin-external_plaster", finishKeys("external_plaster")),
+    datalist("fin-external_paint", finishKeys("external_paint")),
     editTable(faces, [
       evidenceButton((f) => f.id),
-      { label: "Id", key: "id", required: true, width: 80 },
+      { label: "Id", key: "id", required: true, width: 70 },
       { label: "Level", key: "level", type: "select", options: levelOptions, required: true },
-      { label: "Description", key: "description", required: true, width: 180 },
-      { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 90 },
-      { label: "Height (mm)", key: "height_mm", type: "int", num: true, dropEmpty: true, width: 80, help: "Overrides the level's external height" },
+      { label: "Description", key: "description", required: true, width: 170 },
+      { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 85 },
+      { label: "Height (mm)", key: "height_mm", type: "int", num: true, dropEmpty: true, width: 80, help: "Uniform height (leave empty when using steps or gable_only; else overrides the level's external height)" },
       { label: "Count", key: "count", type: "int", num: true, dropEmpty: true, placeholder: "1", width: 50, help: "Identical outlines (e.g. 3 ducts alike)" },
-      { label: "Finish", key: "finish", list: "fin-external_plaster", dropEmpty: true, width: 100, help: "Finish key of an external plaster BOQ item" },
+      { label: "Finish", key: "finish", list: "fin-external_plaster", dropEmpty: true, width: 95, help: "Finish key of an external plaster BOQ item" },
+      { label: "Paint finish", key: "paint_finish", list: "fin-external_paint", dropEmpty: true, width: 95, help: "Finish key of an external paint BOQ item" },
       {
         label: "Openings in it",
         key: "openings",
-        width: 220,
+        width: 180,
         help: "Opening entries (ids) in these faces, each with its whole count",
         parse: (v) => wordList(v) || [],
       },
+      { label: "Shape", type: "readonly", get: faceShapeSummary, help: "Edit steps & gable peaks in the panel below" },
       provCol,
     ], {
       newRow: () => ({ id: `X${faces.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, openings: [] }),
       addLabel: "Add external face",
       focus: (f) => f.id,
       empty: "No external faces. Apply a drawing with walls, or add them by hand.",
-      extra: h("span", { class: "row" }, field("Finish of every face (empty clears it)", finish), h("button", { onclick: setAll, disabled: !faces.length }, "Apply")),
+      extra: h("span", { class: "row" }, field("Finish of every face (empty clears it)", finish), h("button", { onclick: setAll, disabled: !faces.length }, "Apply"), field("Paint finish (every face)", paintFinish), h("button", { onclick: setAllPaint, disabled: !faces.length }, "Set paint")),
+    }),
+  );
+}
+
+function faceShapesPanel() {
+  const m = state.model;
+  const faces = m.external_faces || [];
+  if (!faces.length) {
+    return panel("External face steps & gables", h("p", { class: "muted" }, "Add an external face above to define horizontal height steps or triangular gable peaks."));
+  }
+  let active = faces.find((f) => f.id === state.selectedFaceId);
+  if (!active) {
+    active = faces.find((f) => (f.steps?.length || f.gables?.length || f.gable_only)) || faces[0];
+    state.selectedFaceId = active.id;
+  }
+  active.steps = active.steps || [];
+  active.gables = active.gables || [];
+  const pick = h(
+    "select",
+    {
+      class: "face-shape-select",
+      "aria-label": "Select external face for steps and gables",
+      onchange: (e) => {
+        state.selectedFaceId = e.target.value;
+        render();
+      },
+    },
+    faces.map((f) => h("option", { value: f.id, selected: f.id === active.id }, `${f.id} (${f.level}: ${f.description || "?"})`)),
+  );
+  pick.value = active.id;
+  const gableOnly = h("input", {
+    type: "checkbox",
+    class: "gable-only-check",
+    checked: Boolean(active.gable_only),
+    onchange: (e) => {
+      if (e.target.checked) {
+        active.gable_only = true;
+        delete active.height_mm;
+        active.steps.length = 0;
+        if (!active.gables.length) {
+          active.gables.push({ description: "Gable", base_mm: active.length_mm || null, height_mm: null, count: 1 });
+        }
+      } else {
+        delete active.gable_only;
+      }
+      changed();
+      render();
+    },
+  });
+  return panel(
+    "External face steps & gables",
+    h("p", { class: "hint" }, "Divide a stepped wall/parapet into horizontal bays with different heights (steps replace the face's uniform height; their lengths should sum to the face length), or add triangular gable peaks (0.5 × base × rise) above eaves."),
+    h("div", { class: "row", style: "margin-bottom:8px" }, field("External face", pick), h("label", { class: "row", style: "gap:6px;margin-top:16px" }, gableOnly, "Gable only (no rectangular wall below)")),
+    h("h3", {}, `Steps on ${active.id}`),
+    editTable(active.steps, [
+      { label: "Description", key: "description", required: true, width: 160 },
+      { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 90 },
+      { label: "Height (mm)", key: "height_mm", type: "int", required: true, num: true, width: 90 },
+      { label: "Count", key: "count", type: "int", num: true, width: 55, placeholder: "1" },
+      { label: "Openings in step", key: "openings", width: 180, parse: (v) => wordList(v) || [], help: "Openings wholly inside this step (optional)" },
+    ], {
+      newRow: () => {
+        delete active.height_mm;
+        delete active.gable_only;
+        return { description: `Step ${active.steps.length + 1}`, length_mm: null, height_mm: null, count: 1, openings: [] };
+      },
+      addLabel: "Add step",
+      empty: "No horizontal steps (uses the face's uniform height).",
+    }),
+    h("h3", {}, `Gables on ${active.id}`),
+    editTable(active.gables, [
+      { label: "Description", key: "description", required: true, width: 160 },
+      { label: "Base (mm)", key: "base_mm", type: "int", required: true, num: true, width: 90 },
+      { label: "Rise (mm)", key: "height_mm", type: "int", required: true, num: true, width: 90 },
+      { label: "Count", key: "count", type: "int", num: true, width: 55, placeholder: "1" },
+    ], {
+      newRow: () => ({ description: `Gable ${active.gables.length + 1}`, base_mm: active.length_mm || null, height_mm: null, count: 1 }),
+      addLabel: "Add gable",
+      empty: "No gable triangles on this face.",
     }),
   );
 }
@@ -3392,6 +3492,7 @@ const TYPICAL_ITEMS = [
   { description: "Acrylic emulsion paint to walls", unit: "Sqm", calculator: "wall_paint", finish: "emulsion" },
   { description: "6 mm cement plaster to ceiling", unit: "Sqm", calculator: "ceiling_plaster", finish: "plaster6" },
   { description: "Cement plaster to external walls", unit: "Sqm", calculator: "external_plaster", finish: "external" },
+  { description: "Weatherproof exterior paint to external walls", unit: "Sqm", calculator: "external_paint", finish: "ext_paint" },
   { description: "Brickwork in superstructure", unit: "Cum", calculator: "brickwork", material: "brick", thickness_mm: [230] },
   { description: "Door shutters", unit: "Sqm", calculator: "openings", kinds: ["door"] },
   { description: "Windows and ventilators", unit: "Sqm", calculator: "openings", kinds: ["window", "ventilator"] },
@@ -3422,7 +3523,10 @@ const partsText = (i) => (i.also || []).map((p) => [p.calculator, p.finish, p.th
 function viewBoq() {
   const m = state.model;
   m.boq_items = m.boq_items || [];
-  const allFinishes = [...new Set((m.rooms || []).flatMap((r) => Object.values(r.finishes || {})))];
+  const allFinishes = [...new Set([
+    ...(m.rooms || []).flatMap((r) => Object.values(r.finishes || {})),
+    ...(m.external_faces || []).flatMap((f) => [f.finish, f.paint_finish].filter(Boolean)),
+  ])];
   const addTypicalFrom = (source, label) => h("button", { onclick: () => {
     if (!confirm(`Add ${source.length} typical ${label} items? Enter each item's BOQ number and check its description and unit.`)) return;
     for (const t of source) m.boq_items.push({ code: null, ...structuredClone(t) });
@@ -3433,7 +3537,7 @@ function viewBoq() {
   return [
     panel(
       "BOQ items",
-      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key; external_plaster measures the external faces (Walls tab) with its finish key. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75). Door/window items (openings) select opening types by tag (D1, D2) or kind (door, window) and give one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length."),
+      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key; external_plaster and external_paint measure external faces (Walls tab) via Finish and Paint finish. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75). Door/window items (openings) select opening types by tag (D1, D2) or kind (door, window) and give one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length."),
       datalist("dl-finishes", allFinishes),
       editTable(m.boq_items, [
         { label: "BOQ no.", key: "code", required: true, width: 70 },

@@ -32,7 +32,12 @@ from buildmetric.excel import write_estimate_workbook, write_workbook
 from buildmetric.inputs import is_estimate_file, load_estimate, load_model
 from buildmetric.model.changes import Baseline, TakeoffChanges
 from buildmetric.model.enums import Severity, Status
-from buildmetric.model.results import EstimateAmounts, EstimateResult, TakeoffResult
+from buildmetric.model.results import (
+    EstimateAmounts,
+    EstimateDeviation,
+    EstimateResult,
+    TakeoffResult,
+)
 from buildmetric.rules import list_presets, load_ruleset
 from buildmetric.takeoff import run_estimate, run_takeoff
 from buildmetric.takeoff.changes import compare as changes_since
@@ -660,6 +665,8 @@ def _print_estimate_report(result: EstimateResult) -> None:
         print(f"{item.code:<8}{item.unit.value:<6}{cells}{total:>14}  {item.status.value}")
     if result.amounts is not None:
         _print_amounts(result.amounts)
+    if result.deviation is not None:
+        _print_deviation(result.deviation)
     counts = {s: sum(1 for i in result.issues if i.severity == s) for s in Severity}
     print(
         f"\nEstimate issues: {counts[Severity.ERROR]} error(s), "
@@ -711,6 +718,47 @@ def _print_amounts(amounts: EstimateAmounts) -> None:
         f"  Measured work priced    {money(amounts.measured_grand_total):>16}  "
         f"{amounts.measured_grand_status.value}"
     )
+
+
+def _print_deviation(dev: EstimateDeviation) -> None:
+    """Progress and comparative deviation figures as the engine gives them."""
+
+    def money(value: object) -> str:
+        return "-" if value is None else str(value)
+
+    print(
+        f"\nDeviation & Progress (latest bill: {dev.latest_bill or 'none'}; "
+        f"status: {dev.status.value})"
+    )
+    if dev.original_total is not None:
+        print(f"  Original T.S. total     {money(dev.original_total):>16}")
+    if dev.agreement_total is not None:
+        print(f"  Agreement total         {money(dev.agreement_total):>16}")
+    print(f"  Work done total         {money(dev.done_total):>16}")
+    print(f"  To be done total        {money(dev.to_be_done_total):>16}")
+    if dev.saving_total is not None:
+        print(f"  Saving vs Agreement     {money(dev.saving_total):>16}")
+        print(f"  Excess vs Agreement     {money(dev.excess_total):>16}")
+    print(f"  Revised estimate total  {money(dev.revised_total):>16}")
+    if dev.executed_vs_original is not None:
+        pct = (
+            f" ({dev.executed_vs_original_pct}%)"
+            if dev.executed_vs_original_pct is not None
+            else ""
+        )
+        print(f"  Executed vs Original    {money(dev.executed_vs_original):>16}{pct}")
+    if dev.revised_vs_original is not None:
+        pct = (
+            f" ({dev.revised_vs_original_pct}%)" if dev.revised_vs_original_pct is not None else ""
+        )
+        print(f"  Revised vs Original     {money(dev.revised_vs_original):>16}{pct}")
+    if dev.revised_vs_agreement is not None:
+        pct = (
+            f" ({dev.revised_vs_agreement_pct}%)"
+            if dev.revised_vs_agreement_pct is not None
+            else ""
+        )
+        print(f"  Revised vs Agreement    {money(dev.revised_vs_agreement):>16}{pct}")
 
 
 if __name__ == "__main__":

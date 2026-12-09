@@ -1319,7 +1319,22 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       `GET .../revisions/{rev}[/file]`. UI **Revision** panel in Drawings review and post-apply
       baseline diff summary jumping directly to **Changes**. Also suppresses `LineChange.difference`
       when item units differ between baseline and current takeoff.
-  - M7d: progress and the deviation statement;
+    - **M7d (built):** `model/estimate.py` (`OriginalItem`, `ProgressBill`, `Adjustment`,
+      `Estimate.has_deviation`) and `model/results.py` (`ColumnAmounts`, `DeviationLine`,
+      `DeviationSection`, `AdjustmentResult`, `EstimateDeviation`); `takeoff/deviation.py`:
+      `deviate_estimate` (saving and excess both against agreement qty; cumulative work done
+      from the latest RA bill, keeping negative `to_be_done` on over-execution; checks
+      `WORK_DONE_EXCEEDS_REVISED`, `PROGRESS_UNKNOWN_ITEM`, `PROGRESS_CUMULATIVE_DECREASED`,
+      `ORIGINAL_UNKNOWN_ITEM`, `ORIGINAL_MISSING`; Section A & B charge chains reused from
+      `amounts.py`, Section C adjustments and `%` deviations; wired into `combine_blocks`);
+      `excel/deviation.py` writes **Comparative Statement** (`=MAX(Agr-Rev,0)`,
+      `=MAX(Rev-Agr,0)`, charge chains, comparative summary) and **Revised Abstract** (when
+      `result.deviation` is present, leaving existing workbooks unchanged; linked to `Summary`
+      and recalculated by `tests/workbook_check.py` with `MAX` support); `cli.py:_print_deviation`;
+      `boq.py` (`mode="original"`), `POST /api/estimates/{eid}/original/import` and **Progress** /
+      **Deviation** tabs in the app (all Decimal numbers from the server; zero JS math). Tests in
+      `test_deviation.py`, `test_boq.py`, `test_app_estimate.py`, and
+      `test_progress_and_deviation_journey` in `test_e2e.py`.
   - M7e: materials consumption;
   - M7f: template profiles;
   - M7g-1 and M7g-2: elevations.

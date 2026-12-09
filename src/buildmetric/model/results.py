@@ -377,6 +377,97 @@ class EstimateAmounts(BaseModel):
     measured_grand_status: Status
 
 
+class ColumnAmounts(BaseModel):
+    """Items subtotal, ordered charges, and total with charges for one column of the
+    comparative / revised abstract statement."""
+
+    items_total: Decimal | None = None
+    charges: list[Decimal | None] = Field(default_factory=list)
+    with_charges: Decimal | None = None
+    status: Status
+
+
+class DeviationLine(BaseModel):
+    """One item row across Original T.S., Agreement, Work Done, Work to be Done, Saving,
+    Excess (both against Agreement qty) and Revised Estimate."""
+
+    kind: Literal["agreement", "extra", "unpriced"]
+    code: str
+    description: str
+    unit: Unit
+    heading: str | None = None
+    original_qty: Decimal | None = None
+    original_rate: Decimal | None = None
+    original_amount: Decimal | None = None
+    agreement_qty: Decimal | None = None
+    rate: Decimal | None = None
+    agreement_amount: Decimal | None = None
+    done_qty: Decimal | None = None
+    done_amount: Decimal | None = None
+    to_be_done_qty: Decimal | None = None
+    to_be_done_amount: Decimal | None = None
+    saving_qty: Decimal | None = None
+    saving_amount: Decimal | None = None
+    excess_qty: Decimal | None = None
+    excess_amount: Decimal | None = None
+    revised_qty: Decimal | None = None
+    revised_amount: Decimal | None = None
+    exceeds_revised: bool = False
+    status: Status
+    remark: str | None = None
+
+
+class DeviationSection(BaseModel):
+    """Agreement (A) or Extra items (B) across each comparative column with its own charges."""
+
+    kind: Literal["agreement", "extra"]
+    lines: list[DeviationLine]
+    charges: list[Charge] = Field(default_factory=list)
+    original: ColumnAmounts | None = None
+    agreement: ColumnAmounts | None = None
+    done: ColumnAmounts | None = None
+    to_be_done: ColumnAmounts | None = None
+    saving: ColumnAmounts | None = None
+    excess: ColumnAmounts | None = None
+    revised: ColumnAmounts
+
+
+class AdjustmentResult(BaseModel):
+    description: str
+    executed_amount: Decimal | None = None
+    revised_amount: Decimal | None = None
+    citation: str | None = None
+
+
+class EstimateDeviation(BaseModel):
+    """Progress (up to the latest RA bill) and comparative / deviation statement (M7d)."""
+
+    rules: AmountRules | None
+    latest_bill: str | None = None
+    latest_bill_date: str | None = None
+    entered_by: str | None = None
+    agreement: DeviationSection | None = None
+    extra: DeviationSection | None = None
+    unpriced: list[DeviationLine] = Field(default_factory=list)
+    adjustments: list[AdjustmentResult] = Field(default_factory=list)
+    adjustments_executed: Decimal = Decimal(0)
+    adjustments_revised: Decimal = Decimal(0)
+    original_total: Decimal | None = None
+    agreement_total: Decimal | None = None
+    done_total: Decimal | None = None
+    to_be_done_total: Decimal | None = None
+    saving_total: Decimal | None = None
+    excess_total: Decimal | None = None
+    revised_total: Decimal | None = None
+    executed_vs_original: Decimal | None = None
+    executed_vs_original_pct: Decimal | None = None
+    revised_vs_original: Decimal | None = None
+    revised_vs_original_pct: Decimal | None = None
+    revised_vs_agreement: Decimal | None = None
+    revised_vs_agreement_pct: Decimal | None = None
+    status: Status
+
+
 class EstimateResult(BaseModel):
     engine_version: str
     estimate: Estimate
@@ -387,6 +478,8 @@ class EstimateResult(BaseModel):
     input_sha256: str | None = None
     #: Amounts, when the estimate has agreement items or extra items.
     amounts: EstimateAmounts | None = None
+    #: Deviation & progress statement, when original, progress or adjustments are set.
+    deviation: EstimateDeviation | None = None
 
     def all_issues(self) -> Iterator[tuple[str | None, Issue]]:
         """(block id, issue): the estimate's own (block None), then each block's."""

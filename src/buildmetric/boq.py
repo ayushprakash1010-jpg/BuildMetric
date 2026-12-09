@@ -14,7 +14,7 @@ import math
 import re
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -61,6 +61,16 @@ _NOT_AGREEMENT = re.compile(
 )
 #: The agreement's (tendered) figures, preferred where a sheet has several columns of a kind.
 _AGREEMENT = re.compile(r"agreement|\bagr\b|agr\.|tender|quoted|\bboq\b|estimated|sanction", re.I)
+#: The original technical sanction's figures, preferred when importing Original T.S.
+_ORIGINAL = re.compile(
+    r"orig(?:i|o)?nal|technical\s*sanction|\bt\.?\s*s\.?\b|sanction(?:ed)?", re.I
+)
+#: Columns never read as Original T.S. figures (the agreement's, executed or revised columns).
+_NOT_ORIGINAL = re.compile(
+    r"agreement|\bagr\b|agr\.|tender|quoted|\bboq\b|execut|revised|excess|saving|deviat|up\s*to|"
+    r"previous|present|this\s+bill|since|cumulative|actual|balance|words",
+    re.I,
+)
 #: Cells that mean "nothing here" in a figures column.
 _BLANK = frozenset({"-", "--", "\u2013", "\u2014", "nil"})
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
@@ -115,7 +125,13 @@ def normal_unit(unit: Any) -> str | None:
     return _UNITS.get(text)
 
 
-def read_boq(data: bytes, filename: str, only: list[str] | None = None) -> BoqImport:
+def read_boq(
+    data: bytes,
+    filename: str,
+    only: list[str] | None = None,
+    *,
+    mode: Literal["agreement", "original"] = "agreement",
+) -> BoqImport:
     """BOQ items from every sheet that has Description and Unit columns (or only from the
     sheets named in ``only``). An item met again (the same number and description on a later
     sheet or row) is read once; an item number used with two descriptions is kept twice and
@@ -131,7 +147,7 @@ def read_boq(data: bytes, filename: str, only: list[str] | None = None) -> BoqIm
     column_notes: list[str] = []
     figures = False
     for sheet, cells in read_sheets(data, filename):
-        found = _from_rows(cells, sheet)
+        found = _from_rows(cells, sheet, mode=mode)
         if found is None:
             continue
         if sheet is not None:
@@ -284,11 +300,14 @@ class _Columns:
 
 
 def _from_rows(
-    rows: list[list[Any]], sheet: str | None
+    rows: list[list[Any]],
+    sheet: str | None,
+    *,
+    mode: Literal["agreement", "original"] = "agreement",
 ) -> tuple[list[BoqRow], int, _Columns] | None:
     """The item rows below the header, the count of heading lines skipped and the columns
     read; None when the sheet has no header."""
-    header_at, columns, unread = _find(rows)
+    header_at, columns, unread = _find(rows, mode=mode)
     if header_at is None:
         return None
     out: list[BoqRow] = []
@@ -328,9 +347,16 @@ def _header(rows: list[list[Any]]) -> tuple[int | None, dict[str, int]]:
     return index, {k: v for k, v in columns.items() if k not in _FIGURES}
 
 
-def _find(rows: list[list[Any]]) -> tuple[int | None, dict[str, int], list[int]]:
+def _find(
+    rows: list[list[Any]],
+    *,
+    mode: Literal["agreement", "original"] = "agreement",
+) -> tuple[int | None, dict[str, int], list[int]]:
     """The header row, the column of each role (description, unit, code, and the quantity,
     rate and amount where the sheet has them), and the figures columns left unread."""
+    exclude, prefer = (
+        (_NOT_ORIGINAL, _ORIGINAL) if mode == "original" else (_NOT_AGREEMENT, _AGREEMENT)
+    )
     for index, row in enumerate(rows[:_HEADER_SEARCH_ROWS]):
         cells = [str(c) if c is not None else "" for c in row]
         description = next((i for i, c in enumerate(cells) if _DESCRIPTION.search(c)), None)
@@ -342,8 +368,8 @@ def _find(rows: list[list[Any]]) -> tuple[int | None, dict[str, int], list[int]]
         unread: list[int] = []
         for key, pattern in _FIGURES.items():
             found = [i for i, c in enumerate(cells) if i not in taken and pattern.search(c)]
-            usable = [i for i in found if not _NOT_AGREEMENT.search(cells[i])]
-            preferred = [i for i in usable if _AGREEMENT.search(cells[i])]
+            usable = [i for i in found if not exclude.search(cells[i])]
+            preferred = [i for i in usable if prefer.search(cells[i])]
             chosen = (preferred or usable or [None])[0]
             if chosen is not None:
                 columns[key] = chosen

@@ -1231,6 +1231,86 @@ def create_app(data_dir: str | Path) -> FastAPI:
             "estimate": estimate_view(eid),
         }
 
+    @app.post("/api/estimates/{eid}/original/import")
+    def import_original(
+        eid: str,
+        file: Annotated[UploadFile, File()],
+        sheets: Annotated[list[str] | None, Form()] = None,
+        rows: Annotated[list[str] | None, Form()] = None,
+        apply: Annotated[bool, Form()] = False,
+    ) -> dict[str, Any]:
+        """Reads Original T.S. quantities, rates and amounts for agreement items (ignoring
+        agreement, work-done or revised columns when present). Updates existing ``original``
+        entries in place on apply."""
+        store.estimate_meta(eid)
+        estimate = _stored_estimate(store, eid)
+        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+        filename = file.filename or "original_ts.xlsx"
+        try:
+            found = read_boq(data, filename, sheets, mode="original")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        rules, rules_note = _estimate_amount_rules(store, estimate)
+        preview = _original_preview(estimate, found, rules)
+        out: dict[str, Any] = {
+            **found.model_dump(mode="json", exclude={"rows", "notes"}),
+            "rows": preview,
+            "notes": found.notes + ([rules_note] if rules_note else []),
+            "item_decimals": rules.item_decimals if rules else None,
+        }
+        if not apply:
+            return out
+        keys = {row["key"] for row in preview}
+        chosen = set(rows) if rows else {row["key"] for row in preview if row["addable"]}
+        problems = [f"row {key}: not in the file as read" for key in sorted(chosen - keys)]
+        problems += [
+            f"row {row['key']} ({row['code'] or 'no number'}): {row['why']}"
+            for row in preview
+            if row["key"] in chosen and not row["addable"]
+        ]
+        chosen_rows = [row for row in preview if row["key"] in chosen and row["addable"]]
+        seen_codes: set[str] = set()
+        for row in chosen_rows:
+            if row["code"] in seen_codes:
+                problems.append(f"item {row['code']}: chosen twice in the import")
+            seen_codes.add(row["code"])
+        if not chosen:
+            problems.append("no row to import")
+        if problems:
+            raise HTTPException(
+                422, {"message": "these rows cannot be imported", "problems": problems}
+            )
+        raw = estimate.model_dump(mode="json", exclude_none=True)
+        by_code = {item["code"]: dict(item) for item in raw.get("original", [])}
+        order = [item["code"] for item in raw.get("original", [])]
+        count = updated = noted = 0
+        for row in chosen_rows:
+            code = row["code"]
+            if code in by_code:
+                updated += 1
+                entry = by_code[code]
+            else:
+                count += 1
+                entry = {"code": code}
+                order.append(code)
+            for key in ("qty", "rate"):
+                if row[key] is not None:
+                    entry[key] = row[key]
+            if row["review_note"]:
+                entry["remark"] = row["review_note"]
+                noted += 1
+            by_code[code] = entry
+        raw["original"] = [by_code[code] for code in order]
+        new = _valid_estimate(store, raw)
+        store.save_estimate(eid, new)
+        details = [f"{filename}: {count} added, {updated} updated"]
+        if noted:
+            details.append(f"{noted} item(s) with a note on the file's figures")
+        store.estimate_audit(eid, "original T.S. imported from a BOQ file", details)
+        out["imported"] = {"items": count, "updated": updated, "review_notes": noted}
+        out["estimate"] = estimate_view(eid)
+        return out
+
     @app.get("/api/estimates/{eid}/baselines")
     def estimate_baselines(eid: str) -> list[dict[str, Any]]:
         return store.list_baselines("estimate", eid)
@@ -1712,6 +1792,68 @@ def _agreement_preview(
     return out
 
 
+def _original_preview(
+    estimate: Estimate, found: BoqImport, rules: AmountRules | None
+) -> list[dict[str, Any]]:
+    agreement = {row.code: row for row in estimate.agreement if row.code is not None}
+    existing = {o.code: o for o in estimate.original}
+    out = []
+    for row in found.rows:
+        state, why = "new", None
+        current = existing.get(row.code) if row.code else None
+        negative = [
+            f"the file's {name} {value} is negative: Original T.S. {name} must be 0 or more"
+            for name, value in (("quantity", row.qty), ("rate", row.rate))
+            if value is not None and value < 0
+        ]
+        agr = agreement.get(row.code) if row.code else None
+        if not row.code:
+            state, why = "no_code", "no item number"
+        elif negative:
+            state, why = "negative", "; ".join(negative)
+        elif agr is None:
+            state, why = "not_in_agreement", "not in the agreement"
+        elif row.unit is not None and agr.unit is not None and row.unit != agr.unit:
+            state, why = (
+                "unit_differs",
+                f"unit {row.unit} in the file, {agr.unit.value} in the agreement",
+            )
+        elif current is not None:
+            state = "update"
+        elif row.clash:
+            state = "clash"
+        computed = None
+        if rules is not None and row.qty is not None and row.rate is not None:
+            computed = imported_amount(row.qty, row.rate, rules)
+        kept = []
+        if current is not None:
+            kept = [
+                f"the file gives no {name}: existing {value} is kept"
+                for name, value, new in (
+                    ("quantity", current.qty, row.qty),
+                    ("rate", current.rate, row.rate),
+                )
+                if new is None and value is not None
+            ]
+        out.append(
+            {
+                "key": f"{row.sheet}!{row.row}" if row.sheet else str(row.row),
+                **row.model_dump(mode="json"),
+                "state": state,
+                "addable": why is None,
+                "why": why,
+                "current_qty": _text(current.qty) if current is not None else None,
+                "current_rate": _text(current.rate) if current is not None else None,
+                "computed_amount": None if computed is None else str(computed),
+                "amount_differs": computed is not None
+                and row.amount is not None
+                and computed != row.amount,
+                "review_note": _import_note(row, computed, rules, kept),
+            }
+        )
+    return out
+
+
 def _text(value: Decimal | None) -> str | None:
     return None if value is None else str(value)
 
@@ -1773,6 +1915,9 @@ def _estimate_changes(old: Estimate | None, new: Estimate) -> list[str]:
         ("agreement", old.agreement, new.agreement),
         ("extra items", old.extra_items, new.extra_items),
         ("charges", old.charges, new.charges),
+        ("original T.S.", old.original, new.original),
+        ("progress", old.progress, new.progress),
+        ("adjustments", old.adjustments, new.adjustments),
     ):
         if was_part != now_part:
             out.append(f"{name} changed")
@@ -1884,6 +2029,8 @@ def _estimate_result_view(result: EstimateResult) -> dict[str, Any]:
         ],
         # A priced estimate's amounts, as the engine worked them out (None: not priced).
         "amounts": None if result.amounts is None else result.amounts.model_dump(mode="json"),
+        # Progress and comparative deviation statement (None until original/progress/adjustments).
+        "deviation": None if result.deviation is None else result.deviation.model_dump(mode="json"),
     }
 
 

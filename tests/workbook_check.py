@@ -73,6 +73,7 @@ def excel_eval(formula: str, ws, row: int | None = None, wb=None) -> float:
             "_round": _excel_round,
             "_roundup": _excel_roundup,
             "_mround": _excel_mround,
+            "_max": lambda *args: max(args),
             "_if": lambda cond, a, b: a if cond else b,
         },
     )
@@ -120,6 +121,7 @@ def _plain(expr: str, ws, number) -> str:
     expr = re.sub(r"\bMROUND\(", "_mround(", expr)
     expr = re.sub(r"\bROUNDUP\(", "_roundup(", expr)
     expr = re.sub(r"\bROUND\(", "_round(", expr)
+    expr = re.sub(r"\bMAX\(", "_max(", expr)
     expr = re.sub(r"\bIF\(", "_if(", expr)
     expr = expr.replace("PI()", repr(math.pi)).replace("SQRT(", "math.sqrt(").replace("^", "**")
     expr = _CELL.sub(lambda m: repr(number(ws, m.group(1), m.group(2))), expr)

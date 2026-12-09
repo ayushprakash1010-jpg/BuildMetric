@@ -195,11 +195,28 @@ Built:
     `boundaries`, `edits`, and reports `lost_edits`), `GET .../revisions/{rev}[/file]`;
   - UI **Revision** panel in Drawings review (upload, note, carried summary, lost-edit warnings,
     archived downloads) and post-apply baseline diff link to **Changes**.
+- progress and deviation statements (M7d):
+  - `Estimate.original` (`OriginalItem`), `Estimate.progress` (`ProgressBill`: chronological,
+    cumulative per BOQ item, non-negative), and `Estimate.adjustments` (`Adjustment`: signed
+    lump sums in Section C); `Estimate.has_deviation`;
+  - `takeoff/deviation.py:deviate_estimate` (Decimal only; wired into `combine_blocks`): saving
+    `MAX(agreement - revised, 0)` and excess `MAX(revised - agreement, 0)` against agreement
+    qty; omitted items in a submitted RA bill count as 0 executed; negative `to_be_done` kept on
+    over-execution (`WORK_DONE_EXCEEDS_REVISED`); `PROGRESS_UNKNOWN_ITEM`,
+    `PROGRESS_CUMULATIVE_DECREASED`, `ORIGINAL_UNKNOWN_ITEM`, `ORIGINAL_MISSING`; Section A & B
+    ordered charge chains reused from `amounts.py`, Section C adjustments and comparative `%`s;
+  - `excel/deviation.py`: **Comparative Statement** and **Revised Abstract** sheets (only when
+    `result.deviation` exists, leaving existing workbooks unchanged; live `=MAX(...,0)`,
+    `=ROUND(...)`, `=SUM(...)` and cross-sheet links with cached values; linked into
+    `Summary`); `cli.py:_print_deviation`;
+  - `boq.py` `mode="original"` (prefers Original T.S. / Sanction columns, ignores agreement,
+    work-done and revised columns); `POST /api/estimates/{eid}/original/import`, `deviation` in
+    estimate takeoff JSON; **Progress** and **Deviation** tabs in the app (all numbers computed
+    by the server).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read); contract data: progress and deviation statements (M7d), materials
-consumption (M7e); department template profiles (M7f).
+schedules are read); materials consumption (M7e); department template profiles (M7f).
 
 ## Non-negotiable engineering rules
 

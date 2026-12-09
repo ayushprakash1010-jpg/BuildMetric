@@ -17,6 +17,12 @@ from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
 from buildmetric.excel.changes import CHANGES, Cells, changes_width, write_changes
+from buildmetric.excel.deviation import (
+    COMPARATIVE,
+    REVISED_ABSTRACT,
+    write_comparative_statement,
+    write_revised_abstract,
+)
 from buildmetric.excel.names import SheetNames, block_prefixes, sheet_ref
 from buildmetric.excel.styles import FILL_FOR_SEVERITY, FILL_FOR_STATUS, Styles
 from buildmetric.model.changes import TakeoffChanges
@@ -78,20 +84,31 @@ def _building_sheets(result: TakeoffResult, names: SheetNames) -> tuple[str, ...
 EXTRA_ITEMS = "Extra Items"
 #: An estimate's own sheets; each block's come between its Abstract (or its Extra Items) and
 #: the Changes (against a baseline) or the Review.
-ESTIMATE_SHEETS = ("Summary", "Abstract", EXTRA_ITEMS, CHANGES, "Review", "Trace")
+ESTIMATE_SHEETS = (
+    "Summary",
+    COMPARATIVE,
+    REVISED_ABSTRACT,
+    "Abstract",
+    EXTRA_ITEMS,
+    CHANGES,
+    "Review",
+    "Trace",
+)
 
 
 def estimate_sheet_names(result: EstimateResult, *, changes: bool = False) -> tuple[str, ...]:
-    """The estimate workbook's sheets, in order: the Summary and the Abstract of all blocks
-    (priced, when the estimate has an agreement or extra items), the Extra Items when it has
-    them, each block's sheets (a project's, their names begun by the block's prefix: "A
+    """The estimate workbook's sheets, in order: the Summary, the Comparative Statement and
+    Revised Abstract (when progress, original T.S. or adjustments are given), the Abstract of
+    all blocks (priced, when the estimate has an agreement or extra items), the Extra Items when
+    it has them, each block's sheets (a project's, their names begun by the block's prefix: "A
     Measurement"), the Changes against a baseline, then the Review and the Trace of all
     blocks."""
     blocks = (name for block in result.blocks for name in _block_sheets(result)[block.id][1])
     amounts = result.amounts
     extra = (EXTRA_ITEMS,) if amounts is not None and amounts.extra is not None else ()
     since = (CHANGES,) if changes else ()
-    return ("Summary", "Abstract", *extra, *blocks, *since, "Review", "Trace")
+    dev = (COMPARATIVE, REVISED_ABSTRACT) if result.deviation is not None else ()
+    return ("Summary", *dev, "Abstract", *extra, *blocks, *since, "Review", "Trace")
 
 
 def estimate_block_prefixes(block_ids: list[str]) -> dict[str, str]:
@@ -242,6 +259,35 @@ def write_estimate_workbook(
                 )
             grand = _priced_abstract(
                 sheets["Abstract"], styles, result, result.amounts, parts, totals, places, extra
+            )
+        if result.deviation is not None:
+            dev = result.deviation
+            rev_subtitle = (
+                f"Revised Bill Abstract - up to {dev.latest_bill}"
+                if dev.latest_bill
+                else "Revised Bill Abstract - all blocks"
+            )
+            rev_refs = write_revised_abstract(
+                sheets[REVISED_ABSTRACT],
+                styles,
+                _estimate_heading(
+                    sheets[REVISED_ABSTRACT], styles, result, rev_subtitle, 15 + len(parts)
+                ),
+                result,
+                totals,
+                places,
+            )
+            comp_subtitle = (
+                f"Comparative Statement - up to {dev.latest_bill}"
+                if dev.latest_bill
+                else "Comparative Statement - all blocks"
+            )
+            grand += write_comparative_statement(
+                sheets[COMPARATIVE],
+                styles,
+                _estimate_heading(sheets[COMPARATIVE], styles, result, comp_subtitle, 22),
+                result,
+                rev_refs,
             )
         review = sheets["Review"]
         subtitle = "Review & Assumptions - all blocks"
@@ -965,6 +1011,12 @@ def _estimate_summary(
             ("Agreement items", str(len(amounts.agreement.lines) if amounts.agreement else 0)),
             ("Extra items", str(len(amounts.extra.lines) if amounts.extra else 0)),
             ("Measured items with no rate", str(len(amounts.unpriced))),
+        ]
+    if result.deviation is not None:
+        dev = result.deviation
+        facts += [
+            ("Latest progress bill", dev.latest_bill or "(none)"),
+            ("Adjustments", str(len(dev.adjustments))),
         ]
     for key, value in facts:
         ws.write_string(row, 0, key, styles.get("key"))

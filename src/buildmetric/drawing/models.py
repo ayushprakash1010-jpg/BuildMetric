@@ -15,6 +15,7 @@ from buildmetric.drawing.titleblock import TitleBlock
 from buildmetric.geometry.models import (
     DrawingEdit,
     EditResult,
+    ElevationGeometry,
     FloorGeometry,
     StructureGeometry,
 )
@@ -192,7 +193,7 @@ class StrokeTextHit(BaseModel):
     text: str | None = None
 
 
-DrawingKind = Literal["architectural", "structural"]
+DrawingKind = Literal["architectural", "structural", "elevation"]
 
 
 class DrawingExtraction(BaseModel):
@@ -238,6 +239,8 @@ class DrawingExtraction(BaseModel):
     geometry: FloorGeometry | None = None
     #: Footings, columns, beams and slabs read from a structural drawing (None for architectural).
     structure: StructureGeometry | None = None
+    #: Proposed wall heights, horizontal steps, gables and datums from an elevation sheet.
+    elevation: ElevationGeometry | None = None
     #: Edits a person made on the drawing (stored with it, applied on every reading), and what
     #: each found in this reading.
     edits: list[DrawingEdit] = Field(default_factory=list)

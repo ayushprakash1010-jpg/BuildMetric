@@ -1832,3 +1832,69 @@ def test_external_gables_steps_and_paint_journey(server, browser, tmp_path):
     dl.value.save_as(out_xlsx)
     assert "Measurement" in openpyxl.load_workbook(out_xlsx, read_only=True).sheetnames
     assert errors == []
+
+
+def test_elevation_proposals_review_journey(server, browser, tmp_path):
+    """Upload a CAD elevation PDF, switch to elevation reading, inspect proposed bays/gables,
+    explicitly apply them to an existing external face, and verify exact external quantities."""
+    from tests.helpers import item, make_model
+    from tests.test_elevation import _build_stepped_gable_elevation_pdf
+
+    model = make_model(
+        external_faces=[
+            {
+                "id": "GF-X1",
+                "level": "GF",
+                "description": "North facade",
+                "length_mm": 10000,
+                "finish": "ext",
+                "paint_finish": "apex",
+                "openings": [],
+            }
+        ],
+        items=[
+            item("92", "external_plaster", finish="ext"),
+            item("93", "external_paint", finish="apex"),
+        ],
+    )
+    created = _send(server, "/api/projects", "POST", {"name": "E2E Elevation Review"})
+    pid = created["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+
+    elev_pdf = _build_stepped_gable_elevation_pdf(tmp_path / "north_elev.pdf")
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    page.goto(f"{server}/#/p/{pid}/drawings")
+    drawings = panel("Drawings")
+    drawings.wait_for(timeout=30000)
+    drawings.locator("input[type=file]").set_input_files(str(elev_pdf))
+    drawings.get_by_role("button", name="Upload and read").click()
+    drawings.locator("a", has_text="north_elev.pdf").wait_for(timeout=30000)
+    drawings.locator("a", has_text="north_elev.pdf").click()
+
+    kind_panel = panel("Kind of drawing")
+    kind_panel.get_by_text("looks like a elevation drawing").wait_for(timeout=30000)
+    kind_panel.locator("select").select_option("elevation")
+    kind_panel.get_by_role("button", name="Read as this kind").click()
+
+    proposals = panel("Elevation proposals (review before applying)")
+    proposals.wait_for(timeout=30000)
+    assert proposals.locator("select.elev-target-face").input_value() == "GF-X1"
+    proposals.get_by_role("button", name="Apply selected proposals").click()
+    proposals.get_by_text("Applied 2 step(s)").wait_for(timeout=30000)
+    proposals.get_by_text("Applied 1 gable peak(s)").wait_for(timeout=30000)
+
+    page.locator("#tabs a[data-tab=takeoff]").click()
+    page.get_by_role("button", name="Run takeoff").click()
+    page.get_by_text("29.700").first.wait_for(timeout=30000)
+    res = _api(server, f"/api/projects/{pid}/takeoff", "POST")
+    assert {i["code"]: i["total"] for i in res["items"]} == {"92": "29.700", "93": "29.700"}
+    assert errors == []

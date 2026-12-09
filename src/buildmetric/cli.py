@@ -10,7 +10,7 @@ buildmetric baseline MODEL.yaml|ESTIMATE.yaml -o BASELINE.json --label LABEL [--
 buildmetric rules
 buildmetric profiles
 buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draft OUT.yaml]
-                    [--level GF] [--scale 1:100] [--dimension-scale] [--structural]
+                    [--level GF] [--scale 1:100] [--dimension-scale] [--structural | --elevation]
                     [--no-bars]
 buildmetric compare MODEL.yaml|RESULT.json REFERENCE.xlsx|.csv [--sheet NAME] [--tolerance 0.5]
                     [--csv OUT.csv] [--report OUT.md] [--rules RULES] [--floor GF [--level ID]]
@@ -138,10 +138,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="DXF: take the scale from the dimension text, not the units the DXF states",
     )
-    extract.add_argument(
+    kind_group = extract.add_mutually_exclusive_group()
+    kind_group.add_argument(
         "--structural",
         action="store_true",
         help="read a structural drawing: footing and column schedules, footings and columns",
+    )
+    kind_group.add_argument(
+        "--elevation",
+        action="store_true",
+        help="read an elevation drawing: proposed wall heights, horizontal steps and gable peaks",
     )
     extract.add_argument(
         "--no-bars",
@@ -352,7 +358,12 @@ def _extract(args: argparse.Namespace) -> int:
     from buildmetric.drawing.draft_structure import apply_structure
     from buildmetric.drawing.scale import parse_ratio
 
-    kind = "structural" if args.structural else "architectural"
+    if args.structural:
+        kind = "structural"
+    elif args.elevation:
+        kind = "elevation"
+    else:
+        kind = "architectural"
 
     try:
         manual = parse_ratio(args.scale) if args.scale else None
@@ -388,10 +399,17 @@ def _extract(args: argparse.Namespace) -> int:
 
     print(f"{ex.source}: page {ex.page + 1} of {ex.page_count}, {ex.text_spans} text items")
     if ex.suggested_kind != ex.kind:
-        flag = "--structural" if ex.suggested_kind == "structural" else "no --structural"
+        if ex.suggested_kind == "structural":
+            flag = "--structural"
+        elif ex.suggested_kind == "elevation":
+            flag = "--elevation"
+        else:
+            flag = "no --structural/--elevation"
         print(f"  ! This looks like a {ex.suggested_kind} drawing: read it with {flag}.")
     if ex.kind == "structural":
         return _structural_extract(args, ex, apply_structure, starter_model)
+    if ex.kind == "elevation":
+        return _elevation_extract(args, ex)
     for row in ex.schedule_rows:
         kind = row.kind.value if row.kind else "?"
         sill = "?" if row.sill_mm is None else row.sill_mm
@@ -484,6 +502,45 @@ def _structural_extract(
         for note in draft.notes:
             print(f"  - {note}")
         print(f"Wrote {args.draft} (a draft: complete it before running a takeoff)")
+    return EXIT_OK
+
+
+def _elevation_extract(args: argparse.Namespace, ex: DrawingExtraction) -> int:
+    el = ex.elevation
+    if el is not None:
+        if el.datums:
+            print("Datums:")
+            for d in el.datums:
+                scaled = (
+                    f" (scaled {d.scaled_height_mm} mm)" if d.scaled_height_mm is not None else ""
+                )
+                note = f" [! {'; '.join(d.notes)}]" if d.needs_review and d.notes else ""
+                print(f"  {d.id:<5}{d.label:<24}{d.height_mm} mm{scaled}{note}")
+        if el.uniform_height_mm is not None:
+            print(
+                f"Proposed uniform height: {el.uniform_height_mm} mm "
+                f"(length {el.total_length_mm} mm)"
+            )
+        elif el.steps:
+            print(f"Proposed steps ({len(el.steps)}, total {el.total_length_mm} mm):")
+            for st in el.steps:
+                print(f"  {st.id:<5}{st.description:<18}{st.length_mm} x {st.height_mm} mm")
+        if el.gables:
+            print(f"Proposed gables ({len(el.gables)}):")
+            for g in el.gables:
+                flag = " [review]" if g.needs_review else ""
+                print(
+                    f"  {g.id:<5}{g.description:<18}"
+                    f"base {g.base_mm} mm, rise {g.height_mm} mm{flag}"
+                )
+    print(f"Scale: {ex.scale.note or 'not calibrated'}")
+    for issue in ex.issues:
+        print(f"  ! {issue}")
+    print("Proposals only: review and apply to External faces in the web app.")
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(ex.model_dump_json(indent=1), encoding="utf-8")
+        print(f"Wrote {args.json}")
     return EXIT_OK
 
 

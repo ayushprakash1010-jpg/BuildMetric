@@ -868,14 +868,14 @@ async function viewDrawings() {
           drawings.map((d) => h(
             "tr",
             { class: d.id === state.drawingId ? "sub" : null },
-            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.revision > 1 ? h("span", { class: "prov", title: `Revision ${d.revision}` }, ` rev ${d.revision}`) : null, d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
+            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.revision > 1 ? h("span", { class: "prov", title: `Revision ${d.revision}` }, ` rev ${d.revision}`) : null, d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : d.kind === "elevation" ? h("span", { class: "prov" }, " elevation") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
             h("td", { class: "nowrap" }, d.page === undefined ? "" : `${d.page + 1} of ${d.pages}`),
             h("td", {}, fmt(d.title)),
             h("td", { class: "num" }, fmt(d.schedule_rows)),
             h("td", { class: "num" }, fmt(d.tags)),
             h("td", { class: "num" }, fmt(d.rooms)),
-            h("td", { class: "num" }, d.kind === "structural" ? `${d.footings ?? 0}F/${d.columns ?? 0}C` : d.spaces ?? h("span", { class: "muted" }, "—")),
-            h("td", { class: "num" }, d.kind === "structural" ? `${d.beams ?? 0}B/${d.slabs ?? 0}S` : d.walls ?? h("span", { class: "muted" }, "—")),
+            h("td", { class: "num" }, d.kind === "structural" ? `${d.footings ?? 0}F/${d.columns ?? 0}C` : d.kind === "elevation" ? `${d.elevation_bays ?? 0} bay` : d.spaces ?? h("span", { class: "muted" }, "—")),
+            h("td", { class: "num" }, d.kind === "structural" ? `${d.beams ?? 0}B/${d.slabs ?? 0}S` : d.kind === "elevation" ? `${d.elevation_gables ?? 0} gable` : d.walls ?? h("span", { class: "muted" }, "—")),
             h("td", { class: "num" }, fmt(d.issues)),
             h("td", {}, fmt(d.level)),
             h("td", {}, h("button", { class: "small danger", onclick: async () => {
@@ -913,6 +913,8 @@ function describeHit(x) {
   if (x.kind === "column") return `Column ${sh.id} · ${sh.tag ?? "no mark"} · ${sh.diameter_mm ? `${sh.diameter_mm} dia` : `${sh.width_mm} × ${sh.depth_mm}`}${sh.on_wall_layer ? " · found on wall layer" : ""}`;
   if (x.kind === "beam") return `Beam ${sh.id} · ${sh.tag ?? "no mark"} · L ${sh.length_mm}${sh.width_mm ? ` × ${sh.width_mm}${sh.depth_mm ? ` × ${sh.depth_mm}` : ""}` : sh.centreline ? " (single line)" : ""}`;
   if (x.kind === "slab") return `Slab ${sh.id} · ${sh.tag ?? "no mark"} · ${sh.length_mm} × ${sh.breadth_mm}${sh.thickness_mm ? ` · ${sh.thickness_mm} thk` : ""}${sh.openings?.length ? ` · ${sh.openings.length} opening(s)` : ""}${sh.rectangular === false ? " · non-rectangular" : ""}`;
+  if (x.kind === "elev_bay") return `Elevation bay ${sh.id} · ${sh.description} · ${sh.length_mm} × ${sh.height_mm} mm`;
+  if (x.kind === "elev_gable") return `Elevation gable ${sh.id} · ${sh.description} · base ${sh.base_mm} × rise ${sh.height_mm} mm`;
   return `External faces ${sh.id} · ${sh.kind === "outside" ? "round the building" : `round ${sh.around}`} · ${sh.length_mm} mm along walls · ${sh.openings.length} opening(s)`;
 }
 
@@ -921,7 +923,9 @@ function drawingReview(entry, ex) {
   const lines = (entry.boundaries || []).map((l) => [...l]);
   const g = ex.geometry;
   const st = ex.structure;
+  const el = ex.elevation;
   const isStruct = ex.kind === "structural";
+  const isElev = ex.kind === "elevation";
   const schedRows = ex.schedules.flatMap((sc) => sc.rows);
   const structScheds = ex.structural_schedules || [];
   const structMarks = [
@@ -1058,7 +1062,9 @@ function drawingReview(entry, ex) {
           ? "Click a room, wall or opening on the drawing (shift-click to add more) to see its model entries and the measurement lines that use it, and to fix it: name a room, mark a duct open to the sky, give one opening another tag (a D4 that is a D4P), or remove what is not there. Draw what the reader missed with the draw tools under the drawing."
           : isStruct
             ? "No structural members were read yet. Set the scale and layer roles first."
-            : "No walls were read, so there is nothing to select. Set the scale and the layer roles first.";
+            : isElev
+              ? (el ? "Click a bay or gable on the elevation to inspect its dimensions, or review and apply proposals below." : "No elevation outline was read yet. Set the scale and layer roles first.")
+              : "No walls were read, so there is nothing to select. Set the scale and the layer roles first.";
       selection.replaceChildren(panel("Select on the drawing", h("p", { class: "hint" }, hintText)));
       return;
     }
@@ -1192,7 +1198,7 @@ function drawingReview(entry, ex) {
     pending,
     selection,
     kindPanel(entry, ex),
-    panel(
+    isElev ? elevationProposalsPanel(entry, ex, view) : panel(
       "Use in the model",
       tb.title || tb.drawing_no ? h("p", { class: "notes" }, [tb.drawing_no && `Drawing ${tb.drawing_no}`, tb.title, tb.revision && `Rev ${tb.revision}`].filter(Boolean).join(" · ")) : null,
       ex.kind === "structural" ? h("p", { class: "hint" }, "Adds the footing, column, beam and slab schedules and the members drawn on this level (upper framing plans skip columns unless you pick a lower storey below; repeat columns across storeys from the Structure tab). What you set by hand is kept when reading again; schedule conflicts are marked NEEDS REVIEW.") : h("p", { class: "hint" }, g
@@ -1210,13 +1216,13 @@ function drawingReview(entry, ex) {
       entry.dxf ? h("p", { class: "notes" }, `Converted from DXF (units: ${entry.dxf.units}), drawn at 1:${entry.dxf.ratio}. `, entry.dxf.notes.join(" ")) : null,
       ex.issues.length ? h("ul", { class: "issues" }, ex.issues.map((i) => h("li", {}, i))) : h("p", { class: "muted" }, "Nothing to report."),
     ),
-    editsPanel(entry, ex, view),
+    !isElev ? editsPanel(entry, ex, view) : null,
     scalePanel(entry, ex, view),
     regionPanel(entry, ex, view),
     g ? geometryPanels(g, view, spaceName, pick) : null,
     g ? boundaryPanel(entry, ex, view, lines) : null,
     isStruct && st ? structuralGeometryPanels(st, pick) : null,
-    isStruct ? structuralSchedulePanels(structScheds, view, entry.id) : panel(
+    !isElev ? (isStruct ? structuralSchedulePanels(structScheds, view, entry.id) : panel(
       `Schedule (${schedRows.length})`,
       schedRows.length
         ? table(["Tag", "Kind", "W × H", "Sill", "Lintel", ""], schedRows.map((r) => h(
@@ -1230,8 +1236,8 @@ function drawingReview(entry, ex) {
             h("td", {}, r.needs_review ? badge("NEEDS_REVIEW") : null, r.notes.length ? h("div", { class: "notes" }, r.notes.join(" ")) : null),
           )))
         : h("p", { class: "muted" }, "No schedule found."),
-    ),
-    !isStruct ? panel(
+    )) : null,
+    !isStruct && !isElev ? panel(
       `Tags on the plan (${ex.tags.length})`,
       table(["Tag", "Count", "In schedule"], [...tagGroups].map(([tag, hits]) => h(
         "tr",
@@ -1241,7 +1247,7 @@ function drawingReview(entry, ex) {
         h("td", {}, known.has(tag) ? "yes" : h("span", { class: "err" }, "no")),
       ))),
     ) : null,
-    !isStruct ? panel(
+    !isStruct && !isElev ? panel(
       `Room labels (${ex.rooms.length})`,
       table(["Name", "L × B (mm)", "Count"], [...roomGroups].map(([, labels]) => h(
         "tr",
@@ -1281,9 +1287,14 @@ function drawingReview(entry, ex) {
   return h("div", { class: "viewer-layout" }, view.el, side);
 }
 
-// Architectural or structural: what the reader looks for. It suggests one; a person confirms.
+// Architectural, structural, or elevation: what the reader looks for.
 function kindPanel(entry, ex) {
-  const kind = h("select", {}, [["architectural", "Architectural plan (rooms, walls, openings)"], ["structural", "Structural drawing (footings, columns, beams, slabs)"]].map(([v, label]) => h("option", { value: v, selected: v === ex.kind }, label)));
+  const kind = h("select", {}, [
+    ["architectural", "Architectural plan (rooms, walls, openings)"],
+    ["structural", "Structural drawing (footings, columns, beams, slabs)"],
+    ["elevation", "Elevation drawing (heights, steps, gables — proposals only)"],
+  ].map(([v, label]) => h("option", { value: v, selected: v === ex.kind }, label)));
+  kind.value = ex.kind;
   const reread = async () => {
     try {
       await api("POST", projectUrl(`/drawings/${entry.id}/read`), { kind: kind.value });
@@ -1298,6 +1309,181 @@ function kindPanel(entry, ex) {
     "Kind of drawing",
     differs ? h("p", { class: "warn-text" }, `This looks like a ${ex.suggested_kind} drawing (from its layers, schedules and title).`) : null,
     h("div", { class: "row" }, kind, h("button", { onclick: reread }, "Read as this kind")),
+  );
+}
+
+function elevationProposalsPanel(entry, ex, view) {
+  const el = ex.elevation;
+  const tb = ex.title_block || {};
+  const levels = state.model.levels || [];
+  const faces = state.model.external_faces || [];
+  if (!el) {
+    return panel(
+      "Elevation proposals",
+      h("p", { class: "muted" }, "No elevation geometry read yet. Set the drawing scale and layer roles below."),
+    );
+  }
+  const levelSel = h(
+    "select",
+    { class: "elev-level-select" },
+    levels.map((l) => h("option", { value: l.id, selected: l.id === (entry.level || tb.level || levels[0]?.id) }, `${l.id} – ${l.name}`)),
+  );
+  levelSel.value = entry.level || tb.level || levels[0]?.id || "GF";
+
+  const targetSel = h("select", { class: "elev-target-face" });
+  const descInput = h("input", { value: tb.title || `${entry.filename} elevation`, style: "width:200px" });
+  const lenInput = h("input", { type: "number", value: el.total_length_mm ?? "", style: "width:100px" });
+
+  const refreshTargets = () => {
+    const lv = levelSel.value;
+    const prev = targetSel.value;
+    const matching = faces.filter((f) => f.level === lv);
+    targetSel.replaceChildren(
+      h("option", { value: "" }, "Create new external face"),
+      ...matching.map((f) => h("option", { value: f.id }, `${f.id} — ${f.description || "?"} (${f.length_mm} mm)`)),
+    );
+    if (prev && matching.some((f) => f.id === prev)) targetSel.value = prev;
+    else if (matching.length === 1) targetSel.value = matching[0].id;
+    onTargetChange();
+  };
+  const onTargetChange = () => {
+    const f = faces.find((x) => x.id === targetSel.value);
+    if (f) {
+      descInput.value = f.description || "";
+      lenInput.value = f.length_mm ?? "";
+    }
+  };
+  targetSel.addEventListener("change", onTargetChange);
+  levelSel.addEventListener("change", refreshTargets);
+  refreshTargets();
+
+  const applyStepsBox = el.steps.length ? h("input", { type: "checkbox", checked: !el.uniform_height_mm || el.steps.length === 1, class: "elev-apply-body" }) : null;
+  const uniHeightInput = el.steps.length === 1 ? h("input", { type: "number", value: el.steps[0].height_mm, style: "width:95px" }) : null;
+  const stepDrafts = el.steps.map((st) => ({
+    bbox: st.bbox,
+    description: h("input", { value: st.description, style: "width:130px" }),
+    length: h("input", { type: "number", value: st.length_mm, style: "width:80px" }),
+    height: h("input", { type: "number", value: st.height_mm, style: "width:80px" }),
+  }));
+  const gableDrafts = el.gables.map((g) => ({
+    bbox: g.bbox,
+    checked: h("input", { type: "checkbox", checked: !g.needs_review }),
+    description: h("input", { value: g.description, style: "width:130px" }),
+    base: h("input", { type: "number", value: g.base_mm, style: "width:80px" }),
+    rise: h("input", { type: "number", value: g.height_mm, style: "width:80px" }),
+    eave: g.eave_height_mm,
+    needsReview: g.needs_review,
+  }));
+  const gableOnlyBox = el.gables.length ? h("input", { type: "checkbox", class: "elev-gable-only" }) : null;
+  const suggestedLvlHt = el.uniform_height_mm ?? el.datums[el.datums.length - 1]?.height_mm ?? "";
+  const lvlHtCheck = h("input", { type: "checkbox", class: "elev-set-level" });
+  const lvlHtInput = h("input", { type: "number", value: suggestedLvlHt, style: "width:95px" });
+  const statusList = h("ul", { class: "issues" });
+  const wallsLink = h("div", { style: "margin-top:6px" });
+
+  const applySelected = async () => {
+    statusList.replaceChildren();
+    wallsLink.replaceChildren();
+    const lv = levelSel.value;
+    const isStepped = el.steps.length > 1;
+    const useBody = applyStepsBox?.checked && !(gableOnlyBox?.checked);
+    const body = {
+      level: lv,
+      target_face_id: targetSel.value || null,
+      description: descInput.value.trim() || null,
+      length_mm: Number(lenInput.value) || null,
+      height_mm: useBody && !isStepped ? Number(uniHeightInput.value) || null : null,
+      steps: useBody && isStepped
+        ? stepDrafts.map((s) => ({
+            description: s.description.value.trim() || "Step",
+            length_mm: Number(s.length.value),
+            height_mm: Number(s.height.value),
+            count: 1,
+          }))
+        : [],
+      gables: gableDrafts
+        .filter((g) => g.checked.checked)
+        .map((g) => ({
+          description: g.description.value.trim() || "Gable",
+          base_mm: Number(g.base.value),
+          height_mm: Number(g.rise.value),
+          count: 1,
+        })),
+      gable_only: Boolean(gableOnlyBox?.checked),
+      set_level_external_height_mm: lvlHtCheck.checked ? (Number(lvlHtInput.value) || null) : null,
+      evidence_boxes: [
+        ...(useBody ? el.steps.map((s) => s.bbox) : []),
+        ...gableDrafts.filter((g) => g.checked.checked).map((g) => g.bbox),
+      ],
+    };
+    try {
+      const r = await api("POST", projectUrl(`/drawings/${entry.id}/elevation/apply`), body);
+      state.model = r.model;
+      state.problems = r.problems;
+      state.evidence = null;
+      state.result = null;
+      renderProblems();
+      await evidence();
+      state.meta = (await api("GET", projectUrl())).meta;
+      statusList.replaceChildren(...r.notes.map((n) => h("li", {}, n)));
+      wallsLink.replaceChildren(h("button", { class: "small", onclick: () => go("walls") }, "Review in Walls tab"));
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+
+  return panel(
+    "Elevation proposals (review before applying)",
+    h("p", { class: "hint" }, "Nothing is changed in the model automatically. Check proposed heights, steps and gable triangles against the elevation drawing, then click Apply selected proposals."),
+    el.datums.length
+      ? [
+          h("h3", {}, `Datum labels (${el.datums.length})`),
+          table(["Label", "Height (mm)", "Scaled (mm)", ""], el.datums.map((d) => h(
+            "tr",
+            { class: "clickable", onclick: () => view.highlight([d.bbox]) },
+            h("td", {}, d.label),
+            h("td", { class: "num" }, d.height_mm),
+            h("td", { class: "num" }, d.scaled_height_mm ?? "—"),
+            h("td", {}, d.needs_review ? badge("NEEDS_REVIEW") : null, d.notes.length ? h("span", { class: "notes" }, ` ${d.notes.join(" ")}`) : null),
+          )), { num: ["Height (mm)", "Scaled (mm)"] }),
+        ]
+      : null,
+    h("h3", {}, "Target external face"),
+    h("div", { class: "row" }, field("Level", levelSel), field("Target", targetSel)),
+    h("div", { class: "row", style: "margin-top:6px" }, field("Description", descInput), field("Length (mm)", lenInput)),
+    el.steps.length === 1
+      ? h("div", { class: "row", style: "margin-top:8px" }, h("label", { class: "row", style: "gap:6px" }, applyStepsBox, "Apply uniform height (mm):"), uniHeightInput)
+      : el.steps.length > 1
+        ? [
+            h("div", { class: "row", style: "margin-top:8px" }, h("label", { class: "row", style: "gap:6px" }, applyStepsBox, `Apply stepped wall bays (${el.steps.length}):`)),
+            table(["Bay", "Length (mm)", "Height (mm)"], stepDrafts.map((s) => h(
+              "tr",
+              { class: "clickable", onclick: () => view.highlight([s.bbox]) },
+              h("td", {}, s.description),
+              h("td", { class: "num" }, s.length),
+              h("td", { class: "num" }, s.height),
+            ))),
+          ]
+        : h("p", { class: "muted" }, "No stepped or uniform wall outline detected."),
+    gableDrafts.length
+      ? [
+          h("h3", {}, `Proposed gable peaks (${gableDrafts.length})`),
+          table(["", "Description", "Base (mm)", "Rise (mm)", ""], gableDrafts.map((g) => h(
+            "tr",
+            { class: "clickable", onclick: () => view.highlight([g.bbox]) },
+            h("td", {}, g.checked),
+            h("td", {}, g.description),
+            h("td", { class: "num" }, g.base),
+            h("td", { class: "num" }, g.rise),
+            h("td", {}, g.needsReview ? badge("NEEDS_REVIEW") : null),
+          ))),
+          h("label", { class: "row", style: "gap:6px;margin-top:4px" }, gableOnlyBox, "Gable only (no rectangular wall body below)"),
+        ]
+      : null,
+    h("div", { class: "row", style: "margin-top:8px" }, h("label", { class: "row", style: "gap:6px" }, lvlHtCheck, "Also set level external height (mm):"), lvlHtInput),
+    h("div", { class: "row", style: "margin-top:10px" }, h("button", { class: "primary", onclick: applySelected }, "Apply selected proposals")),
+    statusList,
+    wallsLink,
   );
 }
 
@@ -1771,6 +1957,12 @@ function viewer(ex, opts = {}) {
     }
     if (st.columns?.length) layers.columns = s("g", {}, st.columns.map((c) => rect(c.bbox, `ov-column${c.tag ? "" : " untagged"}${c.on_wall_layer ? " wall-col" : ""}`, 0, `Column ${c.id} · ${c.tag ?? "no mark"} · ${c.diameter_mm ? `${c.diameter_mm} dia` : `${c.width_mm} × ${c.depth_mm}`}`)));
   }
+  if (ex.elevation) {
+    const el = ex.elevation;
+    if (el.steps?.length) layers["elevation bays"] = s("g", {}, el.steps.map((st) => rect(st.bbox, "ov-elev-bay", 0, `${st.description}: ${st.length_mm} × ${st.height_mm} mm`)));
+    if (el.gables?.length) layers["elevation gables"] = s("g", {}, el.gables.map((gb) => s("polygon", { points: points(gb.polygon), class: "ov-elev-gable" }, s("title", {}, `${gb.description}: base ${gb.base_mm} × rise ${gb.height_mm} mm`))));
+    if (el.datums?.length) layers.datums = s("g", {}, el.datums.map((d) => rect(d.bbox, "ov-elev-datum", 2, `${d.label}: ${d.height_mm} mm`)));
+  }
   const drawnLines = s("g");
   if (lines) layers.boundaries = drawnLines;
   const showLines = () => drawnLines.replaceChildren(...lines.map((l, i) => s("line", { x1: l[0], y1: l[1], x2: l[2], y2: l[3], class: "ov-boundary" }, s("title", {}, `boundary line ${i + 1}`))));
@@ -1853,6 +2045,14 @@ function viewer(ex, opts = {}) {
       if (foot) return shapeHit("footing", foot);
       const slab = (st.slabs || []).filter((sl) => inBox(sl.bbox, p, 0)).sort((a, b) => dist(a.bbox) - dist(b.bbox))[0];
       if (slab) return shapeHit("slab", slab);
+      return null;
+    }
+    if (ex.elevation) {
+      const el = ex.elevation;
+      const gb = (el.gables || []).filter((x) => inPolygon(x.polygon, p))[0];
+      if (gb) return shapeHit("elev_gable", gb);
+      const bay = (el.steps || []).filter((x) => inBox(x.bbox, p, pad))[0];
+      if (bay) return shapeHit("elev_bay", bay);
       return null;
     }
     if (!g) return null;

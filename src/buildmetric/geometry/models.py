@@ -378,3 +378,57 @@ class StructureGeometry(BaseModel):
     slabs: list[SlabGeom] = Field(default_factory=list)
     grid: list[GridLine] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
+
+
+class ElevationDatum(BaseModel):
+    """A level/datum annotation read on an elevation sheet (e.g. GL +0.000, ROOF +3.450)."""
+
+    id: str
+    label: str
+    height_mm: int
+    y_pt: float
+    bbox: Box
+    scaled_height_mm: int | None = None
+    needs_review: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class ProposedStep(BaseModel):
+    """One horizontal wall bay read from an elevation outline (uniform if single bay)."""
+
+    id: str
+    description: str
+    length_mm: int
+    height_mm: int
+    bbox: Box
+    needs_review: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class ProposedGable(BaseModel):
+    """A triangular gable peak read from pitched/sloping roof lines on an elevation."""
+
+    id: str
+    description: str
+    base_mm: int
+    height_mm: int
+    eave_height_mm: int | None = None
+    bbox: Box
+    polygon: list[Point]
+    needs_review: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class ElevationGeometry(BaseModel):
+    """Proposed wall heights, horizontal steps, gable triangles, and level datums read from an
+    elevation drawing. Proposals only: nothing modifies building model entries until confirmed."""
+
+    mm_per_pt: float
+    baseline_y_pt: float | None = None
+    total_length_mm: int | None = None
+    uniform_height_mm: int | None = None
+    steps: list[ProposedStep] = Field(default_factory=list)
+    gables: list[ProposedGable] = Field(default_factory=list)
+    datums: list[ElevationDatum] = Field(default_factory=list)
+    bbox: Box | None = None
+    issues: list[str] = Field(default_factory=list)

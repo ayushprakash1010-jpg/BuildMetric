@@ -25,8 +25,18 @@ def test_third_party_licenses_file_is_up_to_date():
     assert licences.tables_part(current) == licences.tables_part(fresh), (
         "run: uv run python -m buildmetric.licences --write"
     )
-    if licences.recorded_platform(current) == licences.recorded_platform(fresh):
+    same_platform = licences.recorded_platform(current) == licences.recorded_platform(fresh)
+    if same_platform and licences.hosted_installed():
         assert current.replace("\r\n", "\n") == fresh
+    # Written with the hosted extra installed: its packages' texts are there, after the tables.
+    head, _, texts = current.partition(licences.TEXTS_HEADING)
+    assert "## Packages the optional hosted extra adds (10)" in head
+    for name in licences.HOSTED:
+        assert f"\n### {name} " in texts, name
+    # Without the extra the tables are the same; only its texts are left out.
+    plain = licences.render(hosted_texts=False)
+    assert licences.tables_part(plain) == licences.tables_part(fresh)
+    assert "\n### pg8000 " not in plain.partition(licences.TEXTS_HEADING)[2]
     # Another platform's file differs only in its texts and the platform it names.
     other = licences.render(platform="macosx-11.0-arm64")
     assert licences.recorded_platform(other) == "macosx-11.0-arm64"
@@ -47,6 +57,9 @@ def test_the_licences_outside_the_permissive_list_are_exactly_the_reviewed_ones(
         "fonttools: fonts used by its own tests (Lobster, Noto, XITS, Iosevka)": {"OFL-1.1"},
     }
     assert licences.not_permissive(licences.DEV) == {}
+    assert licences.not_permissive(licences.HOSTED) == {
+        "botocore: the Mozilla list of trusted certificate authorities (cacert.pem)": {"MPL-2.0"}
+    }
 
 
 def test_a_licence_outside_the_permissive_list_needs_a_reason():
@@ -80,8 +93,19 @@ version = 1
 name = "buildmetric"
 version = "0.1.0"
 dependencies = [{ name = "a" }]
+[package.optional-dependencies]
+hosted = [{ name = "h" }]
 [package.dev-dependencies]
 dev = [{ name = "t" }]
+
+[[package]]
+name = "h"
+version = "6.0"
+dependencies = [{ name = "b" }, { name = "x" }]
+
+[[package]]
+name = "x"
+version = "7.0"
 
 [[package]]
 name = "a"
@@ -107,10 +131,12 @@ version = "5.0"
 """,
         encoding="utf-8",
     )
-    runtime, dev = licences.lock_packages(lock)
+    runtime, dev, hosted = licences.lock_packages(lock)
     # w is Windows-only but listed; b is both runtime and a test tool's dependency: runtime only.
     assert runtime == {"a": "1.0", "b": "2.0", "w": "3.0"}
     assert dev == {"t": "4.0", "u": "5.0"}
+    # The hosted extra: what it adds to the runtime packages (b is runtime already).
+    assert hosted == {"h": "6.0", "x": "7.0"}
 
 
 def test_agpl_text_is_the_one_the_fsf_publishes():
@@ -144,7 +170,8 @@ def test_about_page_lists_pymupdf_under_the_agpl(tmp_path):
     assert about["notice"] == licences.OWN_NOTICE
     assert "LICENSING.md" in about["licensing"]
     by_name = {p["name"]: p for p in about["packages"]}
-    assert set(by_name) == set(licences.RUNTIME)
+    hosted = set(licences.HOSTED) if licences.hosted_installed() else set()
+    assert set(by_name) == set(licences.RUNTIME) | hosted
     assert by_name["pymupdf"]["licence"] == "AGPL-3.0-only OR LicenseRef-Artifex-Commercial"
     assert by_name["shapely"]["built_in"][0]["licence"] == "LGPL-2.1-only"
     assert about["external"][0]["program"] == "Tesseract OCR"
@@ -162,3 +189,9 @@ def test_about_licence_texts_only_for_runtime_packages(tmp_path):
     # A development tool, an unknown name and a path are all refused.
     for name in ("pytest", "no-such-package", "..%2F..%2Fpyproject.toml"):
         assert client.get(f"/api/about/licences/{name}").status_code == 404, name
+    # A package of the hosted extra, when installed.
+    pg = client.get("/api/about/licences/pg8000")
+    if licences.hosted_installed():
+        assert pg.status_code == 200 and "BSD 3-Clause License" in pg.text
+    else:
+        assert pg.status_code == 404

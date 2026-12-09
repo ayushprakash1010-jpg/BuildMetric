@@ -23,6 +23,14 @@ dependencies = [
     "ezdxf>=1.4",
 ]
 
+[project.optional-dependencies]
+# Hosted stores (M10d): records in PostgreSQL, drawings and workbooks in an S3-compatible bucket
+# (such as Cloudflare R2). Never needed on your own computer: `uv sync --extra hosted`.
+hosted = [
+    "pg8000>=1.31.8",
+    "boto3>=1.44",
+]
+
 [project.scripts]
 buildmetric = "buildmetric.cli:main"
 

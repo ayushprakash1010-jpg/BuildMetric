@@ -7,6 +7,7 @@ import sys
 
 from buildmetric.licences import (
     NOTICE_FILE,
+    hosted_installed,
     problems,
     recorded_platform,
     render,
@@ -31,15 +32,24 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     text = render()
     if args.write:
+        if not hosted_installed():
+            print(
+                "error: the file carries the hosted extra's licence texts too: run "
+                "`uv sync --extra hosted` first",
+                file=sys.stderr,
+            )
+            return 1
         NOTICE_FILE.write_text(text, encoding="utf-8", newline="\n")
         print(f"wrote {NOTICE_FILE}")
         return 0
     if args.check:
         current = NOTICE_FILE.read_text(encoding="utf-8") if NOTICE_FILE.is_file() else ""
-        same_platform = recorded_platform(current) == recorded_platform(text)
+        # The texts are compared where the file was written: the same platform, with the hosted
+        # extra installed. Anywhere else, the tables (the same everywhere).
+        whole = recorded_platform(current) == recorded_platform(text) and hosted_installed()
         stale = (
             current.replace("\r\n", "\n") != text
-            if same_platform
+            if whole
             else tables_part(current) != tables_part(text)
         )
         if stale:

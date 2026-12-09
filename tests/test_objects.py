@@ -1,16 +1,27 @@
 """The object stores the app keeps its files in (M10c): one contract, every store."""
 
 import sys
+import threading
 
 import pytest
 
 from buildmetric.app import objects as objects_module
-from buildmetric.app.objects import LocalObjects, MemoryObjects, check_key
+from buildmetric.app.objects import KeyRuleError, LocalObjects, MemoryObjects, check_key
 
 
-@pytest.fixture(params=["local", "memory"])
+@pytest.fixture(params=["local", "memory", "postgres", "postgres-one-role", "s3"])
 def objects(request, tmp_path):
-    return LocalObjects(tmp_path / "data") if request.param == "local" else MemoryObjects()
+    """Every store, each new and empty. The hosted ones (M10d) when the hosted test stack is
+    there (``tests/hosted_env.py``): PostgreSQL with the app's own role (two roles) and with a
+    single role, and the S3 server."""
+    if request.param == "local":
+        return LocalObjects(tmp_path / "data")
+    if request.param == "memory":
+        return MemoryObjects()
+    stack = request.getfixturevalue("hosted_stack")
+    if request.param == "s3":
+        return stack.s3()
+    return stack.postgres(one_role=request.param == "postgres-one-role")
 
 
 def test_put_get_exists_and_delete(objects):
@@ -32,9 +43,119 @@ def test_create_never_writes_over(objects):
 
 
 def test_append_adds_at_the_end(objects):
-    objects.append("p/audit.jsonl", b'{"n": 1}\n')
-    objects.append("p/audit.jsonl", b'{"n": 2}\n')
-    assert objects.get("p/audit.jsonl") == b'{"n": 1}\n{"n": 2}\n'
+    objects.append("projects/p1/audit.jsonl", b'{"n": 1}\n')
+    objects.append("projects/p1/audit.jsonl", b'{"n": 2}\n')
+    assert objects.get("projects/p1/audit.jsonl") == b'{"n": 1}\n{"n": 2}\n'
+
+
+@pytest.mark.parametrize(
+    "key", ["projects/p1/audit.jsonl", "estimates/e1/audit.jsonl", "auth/audit.jsonl"]
+)
+def test_an_audit_log_only_grows(objects, key):
+    objects.append(key, b"one\n")
+    objects.put("projects/p1/x.jsonl", b"x")
+    for refused in (
+        lambda: objects.put(key, b"rewritten\n"),
+        lambda: objects.create(key, b"new\n"),
+        lambda: objects.delete(key),
+        lambda: objects.move(key, "projects/p1/moved.jsonl"),
+        lambda: objects.move("projects/p1/x.jsonl", key),
+    ):
+        with pytest.raises(KeyRuleError):
+            refused()
+    objects.append(key, b"two\n")
+    assert objects.get(key) == b"one\ntwo\n"
+    assert objects.get("projects/p1/x.jsonl") == b"x"
+    # Only audit logs are appended to: every other key is written whole.
+    with pytest.raises(KeyRuleError):
+        objects.append("projects/p1/model.yaml", b"x")
+    assert objects.get("projects/p1/model.yaml") is None
+
+
+def test_a_baseline_is_written_once(objects):
+    key = "projects/p1/baselines/20261209T101010-tender.json"
+    assert objects.create(key, b"frozen") is True
+    assert objects.create(key, b"again") is False
+    objects.put("projects/p1/other.json", b"x")
+    for refused in (
+        lambda: objects.put(key, b"changed"),
+        lambda: objects.delete(key),
+        lambda: objects.move(key, "projects/p1/old.json"),
+        lambda: objects.move("projects/p1/other.json", key),
+        lambda: objects.append(key, b"more"),
+    ):
+        with pytest.raises(KeyRuleError):
+            refused()
+    assert objects.get(key) == b"frozen"
+    assert objects.get("projects/p1/other.json") == b"x"
+    # An estimate's baselines too.
+    assert objects.create("estimates/e1/baselines/b.json", b"e") is True
+    with pytest.raises(KeyRuleError):
+        objects.put("estimates/e1/baselines/b.json", b"f")
+
+
+def test_a_prefix_holding_an_audit_log_or_a_baseline_is_never_deleted(objects):
+    objects.put("projects/p1/model.yaml", b"m")
+    objects.append("projects/p1/audit.jsonl", b"line\n")
+    objects.put("projects/p2/model.yaml", b"m")
+    assert objects.create("projects/p2/baselines/b.json", b"b") is True
+    for prefix in ("projects/p1", "projects", "projects/p2"):
+        with pytest.raises(KeyRuleError):
+            objects.delete_prefix(prefix)
+    # Nothing at all was deleted.
+    assert objects.get("projects/p1/model.yaml") == b"m"
+    assert objects.get("projects/p2/model.yaml") == b"m"
+    objects.put("projects/p1/drawings/revisions/d1/r1.pdf", b"r")
+    objects.delete_prefix("projects/p1/drawings")
+    assert objects.files("projects/p1/drawings/revisions/d1") == []
+
+
+def test_racing_creates_have_one_winner(objects):
+    key = "projects/p1/baselines/20261209T101010-race.json"
+    won: list[int] = []
+
+    def create(n: int) -> None:
+        if objects.create(key, f"writer {n}".encode()):
+            won.append(n)
+
+    _together(create, range(16))
+    assert len(won) == 1
+    assert objects.get(key) == f"writer {won[0]}".encode()
+
+
+def test_racing_appends_lose_no_line(objects):
+    key = "projects/p1/audit.jsonl"
+
+    def append(n: int) -> None:
+        for i in range(8):
+            objects.append(key, f"{n}-{i}\n".encode())
+
+    _together(append, range(12))
+    lines = objects.get(key).decode().splitlines()
+    assert sorted(lines) == sorted(f"{n}-{i}" for n in range(12) for i in range(8))
+    for n in range(12):  # each writer's lines in the order it wrote them
+        assert [ln for ln in lines if ln.startswith(f"{n}-")] == [f"{n}-{i}" for i in range(8)]
+
+
+def _together(work, args) -> None:
+    """Runs ``work(arg)`` for every arg in threads that start at the same moment."""
+    args = list(args)
+    gate = threading.Barrier(len(args))
+    errors: list[BaseException] = []
+
+    def run(arg) -> None:
+        try:
+            gate.wait()
+            work(arg)
+        except BaseException as exc:  # pragma: no cover - reported below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(a,)) for a in args]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
 
 
 def test_files_and_folders_list_one_level(objects):

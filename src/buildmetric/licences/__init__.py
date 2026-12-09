@@ -7,6 +7,7 @@ when ``uv.lock`` names a package this table lacks, when an installed package dec
 other than what was reviewed (an upgrade that changed its licence), and when a licence outside
 ``PERMISSIVE`` appears without a reason recorded here.
 
+    uv sync --extra hosted                          # --write needs the hosted extra's texts
     uv run python -m buildmetric.licences --write   # regenerate THIRD_PARTY_LICENSES.md
     uv run python -m buildmetric.licences --check   # exit 1 when it is out of date
 
@@ -39,6 +40,7 @@ PERMISSIVE = frozenset(
         "CC0-1.0",
         "ISC",
         "MIT",
+        "MIT-0",
         "PSF-2.0",
         "Zlib",
     }
@@ -165,6 +167,34 @@ RUNTIME: dict[str, Package] = {
     "xlsxwriter": Package("BSD-2-Clause", "BSD-2-Clause"),
 }
 
+#: What the optional ``hosted`` extra adds (M10d): the PostgreSQL driver and the S3 client of the
+#: hosted stores (``app/hosted.py``). Installed only with ``uv sync --extra hosted``.
+HOSTED: dict[str, Package] = {
+    "asn1crypto": Package("MIT", "MIT"),
+    "boto3": Package("Apache-2.0", "Apache-2.0"),
+    "botocore": Package(
+        "Apache-2.0",
+        "Apache-2.0",
+        parts=(
+            Part(
+                "the Mozilla list of trusted certificate authorities (cacert.pem)",
+                "MPL-2.0",
+                reason="an unmodified data file; the MPL 2.0 asks only that the file stay "
+                "available as it was received, which it is, inside the package",
+            ),
+            Part("parts of requests (vendored)", "Apache-2.0"),
+            Part("parts of urllib3 and six (vendored)", "MIT"),
+        ),
+    ),
+    "jmespath": Package("MIT", "MIT"),
+    "pg8000": Package("BSD-3-Clause", "BSD 3-Clause License"),
+    "python-dateutil": Package("Apache-2.0 AND BSD-3-Clause", "Dual License"),
+    "s3transfer": Package("Apache-2.0", "Apache License 2.0"),
+    "scramp": Package("MIT-0", "MIT-0"),
+    "six": Package("MIT", "MIT"),
+    "urllib3": Package("MIT", "MIT"),
+}
+
 #: Development tools (the ``dev`` group): used to test and check BuildMetric, never part of it.
 DEV: dict[str, Package] = {
     "colorama": Package("BSD-3-Clause", "License :: OSI Approved :: BSD License"),
@@ -195,9 +225,12 @@ EXTERNAL = (
 # -- reading uv.lock and the installed packages ---------------------------------------------------
 
 
-def lock_packages(lock_file: Path = LOCK_FILE) -> tuple[dict[str, str], dict[str, str]]:
-    """The packages ``uv.lock`` resolves for BuildMetric: (runtime, development only), each
-    name -> version. Platform markers are ignored, so every platform's packages are listed."""
+def lock_packages(
+    lock_file: Path = LOCK_FILE,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """The packages ``uv.lock`` resolves for BuildMetric: (runtime, development only, added by
+    the hosted extra), each name -> version. Platform markers are ignored, so every platform's
+    packages are listed."""
     if not lock_file.is_file():
         raise FileNotFoundError(f"{lock_file} not found: run this from a copy of the repository")
     lock = tomllib.loads(lock_file.read_text(encoding="utf-8"))
@@ -216,9 +249,21 @@ def lock_packages(lock_file: Path = LOCK_FILE) -> tuple[dict[str, str], dict[str
 
     own = packages["buildmetric"]
     runtime = closure(own.get("dependencies", []))
+    hosted_roots = own.get("optional-dependencies", {}).get("hosted", [])
+    hosted = {n: v for n, v in closure(hosted_roots).items() if n not in runtime}
     dev_roots = [d for group in own.get("dev-dependencies", {}).values() for d in group]
-    dev = {n: v for n, v in closure(dev_roots).items() if n not in runtime}
-    return runtime, dev
+    dev = {n: v for n, v in closure(dev_roots).items() if n not in runtime and n not in hosted}
+    return runtime, dev, hosted
+
+
+def hosted_installed() -> bool:
+    """Whether every package of the hosted extra is installed (``uv sync --extra hosted``)."""
+    for name in HOSTED:
+        try:
+            md.distribution(name)
+        except md.PackageNotFoundError:
+            return False
+    return True
 
 
 def declared(dist: md.Distribution) -> str:
@@ -274,13 +319,17 @@ def licence_ids(expression: str) -> set[str]:
 def problems(lock_file: Path = LOCK_FILE) -> list[str]:
     """What is wrong with this table against uv.lock and the installed packages."""
     out = []
-    runtime, dev = lock_packages(lock_file)
-    for table, locked, label in ((RUNTIME, runtime, "runtime"), (DEV, dev, "development")):
+    runtime, dev, hosted = lock_packages(lock_file)
+    for table, locked, label in (
+        (RUNTIME, runtime, "runtime"),
+        (DEV, dev, "development"),
+        (HOSTED, hosted, "hosted extra"),
+    ):
         for name in sorted(set(locked) - set(table)):
             out.append(f"{name} ({label}) is in uv.lock but its licence has not been reviewed")
         for name in sorted(set(table) - set(locked)):
             out.append(f"{name} ({label}) is reviewed but uv.lock no longer has it")
-    for table, required in ((RUNTIME, True), (DEV, False)):
+    for table, required in ((RUNTIME, True), (DEV, False), (HOSTED, False)):
         for name, pkg in sorted(table.items()):
             try:
                 dist = md.distribution(name)
@@ -288,7 +337,7 @@ def problems(lock_file: Path = LOCK_FILE) -> list[str]:
                 if required:
                     out.append(f"{name} is not installed: run `uv sync`")
                 continue
-            locked_version = runtime.get(name) or dev.get(name)
+            locked_version = runtime.get(name) or dev.get(name) or hosted.get(name)
             if locked_version and dist.version != locked_version:
                 out.append(f"{name} {dist.version} is installed, uv.lock has {locked_version}")
             if declared(dist) != pkg.declared:
@@ -296,7 +345,7 @@ def problems(lock_file: Path = LOCK_FILE) -> list[str]:
                     f"{name} now declares {declared(dist)!r}, reviewed as {pkg.declared!r}: "
                     "read its licence again"
                 )
-    out += unexplained({**RUNTIME, **DEV})
+    out += unexplained({**RUNTIME, **DEV, **HOSTED})
     if _sha256(agpl_text()) != AGPL_SHA256:
         out.append(f"{AGPL_FILE.name} is not the text published by the FSF")
     return out
@@ -331,11 +380,16 @@ def unexplained(table: dict[str, Package]) -> list[str]:
 # -- THIRD_PARTY_LICENSES.md ----------------------------------------------------------------------
 
 
-def render(lock_file: Path = LOCK_FILE, platform: str | None = None) -> str:
+def render(
+    lock_file: Path = LOCK_FILE, platform: str | None = None, hosted_texts: bool | None = None
+) -> str:
     """THIRD_PARTY_LICENSES.md: the tables, then each runtime package's licence texts as the
-    installed package ships them."""
-    runtime, dev = lock_packages(lock_file)
+    installed package ships them, and the hosted extra's when it is installed (``hosted_texts``,
+    by default whether it is)."""
+    runtime, dev, hosted = lock_packages(lock_file)
     platform = platform or sysconfig.get_platform()
+    if hosted_texts is None:
+        hosted_texts = hosted_installed()
     lines = [
         "# Third-party licences",
         "",
@@ -347,7 +401,9 @@ def render(lock_file: Path = LOCK_FILE, platform: str | None = None) -> str:
         "",
         f"Licence texts copied from the packages installed for: {platform}. A copy built for "
         "another platform carries the texts of its own packages (some libraries built into a "
-        "package differ by platform); the app's About page shows those of the copy that runs.",
+        "package differ by platform); the app's About page shows those of the copy that runs. "
+        "The texts of the hosted extra's packages are included when the file is written with "
+        "the extra installed (`uv sync --extra hosted`).",
         "",
         f"## Packages BuildMetric runs on ({len(runtime)})",
         "",
@@ -361,6 +417,24 @@ def render(lock_file: Path = LOCK_FILE, platform: str | None = None) -> str:
         built_in = "; ".join(f"{p.what}: {p.licence}" for p in pkg.parts)
         notes = "; ".join(r for r in [pkg.reason] + [p.reason for p in pkg.parts] if r)
         lines.append(f"| {name} | {runtime[name]} | {pkg.licence} | {built_in} | {notes} |")
+    lines += [
+        "",
+        f"## Packages the optional hosted extra adds ({len(hosted)})",
+        "",
+        "Only with `uv sync --extra hosted`: the PostgreSQL driver and the S3 client of the hosted "
+        "stores (records in PostgreSQL, drawings and workbooks in a bucket). Running BuildMetric "
+        "on your own computer never needs them.",
+        "",
+        "| Package | Version | Licence | Built in | Notes |",
+        "|---|---|---|---|---|",
+    ]
+    for name in sorted(hosted):
+        pkg = HOSTED.get(name)
+        if pkg is None:
+            raise KeyError(f"{name}: licence not reviewed (add it to HOSTED)")
+        built_in = "; ".join(f"{p.what}: {p.licence}" for p in pkg.parts)
+        notes = "; ".join(r for r in [pkg.reason] + [p.reason for p in pkg.parts] if r)
+        lines.append(f"| {name} | {hosted[name]} | {pkg.licence} | {built_in} | {notes} |")
     lines += [
         "",
         f"## Development tools ({len(dev)})",
@@ -387,7 +461,7 @@ def render(lock_file: Path = LOCK_FILE, platform: str | None = None) -> str:
         TEXTS_HEADING,
         "",
     ]
-    for name in sorted(runtime):
+    for name in sorted([*runtime, *(hosted if hosted_texts else [])]):
         dist = md.distribution(name)
         lines += [f"### {name} {dist.version}", ""]
         home = homepage(dist)
@@ -427,9 +501,10 @@ def recorded_platform(text: str) -> str | None:
 
 
 def about() -> dict[str, Any]:
-    """The installed runtime packages and their licences, for the app's About page."""
+    """The installed runtime packages and their licences, for the app's About page; with the
+    hosted extra installed, its packages too."""
     packages = []
-    for name, pkg in sorted(RUNTIME.items()):
+    for name, pkg in sorted({**RUNTIME, **HOSTED}.items()):
         try:
             dist = md.distribution(name)
         except md.PackageNotFoundError:
@@ -458,14 +533,16 @@ def about() -> dict[str, Any]:
 
 
 def licence_text(name: str) -> str | None:
-    """The licence texts an installed runtime package ships, or None for any other name."""
-    if name not in RUNTIME:
+    """The licence texts an installed runtime package (or a package of the hosted extra) ships,
+    or None for any other name."""
+    pkg = RUNTIME.get(name) or HOSTED.get(name)
+    if pkg is None:
         return None
     try:
         dist = md.distribution(name)
     except md.PackageNotFoundError:
         return None
-    parts = [f"{name} {dist.version}: {RUNTIME[name].licence}\n"]
+    parts = [f"{name} {dist.version}: {pkg.licence}\n"]
     for path, text in licence_files(dist):
         parts.append(f"\n===== {path} =====\n\n{text}")
     if name == "pymupdf":

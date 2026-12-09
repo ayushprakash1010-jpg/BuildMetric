@@ -1,0 +1,14 @@
+{
+  "identities": [
+    {
+      "name": "buildmetric-test",
+      "credentials": [
+        {
+          "accessKey": "buildmetric-test-key",
+          "secretKey": "synthetic-s3-secret-for-tests-only"
+        }
+      ],
+      "actions": ["Admin", "Read", "List", "Tagging", "Write"]
+    }
+  ]
+}

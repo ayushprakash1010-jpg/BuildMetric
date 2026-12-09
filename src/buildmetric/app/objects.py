@@ -5,8 +5,16 @@ with a letter, a digit or "_" (never "." or ".."), so a key can never leave the 
 
 ``LocalObjects`` keeps each object as the file ``<root>/<key>``: the data folder exactly as it
 always was. ``MemoryObjects`` keeps them in memory, for tests: a route that reached into the data
-folder behind the store fails there. A database or bucket store (M10d) implements the same
-methods and passes the same tests (``tests/test_objects.py``).
+folder behind the store fails there. The database and bucket stores (``hosted.py``, M10d)
+implement the same methods and pass the same tests (``tests/test_objects.py``).
+
+Two kinds of key have a rule of their own, the same in every store (M10d):
+
+- an audit log (``APPEND_ONLY``) only grows: ``append`` is the one way to write it, and it is
+  never written over, deleted or moved; ``append`` writes no other key;
+- a baseline (``CREATE_ONLY``) is written once, by ``create``, and never changed or deleted.
+
+A write the rule forbids raises ``KeyRuleError`` and changes nothing.
 """
 
 from __future__ import annotations
@@ -24,6 +32,14 @@ from pathlib import Path
 from typing import Protocol
 
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,120}")
+#: Audit logs: of a project, of an estimate, of sign-in (``auth.py``). They only grow.
+APPEND_ONLY = re.compile(r"(?:(?:projects|estimates)/[^/]+/|auth/)audit\.jsonl")
+#: Baselines of a project or an estimate: written once, never changed.
+CREATE_ONLY = re.compile(r"(?:projects|estimates)/[^/]+/baselines/[^/]+")
+
+
+class KeyRuleError(ValueError):
+    """A write its key's rule forbids: an audit log only grows, a baseline is written once."""
 
 
 def check_key(key: str) -> str:
@@ -31,6 +47,35 @@ def check_key(key: str) -> str:
     if not isinstance(key, str) or not key or not all(_NAME.fullmatch(n) for n in key.split("/")):
         raise ValueError(f"not a valid object key: {key!r}")
     return key
+
+
+def is_protected(key: str) -> bool:
+    """Whether the key is an audit log or a baseline (never deleted, moved or written over)."""
+    return bool(APPEND_ONLY.fullmatch(key) or CREATE_ONLY.fullmatch(key))
+
+
+def check_write(key: str, how: str) -> str:
+    """The key, when ``how`` (put, create, append, delete, move) may write it; else KeyRuleError.
+    Every store calls it before it changes anything."""
+    check_key(key)
+    if APPEND_ONLY.fullmatch(key):
+        if how != "append":
+            raise KeyRuleError(f"{key} is an audit log: it only grows ({how} refused)")
+    elif how == "append":
+        raise KeyRuleError(f"{key} is not an audit log: only audit logs are appended to")
+    elif CREATE_ONLY.fullmatch(key) and how != "create":
+        raise KeyRuleError(f"{key} is a baseline: it is written once ({how} refused)")
+    return key
+
+
+def check_prefix_delete(prefix: str, keys: list[str]) -> None:
+    """KeyRuleError when any of ``keys`` (those under ``prefix``) may never be deleted."""
+    kept = [k for k in keys if is_protected(k)]
+    if kept:
+        raise KeyRuleError(
+            f"{prefix}/ holds {len(kept)} audit log(s) or baseline(s), which are never "
+            f"deleted (first: {kept[0]}); nothing was deleted"
+        )
 
 
 @dataclass(frozen=True)
@@ -56,7 +101,7 @@ class ObjectStore(Protocol):
         ...
 
     def append(self, key: str, data: bytes) -> None:
-        """Adds bytes at the end (an audit line), creating the object when there is none."""
+        """Adds bytes at the end of an audit log, creating it when there is none."""
         ...
 
     def delete(self, key: str) -> None:
@@ -64,7 +109,8 @@ class ObjectStore(Protocol):
         ...
 
     def delete_prefix(self, prefix: str) -> None:
-        """Removes every object under ``prefix/``."""
+        """Removes every object under ``prefix/``; nothing at all when one of them is an audit
+        log or a baseline (KeyRuleError)."""
         ...
 
     def move(self, src: str, dst: str) -> None:
@@ -85,6 +131,9 @@ class ObjectStore(Protocol):
         ...
 
 
+_APPEND_LOCK = threading.Lock()
+
+
 class LocalObjects:
     """Each object is the file ``<root>/<key>``."""
 
@@ -103,12 +152,12 @@ class LocalObjects:
         return self._path(key).is_file()
 
     def put(self, key: str, data: bytes) -> None:
-        path = self._path(key)
+        path = self._path(check_write(key, "put"))
         path.parent.mkdir(parents=True, exist_ok=True)
         write_atomic(path, data)
 
     def create(self, key: str, data: bytes) -> bool:
-        path = self._path(key)
+        path = self._path(check_write(key, "create"))
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             with path.open("xb") as handle:
@@ -118,19 +167,29 @@ class LocalObjects:
         return True
 
     def append(self, key: str, data: bytes) -> None:
-        path = self._path(key)
+        path = self._path(check_write(key, "append"))
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("ab") as handle:
+        # On Windows "append" mode seeks to the end and then writes: two threads appending at
+        # once could write over each other's line. One append at a time in this process.
+        with _APPEND_LOCK, path.open("ab") as handle:
             handle.write(data)
 
     def delete(self, key: str) -> None:
-        self._path(key).unlink(missing_ok=True)
+        self._path(check_write(key, "delete")).unlink(missing_ok=True)
 
     def delete_prefix(self, prefix: str) -> None:
-        shutil.rmtree(self._path(prefix), ignore_errors=True)
+        folder = self._path(prefix)
+        if not folder.is_dir():
+            return
+        keys = [
+            f"{prefix}/{p.relative_to(folder).as_posix()}" for p in folder.rglob("*") if p.is_file()
+        ]
+        check_prefix_delete(prefix, keys)
+        shutil.rmtree(folder, ignore_errors=True)
 
     def move(self, src: str, dst: str) -> None:
-        target = self._path(dst)
+        check_write(src, "move")
+        target = self._path(check_write(dst, "move"))
         target.parent.mkdir(parents=True, exist_ok=True)
         os.replace(self._path(src), target)
 
@@ -180,34 +239,38 @@ class MemoryObjects:
 
     def put(self, key: str, data: bytes) -> None:
         with self._lock:
-            self._data[check_key(key)] = (bytes(data), time.time())
+            self._data[check_write(key, "put")] = (bytes(data), time.time())
 
     def create(self, key: str, data: bytes) -> bool:
         with self._lock:
-            if check_key(key) in self._data:
+            if check_write(key, "create") in self._data:
                 return False
             self._data[key] = (bytes(data), time.time())
             return True
 
     def append(self, key: str, data: bytes) -> None:
         with self._lock:
-            old = self._data.get(check_key(key), (b"", 0.0))[0]
+            old = self._data.get(check_write(key, "append"), (b"", 0.0))[0]
             self._data[key] = (old + bytes(data), time.time())
 
     def delete(self, key: str) -> None:
         with self._lock:
-            self._data.pop(check_key(key), None)
+            self._data.pop(check_write(key, "delete"), None)
 
     def delete_prefix(self, prefix: str) -> None:
         start = check_key(prefix) + "/"
         with self._lock:
-            for key in [k for k in self._data if k.startswith(start)]:
+            keys = [k for k in self._data if k.startswith(start)]
+            check_prefix_delete(prefix, keys)
+            for key in keys:
                 del self._data[key]
 
     def move(self, src: str, dst: str) -> None:
+        check_write(src, "move")
+        check_write(dst, "move")
         with self._lock:
-            entry = self._data.pop(check_key(src))
-            self._data[check_key(dst)] = entry
+            entry = self._data.pop(src)
+            self._data[dst] = entry
 
     def files(self, prefix: str) -> list[ObjectInfo]:
         start = check_key(prefix) + "/"
@@ -234,15 +297,29 @@ class MemoryObjects:
         with self._lock:
             return sorted(self._data)
 
-    @contextmanager
-    def local_file(self, key: str) -> Iterator[Path]:
+    def local_file(self, key: str) -> AbstractContextManager[Path]:
         data = self.get(key)
         if data is None:
             raise FileNotFoundError(key)
-        with tempfile.TemporaryDirectory(prefix="buildmetric-") as folder:
-            path = Path(folder) / key.rsplit("/", 1)[-1]
-            path.write_bytes(data)
-            yield path
+        return temporary_copy(key, data)
+
+
+def keys_under(objects: ObjectStore, prefix: str) -> list[str]:
+    """Every key under ``prefix/``, at any depth, sorted (through ``files`` and ``folders``)."""
+    out = [f"{prefix}/{info.name}" for info in objects.files(prefix)]
+    for name in objects.folders(prefix):
+        out += keys_under(objects, f"{prefix}/{name}")
+    return sorted(out)
+
+
+@contextmanager
+def temporary_copy(key: str, data: bytes) -> Iterator[Path]:
+    """The bytes of object ``key`` as a file of its name in a new temporary folder, removed after
+    the ``with`` block (strictly: on Windows a file left open there fails the block)."""
+    with tempfile.TemporaryDirectory(prefix="buildmetric-") as folder:
+        path = Path(folder) / key.rsplit("/", 1)[-1]
+        path.write_bytes(data)
+        yield path
 
 
 def write_atomic(path: Path, data: bytes) -> None:

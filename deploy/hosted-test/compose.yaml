@@ -1,0 +1,46 @@
+# BuildMetric's hosted stores on this computer, for tests only (M10d): PostgreSQL for the records
+# and an S3-compatible server (SeaweedFS) for drawings and workbooks. Nothing here is a deployment:
+# the passwords are synthetic, both ports answer this computer only (127.0.0.1), and the data
+# lives in two Docker volumes that `docker compose down -v` deletes. See README.md.
+#
+#   docker compose -f deploy/hosted-test/compose.yaml up -d --wait
+#   BUILDMETRIC_TEST_STORE=hosted uv run --extra hosted pytest
+#   docker compose -f deploy/hosted-test/compose.yaml down -v
+
+name: buildmetric-hosted-test
+
+services:
+  postgres:
+    image: postgres:17.12-alpine  # PostgreSQL licence
+    environment:
+      POSTGRES_PASSWORD: synthetic-superuser-password-for-tests-only
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d buildmetric"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  s3:
+    image: chrislusf/seaweedfs:4.57  # Apache-2.0
+    command: >
+      server -dir=/data -ip.bind=0.0.0.0 -master.volumeSizeLimitMB=64
+      -s3 -s3.port=8333 -s3.config=/etc/seaweedfs/s3.json
+    ports:
+      - "127.0.0.1:58333:8333"
+    volumes:
+      - s3-data:/data
+      - ./seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+volumes:
+  postgres-data:
+  s3-data:

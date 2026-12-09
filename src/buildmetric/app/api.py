@@ -21,11 +21,11 @@ from typing import Annotated, Any, Literal
 import yaml
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from buildmetric import __version__
+from buildmetric import __version__, licences
 from buildmetric.app.review import apply_block_reviews, apply_review, fingerprint, record
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import BoqImport, BoqRow, read_boq
@@ -217,6 +217,20 @@ def create_app(data_dir: str | Path) -> FastAPI:
             "profiles": list_profiles(),
             "layer_roles": list(ROLES),
         }
+
+    @app.get("/api/about")
+    def about() -> dict[str, Any]:
+        """BuildMetric's own notice and the licences of the packages it runs on (LICENSING.md,
+        THIRD_PARTY_LICENSES.md), as installed in the copy that runs."""
+        return {"version": __version__, **licences.about()}
+
+    @app.get("/api/about/licences/{name}")
+    def about_licence(name: str) -> PlainTextResponse:
+        """The licence texts an installed package ships (plain text, never HTML)."""
+        text = licences.licence_text(name)
+        if text is None:
+            raise NotFound(f"package {name}")
+        return PlainTextResponse(text, headers={"X-Content-Type-Options": "nosniff"})
 
     @app.get("/api/profiles")
     def profiles() -> list[dict[str, Any]]:

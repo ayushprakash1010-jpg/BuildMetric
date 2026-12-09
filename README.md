@@ -144,3 +144,11 @@ Conventions such as opening deductions, door sills and rounding live in rule set
 specification before the quantities are used for billing. In the app, the Project tab lists
 every rule. The engineer confirms them there by name and date, and the workbook records the
 confirmation. The workbook's Review sheet lists every rule each quantity depended on.
+
+## Licence
+
+BuildMetric's own code: Copyright (c) 2026 ayushprakash1010-jpg. All rights reserved (`LICENSE`).
+It runs on third-party packages under their own licences, listed with their texts in
+`THIRD_PARTY_LICENSES.md` (and on the app's **About** page). One of them, PyMuPDF, is under the
+GNU AGPL v3: running BuildMetric on your own computer asks nothing more, but read
+`LICENSING.md` before anyone else uses it over a network or is given a copy.

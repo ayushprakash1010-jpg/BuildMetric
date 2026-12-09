@@ -671,7 +671,8 @@ def _serve(args: argparse.Namespace) -> int:
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         print(
             "warning: the app has no login; anyone who can reach this address can open the "
-            "drawings and models in the project folder.",
+            "drawings and models in the project folder. Others using BuildMetric over a network "
+            "also brings in PyMuPDF's GNU AGPL v3: read LICENSING.md first.",
             file=sys.stderr,
         )
     url = f"http://{'localhost' if args.host in ('127.0.0.1', '::1') else args.host}:{args.port}/"

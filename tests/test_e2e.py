@@ -1898,3 +1898,26 @@ def test_elevation_proposals_review_journey(server, browser, tmp_path):
     res = _api(server, f"/api/projects/{pid}/takeoff", "POST")
     assert {i["code"]: i["total"] for i in res["items"]} == {"92": "29.700", "93": "29.700"}
     assert errors == []
+
+
+def test_about_page_lists_the_licences(server, browser):
+    """The top bar's About link opens BuildMetric's notice and the licences of the packages it
+    runs on; each package's licence texts open as plain text (M10a)."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.goto(f"{server}/#/")
+    page.locator("#about-link").click()
+    about = page.locator("section.panel").filter(
+        has=page.get_by_role("heading", name="About BuildMetric", exact=True)
+    )
+    about.wait_for(timeout=30000)
+    assert "All rights reserved." in about.inner_text()
+    row = about.locator("tr", has=page.get_by_role("link", name="pymupdf", exact=True))
+    assert "AGPL-3.0-only OR LicenseRef-Artifex-Commercial" in row.inner_text()
+    href = row.get_by_role("link", name="Licence texts").get_attribute("href")
+    assert href == "/api/about/licences/pymupdf"
+    assert page.locator("#about-link").get_attribute("class") == "settings-link active"
+    page.close()
+    assert errors == []

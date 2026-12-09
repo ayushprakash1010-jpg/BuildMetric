@@ -248,7 +248,7 @@ function saveEstimate() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Routing: #/  |  #/settings  |  #/p/<project>/<tab>[/<drawing>]  |  #/e/<estimate>/<tab>
+// Routing: #/  |  #/settings  |  #/about  |  #/p/<project>/<tab>[/<drawing>]  |  #/e/<estimate>/<tab>
 
 async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
@@ -284,7 +284,7 @@ async function route() {
     } else {
       await flush();
       await leaveEstimate();
-      Object.assign(state, { pid: null, meta: null, model: null, problems: [], tab: parts[0] === "settings" ? "settings" : "home" });
+      Object.assign(state, { pid: null, meta: null, model: null, problems: [], tab: ["settings", "about"].includes(parts[0]) ? parts[0] : "home" });
     }
     render();
   } catch (e) {
@@ -347,6 +347,7 @@ function render() {
       : []),
   );
   document.getElementById("settings-link").classList.toggle("active", state.tab === "settings");
+  document.getElementById("about-link").classList.toggle("active", state.tab === "about");
   document.getElementById("project-name").textContent = state.meta ? state.meta.name : state.estimate ? `Estimate: ${state.estimate.meta.name}` : "";
   renderProblems();
   state.afterSave = null;
@@ -363,6 +364,7 @@ function render() {
     changes: () => (state.eid ? viewEstimateChanges() : viewProjectChanges()),
     home: viewHome,
     settings: viewSettings,
+    about: viewAbout,
     project: viewProject,
     drawings: viewDrawings,
     rooms: viewRooms,
@@ -698,6 +700,32 @@ async function viewSettings() {
     h("div", { class: "row" }, field("Gemini API key", key), field("Model", model), h("button", { class: "primary", onclick: save }, "Save")),
     h("div", { class: "row", style: "margin-top:10px" }, h("button", { onclick: test, disabled: !ai.has_key }, "Test connection"), ai.key_source === "settings" ? h("button", { class: "danger", onclick: clear }, "Remove key") : null, status),
     h("p", { class: "notes" }, `The key is stored in ${r.data_dir}\\settings.json on this computer (never in the project files you share). The GEMINI_API_KEY environment variable is used when no key is stored.`),
+  );
+}
+
+// BuildMetric's notice and the licences of the packages it runs on (LICENSING.md).
+async function viewAbout() {
+  const r = await api("GET", "/api/about");
+  const rows = r.packages.map((p) =>
+    h(
+      "tr",
+      {},
+      h("td", {}, p.home ? h("a", { href: p.home, target: "_blank", rel: "noopener noreferrer" }, p.name) : p.name),
+      h("td", {}, p.version),
+      h("td", {}, p.licence),
+      h("td", {}, p.built_in.map((b) => `${b.what}: ${b.licence}`).join("; ")),
+      h("td", {}, p.note || ""),
+      h("td", {}, h("a", { href: `/api/about/licences/${encodeURIComponent(p.name)}`, target: "_blank", rel: "noopener noreferrer" }, "Licence texts")),
+    ),
+  );
+  return panel(
+    "About BuildMetric",
+    h("p", {}, `Version ${r.version}. ${r.notice}`),
+    h("p", { class: "hint" }, r.licensing),
+    h("h3", {}, "Packages BuildMetric runs on"),
+    h("div", { class: "table-wrap" }, h("table", { class: "edit about" }, h("thead", {}, h("tr", {}, ["Package", "Version", "Licence", "Built in", "Notes", ""].map((t) => h("th", {}, t)))), h("tbody", {}, rows))),
+    h("h3", {}, "Programs BuildMetric can start but does not include"),
+    h("ul", {}, r.external.map((e) => h("li", {}, `${e.program} (${e.licence}): ${e.use}`))),
   );
 }
 

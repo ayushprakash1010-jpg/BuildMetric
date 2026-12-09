@@ -15,6 +15,13 @@ the workbook.
    computer, and nothing is uploaded anywhere. The one exception is the optional AI helper:
    see the AI helper section below.
 
+**About** in the top bar shows BuildMetric's version and the licence of every package it runs
+on, each with its full licence texts. One of them, PyMuPDF (which reads the PDF drawings), is
+under the GNU AGPL v3. Running BuildMetric on your own computer, and showing it to someone in
+person or by sharing your screen, asks nothing more. Before anyone else uses it over a network
+(`--host` other than this computer, a tunnel, a hosted copy) or is given a copy, read
+`LICENSING.md`.
+
 ## 1. Create a project and upload drawings
 
 On the **Drawings** tab, upload either of these:

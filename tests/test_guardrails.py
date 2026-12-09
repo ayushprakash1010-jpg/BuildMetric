@@ -29,6 +29,14 @@ def test_takeoff_and_excel_never_import_ai_code():
             assert not (name == "buildmetric.ai" or name.startswith("buildmetric.ai.")), path
 
 
+def test_takeoff_and_excel_never_import_the_app():
+    # The app applies human reviews to takeoff results (app/review.py), never the reverse: an
+    # estimate's blocks are reviewed in the app, then combined by the engine.
+    for path in _modules("takeoff", "excel"):
+        for name in _imported_modules(path):
+            assert not (name == "buildmetric.app" or name.startswith("buildmetric.app.")), path
+
+
 def test_excel_and_cli_do_no_quantity_arithmetic():
     for path in [*_modules("excel"), PACKAGE / "cli.py"]:
         assert "buildmetric.units" not in _imported_modules(path), path
@@ -106,3 +114,33 @@ def test_rule_sets_are_confirmed_only_by_a_named_person():
     source = ast.unparse(ast.parse(API.read_text(encoding="utf-8")))
     assert "rules.confirmed(body.confirmed_by, body.confirmed_on)" in source
     assert "if not body.checked:" in source
+
+
+#: Modules that talk to a network. The drawing reader, local OCR included, imports none.
+NETWORK = {"socket", "ssl", "http", "urllib", "requests", "httpx", "aiohttp", "ftplib", "smtplib"}
+
+
+def test_drawings_stay_on_this_computer():
+    """CLAUDE.md rule 2: drawings are never sent to the AI helper. The drawing reader and the
+    geometry never import it, and nothing in them (local OCR of SHX text included) imports a
+    network module."""
+    for path in _modules("drawing", "geometry"):
+        for name in _imported_modules(path):
+            assert not (name == "buildmetric.ai" or name.startswith("buildmetric.ai.")), path
+            assert name.split(".")[0] not in NETWORK and name != "google", (path, name)
+
+
+def test_the_app_reaches_stored_files_only_through_the_store():
+    """M10c: the routes take drawings and workbooks from the store as bytes (or as a file for a
+    ``with`` block), never by a path into the data folder, so a database or bucket store (M10d)
+    works the same. Only the local object store (``app/objects.py``) touches the data folder."""
+    api = (PACKAGE / "app" / "api.py").read_text(encoding="utf-8")
+    for banned in ("FileResponse", "drawing_path", "revision_path", "export_dir", "data_dir /"):
+        assert banned not in api, banned
+    # The routes use the store's methods, never its object stores directly; the one exception is
+    # the accounts of sign-in (M10e, ``auth.py``), records kept in the documents store.
+    assert api.count("store.docs") == api.count("Accounts(store.docs)") == 1
+    assert "store.blobs" not in api
+    store = (PACKAGE / "app" / "store.py").read_text(encoding="utf-8")
+    for banned in ("open(", "read_bytes", "write_bytes", "shutil", "os.replace", "mkdir", "glob("):
+        assert banned not in store, banned

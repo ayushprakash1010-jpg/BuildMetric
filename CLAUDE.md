@@ -2,21 +2,388 @@
 
 Design reference: `docs/BUILDMETRIC_TECHNICAL_PLAN.md` (v0.1); user guide: `docs/USER_GUIDE.md`.
 Built:
-- the takeoff engine and Excel output;
+- the takeoff engine and Excel output: flooring, skirting, wall plaster and paint, dado tiles,
+  ceiling plaster (with beam sides), external plaster, brickwork, and door/window shutters,
+  frames and counts; one BOQ item can measure with several calculators (`also` parts);
+- line forms beyond Nos x L x B x H (`LineForm`: perimeter, u_section, two_sides, frustum,
+  circle_area, circumference), each with its own Excel formula; derived lines (L = another
+  item's total, or one group's); line groups with subtotals; an item-wide `levels` selector;
+  `rounding.round_at: line | item_total`;
+- footings (M5a-2): a footing schedule (`footing_types`: pad, optional sloped top and pedestal,
+  PCC bed) and `footings`, measured by `excavation`, `footing_pcc`, `footing_concrete` and
+  `footing_formwork`; filling is a derived item. Example: `examples/sample_frame.yaml`;
+- the frame (M5a-3): `column_types`/`columns`, `frame_beams` (distinct from the ceiling
+  `beams`), `slabs` with openings, `lintels` rules over openings; concrete and formwork
+  calculators per member (`takeoff/frame.py`), with the junction rules of the rule set
+  (`concrete.column_height`, `concrete.beam_depth`, `formwork.beam_sides`,
+  `formwork.ground_beam_soffit`) and the slab-opening thresholds;
+- staircases (M5a-4): `staircases` (flights with exact inclined lengths, steps, landings),
+  landing beams as frame beams with `landing`, edges in Rmt, `extra_height_areas`
+  (`takeoff/stairs.py`); thresholds in `formwork.edge_rmt_max_mm`,
+  `formwork.extra_height_above_mm` and `formwork.extra_height_stage_mm`;
+- the bar bending schedule core (M6a-1, M6a-2): `bar_groups` (a shape from `BAR_SHAPES`,
+  including `ring`, with explicit segments a..f or `from_member` dimensions derived from
+  footings, columns, beams and slabs using `bbs.cover_mm`; a member or `members`; bars per
+  member or spacing, laps, hooks), computed in `takeoff/bbs.py` into `TakeoffResult.bbs`
+  (cutting and total lengths, metres, kg and MT by diameter) under `bbs`; `takeoff/checks.py`
+  (`check_bbs`) flags stock-length exceedance, double-layer mats without chairs, unweighed
+  diameters (`MISSING_INFO`) and indicative `kg/m3` steel ratios (`INFO`);
+- the BBS sheet and steel items (M6b-1): the workbook's `BBS` sheet (only with bar groups,
+  after the Abstract) has a row per bar group (a..f, hooks, bend deductions, laps, cutting
+  and total lengths as formulas) and a column of metres per diameter (`IF`), with metres, kg
+  (`ROUND(m x kg/m, bbs.kg_decimals)`) and MT for each level and for all; the `reinforcement`
+  calculator (`MT` or `Kg`, `diameters` selector; `takeoff/reinforcement.py`) gives one line
+  per diameter and level whose L links to that level's total on the BBS sheet
+  (`BarSchedule.level_totals`, `MeasurementLine.bar_dia_mm`); `check_bbs` flags a diameter
+  weighed by no reinforcement item or by two (`BAR_DIAMETER_NOT_BILLED`,
+  `BAR_DIAMETER_BILLED_TWICE`); BOQ import reads `MT` as the metric tonne; bars have Trace rows;
+  steel items round as `bbs.item_round_at` says (preset: `item_total`, lines unrounded), every
+  other item as `rounding.round_at` (`RuleSet.line_places(calculator)`);
+- the steel abstract (M6b-2): `takeoff/steel.py` (`steel_abstract`, `TakeoffResult.steel`)
+  sets, for each diameter, the kilograms the BBS weighs against those the steel items' lines
+  bill; `check_steel` warns `STEEL_NOT_RECONCILED` when a weighed diameter is billed other than
+  as its levels weigh it. The workbook's `Steel Abstract` sheet (after the BBS sheet, only with
+  steel items) links each diameter's metres, kg and MT to the BBS sheet, sums what the items
+  bill with `SUMIFS` over the Measurement sheet's hidden diameter and unit columns (O, P), and
+  shows the difference, then each steel item's total in MT. A private BBS benchmark (the
+  reference's bar rows converted to bar groups) lives under `benchmarks/private/` only;
 - a drawing reader for vector PDFs and DXF: schedule, tags, room labels, scale, title block, and
   walls / rooms / openings from geometry (junction squares counted once; openings also from
-  door/window layers);
+  door/window layers; piers beside window jambs set aside). Spaces open on a side are closed by
+  edge-layer lines or boundary lines a person draws, and their open sides get no wall finish.
+  One plan can be cropped out of a sheet of several (the schedule and title block are still read
+  from the whole sheet). External faces are outlined from the plan (`geometry/exterior.py`).
+  Edits a person makes on the drawing (name a space, mark it not a room or open to the sky,
+  retag an opening `like` another type, remove or add openings and walls, draw a room) are
+  stored with the drawing at page points and applied on every reading (`geometry/edits.py`);
+  applying again keeps values set by hand on the entries read again. A PDF without layers is sorted by pen, dash pattern and shape
+  (`unlayered.py`). Text drawn as lines (SHX) is found (`strokes.py`) and read only by a local
+  OCR program, Tesseract, if installed (`ocr.py`); drawings never leave the computer.
+  Structural drawings (`kind="structural"`, `--structural`, `M5b-1/M5b-2`) read
+  footing, column, beam and slab schedules (`structural_schedule.py`, including transposed
+  floor-range column schedules and feet-and-inches) and outlines/centrelines/panels
+  (`geometry/structure.py`, with a wall-layer column square fallback, clear beam spans between
+  columns, slab cut-outs and voids), drafting `footing_types`, `footings`, `column_types`,
+  `columns`, `frame_beams` and `slabs` via `draft_structure.apply_structure` with
+  schedule-vs-drawing conflicts marked `NEEDS_REVIEW` (`review_note`);
+- reinforcement read from structural schedules (M6c-1): `drawing/rebar.py` parses bar notation
+  (`4-16Ø`, `8Ø @ 150 C/C`, `2L-`, `%%c`, `#n` as n mm with a note on metric drawings only,
+  zones and unread words as findings) into `BarCallout`s on schedule rows (split and two-tier
+  bar headers, MAIN BARS / TIES rows by floor range); `drawing/draft_bars.py` drafts
+  `bar_groups` for the members applied (by type, or the `mark` of frame beams and slabs), with
+  unknowns None (`along`; laps and `from_member.bearing_mm` of column, beam and slab main bars)
+  and a `review_note` on each; applied again, a person's values and cleared notes are kept and
+  `USER_INPUT` groups untouched (`apply_structure(..., bars=True)`, CLI `--no-bars`);
 - a local web app with:
   - review, verification and history;
+  - two-way links between drawing shapes, model rows and takeoff lines;
+  - **Structure** tab (`footing_types`, `footings`, `column_types`, `columns`, `frame_beams`,
+    `slabs`, `staircases` + flights/landings, `extra_height_areas`, `lintels`) with explicit
+    **Repeat columns to levels…** and structural drawing overlays/tools (`TagStructure`,
+    `RemoveStructure`, `AddFooting`, `AddColumn`, `AddBeam`), a **Bars (n)** link last on
+    each member row;
+  - **Reinforcement** tab (M6c-2): members and their bar groups, a shape picker (10 SVG
+    thumbnails) and a large sketch lettered a..f, `segments` or `from_member` editing,
+    **Other direction** (a `USER_INPUT` copy along the other side), review-note clearing,
+    totals by diameter and level, the steel abstract and bar issues, all as the server
+    computes them (`POST /api/projects/{pid}/bbs`: `bbs`, `steel`, bar issues, and `problems`
+    with a 200 while the model is incomplete; the takeoff summary has `bbs` and `steel` too),
+    refreshed after each save (`state.afterSave`); two-way links with the Structure, Drawings
+    (schedule **Bars** column, selected members) and Takeoff (**Bars** on steel lines, the
+    **Bar bending schedule** panel) tabs; `BAR_SHAPES` in `app.js` is checked against the
+    model's;
   - a scale set by hand;
   - BOQ import from every sheet, or the sheets chosen;
   - extra-line editors and bulk wall heights;
   - rule-set confirmation (an edited rule set has its own id and `based_on`);
   - a marked-up drawing PDF and a Trace sheet;
 - an optional Gemini AI helper that only suggests;
-- a benchmark comparison, whole items or one floor (`--floor GF`).
+- a benchmark comparison, whole items or one floor (`--floor GF`), and line by line
+  (`--report out.md`);
+- estimates of several blocks (M7a-1, command line):
+  - `Estimate` (`model/estimate.py`: `info`, `blocks`, each with a `model` file or an app
+    `project`; block ids make sheet names, unique ignoring case);
+  - `run_estimate` (`takeoff/estimate.py`): each block's own takeoff, then each BOQ code's
+    rounded block totals added up (`EstimateResult`). Blocks whose rule sets are not
+    `RuleSet.same_rules` give `BLOCK_RULESETS_DIFFER` (ERROR, every total NEEDS_REVIEW; a rule
+    block one of the two lacks, written before it existed, is left out: by it that block
+    measures nothing, MISSING_INFO); an
+    item in two units gives `BLOCK_ITEM_UNIT_DIFFERS` (ERROR, no total); another description
+    gives `BLOCK_ITEM_DESCRIPTION_DIFFERS`;
+  - `write_estimate_workbook`: Summary and Abstract of all blocks (links to each block's total
+    cell), each block's sheets as `<prefix> Measurement`, `<prefix> Abstract`, `<prefix> BBS`,
+    `<prefix> Steel Abstract`, `<prefix> Schedules`, then Review and Trace with a Block column.
+    `excel/names.py` keeps names within 31 characters (prefix 16, "~n" for clashes) and quotes
+    them in formulas (`sheet_ref`); a single project's workbook keeps its bare names;
+  - `buildmetric estimate` and `buildmetric check` of an estimate file;
+    `examples/sample_estimate.yaml`.
+- estimates in the app (M7a-2):
+  - stored under `data/estimates/<eid>/` (`estimate.yaml`, `meta.json`, `audit.jsonl`,
+    `exports/`), only when valid: `Estimate`, and every block an existing app `project` (a
+    `model` path is never followed by the app);
+  - routes `GET/POST /api/estimates`, `GET/PUT /api/estimates/{eid}` (each block's state:
+    project found, model problems, rule set; sheet prefixes), `POST .../takeoff`,
+    `GET .../export.xlsx`, `GET .../audit`. Each block is measured from its project (`_run`)
+    with its stored review applied (`app/review.py:apply_block_reviews`, lapsed counts on
+    `BlockResult.verifications_lapsed`), then combined by `takeoff/estimate.py:combine_blocks`;
+    a block that cannot be measured (model incomplete, project missing) is a 422 naming it
+    (`detail.blocks[id].problems`). The workbook's Trace gets each block's drawing locations;
+    its Summary lists verified lines and lapsed verifications per block;
+  - the frontend's **Blocks** and **Abstract** tabs (`#/e/<eid>/blocks|abstract`), a
+    **New estimate** panel and an **Estimates** list on the home page; a block's total opens
+    that block's takeoff. The app has no project delete: a project folder removed by hand
+    shows as a missing block.
+- priced estimates (M7b-1, engine, command line and workbook; the app edits them, M7b-2):
+  - `Estimate.agreement` (headings and items: code, description, unit, `qty`, `rate`),
+    `extra_items` (`rate`, `rate_source`, `approval`, `reference`) and `charges` (ordered lists
+    `agreement` and `extra`: `name`, `percent`, `base: total | running`, `citation`; never a
+    key `on`, which YAML reads as True). No percentage is in code or a rule set;
+  - `RuleSet.amounts` (`AmountRules`: `item_decimals`, `charge_decimals`, `total_decimals`;
+    preset 0.7.0: 2, 2, 0, cited). Optional: a 0.6.0 rule set still validates and measures
+    alike (`same_rules(..., amounts=False)` groups blocks), but a priced estimate then gets
+    `AMOUNT_RULES_MISSING` (ERROR) and no amount; blocks rounding money differently give
+    `BLOCK_AMOUNT_RULES_DIFFER`;
+  - `takeoff/amounts.py` (`price_estimate`, from `combine_blocks` when `Estimate.priced`):
+    `ROUND(qty x rate)`, charges `ROUND(base x percent / 100)` in order, grand totals
+    rounded; totals add the amounts known and are MISSING_INFO while one is missing. Issues:
+    `RATE_MISSING`, `AGREEMENT_QTY_MISSING` (ERROR), `AGREEMENT_UNIT_DIFFERS`,
+    `EXTRA_ITEM_UNIT_DIFFERS` (ERROR, never converted), `ITEM_NOT_IN_AGREEMENT` (ERROR, listed
+    as unpriced), `AGREEMENT_ITEM_NOT_MEASURED`, `EXTRA_ITEM_NOT_MEASURED`,
+    `EXTRA_RATE_SOURCE_MISSING`, `*_DESCRIPTION_DIFFERS` (WARNING). `EstimateResult.amounts`;
+  - the workbook's priced Abstract ("Abstract of Cost": agreement qty, rate,
+    `ROUND(E*F,2)`, block links, measured qty and amount, totals, charge rows with the
+    percentage in the rate column, grand totals) and `Extra Items` sheet (after the Abstract);
+    the Summary links the grand totals, the Review lists the amount rules;
+    `examples/sample_estimate_priced.yaml`;
+  - `Unit.QUINTAL` (BOQ import reads qtl, qntl, quintal); steel items stay MT or Kg
+    (`STEEL_UNITS`, `by_steel_unit` raises on any other unit).
+- the agreement in the app (M7b-2):
+  - BOQ import reads `qty`, `rate`, `amount` as written (Decimal; `*_text` when not a number,
+    never guessed), preferring agreement columns and never executed or revised ones, and each
+    row's `heading`; a project's import still takes numbers, descriptions and units only;
+  - `AgreementItem.review_note`: `AGREEMENT_REVIEW_NOTE` (WARNING), the item NEEDS_REVIEW
+    until a person clears it; `takeoff/amounts.py:imported_amount` is what a file's amount is
+    checked against;
+  - `POST /api/estimates/{eid}/boq/import` (preview, then `apply` with row keys; a note where
+    the file's amount is not ROUND(qty x rate) or a figure is not a number; opt-in `update` of
+    matching items' qty and rate in place; negative figures not addable) and
+    `POST .../agreement/seed` (the blocks' items, no qty or rate);
+  - the **Agreement**, **Extra items** and **Charges** tabs and the Abstract's **Abstract of
+    cost**. Figures stay strings in JS (the API sends Decimals as strings); the JS does no
+    arithmetic on them, and every amount shown is the server's.
+- baselines and changes (M7c-1):
+  - `Baseline` (`model/changes.py`, frozen, strict): a takeoff's or an estimate's lines with a
+    stable key (`takeoff/changes.py:line_keys`: block, item, level, source entities, group,
+    form, bar diameter, manual and derived source, or the text when no entity; never the
+    dimensions or quantity; `#n` for lines alike), quantities, statuses and item totals;
+    `freeze` and `compare` (Decimal differences, pairing one to one, `verification_lapsed`
+    for a VERIFIED line changed or removed, `VERIFICATION_LAPSED_SINCE_BASELINE`,
+    `BASELINE_*` issues; unit-changed items suppress line differences). `app/review.py:fingerprint`
+    is untouched;
+  - the `Changes` sheet (`excel/changes.py`, before the Review) with links to the Measurement
+    sheet and `=F-E`, `=SUM` formulas; CLI `baseline` and `--baseline`;
+  - the app stores baselines under `baselines/` of a project or an estimate, written once and
+    never changed; routes `.../baselines`, `.../baselines/{bid}/changes`,
+    `export.xlsx?baseline=`; the **Changes** tab (projects and estimates) with **Check again**.
+- drawing revisions (M7c-2):
+  - `drawing/draft.py:match_by_place` (shared with `drawing/draft_structure.py`: exact id,
+    exact boxes, then unique bounding-box overlap `PLACE_OVERLAP_MIN` with thin-box padding
+    `PLACE_MIN_EXTENT_PT`, strictly a reading tolerance in `drawing/`, not in `RuleSet`),
+    carrying manual finishes, heights, materials, sill finishes and bar-group member links over
+    when an entity shifts or resizes on a revision. Wall and external-face ids are numbered in
+    reading order (`positional_ids`): such an id pairs only where the places agree, or where
+    the boxes still touch and nothing else took either entry. References are renamed only in
+    entries not read again (and in steps carried from an earlier face);
+  - non-destructive revision archiving (`Store.revise_drawing`, `drawings/revisions/<did>/rN.*`,
+    preserving sibling `file` shares, atomic validation before overwriting); `POST
+    .../drawings/{did}/revision` (carries `level`, `kind`, `profile`, `scale`, `region`,
+    `boundaries`, `edits`, and reports `lost_edits`), `GET .../revisions/{rev}[/file]`;
+  - UI **Revision** panel in Drawings review (upload, note, carried summary, lost-edit warnings,
+    archived downloads) and post-apply baseline diff link to **Changes**.
+- progress and deviation statements (M7d):
+  - `Estimate.original` (`OriginalItem`), `Estimate.progress` (`ProgressBill`: chronological,
+    cumulative per BOQ item, non-negative), and `Estimate.adjustments` (`Adjustment`: signed
+    lump sums in Section C); `Estimate.has_deviation`;
+  - `takeoff/deviation.py:deviate_estimate` (Decimal only; wired into `combine_blocks`): saving
+    `MAX(agreement - revised, 0)` and excess `MAX(revised - agreement, 0)` against agreement
+    qty; omitted items in a submitted RA bill count as 0 executed; negative `to_be_done` kept on
+    over-execution (`WORK_DONE_EXCEEDS_REVISED`); `PROGRESS_UNKNOWN_ITEM`,
+    `PROGRESS_CUMULATIVE_DECREASED`, `ORIGINAL_UNKNOWN_ITEM`, `ORIGINAL_MISSING`; Section A & B
+    ordered charge chains reused from `amounts.py`, Section C adjustments and comparative `%`s;
+  - `excel/deviation.py`: **Comparative Statement** and **Revised Abstract** sheets (only when
+    `result.deviation` exists, leaving existing workbooks unchanged; live `=MAX(...,0)`,
+    `=ROUND(...)`, `=SUM(...)` and cross-sheet links with cached values; linked into
+    `Summary`); `cli.py:_print_deviation`;
+  - `boq.py` `mode="original"` (prefers Original T.S. / Sanction columns, ignores agreement,
+    work-done and revised columns); `POST /api/estimates/{eid}/original/import`, `deviation` in
+    estimate takeoff JSON; **Progress** and **Deviation** tabs in the app (all numbers computed
+    by the server).
 
-Not built: scanned drawings (OCR), sloping or curved walls, sections and elevations.
+  - **Materials** tab (`materials`, `consumption`) and `POST /api/estimates/{eid}/takeoff`:
+    - `MaterialSpec` (`model/estimate.py`: `id`, `name`, `unit`, optional paired `display_unit` /
+      `divisor`, `decimals`, `display_decimals`, `citation`) and `ConsumptionRule` (`code`, optional
+      expected `unit`, non-negative `coefficients` per material id, `citation`, `review_note`);
+    - `takeoff/consumption.py:consume_estimate` (Decimal only; zero default coefficients; uncited
+      sources or `review_note` flag `NEEDS_REVIEW`; `CONSUMPTION_UNIT_MISMATCH` refuses
+      multiplying); `excel/consumption.py` writes **Materials Consumption** sheet (combined +
+      per-block tables linking Measurement cells and `=ROUND(qty*coeff, dec)` / `=SUM(...)` /
+      reporting-unit conversion, linked to `Summary`); `cli.py:_print_consumption`; UI
+      **Materials** tab (all calculations on server).
+  - Template profiles (M7f): `excel/profile.py` (`TemplateProfile`, `ProfileLabels`,
+    `ProfileSheets`, `list_profiles`, `load_profile`) + YAML presets under `excel/presets/`
+    (`buildmetric_pwd_default` default & `CONFIRMED`, preserving existing workbooks identically;
+    `pwd_signoff_lakh` `DRAFT_UNCONFIRMED` with Indian lakh/crore grouping, `INR` headers,
+    `Sr. No. / Item No. / Particulars`, level code prefixes, header lines, and sign-off footers);
+    `names.py` (`SheetNames.from_sheets`), `styles.py` (`apply_print_setup`, `write_signoff_footer`,
+    custom colours/fonts/lakh number format), threaded cleanly through `writer.py`, `changes.py`,
+    `deviation.py`, and `consumption.py` (all cross-sheet links via `sheet_ref(...)`); CLI
+    `buildmetric profiles` and `--profile` on `takeoff`/`estimate`; API `GET /api/profiles` and
+    `?profile=` on `/export.xlsx` (restricted to packaged presets); UI template picker beside
+    Excel export buttons.
+  - External faces with gables/steps and external painting (M7g-1):
+    - `ExternalStep`, `ExternalGable`, `ExternalFace.paint_finish` / `steps` / `gables` /
+      `gable_only` (`model/building.py`, strict mutual-exclusion and opening-uniqueness
+      validation), `calculator: external_paint` in `FINISH_CALCULATORS` (`Sqm`);
+    - `RuleSet.external_paint` (`ExternalPaintRules` extending `ExternalFinishRules` with
+      `surface_factor > 0`, required, no default; the block is optional for pre-0.8.0 rule sets,
+      which `same_rules` leaves out; preset `india_pwd_default`
+      `0.8.0` sets flat `1.0` and mirrors `external_plaster` bands as a `DRAFT_UNCONFIRMED`
+      starting point, never inventing unverified rough/corrugated coefficients or Part 15
+      bands);
+    - `takeoff/external.py` (`external_plaster` & `external_paint` sharing `_external_finish`:
+      stepped wall lines + per-step or whole-face openings, `0.5 x base x height` gable peaks,
+      `surface_factor` applied uniformly to `Nos` for Excel formula parity);
+    - `takeoff/checks.py`: `FACE_STEPS_LENGTH_MISMATCH` and `FACE_NOT_MEASURED` on `paint_finish`;
+      `drawing/draft.py`: `_KEPT_FIELDS["external_faces"]` carries `paint_finish`, `steps`,
+      `gables`, `gable_only` across revisions & remaps `step["openings"]`;
+    - Walls UI **Paint finish** column/bulk setter + **External face steps & gables** editor.
+  - Elevation drawing reader proposals (M7g-2):
+    - `geometry/models.py` (`ElevationDatum`, `ProposedStep`, `ProposedGable`, `ElevationGeometry`)
+      and `drawing/pdf.py` (`SlopingLine` with directed endpoints preserved for gable roofs);
+    - `geometry/elevation.py:read_elevation` reads datum labels (`GL`/`FFL`/`EAVE`/`RIDGE` with
+      scaled height cross-check -> `NEEDS_REVIEW` on disagreement), uniform/stepped horizontal
+      wall bays, and paired symmetric or `NEEDS_REVIEW` mono-pitch roof gables;
+    - `DrawingKind` adds `"elevation"` (`drawing/extract.py`: `_suggest_kind` from elevation
+      titles, `extract --elevation` in `cli.py`);
+    - API `POST /api/projects/{pid}/drawings/{did}/elevation/apply` (`ApplyElevationProposal`)
+      and viewer overlays (`.ov-elev-bay`, `.ov-elev-gable`, `.ov-elev-datum`) + **Elevation
+      proposals (review before applying)** panel in `app.js` (proposals only — uploading/reading
+      never overwrites `external_faces` until explicitly applied). The request bodies are
+      strict; a face the route creates is `USER_INPUT` (a person applied every value), so
+      reading the level's plan again keeps it; a length is never guessed from unequal gables.
+      Applied onto an existing face, the face keeps its evidence (the plan's boxes, by which a
+      plan revision finds it); only a face created there, or one without evidence, gets the
+      elevation's boxes.
+  - Licences and notices (M10a): `LICENSE` (all rights reserved for now), `LICENSING.md` (local,
+    networked and copied use against PyMuPDF's GNU AGPL v3), `THIRD_PARTY_LICENSES.md` generated by
+    `src/buildmetric/licences/` (the reviewed licence of every package in `uv.lock`, built-in
+    libraries, reasons for each non-permissive licence, the FSF's AGPL text), PEP 639 metadata in
+    `pyproject.toml` (`Private :: Do Not Upload`), `GET /api/about` and the **About** page.
+  - The storage seam (M10c): `app/objects.py` (`ObjectStore`: get, put atomic, create only if
+    new, append, delete, delete_prefix, move, files, folders, `local_file`; strict keys that never
+    leave the store; `LocalObjects` = the data folder's files as always, `MemoryObjects` for
+    tests) under `app/store.py` (`Store(data)` or `Store(docs=..., blobs=...)`: drawings, readings,
+    renders, revision archives and exports go to `blobs`, records to `docs`, by `_BLOB_KEY`).
+    Routes take bytes from the store (`drawing_bytes`, `revision_bytes`, `render`,
+    `save_export`) or a file for a `with` block (`drawing_file`), never a path; the data folder's
+    layout is unchanged. `BUILDMETRIC_TEST_STORE=memory` runs the tests on memory stores.
+  - Sign-in, sessions and roles (M10e), off unless `serve --auth` / `BUILDMETRIC_AUTH=required`
+    (`app/auth.py`, standard library only):
+    - scrypt hashes (N=2^15, r=8, p=3; salt and setting stored); a random session token in an
+      `HttpOnly`, `SameSite=Lax` cookie whose SHA-256 alone is stored; 12 h idle, 7 days at most;
+      failed sign-ins throttled. Kept in `docs` under `auth/` (users, sessions, access, audit);
+    - `Guard` in both modes: Host allowlist, cross-site requests that change something refused
+      (Origin / Sec-Fetch-Site / Referer), this computer only with sign-in off, a session for
+      every `/api` route but the public ones (`auth.PUBLIC_PATHS`);
+    - roles owner, estimator, reviewer (`auth.PERMISSIONS`); every route declares `need(action)`
+      (a test fails otherwise). Others see only projects and estimates given (`auth/access/`),
+      one not given answers 404 as a missing one, an estimate needs every block's project
+      (else a 403 naming none);
+    - attribution: `by` on audit lines (`store.ACTOR`), verifications (`review.record(by=)`, not
+      in the fingerprint) and `Baseline.created_by`; the typed rule-set "confirmed by" stays;
+    - `serve` refuses sign-in without an owner, another computer's address without sign-in, and
+      `0.0.0.0` without `--allowed-host`; `buildmetric user add|list|passwd|role|disable|enable|
+      grant|revoke`; the app's sign-in screen, Account, Sign out and **Users** (owners).
+    The tests take Starlette's test client as this computer and hash cheaply (`conftest.py`).
+  - Hosted stores (M10d), optional (`uv sync --extra hosted`: pg8000, boto3; imported only by
+    `app/hosted.py`; `licences.HOSTED`):
+    - key rules in `objects.py` for every store: audit logs (`APPEND_ONLY`) only appended,
+      baselines (`CREATE_ONLY`) only created, `delete_prefix` refuses either (`KeyRuleError`);
+      a merged autosave appends a `"merge": true` line that `Store._log` folds as the old
+      rewrite did (never rewrite a log line);
+    - `PostgresObjects` (schema v1: `bm_objects`, `bm_lines` one row per append, `bm_schema`;
+      CHECK constraints and triggers refusing changes to lines and baselines; owner and app roles,
+      or one role, where the triggers still refuse; PostgreSQL 14+; TLS checked unless
+      `sslmode=disable`) and `S3Objects` (path-style, `If-None-Match` create, `If-Match` append);
+    - settings `BUILDMETRIC_STORE=hosted` (`--store hosted` on `serve`, `user`),
+      `BUILDMETRIC_DATABASE_URL`, `_ADMIN_URL`, `_SCHEMA`, `BUILDMETRIC_S3_ENDPOINT`, `_BUCKET`,
+      `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_REGION`, `_PREFIX`;
+    - `buildmetric storage init|check|migrate|export` (`app/transfer.py`: copies only into an
+      empty store or `--resume`, never sessions or `settings.json`, every object checked by size
+      and SHA-256, a manifest in `migrations/`; migrate copies nothing without `--yes`);
+    - `deploy/hosted-test/` (Compose: PostgreSQL 17, SeaweedFS; synthetic `test.env`);
+      `BUILDMETRIC_TEST_STORE=hosted` runs the tests on it (`tests/hosted_env.py`).
+  - Hosting & deployment kit (M10f):
+    - app hardening: `BUILDMETRIC_BOOTSTRAP_OWNER` (`_PASSWORD`, `_PASSWORD_FILE`, active-owner
+      idempotency & non-owner refusal, a password containing `REPLACE` refused as the published
+      example's placeholder, audit `"(bootstrap)"`), `BUILDMETRIC_DEMO_BANNER`
+      (plain text across sign-in & drawing upload), `BUILDMETRIC_AI=off`,
+      `BUILDMETRIC_SOURCE_URL` (refused by `serve` and `doctor` unless http(s)),
+      `BUILDMETRIC_MAX_UPLOAD_MB` ASGI limit (`BodyLimitMiddleware`: 413 from `Content-Length`
+      before parsing, or once a streamed body passes the limit, then also a 413 through FastAPI),
+      `SecurityAndLogMiddleware` (CSP `script-src 'self'` + `style-src-attr 'unsafe-inline'` +
+      `img-src 'self' data:`, `nosniff`, `DENY`, `no-referrer`, HTTPS-only HSTS; clean JSON
+      request logs), `/healthz` (process-only) and `/readyz` (bare 503 on store failure), `PORT`
+      env fallback, `.trycloudflare.com` DNS-label suffix hosts, `-pooler` DB URL warning;
+    - container kit: two-stage `Dockerfile` (pinned `python:3.12-slim-bookworm` + `uv:0.11.16`,
+      regenerates Linux `THIRD_PARTY_LICENSES.md`, `ARG INSTALL_OCR=0`, non-root UID 10001,
+      `/healthz` healthcheck), allow-list `.dockerignore`, and `deploy/demo/` (`compose.yaml` with
+      read-only rootfs, `/tmp` tmpfs, dropped caps, no published app port, pinned
+      `cloudflared:2026.3.0` quick & named tunnel profiles; placeholder `.env.example` with the
+      bootstrap password left blank; `README.md` for Neon + R2 + Render/Koyeb).
+  - Backups, stored-schema migrations and diagnostics (M10g):
+    - `model/migrations.py`: `CURRENT_MODEL_SCHEMA = "0.1"`, `CURRENT_ESTIMATE_SCHEMA = "0.1"`,
+      `SchemaVersionError` (refuses newer/unknown `schema_version` across `inputs.py`, `store.py`,
+      `api.py` HTTP 400, and archive preflight); `upgrade_model_data` / `upgrade_estimate_data`
+      stamp a missing or `"0.0"` version `"0.1"` and change nothing else (a `null` list stays
+      `null` and validation refuses it); `Store.check_schemas()` & `Store.upgrade_schemas()`
+      (checks every item first and writes nothing if one fails, then writes them one by one,
+      snapshotting each project and logging audit lines);
+    - `app/backup.py`: `buildmetric-backup-v1` single-file `.zip` backup and verified restore
+      across local folders and PostgreSQL + S3 (`--project`/`--estimate` selective or full store,
+      excludes `auth/sessions/` & `settings.json`, blocks zip-slip & duplicate/unlisted entries,
+      checks sizes & SHA-256 on create and restore, verifies restored bytes & Postgres `digest()`;
+      a full backup holds the accounts, password hashes included: keep it private);
+    - CLI `buildmetric storage backup|restore|upgrade-schemas` and `buildmetric doctor` (`--json`;
+      reads `BUILDMETRIC_AUTH` as `serve` does, reports runtime settings `serve` would refuse),
+      plus `BuildMetric.bat` (`uv run` first, else `.venv` as it is; `BUILDMETRIC_DATA`; `doctor`
+      with its exit code; no `( )` blocks, so any folder name works; CRLF line ends).
+  - Optional external DWG converters (M10h):
+    - `drawing/dwg.py`: local-only optional subprocess support for ODA File Converter and GNU
+      LibreDWG (`dwg2dxf`) via `BUILDMETRIC_DWG_CONVERTER` (neither binary bundled; zero network
+      imports; checks `AC10xx` binary DWG magic header before spawning a subprocess; uses fixed
+      temp filenames in an isolated `TemporaryDirectory`; feeds DXF through `drawing/dxf.py`);
+    - wired into CLI `extract`, `doctor`, API drawing upload/revision/copy, `app.js`
+      (`accept=".pdf,.dxf,.dwg"` + `DWG` badge), and `licences.EXTERNAL` (`Tesseract OCR` first,
+      followed by ODA File Converter and GNU LibreDWG).
+  - Assisted raster / scanned drawings & on-demand local crop OCR (M10i):
+    - `drawing/raster.py`: validates PNG/JPEG/TIFF magic bytes, refuses more than
+      `MAX_RASTER_PIXELS` real pixels (all frames, read from the headers by `image_pixels` before
+      anything is decoded; the page size alone is pixels x 72 / DPI) and
+      wraps images losslessly into 1-page PDFs via PyMuPDF; `DrawingExtraction.is_raster` detects
+      image-only scanned pages cleanly (`images > 0`, `spans == 0`, `vector_lines == 0`);
+    - `drawing/extract.py`: allows calibrated `AddRoom`/`AddWall`/`AddOpening` and structural
+      draw edits on raster scans without CAD wall layers; never auto-measures from scans;
+    - `drawing/ocr.py`: `read_crop` & `TesseractReader.read_region` run local Tesseract OCR on
+      user-cropped page boxes (~300 DPI grayscale), flag `< 80%` confidence, and return room/schedule
+      **proposals only** via `POST /api/projects/{pid}/drawings/{did}/ocr` (`need("project.edit")`);
+    - UI (`app.js`): accepts scanned images, shows `scan` pill, offers the draw tools where walls
+      or structure were read, or on a calibrated non-elevation scan (`ex.is_raster`) only, adds
+      `ocr` crop tool + `Crop OCR proposals` review panel.
+
+Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
+read from sections or plans (only schedules are read). Phase 10 is built: M10a and M10c–M10i;
+M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applies.
 
 ## Non-negotiable engineering rules
 
@@ -54,45 +421,100 @@ belongs in `benchmarks/private/` (git-ignored). Tests and examples use synthetic
 API keys live only in `data/settings.json` (git-ignored) or the `GEMINI_API_KEY` environment
 variable. Never put a key in source, tests, docs or commits.
 
+## Licences
+
+A new or upgraded dependency: review its licence, record it in `src/buildmetric/licences/`
+(`RUNTIME` or `DEV`, with what its metadata declares and any library built into it), then
+`uv run python -m buildmetric.licences --write`. A licence outside `PERMISSIVE` needs a recorded
+reason and a line in `tests/test_licences.py`; never add a copyleft dependency without asking.
+`tests/test_licences.py` fails until the table and `THIRD_PARTY_LICENSES.md` agree with `uv.lock`.
+Before BuildMetric is used by anyone else over a network or given to anyone, `LICENSING.md`
+applies (PyMuPDF is AGPL): never set that up without the author's decision.
+
 ## Commands
 
 ```
 uv sync                                   # install
-uv run pytest                             # tests
+uv run pytest                             # tests, the Playwright browser test included
+BUILDMETRIC_TEST_STORE=memory uv run pytest   # the same, the app on memory object stores
 uv run ruff check . && uv run ruff format --check .
+uv run python -m buildmetric.licences --check   # third-party licences up to date (also with
+                                                # --extra hosted; --write needs the extra)
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
 uv run buildmetric check examples/sample_hostel.yaml
+uv run buildmetric takeoff examples/sample_frame.yaml -o out/frame.xlsx   # footings (synthetic)
+uv run buildmetric estimate examples/sample_estimate.yaml -o out/estimate.xlsx   # three blocks
+uv run buildmetric estimate examples/sample_estimate_priced.yaml -o out/priced.xlsx  # priced
 uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # PDF or DXF
+uv run buildmetric extract fdn.pdf --structural --draft out/fdn.yaml --level FDN
 uv run buildmetric extract plan.pdf --scale 1:100                        # scale given by hand
 uv run buildmetric compare out/sample.json reference.xlsx --sheet NAME   # benchmark
 uv run buildmetric compare gf.yaml reference.xlsx --sheet NAME --floor GF  # one floor
-uv run --with playwright pytest tests/test_e2e.py   # browser test (skipped without Playwright)
+uv run buildmetric compare gf.yaml reference.xlsx --sheet NAME --floor GF --report out/gf.md
+uv run pytest tests/test_e2e.py           # browser test only; Edge/Chrome if no Playwright Chromium
 uv run buildmetric serve --data data       # local web app, http://localhost:8765
+uv run buildmetric user add NAME --role owner --data data   # an account (asks the password)
+uv run buildmetric serve --auth --data data                  # sign-in required
+uv sync --extra hosted                                       # the hosted stores' libraries
+docker compose -f deploy/hosted-test/compose.yaml up -d --wait   # PostgreSQL + S3, synthetic
+BUILDMETRIC_TEST_STORE=hosted uv run --extra hosted pytest       # the tests on them
+uv run --extra hosted buildmetric storage init|check|migrate|export   # deploy/hosted-test/README.md
+uv run buildmetric storage backup -o backup.zip [--data data] [--store local|hosted]
+uv run buildmetric storage restore backup.zip [--data data] [--store local|hosted] [--resume]
+uv run buildmetric storage upgrade-schemas [--data data] [--store local|hosted] [--dry-run]
+uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
 ```
 
 ## Layout
 
-- `src/buildmetric/model/`: building input (`building.py`), enums, takeoff results.
+- `src/buildmetric/model/`: building input (`building.py`), estimates of several blocks
+  (`estimate.py`), enums, takeoff and estimate results, stored schema migrations (`migrations.py`).
 - `src/buildmetric/rules/`: rule-set schema and YAML presets.
-- `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish, ceiling, brickwork),
-  checks, schedules, and the engine.
-- `src/buildmetric/excel/`: workbook writer (XlsxWriter).
+- `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
+  and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
+  doors and windows, footings for footing excavation, PCC bed, concrete and formwork, frame
+  for columns, beams, slabs and lintels, stairs for staircases, edges and the extra for
+  height, bbs for the bar bending schedule, reinforcement for steel items by weight, steel
+  for the steel abstract), checks,
+  schedules, the engine, estimate for estimates of several blocks, amounts for a priced
+  estimate's amounts and charges, and changes for baselines and the takeoff diff.
+- `src/buildmetric/excel/`: workbook writer (XlsxWriter); the BBS sheet only with bar groups,
+  the Steel Abstract only with steel items too (`sheet_names`); the estimate workbook
+  (`estimate_sheet_names`), sheet names and quoting (`names.py`), and the Changes sheet
+  (`changes.py`).
 - `src/buildmetric/drawing/`:
   - `pdf.py`: the PDF reader;
   - schedule; tags and room labels (`labels.py`);
   - scale calibration; title block; layer roles;
   - `dxf.py`: DXF converted to a layered PDF, with an exact scale when the units are stated;
+  - `dwg.py`: optional local external DWG -> DXF converters (ODA File Converter / LibreDWG
+    `dwg2dxf`, never bundled, zero network calls);
+  - `raster.py`: PNG/JPEG/TIFF scans wrapped as 1-page PDFs for assisted measuring (M10i);
   - `markup.py`: the marked-up drawing PDF (draws only);
+  - `unlayered.py`: lines of a PDF without layers sorted into "(no layer) ..." groups;
+  - `strokes.py` and `ocr.py`: text drawn as lines, and reading it with Tesseract run locally
+    (never the AI helper, never a network call; `tests/test_guardrails.py` checks the imports);
   - `draft.py`: extraction → draft model entries. Unknowns stay `None`, so validation fails until
-    a human fills them in.
+    a human fills them in;
+  - `structural_schedule.py` and `draft_structure.py`: structural schedules, and the members
+    drafted from them and the layout;
+  - `rebar.py` (bar notation in schedule cells) and `draft_bars.py` (bar groups drafted from it;
+    no arithmetic: lengths and counts are computed only by `takeoff/bbs.py`).
 - `src/buildmetric/geometry/`: walls from parallel face pairs, rooms as closed spaces,
-  openings, cut-outs and grid-relative wall descriptions.
+  openings, cut-outs and grid-relative wall descriptions; `exterior.py` (outlines of the
+  outside faces) and `edits.py` (edits made on the drawing; they change the reading only).
 - `src/buildmetric/ai/`: the Gemini provider, settings (key in `data/`) and suggestion tasks.
 - `src/buildmetric/app/`:
-  - `api.py`: the FastAPI app;
-  - `store.py`: the file store under `data/` (git-ignored), with model history, audit log,
-    evidence and review records;
-  - `review.py`: human verifications;
+  - `api.py`: the FastAPI app (projects, and estimates of several projects);
+  - `auth.py`: sign-in, sessions, roles and access (M10e); every `/api` route declares
+    `need(action)`;
+  - `store.py`: the project store (model history, audit log, evidence and review records,
+    drawings, baselines, estimates) over `objects.py`: the files under `data/` (git-ignored), or
+    any other object store; never hand out a path into it;
+  - `hosted.py`: PostgreSQL and S3 object stores, their settings, `storage init|check` (M10d);
+    `transfer.py`: copying a project store, checked object by object (`storage migrate|export`);
+    `backup.py`: verified ZIP backups and restores (`storage backup|restore`, M10g);
+  - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.
 - `src/buildmetric/cli.py`: the `buildmetric` command.

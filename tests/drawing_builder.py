@@ -11,6 +11,8 @@ from pathlib import Path
 import pymupdf
 
 MM_PER_PT = 25.4 / 72 * 100
+#: Page points between the origins of two plans on one sheet.
+PLAN_STEP = 440.0
 
 #: Schedule rows: tag, size text, sill cell, lintel cell.
 SCHEDULE = [
@@ -181,13 +183,25 @@ FLOOR_GRID = {  # label -> (horizontal, coordinate mm)
 }
 
 
+def floor_pt(x: float, y: float) -> tuple[float, float]:
+    """A point of the ``build_floor_plan`` plan (mm) on its page (points), first plan."""
+    return (150.0 + x / MM_PER_PT, 260.0 + y / MM_PER_PT)
+
+
 def build_floor_plan(
     path: Path,
     *,
     title: str = "GROUND FLOOR PLAN",
     layered: bool = True,
     pages: int = 1,
+    plans: int = 1,
+    strokes: list[tuple[str, tuple[float, float, float, float]]] | None = None,
 ) -> Path:
+    """The FLOOR_* plan at 1:100. ``plans`` > 1 draws the plan again below the first on a taller
+    sheet (rooms named HALL instead of ROOM), each with its title under it, and one schedule
+    and title block for the sheet: a sheet of several plans, for cropping. With a ``strokes``
+    list, the room labels and tags are drawn as lines, the way CAD exports SHX-font text, and
+    each string drawn and its page box are appended to the list."""
     from shapely import box, unary_union
 
     doc = pymupdf.open()
@@ -202,89 +216,120 @@ def build_floor_plan(
         "A-FURN",
     ]
     oc = {n: (doc.add_ocg(n) if layered else 0) for n in names}
+    # Without layers, the plot keeps the drafting pens that tell the lines apart: cut walls
+    # heavy, everything else thin, grid lines dash-dot, doors as a leaf and a swing arc.
+    wall_pen = {} if layered else {"width": 1.0}
+    thin = {} if layered else {"width": 0.25}
+    grid_pen = {} if layered else {"width": 0.25, "dashes": "[6 2 1 2] 0"}
     for page_no in range(pages):
-        page = doc.new_page(width=1190, height=842)
-        ox, oy = 150.0, 260.0  # page position of the plan origin (points)
+        page = doc.new_page(width=1190, height=842 + PLAN_STEP * (plans - 1))
+        for copy in range(plans):
+            ox, oy = 150.0, 260.0 + PLAN_STEP * copy  # page position of the plan origin
 
-        def pt(x, y, ox=ox, oy=oy):
-            return (ox + x / MM_PER_PT, oy + y / MM_PER_PT)
+            def pt(x, y, ox=ox, oy=oy):
+                return (ox + x / MM_PER_PT, oy + y / MM_PER_PT)
 
-        region = unary_union([box(*w) for w in FLOOR_WALLS]).difference(
-            unary_union([box(*o[1]) for o in FLOOR_OPENINGS])
-        )
-        rings = []
-        for poly in getattr(region, "geoms", [region]):
-            rings.append(poly.exterior)
-            rings.extend(poly.interiors)
-        for ring in rings:
-            coords = list(ring.coords)
-            for a, b in itertools.pairwise(coords):
-                page.draw_line(pt(*a), pt(*b), oc=oc["A-WALL"])
-
-        for tag, (x0, y0, x1, y1), (tx, ty) in FLOOR_OPENINGS:
-            horizontal_wall = (x1 - x0) > (y1 - y0)
-            layer = oc["A-DOOR"] if tag.startswith("D") else oc["A-WINDOW"]
-            if tag.startswith("D"):  # door leaf drawn across the gap
-                page.draw_line(pt(x0, y0), pt(x1, y1), oc=layer)
-            elif horizontal_wall:  # window frame lines along the wall
-                for y in (y0, (y0 + y1) / 2, y1):
-                    page.draw_line(pt(x0, y), pt(x1, y), oc=layer)
-            else:
-                for x in (x0, (x0 + x1) / 2, x1):
-                    page.draw_line(pt(x, y0), pt(x, y1), oc=layer)
-            page.insert_text(pt(tx - 150, ty + 60), tag, fontsize=5, oc=oc["A-DOOR-TAGS"])
-
-        room_names = (
-            FLOOR_ROOMS
-            if page_no == 0
-            else [(["HALL"] if n == ["ROOM"] else n, s, c) for n, s, c in FLOOR_ROOMS]
-        )
-        for names_, size, (cx, cy) in room_names:
-            width = pymupdf.get_text_length(size, fontsize=5)
-            x, y = pt(cx, cy)
-            page.insert_text((x - width / 2, y + 2), size, fontsize=5, oc=oc["A-TEXT"])
-            for k, name in enumerate(reversed(names_)):
-                w = pymupdf.get_text_length(name, fontsize=5)
-                page.insert_text((x - w / 2, y - 5 - 6 * k), name, fontsize=5, oc=oc["A-TEXT"])
-        page.draw_rect(pymupdf.Rect(*pt(4800, 800), *pt(5800, 2800)), oc=oc["A-FURN"])  # a bed
-
-        # Dimension chains: three widths above the plan, three depths at its left.
-        for value, (a, b) in ((3600, (230, 3830)), (3600, (3945, 7545)), (3900, (7660, 11560))):
-            y = -1200
-            page.draw_line(pt(a, y), pt(b, y), oc=oc["A-DIMS"])
-            for x in (a, b):
-                page.draw_line(pt(x, y - 150), pt(x, y + 150), oc=oc["A-DIMS"])
-            w = pymupdf.get_text_length(str(value), fontsize=4)
-            x, yy = pt((a + b) / 2, y)
-            page.insert_text((x - w / 2, yy - 1.5), str(value), fontsize=4, oc=oc["A-DIMS"])
-        for value, (a, b) in ((3200, (230, 3430)), (1800, (3660, 5460)), (3000, (5690, 8690))):
-            x = -1200
-            page.draw_line(pt(x, a), pt(x, b), oc=oc["A-DIMS"])
-            for y in (a, b):
-                page.draw_line(pt(x - 150, y), pt(x + 150, y), oc=oc["A-DIMS"])
-            w = pymupdf.get_text_length(str(value), fontsize=4)
-            xx, y = pt(x, (a + b) / 2)
-            page.insert_text(
-                (xx - 1.5, y + w / 2), str(value), fontsize=4, rotate=90, oc=oc["A-DIMS"]
+            region = unary_union([box(*w) for w in FLOOR_WALLS]).difference(
+                unary_union([box(*o[1]) for o in FLOOR_OPENINGS])
             )
-        overall = 11790
-        page.draw_line(pt(0, -1800), pt(overall, -1800), oc=oc["A-DIMS"])
-        w = pymupdf.get_text_length(str(overall), fontsize=4)
-        x, y = pt(overall / 2, -1800)
-        page.insert_text((x - w / 2, y - 1.5), str(overall), fontsize=4, oc=oc["A-DIMS"])
-        for xx in (0, overall):
-            page.draw_line(pt(xx, -1950), pt(xx, -1650), oc=oc["A-DIMS"])
+            rings = []
+            for poly in getattr(region, "geoms", [region]):
+                rings.append(poly.exterior)
+                rings.extend(poly.interiors)
+            for ring in rings:
+                coords = list(ring.coords)
+                for a, b in itertools.pairwise(coords):
+                    page.draw_line(pt(*a), pt(*b), oc=oc["A-WALL"], **wall_pen)
 
-        for label, (horizontal, at) in FLOOR_GRID.items():
-            if horizontal:
-                page.draw_line(pt(-2500, at), pt(12300, at), oc=oc["A-GRID"])
-                cx, cy = pt(-2900, at)
-            else:
-                page.draw_line(pt(at, -2500), pt(at, 9500), oc=oc["A-GRID"])
-                cx, cy = pt(at, -2900)
-            page.draw_circle((cx, cy), 6, oc=oc["A-GRID"])
-            w = pymupdf.get_text_length(label, fontsize=6)
-            page.insert_text((cx - w / 2, cy + 2), label, fontsize=6, oc=oc["A-GRID"])
+            for tag, (x0, y0, x1, y1), (tx, ty) in FLOOR_OPENINGS:
+                horizontal_wall = (x1 - x0) > (y1 - y0)
+                layer = oc["A-DOOR"] if tag.startswith("D") else oc["A-WINDOW"]
+                if tag.startswith("D") and not layered:  # leaf open at 90 degrees, and its swing
+                    if horizontal_wall:
+                        hinge, open_end, closed_end = (x0, y1), (x0, y1 + x1 - x0), (x1, y1)
+                    else:
+                        hinge, open_end, closed_end = (x1, y0), (x1 + y1 - y0, y0), (x1, y1)
+                    page.draw_line(pt(*hinge), pt(*open_end), oc=layer, **thin)
+                    _swing(page, pt, hinge, open_end, closed_end, layer, thin)
+                elif tag.startswith("D"):  # door leaf drawn across the gap
+                    page.draw_line(pt(x0, y0), pt(x1, y1), oc=layer)
+                elif horizontal_wall:  # window frame lines along the wall
+                    for y in (y0, (y0 + y1) / 2, y1):
+                        page.draw_line(pt(x0, y), pt(x1, y), oc=layer, **thin)
+                else:
+                    for x in (x0, (x0 + x1) / 2, x1):
+                        page.draw_line(pt(x, y0), pt(x, y1), oc=layer, **thin)
+                if strokes is not None:
+                    x, y = pt(tx - 150, ty + 60)
+                    strokes.append((tag, draw_strokes(page, tag, x, y, 3.5, oc["A-DOOR-TAGS"])))
+                else:
+                    page.insert_text(pt(tx - 150, ty + 60), tag, fontsize=5, oc=oc["A-DOOR-TAGS"])
+
+            room_names = (
+                FLOOR_ROOMS
+                if page_no == 0 and copy == 0
+                else [(["HALL"] if n == ["ROOM"] else n, s, c) for n, s, c in FLOOR_ROOMS]
+            )
+            for names_, size, (cx, cy) in room_names:
+                x, y = pt(cx, cy)
+                if strokes is not None:
+                    for k, line in enumerate([size, *reversed(names_)]):
+                        w = 3.0 * len(line)
+                        base = y + 2 if k == 0 else y - 5 - 6 * (k - 1)
+                        strokes.append(
+                            (line, draw_strokes(page, line, x - w / 2, base, 3.5, oc["A-TEXT"]))
+                        )
+                    continue
+                width = pymupdf.get_text_length(size, fontsize=5)
+                page.insert_text((x - width / 2, y + 2), size, fontsize=5, oc=oc["A-TEXT"])
+                for k, name in enumerate(reversed(names_)):
+                    w = pymupdf.get_text_length(name, fontsize=5)
+                    page.insert_text((x - w / 2, y - 5 - 6 * k), name, fontsize=5, oc=oc["A-TEXT"])
+            bed = pymupdf.Rect(*pt(4800, 800), *pt(5800, 2800))
+            page.draw_rect(bed, oc=oc["A-FURN"], **thin)
+
+            # Dimension chains: three widths above the plan, three depths at its left.
+            for value, (a, b) in ((3600, (230, 3830)), (3600, (3945, 7545)), (3900, (7660, 11560))):
+                y = -1200
+                page.draw_line(pt(a, y), pt(b, y), oc=oc["A-DIMS"], **thin)
+                for x in (a, b):
+                    page.draw_line(pt(x, y - 150), pt(x, y + 150), oc=oc["A-DIMS"], **thin)
+                w = pymupdf.get_text_length(str(value), fontsize=4)
+                x, yy = pt((a + b) / 2, y)
+                page.insert_text((x - w / 2, yy - 1.5), str(value), fontsize=4, oc=oc["A-DIMS"])
+            for value, (a, b) in ((3200, (230, 3430)), (1800, (3660, 5460)), (3000, (5690, 8690))):
+                x = -1200
+                page.draw_line(pt(x, a), pt(x, b), oc=oc["A-DIMS"], **thin)
+                for y in (a, b):
+                    page.draw_line(pt(x - 150, y), pt(x + 150, y), oc=oc["A-DIMS"], **thin)
+                w = pymupdf.get_text_length(str(value), fontsize=4)
+                xx, y = pt(x, (a + b) / 2)
+                page.insert_text(
+                    (xx - 1.5, y + w / 2), str(value), fontsize=4, rotate=90, oc=oc["A-DIMS"]
+                )
+            overall = 11790
+            page.draw_line(pt(0, -1800), pt(overall, -1800), oc=oc["A-DIMS"], **thin)
+            w = pymupdf.get_text_length(str(overall), fontsize=4)
+            x, y = pt(overall / 2, -1800)
+            page.insert_text((x - w / 2, y - 1.5), str(overall), fontsize=4, oc=oc["A-DIMS"])
+            for xx in (0, overall):
+                page.draw_line(pt(xx, -1950), pt(xx, -1650), oc=oc["A-DIMS"], **thin)
+
+            for label, (horizontal, at) in FLOOR_GRID.items():
+                if horizontal:
+                    page.draw_line(pt(-2500, at), pt(12300, at), oc=oc["A-GRID"], **grid_pen)
+                    cx, cy = pt(-2900, at)
+                else:
+                    page.draw_line(pt(at, -2500), pt(at, 9500), oc=oc["A-GRID"], **grid_pen)
+                    cx, cy = pt(at, -2900)
+                page.draw_circle((cx, cy), 6, oc=oc["A-GRID"], **thin)
+                w = pymupdf.get_text_length(label, fontsize=6)
+                page.insert_text((cx - w / 2, cy + 2), label, fontsize=6, oc=oc["A-GRID"])
+
+            if plans > 1:  # each plan's title written under it
+                name = "GROUND FLOOR PLAN" if copy == 0 else "FIRST FLOOR PLAN"
+                x, y = pt(3000, 10600)
+                page.insert_text((x, y), name, fontsize=9, oc=oc["A-TEXT"])
 
         page.insert_text((880, 120), "DOOR AND WINDOW SCHEDULE", fontsize=8, oc=oc["A-TEXT"])
         for x, head in (
@@ -319,6 +364,169 @@ def build_floor_plan(
     return path
 
 
+#: A small stroke font, like the SHX fonts CAD uses: polylines in a glyph box 0.6 wide and 1 high
+#: (y up). Curves are drawn as short sloping strokes, as SHX glyphs are.
+STROKE_FONT: dict[str, list[list[tuple[float, float]]]] = {
+    "0": [
+        [
+            (0.15, 0),
+            (0.45, 0),
+            (0.6, 0.2),
+            (0.6, 0.8),
+            (0.45, 1),
+            (0.15, 1),
+            (0, 0.8),
+            (0, 0.2),
+            (0.15, 0),
+        ]
+    ],
+    "1": [[(0.15, 0.8), (0.3, 1), (0.3, 0)], [(0.1, 0), (0.5, 0)]],
+    "2": [[(0, 0.8), (0.15, 1), (0.45, 1), (0.6, 0.8), (0.6, 0.6), (0, 0), (0.6, 0)]],
+    "3": [
+        [(0, 0.85), (0.15, 1), (0.45, 1), (0.6, 0.85), (0.6, 0.65), (0.45, 0.5), (0.2, 0.5)],
+        [(0.45, 0.5), (0.6, 0.35), (0.6, 0.15), (0.45, 0), (0.15, 0), (0, 0.15)],
+    ],
+    "5": [
+        [
+            (0.6, 1),
+            (0, 1),
+            (0, 0.55),
+            (0.45, 0.55),
+            (0.6, 0.4),
+            (0.6, 0.15),
+            (0.45, 0),
+            (0.15, 0),
+            (0, 0.15),
+        ]
+    ],
+    "6": [
+        [
+            (0.55, 1),
+            (0.2, 1),
+            (0, 0.75),
+            (0, 0.15),
+            (0.15, 0),
+            (0.45, 0),
+            (0.6, 0.15),
+            (0.6, 0.4),
+            (0.45, 0.55),
+            (0.15, 0.55),
+            (0, 0.4),
+        ]
+    ],
+    "7": [[(0, 1), (0.6, 1), (0.2, 0)]],
+    "8": [
+        [
+            (0.15, 0.5),
+            (0, 0.65),
+            (0, 0.85),
+            (0.15, 1),
+            (0.45, 1),
+            (0.6, 0.85),
+            (0.6, 0.65),
+            (0.45, 0.5),
+            (0.15, 0.5),
+            (0, 0.35),
+            (0, 0.15),
+            (0.15, 0),
+            (0.45, 0),
+            (0.6, 0.15),
+            (0.6, 0.35),
+            (0.45, 0.5),
+        ]
+    ],
+    "9": [
+        [
+            (0.6, 0.6),
+            (0.45, 0.45),
+            (0.15, 0.45),
+            (0, 0.6),
+            (0, 0.85),
+            (0.15, 1),
+            (0.45, 1),
+            (0.6, 0.85),
+            (0.6, 0.25),
+            (0.4, 0),
+            (0.05, 0),
+        ]
+    ],
+    "X": [[(0, 0), (0.6, 1)], [(0, 1), (0.6, 0)]],
+    "C": [
+        [(0.6, 0.85), (0.45, 1), (0.15, 1), (0, 0.8), (0, 0.2), (0.15, 0), (0.45, 0), (0.6, 0.15)]
+    ],
+    "D": [[(0, 0), (0, 1), (0.4, 1), (0.6, 0.75), (0.6, 0.25), (0.4, 0), (0, 0)]],
+    "E": [[(0.6, 1), (0, 1), (0, 0), (0.6, 0)], [(0, 0.5), (0.4, 0.5)]],
+    "F": [[(0.6, 1), (0, 1), (0, 0)], [(0, 0.5), (0.4, 0.5)]],
+    "I": [[(0.3, 0), (0.3, 1)], [(0.1, 1), (0.5, 1)], [(0.1, 0), (0.5, 0)]],
+    "L": [[(0, 1), (0, 0), (0.6, 0)]],
+    "M": [[(0, 0), (0, 1), (0.3, 0.5), (0.6, 1), (0.6, 0)]],
+    "O": [
+        [
+            (0.15, 0),
+            (0.45, 0),
+            (0.6, 0.2),
+            (0.6, 0.8),
+            (0.45, 1),
+            (0.15, 1),
+            (0, 0.8),
+            (0, 0.2),
+            (0.15, 0),
+        ]
+    ],
+    "R": [
+        [(0, 0), (0, 1), (0.45, 1), (0.6, 0.85), (0.6, 0.65), (0.45, 0.5), (0, 0.5)],
+        [(0.3, 0.5), (0.6, 0)],
+    ],
+    "S": [
+        [
+            (0.6, 0.85),
+            (0.45, 1),
+            (0.15, 1),
+            (0, 0.85),
+            (0, 0.65),
+            (0.15, 0.5),
+            (0.45, 0.5),
+            (0.6, 0.35),
+            (0.6, 0.15),
+            (0.45, 0),
+            (0.15, 0),
+            (0, 0.15),
+        ]
+    ],
+    "T": [[(0, 1), (0.6, 1)], [(0.3, 1), (0.3, 0)]],
+    "V": [[(0, 1), (0.3, 0), (0.6, 1)]],
+    "W": [[(0, 1), (0.15, 0), (0.3, 0.6), (0.45, 0), (0.6, 1)]],
+}
+
+
+def draw_strokes(
+    page, text: str, x: float, y: float, height: float, oc: int = 0, *, vertical: bool = False
+) -> tuple[float, float, float, float]:
+    """Draws ``text`` in STROKE_FONT as thin polylines, from (x, y) on its baseline; a vertical
+    string reads bottom to top. Returns the page box of the strokes."""
+    advance = 0.85 * height
+    points_drawn = []
+    for n, char in enumerate(text):
+        for line in STROKE_FONT.get(char.upper(), []):
+            points = []
+            for gx, gy in line:
+                along, up = n * advance + gx * height, gy * height
+                points.append((x - up, y - along) if vertical else (x + along, y - up))
+            page.draw_polyline(points, width=0.18, oc=oc)
+            points_drawn += points
+    xs, ys = [p[0] for p in points_drawn], [p[1] for p in points_drawn]
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _swing(page, pt, hinge, open_end, closed_end, layer, pen) -> None:
+    """A quarter circle from the open leaf's end to the closed position (one Bezier curve)."""
+    kappa = 0.5523
+    (hx, hy), (ox, oy), (cx, cy) = hinge, open_end, closed_end
+    c1 = (ox + kappa * (cx - hx), oy + kappa * (cy - hy))
+    c2 = (cx + kappa * (ox - hx), cy + kappa * (oy - hy))
+    page.draw_bezier(pt(ox, oy), pt(*c1), pt(*c2), pt(cx, cy), oc=layer, **pen)
+
+
 def plotted_rotated(src: Path, dest: Path) -> Path:
     """The same sheet stored as a portrait page with /Rotate 90, as many plotters write it."""
     source = pymupdf.open(src)
@@ -342,6 +550,11 @@ def scanned(src: Path, dest: Path, dpi: int = 72) -> Path:
     return dest
 
 
+def page_pt(x: float, y: float) -> tuple[float, float]:
+    """A point of a ``build_walls`` drawing (mm) on its page (points)."""
+    return (100 + x / MM_PER_PT, 100 + y / MM_PER_PT)
+
+
 def build_walls(
     path: Path,
     region,
@@ -352,6 +565,7 @@ def build_walls(
     rectangles: list[tuple[float, float, float, float]] = (),
     windows: list[tuple[float, float, float, float]] = (),
     doors: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]] = (),
+    edges: list[tuple[float, float, float, float]] = (),
 ) -> Path:
     """Draws the outline of a shapely wall ``region`` (mm) on layer WALL at 1:100 with a 1 pt
     pen, with room labels (name, size, centre) on TEXT and column rectangles on COLUMN.
@@ -360,14 +574,14 @@ def build_walls(
     two walls meet: walls drafted one rectangle per wall, never trimmed at the junctions.
     ``windows`` (mm rectangles) go on WINDOW as a frame with a glazing line along it; ``doors``
     (hinge, open leaf end, closed leaf end) go on DOOR as the leaf and a quarter-circle swing.
-    No dimensions: read it with ``known_ratio=100``."""
+    ``edges`` (mm rectangles) go on OTS CUTOUT, an edge layer: the outline of a cut-out open to
+    the sky. No dimensions: read it with ``known_ratio=100``; ``page_pt`` gives page points."""
     doc = pymupdf.open()
     page = doc.new_page(width=1190, height=842)
     wall, text, column = doc.add_ocg("WALL"), doc.add_ocg("TEXT"), doc.add_ocg("COLUMN")
     window, door = doc.add_ocg("WINDOW"), doc.add_ocg("DOOR")
-
-    def pt(x, y):
-        return (100 + x / MM_PER_PT, 100 + y / MM_PER_PT)
+    edge = doc.add_ocg("OTS CUTOUT")
+    pt = page_pt
 
     for poly in getattr(region, "geoms", [region]):
         for ring in [poly.exterior, *poly.interiors]:
@@ -379,6 +593,8 @@ def build_walls(
         corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
         for a, b in itertools.pairwise(corners):
             page.draw_line(pt(*a), pt(*b), oc=wall, width=1.0)
+    for x0, y0, x1, y1 in edges:
+        page.draw_rect(pymupdf.Rect(*pt(x0, y0), *pt(x1, y1)), oc=edge, width=0.3)
     for x0, y0, x1, y1 in windows:
         page.draw_rect(pymupdf.Rect(*pt(x0, y0), *pt(x1, y1)), oc=window, width=0.3)
         if x1 - x0 > y1 - y0:
@@ -522,5 +738,408 @@ def build_floor_dxf(path: Path, *, units: int = 4) -> Path:
         ("DRAWING TITLE: GROUND FLOOR PLAN", "DRG. NO.: SYN/A/201", "REV: R1", "SCALE: 1:100")
     ):
         note(text, 14000, 8000 + 450 * i, 200)
+    doc.saveas(path)
+    return path
+
+
+# -- a structural foundation plan ----------------------------------------------------------------
+#
+# Drawn at exactly 1:100, millimetres y down from the plan origin. Four sloped F1 footings carry
+# rectangular C1 columns; two block F2 footings carry circular C2 columns. All values invented.
+
+#: Footing mark -> (length, breadth) drawn, and their centres.
+FOUNDATION_FOOTINGS = {
+    "F1": ((1500, 1500), [(1500, 1500), (7500, 1500), (1500, 7500), (7500, 7500)]),
+    "F2": ((2000, 1800), [(13500, 1500), (13500, 7500)]),
+}
+#: Column mark -> (width, depth) or diameter, at the footing centres.
+FOUNDATION_COLUMNS = {"C1": ((300, 450), "F1"), "C2": (450, "F2")}
+
+
+def build_foundation_plan(
+    path: Path,
+    *,
+    column_schedule: str = "rows",
+    conflict: bool = False,
+    column_layer: bool = True,
+) -> Path:
+    """``column_schedule``: "rows" (one row per mark) or "across" (marks across the top, floor
+    ranges down the side). ``conflict`` draws F2 1900 wide (its schedule says 1800).
+    ``column_layer`` False draws the columns on the wall layer instead (no column layer)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=1190, height=842)
+    foot = doc.add_ocg("S-FOOT")
+    cols = doc.add_ocg("S-COLS" if column_layer else "A-WALL")
+    text = doc.add_ocg("S-TEXT")
+    dims = doc.add_ocg("S-DIMS")
+
+    def pt(x: float, y: float) -> tuple[float, float]:
+        return 60 + x / MM_PER_PT, 120 + y / MM_PER_PT
+
+    def rect(cx, cy, w, d, layer, **kw):
+        a, b = pt(cx - w / 2, cy - d / 2), pt(cx + w / 2, cy + d / 2)
+        page.draw_rect(pymupdf.Rect(*a, *b), oc=layer, **kw)
+
+    for mark, ((length, breadth), centres) in FOUNDATION_FOOTINGS.items():
+        if conflict and mark == "F2":
+            breadth = 1900
+        for cx, cy in centres:
+            rect(cx, cy, length, breadth, foot)
+            if mark == "F1":
+                rect(cx, cy, length + 200, breadth + 200, foot, dashes="[3 2] 0")  # PCC, hidden
+                rect(cx, cy, 500, 500, foot)  # the top of the slope
+            page.insert_text(pt(cx - 650, cy + 650), mark, fontsize=6, oc=text)
+    for mark, (size, footing) in FOUNDATION_COLUMNS.items():
+        for cx, cy in FOUNDATION_FOOTINGS[footing][1]:
+            if isinstance(size, tuple):
+                rect(cx, cy, *size, cols)
+            else:
+                page.draw_circle(pt(cx, cy), size / 2 / MM_PER_PT, oc=cols)
+            page.insert_text(pt(cx + 350, cy - 350), mark, fontsize=6, oc=text)
+
+    for value, x, y in ((6000, 1500, 9500), (6000, 7500, 9500), (4500, 1500, 10200)):
+        a = pt(x, y)
+        _dimension(page, dims, value, a[0], a[1], overshoot=0)
+    for value, x, y in ((6000, 0, 10800), (3000, 9000, 10800)):
+        a = pt(x, y)
+        _dimension(page, dims, value, a[0], a[1], overshoot=0)
+    page.insert_text((60, 100), "FOUNDATION PLAN", fontsize=10, oc=text)
+    page.insert_text((900, 800), "SCALE 1:100", fontsize=8, oc=text)
+
+    # Footing schedule: MARK, SIZE (L X B), D (overall), d (edge), reinforcement.
+    page.insert_text((760, 100), "FOOTING SCHEDULE", fontsize=9, oc=text)
+    for x, head in (
+        (760, "MARK"),
+        (800, "SIZE (L X B)"),
+        (880, "D"),
+        (910, "d"),
+        (940, "REINFORCEMENT"),
+    ):
+        page.insert_text((x, 120), head, fontsize=7, oc=text)
+    rows = [
+        ("F1", "1500 X 1500", "550", "300", "12 @ 150 C/C"),
+        ("F2", "2000 X 1800", "450", "-", "16 @ 150 C/C"),
+    ]
+    for i, row in enumerate(rows):
+        for x, cell in zip((760, 800, 880, 910, 940), row, strict=True):
+            page.insert_text((x, 140 + 16 * i), cell, fontsize=7, oc=text)
+
+    page.insert_text((760, 220), "COLUMN SCHEDULE", fontsize=9, oc=text)
+    if column_schedule == "rows":
+        for x, head in ((760, "MARK"), (800, "SIZE"), (880, "REINFORCEMENT")):
+            page.insert_text((x, 240), head, fontsize=7, oc=text)
+        for i, row in enumerate([("C1", "300 X 450", "4-16 + 2-12"), ("C2", "450 DIA", "6-16")]):
+            for x, cell in zip((760, 800, 880), row, strict=True):
+                page.insert_text((x, 260 + 16 * i), cell, fontsize=7, oc=text)
+    else:
+        page.insert_text((760, 240), "COLUMN", fontsize=7, oc=text)
+        for x, mark in ((860, "C1"), (930, "C2")):
+            page.insert_text((x, 240), mark, fontsize=7, oc=text)
+        table = [
+            ("FDN TO GF", "300 X 600", "450 DIA"),
+            ("GF TO FF", "300 X 450", "450 DIA"),
+            ("REINF", "4-16", "6-16"),
+        ]
+        for i, (label, a, b) in enumerate(table):
+            y = 260 + 16 * i
+            page.insert_text((760, y), label, fontsize=7, oc=text)
+            page.insert_text((850, y), a, fontsize=7, oc=text)
+            page.insert_text((920, y), b, fontsize=7, oc=text)
+
+    path.write_bytes(doc.tobytes())
+    doc.close()
+    return path
+
+
+def build_foundation_dxf_imperial(path: Path) -> Path:
+    """A foundation plan DXF drafted in inches ($INSUNITS 1), its schedule in feet and inches:
+    F1 5'-0" x 5'-0" footings carrying 12" x 18" C1 columns. All values invented."""
+    import ezdxf
+
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 1
+    for name in ("S-FOOT", "S-COLS", "S-TEXT"):
+        doc.layers.add(name)
+    msp = doc.modelspace()
+    for cx, cy in ((60, 60), (300, 60), (60, -180)):
+        msp.add_lwpolyline(
+            [(cx - 30, cy - 30), (cx + 30, cy - 30), (cx + 30, cy + 30), (cx - 30, cy + 30)],
+            close=True,
+            dxfattribs={"layer": "S-FOOT"},
+        )
+        msp.add_lwpolyline(
+            [(cx - 6, cy - 9), (cx + 6, cy - 9), (cx + 6, cy + 9), (cx - 6, cy + 9)],
+            close=True,
+            dxfattribs={"layer": "S-COLS"},
+        )
+        msp.add_text("F1", height=4, dxfattribs={"layer": "S-TEXT"}).set_placement(
+            (cx - 25, cy - 25)
+        )
+        msp.add_text("C1", height=4, dxfattribs={"layer": "S-TEXT"}).set_placement(
+            (cx + 8, cy + 10)
+        )
+    lines = [
+        ((400, 80), "FOOTING SCHEDULE"),
+        ((400, 70), "MARK"),
+        ((430, 70), "SIZE"),
+        ((480, 70), "DEPTH"),
+        ((400, 62), "F1"),
+        ((430, 62), "5'-0\" X 5'-0\""),
+        ((480, 62), "1'-6\""),
+        ((400, 40), "COLUMN SCHEDULE"),
+        ((400, 30), "MARK"),
+        ((430, 30), "SIZE"),
+        ((400, 22), "C1"),
+        ((430, 22), '12" X 18"'),
+    ]
+    for (x, y), value in lines:
+        msp.add_text(value, height=3, dxfattribs={"layer": "S-TEXT"}).set_placement((x, y))
+    doc.saveas(path)
+    return path
+
+
+def build_reinforcement_dxf(path: Path) -> Path:
+    """Schedules with reinforcement on a DXF that states no units and gives no scale (so only
+    the schedules are read). Diameters written %%c (Ø), # and TOR; the footing bars under a
+    two-tier header (REINFORCEMENT AT BOTTOM over ALONG L / ALONG B); columns, beams and slabs
+    with their bars in split columns (MAIN BARS / TIES, TOP / BOTTOM / STIRRUPS, MAIN / DIST);
+    zoned stirrups, rings on a circular column, an extra bar, a "-" cell; and a second column
+    schedule with the marks across and the bars of each floor range. All values invented."""
+    import ezdxf
+
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 0
+    doc.layers.add("S-TEXT")
+    msp = doc.modelspace()
+
+    def put(x: float, y: float, value: str, height: float = 2.5) -> None:
+        msp.add_text(value, height=height, dxfattribs={"layer": "S-TEXT"}).set_placement((x, y))
+
+    put(0, 200, "FOOTING SCHEDULE", 3.5)
+    for x, head in ((0, "MARK"), (20, "SIZE (L X B)"), (52, "DEPTH")):
+        put(x, 192, head)
+    put(78, 193, "REINFORCEMENT AT BOTTOM")
+    put(78, 188, "ALONG L")
+    put(105, 188, "ALONG B")
+    for y, cells in (
+        (181, ("F3", "2500 X 1900", "500", "%%c12 @ 150 C/C", "%%c10 @ 200 C/C")),
+        (175, ("F4", "1500 X 1500", "450", "%%c10 @ 150 C/C", "%%c10 @ 150 C/C")),
+    ):
+        for x, cell in zip((0, 20, 52, 78, 105), cells, strict=True):
+            put(x, y, cell)
+
+    put(0, 150, "COLUMN SCHEDULE", 3.5)
+    for x, head in ((0, "MARK"), (20, "SIZE"), (50, "MAIN BARS"), (85, "TIES")):
+        put(x, 143, head)
+    for y, cells in (
+        (136, ("C3", "300 X 600", "8-%%c16", "%%c8 @ 150 C/C")),
+        (130, ("C4", "450 DIA", "6 NOS 16 TOR", "%%c8 RINGS @ 150 C/C")),
+    ):
+        for x, cell in zip((0, 20, 50, 85), cells, strict=True):
+            put(x, y, cell)
+
+    put(0, 110, "BEAM SCHEDULE", 3.5)
+    for x, head in (
+        (0, "MARK"),
+        (20, "SIZE (B X D)"),
+        (50, "TOP"),
+        (95, "BOTTOM"),
+        (125, "STIRRUPS"),
+    ):
+        put(x, 103, head)
+    for y, cells in (
+        (96, ("FB3", "230 X 450", "2-%%c12", "3-%%c16", "2L-%%c8 @ 150 C/C")),
+        (90, ("FB4", "230 X 600", "2-#12 + 1-#16 EXTRA", "4-%%c16", "%%c8 @ 100/150 C/C")),
+    ):
+        for x, cell in zip((0, 20, 50, 95, 125), cells, strict=True):
+            put(x, y, cell)
+
+    put(0, 70, "SLAB SCHEDULE", 3.5)
+    for x, head in ((0, "MARK"), (20, "THICKNESS"), (55, "MAIN"), (115, "DIST")):
+        put(x, 63, head)
+    for y, cells in (
+        (56, ("S2", "150", "%%c10 @ 150 C/C", "%%c8 @ 200 C/C")),
+        (50, ("S3", "125", "T10 @ 200 C/C BOTH WAYS", "-")),
+    ):
+        for x, cell in zip((0, 20, 55, 115), cells, strict=True):
+            put(x, y, cell)
+
+    # Marks across, floor ranges down, the bars of each range in the rows below it.
+    put(300, 200, "COLUMN SCHEDULE", 3.5)
+    put(300, 193, "COLUMN")
+    put(340, 193, "C5")
+    put(370, 193, "C6")
+    for y, (label, c5, c6) in zip(
+        (187, 181, 175, 169, 163, 157),
+        (
+            ("FDN TO GF", "300 X 450", "300 X 300"),
+            ("MAIN BARS", "6-%%c16", "4-%%c16"),
+            ("TIES", "%%c8 @ 150 C/C", "%%c8 @ 150 C/C"),
+            ("GF TO FF", "300 X 450", "300 X 300"),
+            ("MAIN BARS", "4-%%c16", "4-%%c12"),
+            ("TIES", "%%c8 @ 150 C/C", "%%c8 @ 200 C/C"),
+        ),
+        strict=True,
+    ):
+        put(300, y, label)
+        put(335, y, c5)
+        put(365, y, c6)
+    doc.saveas(path)
+    return path
+
+
+def reinforcement_pdf(folder: Path) -> Path:
+    """``build_reinforcement_dxf`` converted as an uploaded DXF is: the PDF that is read."""
+    from buildmetric.drawing.dxf import convert_dxf
+
+    dxf = build_reinforcement_dxf(folder / "bars.dxf")
+    pdf, info = convert_dxf(dxf.read_bytes())
+    assert not info.exact  # no units stated: no scale, so only the schedules are read
+    path = folder / "bars.pdf"
+    path.write_bytes(pdf)
+    return path
+
+
+def build_framing_plan(
+    path: Path,
+    *,
+    double_line: bool = True,
+    beam_conflict: bool = False,
+    slab_conflict: bool = False,
+    with_opening: bool = True,
+) -> Path:
+    """Two-bay structural framing plan (2 x 4000 x 5000 c/c, scale 1:100):
+    - 6 columns 300 x 300 on S-COLS (no footings)
+    - 4 horizontal FB1 spans (3700 clear) & 3 vertical FB2 spans (4700 clear, rotated labels)
+    - 2 slab bays S1 (when double_line: clear 4770 x 3770; with 1000 x 800 duct opening in bay 1)
+    - BEAM SCHEDULE (FB1 230 x 450 slab 125; FB2 230 x 500 slab 125) and SLAB SCHEDULE (S1 125)
+    ``beam_conflict`` draws beam bands 300 wide (schedule says 230); ``slab_conflict`` writes
+    "S1 150 THK" inside bay 2 (schedule says 125). All numbers invented."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=1190, height=842)
+    cols = doc.add_ocg("S-COLS")
+    beams = doc.add_ocg("S-BEAM")
+    slabs = doc.add_ocg("S-SLAB")
+    text = doc.add_ocg("S-TEXT")
+    dims = doc.add_ocg("S-DIMS")
+
+    def pt(x: float, y: float) -> tuple[float, float]:
+        return 80 + x / MM_PER_PT, 140 + y / MM_PER_PT
+
+    def rect(x0: float, y0: float, x1: float, y1: float, layer: int, **kw) -> None:
+        page.draw_rect(pymupdf.Rect(*pt(x0, y0), *pt(x1, y1)), oc=layer, **kw)
+
+    def line(x0: float, y0: float, x1: float, y1: float, layer: int) -> None:
+        page.draw_line(pt(x0, y0), pt(x1, y1), oc=layer)
+
+    xs = (0.0, 4000.0, 8000.0)
+    ys = (0.0, 5000.0)
+    for cx in xs:
+        for cy in ys:
+            rect(cx - 150, cy - 150, cx + 150, cy + 150, cols)
+            page.insert_text(pt(cx + 200, cy - 200), "C1", fontsize=6, oc=text)
+
+    if double_line:
+        bw = 300.0 if beam_conflict else 230.0
+        hw = bw / 2
+        # Beam face bands run continuously; columns trim clear spans & inner faces bound slabs.
+        for cy in ys:
+            line(-hw, cy - hw, 8000 + hw, cy - hw, beams)
+            line(-hw, cy + hw, 8000 + hw, cy + hw, beams)
+            for xmid in (2000.0, 6000.0):
+                page.insert_text(pt(xmid - 150, cy - hw - 180), "FB1", fontsize=6, oc=text)
+        for cx in xs:
+            line(cx - hw, -hw, cx - hw, 5000 + hw, beams)
+            line(cx + hw, -hw, cx + hw, 5000 + hw, beams)
+            page.insert_text(pt(cx - hw - 180, 2500), "FB2", fontsize=6, rotate=90, oc=text)
+    else:
+        for cy in ys:
+            for ax, bx in ((0.0, 4000.0), (4000.0, 8000.0)):
+                line(ax, cy, bx, cy, beams)
+                page.insert_text(pt((ax + bx) / 2 - 150, cy - 180), "FB1", fontsize=6, oc=text)
+        for cx in xs:
+            line(cx, 0.0, cx, 5000.0, beams)
+            page.insert_text(pt(cx - 180, 2500), "FB2", fontsize=6, rotate=90, oc=text)
+
+    # Bay 1 interior opening (1000 x 800 duct, crossed diagonally).
+    if with_opening:
+        ox0, oy0, ox1, oy1 = 1500.0, 1500.0, 2500.0, 2300.0
+        rect(ox0, oy0, ox1, oy1, slabs)
+        line(ox0, oy0, ox1, oy1, slabs)
+        line(ox0, oy1, ox1, oy0, slabs)
+        page.insert_text(pt(1750, 1950), "DUCT", fontsize=5, oc=text)
+    page.insert_text(pt(1800, 3500), "S1", fontsize=7, oc=text)
+    page.insert_text(pt(5800, 2500), "S1", fontsize=7, oc=text)
+    if slab_conflict:
+        page.insert_text(pt(5600, 2900), "150 THK", fontsize=6, oc=text)
+
+    for value, x, y in (
+        (4000, 0, 6200),
+        (4000, 4000, 6200),
+        (8000, 0, 6800),
+        (4000, 0, 7400),
+        (5000, 9000, 0),
+    ):
+        a = pt(x, y)
+        _dimension(page, dims, value, a[0], a[1], overshoot=0)
+
+    page.insert_text((80, 110), "FIRST FLOOR FRAMING PLAN", fontsize=10, oc=text)
+    page.insert_text((900, 800), "SCALE 1:100", fontsize=8, oc=text)
+
+    page.insert_text((760, 100), "BEAM SCHEDULE", fontsize=9, oc=text)
+    for x, head in (
+        (760, "MARK"),
+        (810, "SIZE (B X D)"),
+        (890, "SLAB"),
+        (940, "REINFORCEMENT"),
+    ):
+        page.insert_text((x, 120), head, fontsize=7, oc=text)
+    b_rows = [
+        ("FB1", "230 X 450", "125", "3-16 + 2-12"),
+        ("FB2", "230 X 500", "125", "4-16 + 2-12"),
+    ]
+    for i, row in enumerate(b_rows):
+        for x, cell in zip((760, 810, 890, 940), row, strict=True):
+            page.insert_text((x, 140 + 16 * i), cell, fontsize=7, oc=text)
+
+    page.insert_text((760, 220), "SLAB SCHEDULE", fontsize=9, oc=text)
+    for x, head in ((760, "MARK"), (820, "THICKNESS"), (890, "REINFORCEMENT")):
+        page.insert_text((x, 240), head, fontsize=7, oc=text)
+    for x, cell in zip((760, 820, 890), ("S1", "125 THK", "10 @ 150 C/C"), strict=True):
+        page.insert_text((x, 260), cell, fontsize=7, oc=text)
+
+    path.write_bytes(doc.tobytes())
+    doc.close()
+    return path
+
+
+def build_plinth_beam_dxf_imperial(path: Path) -> Path:
+    """Single-line plinth beams on S-BEAM with a PLINTH BEAM SCHEDULE in inches (PB1 9\" X 15\")
+    and a slab S1 5\" THK in feet-and-inch CAD units ($INSUNITS 1). All values invented."""
+    import ezdxf
+
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 1
+    for name in ("S-COLS", "S-BEAM", "S-TEXT"):
+        doc.layers.add(name)
+    msp = doc.modelspace()
+    # Two 12" x 12" columns at x=0 and x=156" (clear span = 144" = 3658 mm).
+    for cx in (0.0, 156.0):
+        msp.add_lwpolyline(
+            [(cx - 6, -6), (cx + 6, -6), (cx + 6, 6), (cx - 6, 6)],
+            close=True,
+            dxfattribs={"layer": "S-COLS"},
+        )
+    msp.add_line((0.0, 0.0), (156.0, 0.0), dxfattribs={"layer": "S-BEAM"})
+    msp.add_text("PB1", height=4, dxfattribs={"layer": "S-TEXT"}).set_placement((70, 12))
+    lines = [
+        ((300, 80), "PLINTH BEAM SCHEDULE"),
+        ((300, 70), "MARK"),
+        ((340, 70), "SIZE"),
+        ((300, 62), "PB1"),
+        ((340, 62), '9" X 15"'),
+    ]
+    for (x, y), val in lines:
+        msp.add_text(val, height=3, dxfattribs={"layer": "S-TEXT"}).set_placement((x, y))
     doc.saveas(path)
     return path

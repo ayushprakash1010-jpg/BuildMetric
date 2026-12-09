@@ -13,7 +13,9 @@ out/
 
 # Client / confidential data: NEVER commit drawings, estimates or measurement workbooks.
 # Real project data lives in benchmarks/private/ (local only).
+# Public validation downloads live in benchmarks/public/ (local only, fetched by manifest).
 benchmarks/private/
+benchmarks/public/
 data/
 *.pdf
 *.dwg
@@ -34,3 +36,4 @@ Thumbs.db
 # Secrets
 .env
 .env.*
+!.env.example

@@ -3,6 +3,12 @@ name = "buildmetric"
 version = "0.1.0"
 description = "Deterministic quantity takeoff and measurement-sheet generation for civil billing engineers"
 readme = "README.md"
+# All rights reserved for now (LICENSE); third-party licences in THIRD_PARTY_LICENSES.md, what
+# they mean for local and hosted use in LICENSING.md.
+license = "LicenseRef-BuildMetric-All-Rights-Reserved"
+license-files = ["LICENSE", "LICENSING.md", "THIRD_PARTY_LICENSES.md"]
+# PyPI refuses any upload of a package with this classifier: BuildMetric is not published.
+classifiers = ["Private :: Do Not Upload"]
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.7",
@@ -17,18 +23,27 @@ dependencies = [
     "ezdxf>=1.4",
 ]
 
+[project.optional-dependencies]
+# Hosted stores (M10d): records in PostgreSQL, drawings and workbooks in an S3-compatible bucket
+# (such as Cloudflare R2). Never needed on your own computer: `uv sync --extra hosted`.
+hosted = [
+    "pg8000>=1.31.8",
+    "boto3>=1.44",
+]
+
 [project.scripts]
 buildmetric = "buildmetric.cli:main"
 
 [dependency-groups]
 dev = [
     "httpx2>=2.18.0",
+    "playwright>=1.65.3",
     "pytest>=8.0",
     "ruff>=0.6",
 ]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]  # 1.27: PEP 639 license and license-files
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]

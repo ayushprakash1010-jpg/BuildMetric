@@ -5,9 +5,26 @@ from decimal import Decimal as D
 
 import openpyxl
 import pytest
+import yaml
 
-from buildmetric.benchmark import ReferenceRow, compare, read_reference
-from tests.helpers import item, level, make_model, room, takeoff
+from buildmetric.benchmark import (
+    ReferenceRow,
+    compare,
+    compare_lines,
+    markdown_report,
+    read_reference,
+)
+from buildmetric.cli import EXIT_OK, main
+from tests.helpers import (
+    item,
+    item_result,
+    level,
+    make_model,
+    opening,
+    opening_type,
+    room,
+    takeoff,
+)
 
 
 def _workbook(sheets: dict[str, list[list[object]]]) -> bytes:
@@ -165,3 +182,158 @@ def test_one_level_of_the_model_is_compared_with_one_floor():
     assert rows["2"].verdict == "not split by floor"
     whole = {r.code: r for r in compare(result, reference)}
     assert whole["5.1"].ours == D("23.520")  # 11.520 + 12.000: both levels
+
+
+# --- Line by line ------------------------------------------------------------------------------
+
+# A synthetic floor measured by hand, to compare with the takeoff of _line_model() line by line.
+HEADER = ["SL. No.", "BOQ. No.", "Description of work", "Nos", "Length", "Width", "Height"]
+LINES = [
+    [*HEADER, "Quantity", "Unit"],
+    [1, "5", "Vitrified tile flooring", None, None, None, None, None, None],
+    [None, None, "Ground Floor", None, None, None, None, None, None],
+    [None, None, "Room no. 1 & 2", 2, 3.2, 3.6, None, 23.04, None],  # columns swapped: the same
+    [None, None, "Hall", 1, 6.0, 4.1, None, 24.6, None],  # 4.1 m, ours 4.0 m
+    [None, None, "Lobby", 1, 1.5, 1.2, None, 1.8, None],  # not in the model
+    [None, None, "Door sills D1", 3, 1.0, 0.23, None, 0.69, None],  # not in the model
+    [None, None, "Ded. column in store", -1, 0.6, 0.3, None, -0.18, None],
+    [None, None, None, "Total Qty.", None, None, None, 49.95, "Sqm"],
+]
+
+
+def _line_model():
+    tile = {"flooring": "tile"}
+    column = {"description": "Column", "length_mm": 600, "breadth_mm": 300}
+    return make_model(
+        rooms=[
+            room("R", count=2, finishes=tile),
+            room("H", 6000, 4000, name="Hall", finishes=tile),
+            room("S", 2400, 2000, name="Store", finishes=tile, cutouts=[column]),
+        ],
+        items=[item("5", "flooring", finish="tile")],
+    )
+
+
+def test_reference_lines_are_read_with_their_dimensions():
+    reference = read_reference(_workbook({"Block A": LINES}), "e.xlsx")
+    (row,) = reference.rows
+    # 23.04 + 24.6 + 1.8 + 0.69 - 0.18 = 49.95
+    assert (row.code, row.quantity) == ("5", D("49.95"))
+    assert [(ln.row, ln.nos, ln.dims, ln.quantity) for ln in row.lines] == [
+        (4, D(2), [D("3.2"), D("3.6")], D("23.04")),
+        (5, D(1), [D("6.0"), D("4.1")], D("24.6")),
+        (6, D(1), [D("1.5"), D("1.2")], D("1.8")),
+        (7, D(3), [D("1.0"), D("0.23")], D("0.69")),
+        (8, D(-1), [D("0.6"), D("0.3")], D("-0.18")),
+    ]
+    assert row.lines[0].heading == "Ground Floor"
+    floor = read_reference(_workbook({"Block A": LINES}), "e.xlsx", floor="GF")
+    assert [ln.row for ln in floor.rows[0].lines] == [4, 5, 6, 7, 8]
+
+
+def test_lines_are_grouped_by_dimensions_and_the_differences_named():
+    result = takeoff(_line_model())
+    # Ours: Room 2 x 3.600 x 3.200 = 23.040; Hall 1 x 6.000 x 4.000 = 24.000;
+    # Store 1 x 2.400 x 2.000 = 4.800; its column -1 x 0.600 x 0.300 = -0.180 -> 51.660
+    assert item_result(result, "5").total == D("51.660")
+    reference = read_reference(_workbook({"Block A": LINES}), "e.xlsx", floor="GF")
+    groups = compare_lines(result, reference.rows, level="GF")["5"]
+    found = [(g.verdict, g.dims, g.ours_nos, g.reference_nos, g.difference) for g in groups]
+    assert found == [
+        ("ours only", [D("2.0"), D("2.4")], D(1), D(0), D("4.800")),  # the store
+        ("reference only", [D("1.2"), D("1.5")], D(0), D(1), D("-1.8")),  # the lobby
+        ("reference only", [D("0.23"), D("1.0")], D(0), D(3), D("-0.69")),  # the sills
+        # the hall: 24.000 - 24.6
+        ("dimension differs", [D("4"), D("6")], D(1), D(1), D("-0.600")),
+        ("same", [D("3.2"), D("3.6")], D(2), D(2), D("0.000")),  # 23.040 - 23.04
+        ("same", [D("0.3"), D("0.6")], D(1), D(1), D("0.000")),  # -0.180 - -0.18
+    ]
+    hall = groups[3]
+    assert hall.reference_dims == [D("4.1"), D("6.0")]
+    assert hall.ours_lines == ["ML-00002 Hall (6000 X 4000)"]
+    assert hall.reference_lines == ["row 5 Hall"]
+    assert groups[5].deduction
+    # The groups account for the whole difference: 4.800 - 1.8 - 0.69 - 0.600 = 1.710,
+    # and 51.660 - 49.95 = 1.710.
+    assert sum(g.difference for g in groups) == D("1.710")
+
+
+def test_the_report_lists_totals_and_the_lines_that_differ():
+    result = takeoff(_line_model())
+    reference = read_reference(_workbook({"Block A": LINES}), "e.xlsx", floor="GF")
+    rows = compare(result, reference.rows, level="GF")
+    text = markdown_report(
+        title="Synthetic block | GF",
+        rows=rows,
+        groups=compare_lines(result, reference.rows, level="GF"),
+        notes=reference.notes,
+        tolerance_pct=D("0.5"),
+    )
+    assert text.startswith(r"# Synthetic block \| GF" + "\n")  # the pipe is escaped
+    # 1.710 / 49.95 x 100 = 3.42 %
+    assert "| 5 | Sqm | 51.660 | 49.950 | +1.710 | +3.42 | differs |" in text
+    assert "2 group(s) of lines agree (22.860); 4 differ." in text  # 23.040 - 0.180
+    assert (
+        "| dimension differs | 4.000 x 6.000 / ref 4.100 x 6.000 | 1 | 24.000 | 1 | 24.600 "
+        "| -0.600 | ML-00002 Hall (6000 X 4000) | row 5 Hall |"
+    ) in text
+
+
+def test_compare_writes_the_report(tmp_path, capsys):
+    model = tmp_path / "gf.yaml"
+    model.write_text(yaml.safe_dump(_line_model().model_dump(mode="json", exclude_none=True)))
+    reference = tmp_path / "e.xlsx"
+    reference.write_bytes(_workbook({"Block A": LINES}))
+    report = tmp_path / "out" / "report.md"
+    args = ["compare", str(model), str(reference), "--floor", "GF", "--report", str(report)]
+    assert main(args) == EXIT_OK
+    assert "(1 item(s) compared line by line)" in capsys.readouterr().out
+    assert "## Line by line" in report.read_text(encoding="utf-8")
+
+
+# Wall plaster measured as many sheets do: one line per room, Nos x 2 x (L + B) x H.
+PERIMETER = [
+    [*HEADER, "Quantity", "Unit"],
+    [1, "7", "Cement plaster to walls", None, None, None, None, None, None],
+    [None, None, "Room", 2, 3.6, 3.2, 3.0, 81.6, None],  # 2 x 2 x (3.6 + 3.2) x 3.0
+    [None, None, "Ded. door", -2, 0.9, None, 2.1, -7.56, None],  # -2 x 2 x 0.9 x 2.1
+    [None, None, "Jambs and head of door", 2, 0.115, 0.9, 4.2, 1.173, None],  # 2 x 0.115 x 5.1
+    [None, None, None, "Total Qty.", None, None, None, 75.213, "Sqm"],
+]
+
+
+def test_lines_written_as_two_times_length_plus_breadth_are_split_into_faces():
+    model = make_model(
+        opening_types=[opening_type("D2", "door", 900, 2100)],
+        rooms=[room("R", count=2, finishes={"wall_plaster": "cp12"})],
+        openings=[opening("O", "D2", spaces=["R", "R"], wall_thickness_mm=115)],
+        items=[item("7", "wall_plaster", finish="cp12")],
+    )
+    result = takeoff(model)
+    reference = read_reference(_workbook({"Block A": PERIMETER}), "e.xlsx")
+    groups = compare_lines(result, reference.rows)["7"]
+    found = [(g.verdict, g.dims, g.ours_nos, g.reference_nos, g.ours, g.reference) for g in groups]
+    assert found == [
+        # ours: -(0.5 + 0.5) x 0.900 x 2.100 = -1.890 (one face deducted, the door being
+        # shared by two rooms of the group); the sheet deducts 2 x 2 x 0.9 x 2.1 = 7.56
+        ("nos differ", [D("0.9"), D("2.1")], D(1), D(4), D("-1.890"), D("-7.56")),
+        # 2 x 0.115 x (0.9 + 4.2) = 1.173: jambs and soffit, not Nos x L x B x H
+        ("reference only", [D("0.115"), D("0.9"), D("4.2")], D(0), D(2), D(0), D("1.173")),
+        # 4 x 3.600 x 3.000 = 43.200, and 81.6 x 3.6 / 6.8 = 43.2
+        ("same", [D("3.0"), D("3.6")], D(4), D(4), D("43.200"), D("43.2")),
+        # 4 x 3.200 x 3.000 = 38.400, and 81.6 - 43.2 = 38.4
+        ("same", [D("3.0"), D("3.2")], D(4), D(4), D("38.400"), D("38.4")),
+    ]
+    assert groups[1].reference_lines == ["row 5 Jambs and head of door [other formula]"]
+    assert groups[2].reference_lines == ["row 3 Room [Nos x 2 x (L + B) x H]"]
+    # The same walls written as Nos x (L + B) x H, Nos counting 2 faces of each room:
+    # 4 x (3.6 + 3.2) x 3.0 = 81.6
+    sheet = [row[:] for row in PERIMETER]
+    sheet[2][3] = 4
+    groups = compare_lines(result, read_reference(_workbook({"A": sheet}), "e.xlsx").rows)["7"]
+    walls = [g for g in groups if g.verdict == "same"]
+    assert [(g.dims, g.reference_nos, g.reference) for g in walls] == [
+        ([D("3.0"), D("3.6")], D(4), D("43.2")),
+        ([D("3.0"), D("3.2")], D(4), D("38.4")),
+    ]
+    assert walls[0].reference_lines == ["row 3 Room [Nos x (L + B) x H]"]

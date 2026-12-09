@@ -1,15 +1,24 @@
 # Starting-point rule set for Indian public-works measurement sheets.
-# Based on IS 1200 / CPWD practice *as commonly applied* plus conventions observed in a reference
-# state-PWD estimate. NOT confirmed for any project: every rule below must be confirmed by the
-# engineer-in-charge against the governing contract before quantities are used for billing.
+# Based on IS 1200, Method of measurement of building and civil engineering works, cited clause
+# by clause below from the editions whose text is public (Part 1:1992 earthwork; Part 2:1974
+# concrete works; Part 3:1976 brickwork; Part 5:1982 formwork; Part 11:1977 paving, floor
+# finishes, dado and skirting; Part 12:1976 plastering), plus conventions observed in a
+# state-PWD measurement sheet. Newer editions exist (BIS published IS 1200 Part 2:2025 and
+# Part 5:2025): check the edition the contract names.
+# NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
+# against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.1.0
+version: 0.8.0
 status: DRAFT_UNCONFIRMED
 description: >
-  Draft defaults for room-wise finishes and masonry. Quantities in m / m2 / m3, 3 decimals.
+  Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling, external
+  plaster and external paint, masonry, door/window items, structural excavation, concrete and
+  formwork, bar bending schedules, and the amounts of a priced estimate. Quantities in m / m2 /
+  m3, 3 decimals; amounts in rupees, 2 decimals, the grand total to the rupee.
 
 rounding:
   quantity_decimals: 3
+  round_at: line
 
 consolidate_identical_lines: true
 
@@ -27,9 +36,9 @@ wall_plaster:
     - {max_area_m2: 3.0, mode: one_face}
     - {max_area_m2: null, mode: all_faces, add_jambs: true}
   shared_split: 0.5
-  single_side_factor: 1.0
+  single_side_factor: 0.5
   exclude_dado_zone: true
-  exclude_skirting_zone: false
+  exclude_skirting_zone: true
   sill_surface_kinds: [window, ventilator, glazing]
 
 wall_paint:
@@ -38,31 +47,168 @@ wall_paint:
     - {max_area_m2: 3.0, mode: one_face}
     - {max_area_m2: null, mode: all_faces, add_jambs: true}
   shared_split: 0.5
-  single_side_factor: 1.0
+  single_side_factor: 0.5
   exclude_dado_zone: true
   exclude_skirting_zone: true
   sill_surface_kinds: [window, ventilator, glazing]
 
+dado:
+  bands:
+    - {max_area_m2: 0.2, mode: none}
+    - {max_area_m2: null, mode: all_faces, add_jambs: true}
+  shared_split: 1.0
+  single_side_factor: 1.0
+  exclude_dado_zone: false
+  exclude_skirting_zone: false
+  sill_surface_kinds: [window, ventilator, glazing]
+
+ceiling:
+  measure_beam_sides: true
+
+external_plaster:
+  bands:
+    - {max_area_m2: 0.5, mode: none}
+    - {max_area_m2: 3.0, mode: one_face}
+    - {max_area_m2: null, mode: all_faces, add_jambs: true}
+  one_face_factor: 0.5
+  reveal_depth_share: 0.5
+  sill_surface_kinds: [window, ventilator, glazing]
+
+external_paint:
+  bands:
+    - {max_area_m2: 0.5, mode: none}
+    - {max_area_m2: 3.0, mode: one_face}
+    - {max_area_m2: null, mode: all_faces, add_jambs: true}
+  one_face_factor: 0.5
+  reveal_depth_share: 0.5
+  sill_surface_kinds: [window, ventilator, glazing]
+  surface_factor: 1.0
+
 brickwork:
   min_deductible_opening_m2: 0.1
 
+openings:
+  frame_sill_kinds: [window, ventilator, glazing]
+
+excavation:
+  working_space_mm: 300
+  working_space_from: pcc
+
+concrete:
+  column_height: storey
+  beam_depth: overall
+  landing_beam_depth: below_waist
+  min_deductible_opening_m2: 0.1
+
+formwork:
+  beam_sides: below_slab
+  ground_beam_soffit: false
+  min_deductible_opening_m2: 0.4
+  pcc_bed_sides: true
+  max_unformed_slope_deg: 30
+  edge_rmt_max_mm: 200
+  extra_height_above_mm: 3500
+  extra_height_stage_mm: 1000
+
+bbs:
+  bend_deduction: none
+  steel: is1786
+  bend_radius_k: {mild: [2, 3], medium_tensile: [3, 4], is1786: [4, 6]}
+  hook180_d_by_k: {2: 9, 3: 11, 4: 13, 6: 17}
+  hook180_round_mm: 5
+  bend_deduction_d: {45: 1, 90: 2, 135: 3}
+  hook_allowance_d: 10
+  hook_min_mm: 75
+  lap_length_d: 50
+  stock_length_mm: 12000
+  round_at: kg_total
+  cutting_mode: up
+  cutting_step_mm: 25
+  kg_decimals: 3
+  item_round_at: item_total
+  unit_weights_kg_m: {4: 0.099, 5: 0.154, 6: 0.222, 8: 0.395, 10: 0.617, 12: 0.888,
+                      16: 1.58, 20: 2.47, 25: 3.85, 28: 4.83, 32: 6.31, 36: 7.99, 40: 9.86}
+  count_rounding: round
+  cover_mm: {footing: 50, column: 40, beam: 25, slab: 20, staircase: 20}
+  ratio_bands_kg_m3: {footing: [40, 120], column: [100, 300], beam: [100, 250],
+                      slab: [50, 120], staircase: [60, 150]}
+
+amounts:
+  item_decimals: 2
+  charge_decimals: 2
+  total_decimals: 0
+
 citations:
-  rounding.quantity_decimals: "Reference estimate records 3 decimals; IS 1200 general rules to be confirmed"
-  consolidate_identical_lines: "Reference estimate groups identical rooms into one line with Nos"
-  flooring.include_door_sills: "Observed in reference estimate: door sills measured as Nos x opening width x wall thickness"
-  flooring.sill_opening_kinds: "Observed in reference estimate: sills measured for doors only - confirm"
-  skirting.deduct_openings_below_skirting: "Assumption: skirting is not laid across door openings - confirm"
-  skirting.rmt_max_sill_mm: "Assumption: running-metre skirting is deducted only at openings that reach the floor (sill 0) - confirm"
-  wall_plaster.bands: "IS 1200 (Part 12) as commonly applied - confirm against contract"
-  wall_plaster.shared_split: "Observed in reference estimate: shared openings deducted -0.5 per adjoining room"
-  wall_plaster.single_side_factor: "Assumption: a single measured side deducts the full face - confirm"
-  wall_plaster.exclude_dado_zone: "Assumption: no plaster measured behind dado tiles - confirm"
-  wall_plaster.exclude_skirting_zone: "Assumption: plaster continues behind skirting - confirm"
-  wall_plaster.sill_surface_kinds: "Assumption: windows, ventilators and glazing have a sill surface to plaster; doors do not - confirm"
-  wall_paint.bands: "IS 1200 (Part 15) to be confirmed; mirrors plaster bands for now"
-  wall_paint.shared_split: "Mirrors plaster convention - confirm"
-  wall_paint.single_side_factor: "Mirrors plaster convention - confirm"
+  rounding.quantity_decimals: "Observed in a state PWD measurement sheet: quantities to 3 decimals; IS 1200 general rules to be confirmed"
+  rounding.round_at: "Observed in a state PWD measurement sheet: finishes rounded line by line to 3 decimals, structural lines (excavation, concrete, formwork) left unrounded; for those use item_total. IS 1200 (Part 2):1974 cl. 2.4.3 works out cubic contents to the nearest 0.01 m3 and IS 1200 (Part 5):1982 cl. 2.4.2 areas to the nearest 0.01 m2 - confirm which the contract follows"
+  consolidate_identical_lines: "Observed in a state PWD measurement sheet: identical rooms are one line with Nos"
+  flooring.include_door_sills: "Observed in a state PWD measurement sheet: door sills measured with the floor as Nos x opening width x wall thickness. IS 1200 (Part 11):1977 has no sill clause - confirm"
+  flooring.sill_opening_kinds: "Observed in a state PWD measurement sheet: sills measured for doors only - confirm"
+  skirting.deduct_openings_below_skirting: "Skirting is measured as laid (IS 1200 (Part 11):1977 cl. 2.4), so not across door openings - confirm"
+  skirting.rmt_max_sill_mm: "IS 1200 (Part 11):1977 cl. 3.9: skirting measured in running metres stating the height; deducted at openings that reach the floor (sill 0) - confirm"
+  wall_plaster.bands: "IS 1200 (Part 12):1976 cl. 3.8.1(a), 3.8.1(b) and 3.8.2: openings up to 0.5 m2 not deducted; 0.5 to 3 m2 deducted for one face, no jambs added; over 3 m2 deducted on each face, jambs, soffits and sills measured"
+  wall_plaster.shared_split: "IS 1200 (Part 12):1976 cl. 3.8.1(b)(1): both faces with the same plaster, deduction for one face only, i.e. half from each room; observed in a state PWD measurement sheet (-0.5 per adjoining room)"
+  wall_plaster.single_side_factor: "IS 1200 (Part 12):1976 cl. 3.8.1(b)(2): faces plastered differently (inside plaster, outside plaster) with equal reveals, 50 percent of the opening deducted on each face; observed in a state PWD measurement sheet. Where the other face is not plastered, cl. 3.8.1(b)(3) gives a full deduction or none by reveal widths - confirm"
+  wall_plaster.exclude_dado_zone: "Plaster is measured where it is laid (IS 1200 (Part 12):1976 cl. 3.12); observed in a state PWD measurement sheet: plaster measured above a 2.1 m dado only"
+  wall_plaster.exclude_skirting_zone: "IS 1200 (Part 12):1976 cl. 3.12: wall plaster height measured from the top of floor or skirting to the ceiling"
+  wall_plaster.sill_surface_kinds: "IS 1200 (Part 12):1976 cl. 3.8.2 measures sills of openings over 3 m2; doors have no sill surface to plaster - confirm"
+  wall_paint.bands: "Mirrors IS 1200 (Part 12) plaster bands; IS 1200 (Part 13) states its own (by reveal widths) - confirm"
+  wall_paint.shared_split: "Mirrors the plaster convention - confirm against IS 1200 (Part 13)"
+  wall_paint.single_side_factor: "Mirrors the plaster convention - confirm against IS 1200 (Part 13)"
   wall_paint.exclude_dado_zone: "Assumption: no paint over dado tiles - confirm"
   wall_paint.exclude_skirting_zone: "Assumption: no paint behind skirting - confirm"
-  wall_paint.sill_surface_kinds: "Mirrors plaster convention - confirm"
-  brickwork.min_deductible_opening_m2: "IS 1200 (Part 3) as commonly applied - confirm"
+  wall_paint.sill_surface_kinds: "Mirrors the plaster convention - confirm"
+  dado.bands: "IS 1200 (Part 11):1977 cl. 3.9 and 4.3: dado measured in square metres; no deduction for voids not exceeding 0.2 m2. Larger openings are deducted on every tiled face (work measured as laid, cl. 2.4). Jambs and soffits of openings in tiled walls added, Nos x wall thickness x (2 x height + width), once per opening: observed in a state PWD measurement sheet; IS 1200 (Part 11) does not state it - confirm"
+  dado.shared_split: "Not used: the dado bands have no one-face band"
+  dado.single_side_factor: "Not used: the dado bands have no one-face band"
+  dado.exclude_dado_zone: "The dado is its own zone (must be false)"
+  dado.exclude_skirting_zone: "Assumption: wall tiles start at the floor, with no separate skirting below them - confirm"
+  dado.sill_surface_kinds: "Windows, ventilators and glazing have a sill surface, tiled with the jambs where the sill is inside the dado - confirm"
+  ceiling.measure_beam_sides: "Plaster is measured as laid (IS 1200 (Part 12):1976): the sides of beams below the slab are plastered with the ceiling. Observed in a state PWD measurement sheet: beam sides measured with the ceiling plaster as Nos (2 per beam) x length x depth below the slab; the beam soffit lies within the room's L x B - confirm the clause in the edition the contract names"
+  external_plaster.bands: "IS 1200 (Part 12):1976 cl. 3.8.1(a), 3.8.1(b) and 3.8.2, as for internal plaster: openings up to 0.5 m2 not deducted; 0.5 to 3 m2 deducted for one face, no reveals added; over 3 m2 deducted, reveals (jambs, soffit, sill) measured. A state PWD measurement sheet deducts half of every external opening, over 3 m2 too, with no reveals: for such a contract use one band over 0.5 m2 (one_face) - confirm"
+  external_plaster.one_face_factor: "IS 1200 (Part 12):1976 cl. 3.8.1(b)(2): faces plastered differently (outside plaster, inside plaster) with equal reveals, 50 percent of the opening deducted from each face; observed in a state PWD measurement sheet (-0.5 per external opening) - confirm"
+  external_plaster.reveal_depth_share: "Assumption: frames set in the middle of the wall, so the outside reveal is half the wall thickness; IS 1200 (Part 12):1976 cl. 3.8.2 measures reveals as laid - confirm against the drawings"
+  external_plaster.sill_surface_kinds: "IS 1200 (Part 12):1976 cl. 3.8.2 measures sills of openings over 3 m2; doors have no sill surface - confirm"
+  external_paint.bands: "Mirrors IS 1200 (Part 12):1976 plaster bands as a draft starting point; IS 1200 (Part 15):1987 states painting opening deductions separately - confirm"
+  external_paint.one_face_factor: "Mirrors external_plaster.one_face_factor (0.5) as a draft starting point - confirm against IS 1200 (Part 15) and contract"
+  external_paint.reveal_depth_share: "Mirrors external_plaster.reveal_depth_share (0.5) as a draft starting point - confirm against drawings, contract and IS 1200 (Part 15)"
+  external_paint.sill_surface_kinds: "Mirrors external_plaster.sill_surface_kinds (check against IS 1200 (Part 15)) - confirm"
+  external_paint.surface_factor: "Flat external wall surface coefficient 1.0 (no unverified multiplying factor); set per contract or IS 1200 (Part 15) for roughcast, sand-faced or corrugated finishes - confirm"
+  brickwork.min_deductible_opening_m2: "IS 1200 (Part 3):1976 cl. 4.1.4(b): no deduction for openings up to 0.1 m2 in area"
+  openings.frame_sill_kinds: "Observed in a state PWD measurement sheet: door frames and frame fasteners measured as 2 x height + width per door (no sill member); windows and ventilators framed on four sides - confirm"
+  excavation.working_space_mm: "Observed in a state PWD measurement sheet: footing excavation 300 mm beyond the PCC bed on every side. IS 1200 (Part 1):1992 cl. 4.2.5 and 4.2.5.1: for work which requires formwork, the quantity on the authorised working space or the quantity actually excavated, whichever is less; where the working space is not specified, 600 mm from the face of the substructure at its lowest level - confirm"
+  excavation.working_space_from: "Observed in a state PWD measurement sheet: working space measured beyond the edge of the PCC bed. IS 1200 (Part 1):1992 cl. 4.2.5.1 measures it from the face of the substructure, protective measures included - confirm"
+  concrete.column_height: "Observed in a state PWD measurement sheet: columns measured their full storey height, with beams their full depth and slabs clear between beams. IS 1200 (Part 2):1974 cl. 4.2.2.1 instead measures columns from the top of the column base to the underside of the slab above, and from the top of each floor slab to the underside of the slab above (to_slab_soffit) - confirm"
+  concrete.beam_depth: "Observed in a state PWD measurement sheet: beams measured their full depth, slab panels clear between beams. IS 1200 (Part 2):1974 cl. 4.2.2.3 instead measures beams face to face of columns, their depth from the bottom of the slab to the bottom of the beam (below_slab), the slab measured through - confirm"
+  concrete.landing_beam_depth: "Observed in a state PWD measurement sheet: stair landing beams measured for their depth below the waist slab (the waist and landing slabs measured through) - confirm"
+  concrete.min_deductible_opening_m2: "IS 1200 (Part 2):1974 cl. 4.1.8(b): no deduction for openings up to 0.1 m2; cl. 4.1.8(c): none for the volume occupied by reinforcement"
+  formwork.beam_sides: "Observed in a state PWD measurement sheet: beam formwork measured as the soffit and two sides below the slab, L x (b + 2(D - slab thickness)). IS 1200 (Part 5):1982 cl. 6.1 measures formwork as the surfaces in contact with the concrete; the slab's soffit formwork covers the rest - confirm"
+  formwork.ground_beam_soffit: "Observed in a state PWD measurement sheet: tie and plinth beams cast on the ground measured for their two sides only, 2 x L x D. IS 1200 (Part 5):1982 cl. 6.1: only surfaces in contact with formwork are measured - confirm"
+  formwork.min_deductible_opening_m2: "IS 1200 (Part 5):1982 cl. 6.4 as amended (Amendment No. 1, February 1989): no deduction for openings up to 0.4 m2 each"
+  formwork.pcc_bed_sides: "Observed in a state PWD measurement sheet: the sides of the PCC bed under each footing measured with the foundation formwork, 2(L + B) x thickness. IS 1200 (Part 5):1982 cl. 6.1 measures the surfaces in contact with the formwork; a bed cast against the sides of the trench has none - confirm"
+  formwork.max_unformed_slope_deg: "IS 1200 (Part 5):1982 cl. 5.1(d): sloping surfaces inclined up to 30 degrees to the horizontal need shuttering on the underside only, so the sloped top of a footing up to 30 degrees is not formed; above 30 degrees shuttering may be needed on the upper side as well - confirm"
+  formwork.edge_rmt_max_mm: "IS 1200 (Part 5):1982 cl. 5.1(m): edges of slabs and breaks in floors and walls are measured in running metres where under 200 mm in width or thickness; observed in a state PWD measurement sheet for the sides of stair flights, landing edges and risers - confirm"
+  formwork.extra_height_above_mm: "Observed in a state PWD measurement sheet, in the wording of the item: extra for additional height in centering and shuttering over a height of 3.5 m, the plan area measured - confirm against the item the contract names"
+  formwork.extra_height_stage_mm: "Observed in a state PWD measurement sheet, in the wording of the item: for every additional height of 1 metre or part thereof - confirm"
+  bbs.bend_deduction: "Observed in a state PWD measurement sheet: every cutting length is the sum of its segments, hooks and laps, with nothing deducted at bends (its heading names a deduction no row applies). is2502: IS 2502:1963 cl. 3.2.1 and Table II give the hook allowances; bends inside the bar are deducted by bbs.bend_deduction_d - confirm"
+  bbs.steel: "IS 2502:1963 cl. 3.2.1 Note 1: k by steel - mild steel, medium tensile steel, or cold worked steel to IS 1786 (today's high-strength deformed bars are to IS 1786) - confirm the steel the contract specifies"
+  bbs.bend_radius_k: "IS 2502:1963 cl. 3.2.1 Note 1: k = 2 for mild steel, 3 for medium tensile steel, 4 for IS 1786 bars; for bars above 25 mm desirably 3, 4 and 6"
+  bbs.hook180_d_by_k: "IS 2502:1963 Table II note: hook allowance H taken as 9d, 11d, 13d and 17d for k values 2, 3, 4 and 6"
+  bbs.hook180_round_mm: "IS 2502:1963 Table II note: H rounded off to the nearest 5 mm, but not less than 75 mm (the minimum is bbs.hook_min_mm)"
+  bbs.bend_deduction_d: "Common detailing practice: 1d at a 45 degree bend, 2d at 90, 3d at 135. IS 2502:1963 Table II gives hook and bend allowances for anchorages, not deductions at bends inside a bar - confirm"
+  bbs.hook_allowance_d: "IS 13920:1993 cl. 6.3.1 (beam hoops) and cl. 7.3.1 (column hoops): a 135 degree hook with a 10 diameter extension but not less than 75 mm (IS 13920:2016: 6d, not less than 65 mm). Observed in a state PWD measurement sheet: hooks added as straight lengths of 10d, and of 5d in places - confirm"
+  bbs.hook_min_mm: "IS 13920:1993 cl. 6.3.1 and 7.3.1: the hook extension not less than 75 mm; IS 2502:1963 Table II: H not less than 75 mm"
+  bbs.lap_length_d: "Observed in a state PWD measurement sheet: laps of 50 diameters, counted on each bar. IS 456:2000 cl. 26.2.5.1 sets laps from the development length Ld (not less than 30d in tension, 24d in compression) - confirm against the drawings"
+  bbs.stock_length_mm: "Bars are commonly supplied 12 m long: a bar longer than this needs a lap - confirm the stock length"
+  bbs.round_at: "Observed in a state PWD measurement sheet: cutting lengths unrounded, the kilograms of each diameter rounded to 3 decimals. IS 2502:1963 cl. 5.1.1 specifies cutting lengths to the next greater whole 25 mm; IS 1200 (Part 8):1993 cl. 3.5.1 measures reinforcement to the nearest 0.005 m - confirm"
+  bbs.cutting_mode: "With round_at cutting_length: up (IS 2502:1963 cl. 5.1.1, the next greater whole 25 mm) or nearest (IS 1200 (Part 8):1993 cl. 3.5.1, the nearest 0.005 m) - confirm"
+  bbs.cutting_step_mm: "IS 2502:1963 cl. 5.1.1: 25 mm; IS 1200 (Part 8):1993 cl. 3.5.1: 5 mm - confirm"
+  bbs.kg_decimals: "Observed in a state PWD measurement sheet: the kilograms of each diameter rounded to 3 decimals - confirm"
+  bbs.item_round_at: "BuildMetric convention: a steel item's lines (each diameter at each level, taken from the bar bending schedule) are left unrounded and only the item's total is rounded to rounding.quantity_decimals, so that the items add up to the schedule's tonnes; rounded line by line, each line would move by up to 0.5 kg. Observed in a state PWD measurement sheet: steel items billed in MT from the schedule's diameter totals (kilograms / 1000). IS 1200 (Part 8):1993 measures reinforcement by mass from the schedule - confirm"
+  bbs.unit_weights_kg_m: "IS 1786:2008 cl. 6.2 and Table 1: nominal mass per metre of 4 to 40 mm bars (the masses the observed sheet uses for 8 to 32 mm)"
+  bbs.count_rounding: "Observed in a state PWD measurement sheet: bars at a spacing counted as ROUND((span - 2 x end) / spacing + 1, 0), half up - confirm (or round up)"
+  bbs.cover_mm: "IS 456:2000 cl. 26.4.2.1 (columns at least 40 mm), cl. 26.4.2.2 (footings at least 50 mm) and Table 16 (mild exposure at least 20 mm; beams commonly 25 mm) - confirm per project exposure condition"
+  bbs.ratio_bands_kg_m3: "Indicative steel per m3 of concrete by member, for review only (reported as information, never changes a quantity) - confirm with the engineer"
+  amounts.item_decimals: "Common practice in Indian public-works abstracts of cost: an item's amount is its quantity x its agreement rate, in rupees to 2 decimals (the paisa), as ROUND(quantity x rate, 2) - confirm against the contract's schedule of quantities"
+  amounts.charge_decimals: "Common practice in Indian public-works abstracts of cost: a charge (a tender premium or rebate, a cess, a tax) is a percentage of a total, in rupees to 2 decimals, as ROUND(base x percent / 100, 2); the percentages themselves are never in a rule set, they are the contract's and are entered on the estimate - confirm"
+  amounts.total_decimals: "Common practice in Indian public-works abstracts of cost: the grand total of the abstract is rounded to the nearest rupee (0 decimals), half up - confirm against the contract (some round the total down, or to the nearest 10 rupees)"

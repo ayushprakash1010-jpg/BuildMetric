@@ -43,6 +43,15 @@ NUMBER_RE = re.compile(r"\d{1,6}")
 NONE_RE = re.compile(r"-+|–|—|NIL|NA|N\.A\.?", re.IGNORECASE)
 #: "1:100", "1 : 50", "A1 - 1:50".
 STATED_SCALE_RE = re.compile(r"(?<!\d)1\s*:\s*(\d{1,4})(?!\d)")
+#: Imperial architectural scale note: 1/4" = 1'-0", 1/8" = 1'-0", 3/16" = 1'-0", 1" = 1'-0".
+IMPERIAL_SCALE_RE = re.compile(
+    r"""(?<![\d/])(\d+(?:\s*/\s*\d+)?)\s*(?:"|''|\u2033)\s*=\s*1\s*(?:'|\u2032)(?:\s*-?\s*0\s*(?:"|''|\u2033))?""",
+    re.I,
+)
+#: Linear feet-and-inches dimension string: 3'-1", 19'-3", 55'-6", 15'-7 1/2", 10'.
+IMPERIAL_DIM_RE = re.compile(
+    r"^\s*(\d{1,3})'\s*-?\s*(?:(\d{1,2})(?:\.(\d+)|\s+(\d+)/(\d+))?\s*(?:\"|'')?)?\s*$"
+)
 
 #: Tag prefix -> opening kind. Prefixes ending in D (SD, MD, FD) are doors. Anything else
 #: (G, L, ...) is left unset for a human to choose.
@@ -96,3 +105,18 @@ def parse_size(text: str) -> tuple[int, int] | None:
         b = (int(b_ft) * 12 + float(b_in or 0)) * inch
         return round(a), round(b)
     return None
+
+
+def parse_imperial_mm(text: str) -> int | None:
+    """Linear feet-and-inches dimension string in whole mm: 3'-1", 19'-3", 15'-7 1/2"."""
+    m = IMPERIAL_DIM_RE.fullmatch(plain_text(text))
+    if not m:
+        return None
+    ft = int(m.group(1))
+    inches = float(m.group(2) or 0)
+    if m.group(3):
+        inches += float(f"0.{m.group(3)}")
+    elif m.group(4) and int(m.group(5)) > 0:
+        inches += int(m.group(4)) / int(m.group(5))
+    mm = round((ft * 12 + inches) * 25.4)
+    return mm if mm > 0 else None

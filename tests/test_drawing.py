@@ -207,3 +207,109 @@ def test_scale_from_two_points_and_typed():
             parse_ratio(bad)
     with pytest.raises(ValueError, match="check the points"):
         ratio_from_points(72, 0.1)  # 1:0.004
+
+
+def test_compound_hatch_open_and_multilingual_layers():
+    from buildmetric.drawing.layers import guess_role
+
+    expected = {
+        "A-WALL-PATT": "other",
+        "A-WALL-OPEN-WIND": "window",
+        "A-WALL-OPEN-DOOR": "door",
+        "A-OPEN": "door",
+        "xref-plan$0$A-OPENING": "door",
+        "FP-X-OPEN-EDGE": "edge",
+        "A-FLOR-OPEN": "edge",  # a floor opening (shaft), not a door
+        "SLAB_OPENING": "edge",
+        "FLOOR OPEN": "edge",
+        "A-AREA-IDEN": "text",
+        "A-DUVAR": "wall",
+        "A-DUVAR-TARAMA": "other",
+        "A-KAPI": "door",
+        "A-PENCERE": "window",
+        "A-OLCU": "dimension",
+        "A-AKS": "grid",
+        "A-METIN": "text",
+        # Long words still match anywhere, as before the boundary-checked short forms.
+        "WINDOWFRAME": "window",
+        "DOORWINDOW": "window",
+        "A_WIN": "window",
+        "BRICKPATTERN": "other",  # a hatch, not wall faces
+        "WallPattern": "other",
+    }
+    for layer, role in expected.items():
+        assert guess_role(layer) == role, layer
+
+
+def test_stated_scale_with_zero_denominator_is_ignored():
+    from buildmetric.drawing.pdf import Span
+    from buildmetric.drawing.scale import calibrate
+
+    spans = [Span('SCALE 1/0" = 1\'-0"', 0, 0, 60, 8, "", 8.0, True)]
+    assert calibrate(spans, []).stated == []  # skipped, not a ZeroDivisionError
+    spans = [Span('SCALE 1/4" = 1\'-0"', 0, 0, 60, 8, "", 8.0, True)]
+    assert calibrate(spans, []).stated == ["1:48"]  # 12 in / 0.25 in = 48
+
+
+def test_imperial_scale_with_chained_and_inline_gapped_dimensions():
+    from buildmetric.drawing.pdf import Mark, Segment, Span
+    from buildmetric.drawing.scale import calibrate
+
+    # Scenario A: 1/8" = 1'-0" (1:96 -> 1 ft = 9 pt) along one continuous dimension chain with
+    # tick marks cutting it, plus 4-digit US window codes (e.g. 3648) near short lines.
+    segs_a = [Segment(50, 100, 50 + (4 + 8 + 10 + 12 + 16) * 9, 100, "")]
+    spans_a = [Span('SCALE: 1/8" = 1\'-0"', 50, 40, 140, 48, "", 8.0, True)]
+    marks_a: list[Mark] = []
+    x = 50.0
+    for feet in (4, 8, 10, 12, 16):
+        marks_a.append(Mark(x - 2, 97, x + 2, 103, "", sloping=True))
+        span_len = feet * 9.0
+        cx = x + span_len / 2
+        spans_a.append(Span(f"{feet}'-0\"", cx - 8, 92, cx + 8, 98, "", 6.0, True))
+        x += span_len
+    marks_a.append(Mark(x - 2, 97, x + 2, 103, "", sloping=True))
+    for i, code in enumerate((3648, 4880, 6080, 2448, 5680, 9648)):
+        # Window code widths accidentally proportional to 1:382.68 (first two digits in inches)
+        w_pt = (code // 100) / 12 * 9.0
+        y = 200 + 20 * i
+        segs_a.append(Segment(100, y, 100 + w_pt, y, ""))
+        cx = 100 + w_pt / 2
+        spans_a.append(Span(str(code), cx - 5, y - 3, cx + 5, y + 3, "", 6.0, True))
+    est_a = calibrate(spans_a, segs_a, marks=marks_a)
+    assert est_a.stated == ["1:96"]
+    assert est_a.ratio == pytest.approx(96.0, abs=0.2)
+    assert est_a.agreeing == 5
+
+    # Scenario B: AutoCAD inline-gapped dimensions on A-DIMS at 1:100.
+    segs_b, spans_b = [], []
+    # Hand calculation at 1:100: 1 ft = 304.8 mm -> 3.048 paper mm = 8.64 pt.
+    x = 40.0
+    for feet in (4, 6, 10, 12, 20):
+        total_pt = feet * 8.64
+        mid = x + total_pt / 2
+        segs_b.append(Segment(x, 120, mid - 8, 120, "A-DIMS"))
+        segs_b.append(Segment(mid + 8, 120, x + total_pt, 120, "A-DIMS"))
+        spans_b.append(Span(f"{feet}'-0\"", mid - 7, 117, mid + 7, 123, "A-DIMS", 6.0, True))
+        x += total_pt
+    est_b = calibrate(spans_b, segs_b)
+    assert est_b.ratio == pytest.approx(100.0, abs=0.3)
+    assert est_b.agreeing == 5
+
+
+def test_layer_names_discovered_without_ocg_catalog(tmp_path):
+    import pymupdf
+
+    from buildmetric.drawing.pdf import read_page
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=200, height=200)
+    oc = doc.add_ocg("A-WALL")
+    shape = page.new_shape()
+    shape.draw_line((20, 20), (180, 20))
+    shape.finish(width=1.0, oc=oc)
+    shape.commit()
+    doc.xref_set_key(doc.pdf_catalog(), "OCProperties", "null")
+    assert doc.get_ocgs() == {}
+    path = tmp_path / "no_ocg_catalog.pdf"
+    path.write_bytes(doc.tobytes())
+    assert read_page(path).layers == ["A-WALL"]

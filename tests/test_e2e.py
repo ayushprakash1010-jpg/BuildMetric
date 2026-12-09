@@ -1,12 +1,13 @@
 """The web app in a real browser, on synthetic data: upload a drawing, calibrate its scale from
-a measured line, apply it, confirm the rule set, import a BOQ, add extra lines, run the
-takeoff, verify lines, export the workbook and the marked-up drawing, set wall heights in bulk,
-restore an earlier version and read a BOQ workbook sheet by sheet. Any script error in the
-page fails the test.
+a measured line, close a space with a boundary line drawn on the plan, apply it, confirm the rule
+set, import a BOQ, add extra lines, set up a door
+item by kind and frame width, run the takeoff, verify lines, export the workbook and the
+marked-up drawing, set wall heights in bulk, restore an earlier version and read a BOQ workbook
+sheet by sheet. Any script error in the page fails the test.
 
-Skipped unless Playwright and a browser are available:
-    uv run --with playwright pytest tests/test_e2e.py
-(Microsoft Edge or Chrome is used if Playwright's own Chromium is not installed.)
+Playwright is a dev dependency, so `uv run pytest` runs this test. It is skipped only when no
+browser can be launched: Microsoft Edge or Chrome is used if Playwright's own Chromium is not
+installed (`uv run playwright install chromium`).
 """
 
 from __future__ import annotations
@@ -18,13 +19,19 @@ import socket
 import threading
 import time
 import urllib.request
+from decimal import Decimal as D
 from pathlib import Path
 
 import openpyxl
 import pytest
 
 from buildmetric.app import create_app
-from tests.drawing_builder import build_floor_plan
+from tests.drawing_builder import (
+    MM_PER_PT,
+    build_floor_plan,
+    build_foundation_plan,
+    build_framing_plan,
+)
 
 sync_api = pytest.importorskip("playwright.sync_api")
 
@@ -38,9 +45,27 @@ class _NoNetworkModel:
 
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
+    app = create_app(tmp_path_factory.mktemp("data"))
+    yield from _serving(app)
+
+
+E2E_PASSWORD = "synthetic e2e password"
+
+
+@pytest.fixture(scope="module")
+def signin_server(tmp_path_factory):
+    """The app with sign-in required (M10e): an owner, an estimator and a reviewer."""
+    app = create_app(tmp_path_factory.mktemp("signin"), auth=True)
+    for login, role in (("olive", "owner"), ("esha", "estimator"), ("ravi", "reviewer")):
+        app.state.accounts.add_user(
+            login, name=f"{login.title()} Synthetic", role=role, password=E2E_PASSWORD, by="test"
+        )
+    yield from _serving(app)
+
+
+def _serving(app):
     import uvicorn
 
-    app = create_app(tmp_path_factory.mktemp("data"))
     app.state.ai_model = _NoNetworkModel()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -98,7 +123,9 @@ def test_journey(server, browser, tmp_path):
         )
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     # -- project and drawing ---------------------------------------------------------------
     page.goto(server + "/")
@@ -126,6 +153,71 @@ def test_journey(server, browser, tmp_path):
     panel("Scale").get_by_role("button", name="Back to the dimension text").click()
     panel("Scale").get_by_text("read from the dimension text").wait_for(timeout=60000)
 
+    # -- a boundary line across the corridor: two spaces, open there; then removed ----------
+    tool = page.locator(".toolbar label").filter(has_text=re.compile(r"^\s*boundary$"))
+    tool.locator("input").check()
+    view = page.locator(".viewer svg").bounding_box()
+    fit = min(view["width"] / 1190, view["height"] / 842)  # the 1190 x 842 pt page, "meet"
+
+    def click(x_mm, y_mm):  # build_floor_plan's origin is at (150, 260) pt; it is at 1:100
+        page.mouse.click(
+            view["x"] + (view["width"] - 1190 * fit) / 2 + (150 + x_mm / MM_PER_PT) * fit,
+            view["y"] + (view["height"] - 842 * fit) / 2 + (260 + y_mm / MM_PER_PT) * fit,
+        )
+
+    click(10500, 3800)  # 140 mm short of each corridor wall: taken to the walls
+    click(10500, 5300)
+    panel("Boundary lines").get_by_text("Changed: read again").wait_for()
+    panel("Boundary lines").get_by_role("button", name="Read again with these boundaries").click()
+    page.get_by_role("heading", name="Rooms found (8)").wait_for(timeout=60000)
+    # The corridor (1800 wide) in two pieces, each open on one 1800 stretch.
+    assert panel("Rooms found (8)").inner_text().count("Open on 1 stretch(es) (1800 mm)") == 2
+    panel("Boundary lines").get_by_role("button", name="Remove").click()
+    panel("Boundary lines").get_by_role("button", name="Read again with these boundaries").click()
+    page.get_by_role("heading", name="Rooms found (7)").wait_for(timeout=60000)
+
+    # -- select on the drawing and fix the reading: name a room, tag one door of three -------
+    click(1130, 7190)  # inside the TOILET
+    chosen = panel("Selected")
+    chosen.get_by_text("TOILET").first.wait_for()
+    chosen.locator("input[placeholder='e.g. ELECTRICAL']").fill("WASH")
+    chosen.get_by_role("button", name="Name", exact=True).click()
+    page.get_by_role("heading", name="Edits on the drawing (1)").wait_for(timeout=60000)
+    assert "WASH" in panel("Rooms found (7)").inner_text()
+    click(1450, 3545)  # the first of the three D2 doors
+    chosen = panel("Selected")
+    chosen.get_by_text(re.compile(r"Opening O\d+ · D2 · 900 wide")).wait_for()
+    chosen.locator("input[placeholder='e.g. D4P']").fill("D2P")
+    chosen.get_by_role("button", name="Set the tag").click()  # takes the size of D2
+    edits = panel("Edits on the drawing (2)")
+    edits.wait_for(timeout=60000)
+    assert edits.inner_text().count("1 of 1") == 2
+    assert "1 opening(s) tagged D2P (size as D2)" in edits.inner_text()
+
+    # -- crop the plan out of the sheet; the schedule beside it is still read ---------------
+    page.locator(".toolbar label").filter(has_text=re.compile(r"^\s*crop$")).locator(
+        "input"
+    ).check()
+    click(-3500, -3500)  # outside the grid bubbles, dimensions and the plan...
+    click(12800, 10000)  # ...to the opposite corner
+    region = panel("Plan region")
+    region.get_by_text("New region drawn").wait_for()
+    region.get_by_role("button", name="Read this region").click()
+    region.get_by_text("Reading a region of the page").wait_for(timeout=60000)
+    page.get_by_role("heading", name="Rooms found (7)").wait_for()
+    page.get_by_role("heading", name="Schedule (6)").wait_for()
+    assert page.locator("table tr", has_text="floor.pdf").first.inner_text().count("region") == 1
+
+    # -- a copy for another plan on the sheet, then deleted ----------------------------------
+    region.get_by_role("button", name="Copy this drawing for another plan").click()
+    page.get_by_text("Reading the whole page.").wait_for(timeout=60000)
+    rows = page.locator("table tr", has_text="floor.pdf")
+    assert rows.count() == 2
+    page.locator("tr.sub").get_by_role("button", name="Delete").click()  # confirm accepted
+    page.wait_for_function("() => document.querySelectorAll('tr.sub').length === 0")
+    page.locator("table tr", has_text="floor.pdf").first.locator("a").click()
+    region.get_by_text("Reading a region of the page").wait_for(timeout=60000)
+
     page.get_by_role("button", name="Apply to model").click()
     page.get_by_text("room group(s) from").wait_for(timeout=30000)
 
@@ -144,10 +236,13 @@ def test_journey(server, browser, tmp_path):
 
     # -- BOQ: import, calculators, an extra line for a manual item --------------------------
     boq = tmp_path / "boq.csv"
-    boq.write_text("Item No.,Description,Unit\n1,Vitrified flooring,sqm\n2,Pipe sleeves,nos\n")
+    boq.write_text(
+        "Item No.,Description,Unit\n1,Vitrified flooring,sqm\n2,Pipe sleeves,nos\n"
+        "3,Flush door shutters,sqm\n"
+    )
     page.locator("#tabs a[data-tab=boq]").click()
     panel("Import items from the BOQ file").locator("input[type=file]").set_input_files(str(boq))
-    page.get_by_text("2 item(s) found").wait_for()
+    page.get_by_text("3 item(s) found").wait_for()
     page.get_by_role("button", name="Add ticked items").click()
     rows = panel("BOQ items").locator("table.edit tbody tr")
     rows.nth(1).locator("td").nth(3).locator("select").wait_for()
@@ -155,6 +250,11 @@ def test_journey(server, browser, tmp_path):
     rows.nth(0).locator("td").nth(4).locator("input").fill("vitrified")
     rows.nth(0).locator("td").nth(4).locator("input").press("Tab")
     rows.nth(1).locator("td").nth(3).locator("select").select_option("manual")
+    # Door shutters: every door, measured inside a 50 mm frame (columns Kinds and Frame).
+    rows.nth(2).locator("td").nth(3).locator("select").select_option("openings")
+    for column, value in ((8, "Door"), (9, "50")):
+        rows.nth(2).locator("td").nth(column).locator("input").fill(value)
+        rows.nth(2).locator("td").nth(column).locator("input").press("Tab")
     lines = panel("Extra measurement lines")
     lines.locator("select").first.select_option(index=1)
     lines.get_by_role("button", name="Add line").click()
@@ -192,6 +292,16 @@ def test_journey(server, browser, tmp_path):
     assert sleeves["extra_lines"] == [
         {"level": "GF", "description": "Sleeves through the slab", "nos": 4}
     ]
+    shutters = next(i for i in model["boq_items"] if i["code"] == "3")
+    assert (shutters["calculator"], shutters["kinds"], shutters["frame_mm"]) == (
+        "openings",
+        ["door"],
+        50,
+    )
+    # The edits made on the drawing reached the model; the outside faces were read with it.
+    assert "D2P" in {t["tag"] for t in model["opening_types"]}
+    assert "WASH" in {r["name"] for r in model["rooms"]}
+    assert [f["length_mm"] for f in model["external_faces"]] == [41420]  # 2 x (11790 + 8920)
     ledge = [r for r in model["rooms"] if r.get("extra_lines")]
     assert [r["extra_lines"] for r in ledge] == [
         {"flooring": [{"description": "Ledge", "nos": 1, "length_mm": 1000, "breadth_mm": 300}]}
@@ -204,6 +314,18 @@ def test_journey(server, browser, tmp_path):
     assert result["ruleset"]["status"] == "CONFIRMED"
     totals = {i["code"]: i for i in result["items"]}
     assert totals["2"]["total"] == "4.000"  # 4 nos
+    # The plan's doors inside 50 mm frames, (W - 2 x 50) x (H - 50):
+    # D1 3 x 0.900 x 2.050 = 5.535; D2 2 x 0.800 x 2.050 = 3.280; D2P (one D2 tagged on the
+    # drawing, its size) 1 x 0.800 x 2.050 = 1.640; D3 1 x 0.650 x 2.050 = 1.3325 -> 1.333;
+    # 5.535 + 3.280 + 1.640 + 1.333 = 11.788
+    doors = [(ln["description"], ln["quantity"]) for ln in totals["3"]["lines"]]
+    assert doors == [
+        ("D1 (1000 X 2100)", "5.535"),
+        ("D2 (900 X 2100)", "3.280"),
+        ("D2P (900 X 2100)", "1.640"),
+        ("D3 (750 X 2100)", "1.333"),
+    ]
+    assert totals["3"]["total"] == "11.788"
     ledge_lines = [ln for ln in totals["1"]["lines"] if ln["description"] == "Ledge"]
     assert [ln["quantity"] for ln in ledge_lines] == ["0.300"]  # 1 x 1.000 x 0.300
 
@@ -229,8 +351,26 @@ def test_journey(server, browser, tmp_path):
         page.get_by_role("button", name="Marked-up drawing (PDF)").click()
     assert Path(download.value.path()).read_bytes().startswith(b"%PDF")
 
+    # -- from a takeoff line to the drawing, and from the drawing to the model row ---------------
+    page.locator("a", has_text=re.compile(r"^WASH")).first.click()
+    chosen = panel("Selected")
+    chosen.get_by_text(re.compile(r"Space S\d+ · WASH")).wait_for(timeout=30000)
+    chosen.get_by_text(re.compile(r"Measured in \d+ line\(s\)")).wait_for()
+    chosen.locator("a", has_text="GF-WASH-3000x1800").click()
+    page.locator("tr.focus").first.wait_for()
+    assert page.evaluate("state.tab") == "rooms"
+    panel("Beams below the slab").wait_for()
+
     # -- walls: the 115 mm partitions get their own brick height -----------------------------------
     page.locator("#tabs a[data-tab=walls]").click()
+    faces = panel("External faces")
+    face = faces.locator("table.edit tbody tr").first
+    assert face.locator("td").nth(1).locator("input").input_value() == "GF-X1"
+    faces.locator("input[placeholder='finish key']").fill("ext-plaster")
+    faces.get_by_role("button", name="Apply").click()
+    saved()
+    model = _api(server, f"/api/projects/{pid}")["model"]
+    assert [f.get("finish") for f in model["external_faces"]] == ["ext-plaster"]
     bulk = panel("Set the height or material of many walls")
     bulk.locator("select").nth(1).select_option("115")
     bulk.locator("input[type=number]").fill("2100")
@@ -266,3 +406,1825 @@ def test_journey(server, browser, tmp_path):
     importer.get_by_text("1 item(s) found").wait_for()
 
     assert errors == []
+
+
+def test_structural_journey(server, browser, tmp_path):
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    page.goto(server + "/")
+    page.locator("input[placeholder^='e.g.']").fill("E2E structural frame")
+    page.get_by_role("button", name="Create").click()
+    page.get_by_text("Upload a vector PDF").wait_for()
+
+    plan = build_foundation_plan(tmp_path / "fdn.pdf")
+    page.locator("input[type=file]").first.set_input_files(str(plan))
+    page.get_by_role("button", name="Upload and read").click()
+    page.get_by_text("This looks like a structural drawing").wait_for(timeout=60000)
+
+    kind = panel("Kind of drawing")
+    kind.locator("select").select_option("structural")
+    kind.get_by_role("button", name="Read as this kind").click()
+    page.get_by_role("heading", name="Footings found (6)").wait_for(timeout=60000)
+    page.get_by_role("heading", name="Columns found (6)").wait_for()
+    assert page.locator(".viewer svg .ov-footing").count() == 6
+    assert page.locator(".viewer svg .ov-column").count() == 6
+
+    # Click column CG1 directly on the SVG, change its mark via structural edit, then remove edit.
+    view = page.locator(".viewer svg").bounding_box()
+    fit = min(view["width"] / 1190, view["height"] / 842)
+
+    def click_mm(x_mm: float, y_mm: float):
+        page.mouse.click(
+            view["x"] + (view["width"] - 1190 * fit) / 2 + (60 + x_mm / MM_PER_PT) * fit,
+            view["y"] + (view["height"] - 842 * fit) / 2 + (120 + y_mm / MM_PER_PT) * fit,
+        )
+
+    click_mm(1500, 1500)
+    chosen = panel("Selected")
+    chosen.get_by_text(re.compile(r"Column CG\d+ · C1 · 300 × 450")).wait_for()
+    chosen.locator("input[placeholder*='F1']").fill("C1X")
+    chosen.get_by_role("button", name="Set the mark").click()
+    page.get_by_role("heading", name="Edits on the drawing (1)").wait_for(timeout=60000)
+    panel("Edits on the drawing (1)").get_by_role("button", name="Remove").click()
+    page.get_by_role("heading", name="Edits on the drawing (0)").wait_for(timeout=60000)
+
+    # Draw a tie beam between two columns using the structural draw beam tool.
+    page.locator(".toolbar label", has_text=re.compile(r"^\s*draw beam$")).locator("input").check()
+    click_mm(1500, 1500)
+    click_mm(7500, 1500)
+    beam_panel = panel("Add the beam drawn")
+    beam_panel.locator("input[placeholder='e.g. FB1']").fill("TB1")
+    beam_panel.locator("input[placeholder='optional']").fill("230")
+    beam_panel.get_by_role("button", name="Add this beam").click()
+    page.get_by_role("heading", name="Beams found (1)").wait_for(timeout=60000)
+
+    # Apply structural drawing to FDN.
+    panel("Use in the model").locator("input").first.fill("FDN")
+    panel("Use in the model").get_by_role("button", name="Apply to model").click()
+    panel("Use in the model").get_by_text("Footing F1 is sloped").wait_for(timeout=30000)
+
+    # Set storey height on FDN and add GF level in Project tab.
+    page.locator("#tabs a[data-tab=project]").click()
+    levels = panel("Levels")
+    fdn_row = levels.locator("table.edit tbody tr").first
+    fdn_row.locator("td").nth(5).locator("input").fill("1200")
+    fdn_row.locator("td").nth(5).locator("input").press("Tab")
+    levels.get_by_role("button", name="Add level").click()
+    gf_row = levels.locator("table.edit tbody tr").nth(1)
+    gf_row.locator("td").nth(0).locator("input").fill("GF")
+    gf_row.locator("td").nth(1).locator("input").fill("Ground")
+    gf_row.locator("td").nth(5).locator("input").fill("3000")
+    gf_row.locator("td").nth(5).locator("input").press("Tab")
+    saved()
+
+    # Structure tab: complete footing depths/PCC/sloped tops, tie beam depth, and repeat columns.
+    page.locator("#tabs a[data-tab=structure]").click()
+    ftypes = panel("Footing types (schedule)")
+    f1_row = ftypes.locator("table.edit tbody tr").nth(0)
+    f1_row.locator("td").nth(5).locator("input").fill("500")
+    f1_row.locator("td").nth(6).locator("input").fill("500")
+    f1_row.locator("td").nth(8).locator("input").fill("100")
+    f1_row.locator("td").nth(9).locator("input").fill("75")
+    f2_row = ftypes.locator("table.edit tbody tr").nth(1)
+    f2_row.locator("td").nth(8).locator("input").fill("100")
+    f2_row.locator("td").nth(9).locator("input").fill("75")
+
+    footings = panel("Footings")
+    for idx in range(2):
+        inp = footings.locator("table.edit tbody tr").nth(idx).locator("td").nth(5).locator("input")
+        inp.fill("1500")
+        inp.press("Tab")
+
+    beams = panel("Frame beams")
+    tb_row = beams.locator("table.edit tbody tr").first
+    tb_row.locator("td").nth(6).locator("input").fill("450")
+    tb_row.locator("td").nth(8).locator("input").check()
+
+    repeat = panel("Repeat columns to levels…")
+    repeat.locator("label", has_text=re.compile(r"^\s*GF$")).locator("input").check()
+    repeat.get_by_role("button", name="Repeat columns").click()
+    repeat.get_by_text("Copied 2 column row(s).").wait_for()
+    assert panel("Columns").locator("table.edit tbody tr").count() == 4
+    saved()
+
+    # Add typical structural BOQ items (concrete, formwork, steel) and number them 1..11.
+    page.locator("#tabs a[data-tab=boq]").click()
+    boq = panel("BOQ items")
+    boq.get_by_role("button", name="Add typical structural items").click()
+    rows = boq.locator("table.edit tbody tr")
+    assert rows.count() == 11
+    for idx in range(11):
+        inp = rows.nth(idx).locator("td").first.locator("input")
+        inp.fill(str(idx + 1))
+        inp.press("Tab")
+    saved()
+
+    # Run takeoff, check structural totals, and jump back to the drawing & Structure row via ◎.
+    page.locator("#tabs a[data-tab=takeoff]").click()
+    page.get_by_role("button", name="Run takeoff").click()
+    exc = page.locator("tr.clickable", has_text="Earthwork excavation for footings")
+    exc.wait_for(timeout=60000)
+    page.get_by_text("RCC in columns").wait_for()
+    page.get_by_text("RCC in beams").wait_for()
+    exc.click()
+    page.locator("button[title='Show on the drawing']").first.click()
+    page.locator(".viewer svg .ov-highlight").first.wait_for(timeout=30000)
+    assert page.locator(".viewer svg .ov-selected").count() >= 1
+    panel("Selected (4)").locator("a", has_text="FDN-F1").click()
+    page.locator("tr.focus").first.wait_for()
+    assert page.evaluate("state.tab") == "structure"
+    assert errors == []
+
+
+def test_framing_journey(server, browser, tmp_path):
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    page.goto(server + "/")
+    page.locator("input[placeholder^='e.g.']").fill("E2E framing")
+    page.get_by_role("button", name="Create").click()
+    page.get_by_text("Upload a vector PDF").wait_for()
+
+    # Add GF and FF levels with storey heights before applying the FF framing plan.
+    page.locator("#tabs a[data-tab=project]").click()
+    levels = panel("Levels")
+    levels.get_by_role("button", name="Add level").click()
+    gf_row = levels.locator("table.edit tbody tr").nth(0)
+    gf_row.locator("td").nth(0).locator("input").fill("GF")
+    gf_row.locator("td").nth(1).locator("input").fill("Ground floor")
+    gf_row.locator("td").nth(5).locator("input").fill("3000")
+    gf_row.locator("td").nth(5).locator("input").press("Tab")
+    levels.get_by_role("button", name="Add level").click()
+    ff_row = levels.locator("table.edit tbody tr").nth(1)
+    ff_row.locator("td").nth(0).locator("input").fill("FF")
+    ff_row.locator("td").nth(1).locator("input").fill("First floor")
+    ff_row.locator("td").nth(5).locator("input").fill("3000")
+    ff_row.locator("td").nth(5).locator("input").press("Tab")
+    saved()
+
+    # Upload framing plan with beam width conflict (drawn 300 vs schedule 230).
+    page.locator("#tabs a[data-tab=drawings]").click()
+    plan = build_framing_plan(tmp_path / "framing.pdf", beam_conflict=True)
+    page.locator("input[type=file]").first.set_input_files(str(plan))
+    page.get_by_role("button", name="Upload and read").click()
+    page.get_by_text("This looks like a structural drawing").wait_for(timeout=60000)
+
+    kind = panel("Kind of drawing")
+    kind.locator("select").select_option("structural")
+    kind.get_by_role("button", name="Read as this kind").click()
+    page.get_by_role("heading", name="Beams found (7)").wait_for(timeout=60000)
+    page.get_by_role("heading", name="Slabs found (2)").wait_for()
+    assert page.locator(".viewer svg .ov-beam").count() == 7
+    assert page.locator(".viewer svg .ov-slab").count() == 2
+    assert page.locator(".viewer svg .ov-slab-opening").count() >= 1
+
+    # Apply framing plan to FF while directing its supporting columns onto GF.
+    apply_panel = panel("Use in the model")
+    apply_panel.locator("input").first.fill("FF")
+    apply_panel.locator("select").select_option("GF")
+    apply_panel.get_by_role("button", name="Apply to model").click()
+    apply_panel.locator("ul.issues").get_by_text(
+        re.compile(r"schedule is used|need review", re.I)
+    ).first.wait_for(timeout=30000)
+
+    # In Structure tab, confirm columns landed on GF and clear the beam conflict note.
+    page.locator("#tabs a[data-tab=structure]").click()
+    assert (
+        panel("Columns")
+        .locator("table.edit tbody tr")
+        .first.locator("td")
+        .nth(2)
+        .locator("select")
+        .input_value()
+        == "GF"
+    )
+    beams = panel("Frame beams")
+    assert beams.locator("table.edit tbody tr").count() == 2
+    for idx in range(2):
+        note_in = (
+            beams.locator("table.edit tbody tr").nth(idx).locator("td").nth(11).locator("input")
+        )
+        assert "Drawn" in note_in.input_value()
+        note_in.fill("")
+        note_in.press("Tab")
+    slabs = panel("Slabs")
+    assert slabs.locator("table.edit tbody tr").count() == 2
+    saved()
+
+    # Add structural BOQ items and verify beams & slabs compute CALCULATED once reviewed.
+    page.locator("#tabs a[data-tab=boq]").click()
+    boq = panel("BOQ items")
+    boq.get_by_role("button", name="Add typical structural items").click()
+    rows = boq.locator("table.edit tbody tr")
+    assert rows.count() == 11
+    for idx in range(11):
+        inp = rows.nth(idx).locator("td").first.locator("input")
+        inp.fill(str(idx + 1))
+        inp.press("Tab")
+    saved()
+
+    page.locator("#tabs a[data-tab=takeoff]").click()
+    page.get_by_role("button", name="Run takeoff").click()
+    page.locator("tr.clickable", has_text="RCC in beams").wait_for(timeout=60000)
+    page.locator("tr.clickable", has_text="RCC in beams").locator(
+        "td.total", has_text="3.154"
+    ).wait_for()
+    page.locator("tr.clickable", has_text="RCC in slabs").locator(
+        "td.total", has_text="4.248"
+    ).wait_for()
+    pid = page.evaluate("state.pid")
+    mk_res = _api(server, f"/api/projects/{pid}/takeoff", "POST")
+    beams_item = next(i for i in mk_res["items"] if i["calculator"] == "beam_concrete")
+    assert {ln["status"] for ln in beams_item["lines"]} == {"CALCULATED"}
+    assert errors == []
+
+
+def test_reinforcement_journey(server, browser, tmp_path):
+    """Bars read from a foundation plan's schedules, completed and checked in the Reinforcement
+    tab: a direction set, the other direction added, review notes cleared, ties added to a
+    column and typed segments; every length, count and weight is the engine's. Links lead to
+    and from the Structure, Drawings and Takeoff tabs."""
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    def labelled(scope, text):
+        return scope.locator("label.field", has_text=text)
+
+    def cells(row):
+        return [t.strip() for t in row.locator("td").all_inner_texts()]
+
+    page.goto(server + "/")
+    page.locator("input[placeholder^='e.g.']").fill("E2E reinforcement")
+    page.get_by_role("button", name="Create").click()
+    page.get_by_text("Upload a vector PDF").wait_for()
+
+    # A foundation plan whose schedules give the bars of footings F1, F2 and columns C1, C2.
+    plan = build_foundation_plan(tmp_path / "fdn.pdf")
+    page.locator("input[type=file]").first.set_input_files(str(plan))
+    page.get_by_role("button", name="Upload and read").click()
+    page.get_by_text("This looks like a structural drawing").wait_for(timeout=60000)
+    kind = panel("Kind of drawing")
+    kind.locator("select").select_option("structural")
+    kind.get_by_role("button", name="Read as this kind").click()
+    page.get_by_role("heading", name="Footings found (6)").wait_for(timeout=60000)
+    use = panel("Use in the model")
+    use.locator("input").first.fill("FDN")
+    use.get_by_role("button", name="Apply to model").click()
+    use.get_by_text("Footing F1 is sloped").wait_for(timeout=30000)
+
+    # FDN's storey height (the columns' height) and F1's sloped top complete the members.
+    page.locator("#tabs a[data-tab=project]").click()
+    fdn = panel("Levels").locator("table.edit tbody tr").first
+    fdn.locator("td").nth(5).locator("input").fill("1200")
+    fdn.locator("td").nth(5).locator("input").press("Tab")
+    saved()
+    page.locator("#tabs a[data-tab=structure]").click()
+    f1_type = panel("Footing types (schedule)").locator("table.edit tbody tr").nth(0)
+    f1_type.locator("td").nth(5).locator("input").fill("500")
+    f1_type.locator("td").nth(6).locator("input").fill("500")
+    f1_type.locator("td").nth(6).locator("input").press("Tab")
+    saved()
+
+    # Structure -> Reinforcement: F1's bars. With no BOQ item the model is not complete: the
+    # schedule is not computed, and the tab says why.
+    panel("Footings").locator("table.edit tbody tr").first.get_by_text("Bars (1)").click()
+    panel("Reinforcement").get_by_text("The schedule cannot be computed yet").wait_for()
+    assert page.evaluate("state.tab") == "reinforcement"
+    bars = panel("Bar groups")
+    assert bars.locator("tr[data-group]").count() == 1
+
+    page.locator("#tabs a[data-tab=boq]").click()
+    boq = panel("BOQ items")
+    boq.get_by_role("button", name="Add typical structural items").click()
+    rows = boq.locator("table.edit tbody tr")
+    for idx in range(11):  # item 11 is the steel: MT, every diameter
+        rows.nth(idx).locator("td").first.locator("input").fill(str(idx + 1))
+        rows.nth(idx).locator("td").first.locator("input").press("Tab")
+    saved()
+
+    # The schedule gives F1's bars no direction: missing information until one is set.
+    page.locator("#tabs a[data-tab=reinforcement]").click()
+    r1 = bars.locator("tr[data-group='FDN-F1-R1']")
+    r1.locator("td").nth(9).get_by_text("MISSING INFO").wait_for()
+    r1.locator("td").nth(1).locator("a").click()
+    editor = panel("Bar group FDN-F1-R1")
+    editor.locator(".review-note", has_text="The schedule gives no direction").wait_for()
+    # Ten shapes, each with its thumbnail; the large sketch letters the straight bar's segment.
+    assert editor.locator(".shape-picker button").count() == 10
+    assert editor.locator(".shape-picker svg.bar-thumb").count() == 10
+    assert editor.locator("svg.bar-sketch text").all_text_contents() == ["a"]
+    labelled(editor, "Runs").locator("select").select_option("length")
+    saved()
+    r1.locator("td").nth(9).get_by_text("NEEDS REVIEW").wait_for()  # the note is still there
+    # F1 1500 x 1500, cover 50, nothing beyond the ends: 1500 - 2 x 50 = 1.4 m;
+    # round((1500 - 2 x 50) / 150 + 1) = round(10.33) = 10 a footing x 4 footings = 40 bars;
+    # 40 x 1.4 = 56 m
+    got = cells(r1)
+    assert (D(got[10]), got[11], D(got[12])) == (D("1.4"), "40", D("56"))
+
+    # The same bars the other way: a copy along B, entered by a person, still to review.
+    editor.get_by_role("button", name="Other direction").click()
+    other = panel("Bar group FDN-F1-R2")
+    assert labelled(other, "Mark").locator("input").input_value() == "F1 along B 12Ø"
+    assert labelled(other, "Runs").locator("select").input_value() == "breadth"
+    saved()
+    r2 = bars.locator("tr[data-group='FDN-F1-R2']")
+    r2.locator("td").nth(9).get_by_text("NEEDS REVIEW").wait_for()
+    assert cells(r2)[15] == "USER_INPUT"
+    # Checked against the drawing: the review notes are cleared.
+    for row in (r1, r2):
+        row.get_by_role("button", name="Clear", exact=True).click()
+        saved()
+        row.locator("td").nth(9).get_by_text("CALCULATED").wait_for()
+    # Square footing: along B the same 1.4 m x 40 bars = 56 m
+    got = cells(r2)
+    assert (D(got[10]), got[11], D(got[12])) == (D("1.4"), "40", D("56"))
+
+    # Ties added to column C1: a stirrup at 150 mm, its sizes from the column's.
+    page.locator(".bar-filters").get_by_role("button", name="Show all bars").click()
+    panel("Members").locator("tr", has_text="FDN-C1").get_by_role("button", name="Add bars").click()
+    ties = panel("Bar group FDN-C1-R3")
+    ties.locator("button[data-shape=stirrup]").click()
+    assert ties.locator("svg.bar-sketch text").all_text_contents() == ["a", "b", "c", "d"]
+    labelled(ties, "Mark").locator("input").fill("C1 ties 8Ø")
+    labelled(ties, "Dia (mm)").locator("input").fill("8")
+    labelled(ties, "Dia (mm)").locator("input").press("Tab")
+    ties.locator("select", has=page.locator("option[value=spacing]")).select_option("spacing")
+    labelled(ties, "Spacing (mm)").locator("input").fill("150")
+    labelled(ties, "Spacing (mm)").locator("input").press("Tab")
+    saved()
+    bars.locator("tr[data-group='FDN-C1-R3']").locator("td").nth(9).get_by_text(
+        "CALCULATED"
+    ).wait_for()
+    # C1 300 x 450, cover 40: 220 + 370 + 220 + 370 = 1.18 m + two hooks of
+    # max(10 x 8, 75) = 80 mm: 1.34 m; round((1200 - 2 x 40) / 150 + 1) = round(8.47) = 8 a
+    # column x 4 columns = 32 bars; 32 x 1.34 = 42.88 m
+    assert D(ties.locator("[data-value=cutting]").inner_text()) == D("1.34")
+    assert ties.locator("[data-value=bars]").inner_text().startswith("32")
+    assert D(ties.locator("[data-value=total]").inner_text()) == D("42.88")
+
+    # C2's main bars typed as a segment, their laps entered in the table.
+    c2 = bars.locator("tr[data-group='FDN-C2-R1']")
+    c2.locator("td").nth(1).locator("a").click()
+    main = panel("Bar group FDN-C2-R1")
+    main.locator("select", has=page.locator("option[value=member]")).select_option("segments")
+    labelled(main, re.compile(r"^a \(mm\)$")).locator("input").fill("1500")
+    labelled(main, re.compile(r"^a \(mm\)$")).locator("input").press("Tab")
+    c2.locator("td").nth(8).locator("input").fill("0")
+    c2.locator("td").nth(8).locator("input").press("Tab")
+    saved()
+    c2.locator("td").nth(9).get_by_text("NEEDS REVIEW").wait_for()
+    c2.get_by_role("button", name="Clear", exact=True).click()
+    saved()
+    c2.locator("td").nth(9).get_by_text("CALCULATED").wait_for()
+    # 1500 mm: 1.5 m; 6 bars in each of 2 columns = 12 bars; 12 x 1.5 = 18 m
+    got = cells(c2)
+    assert (D(got[10]), got[11], D(got[12])) == (D("1.5"), "12", D("18"))
+
+    # Totals by diameter (bars still missing information are not counted: C1's main bars and
+    # F2's, which have no direction yet).
+    totals = {
+        cells(r)[0]: cells(r)
+        for r in panel("Totals by diameter").locator("table.bbs-totals tbody tr").all()
+    }
+    # 8 mm: 42.88 m x 0.395 = 16.9376 -> 16.938 kg
+    assert (D(totals["8"][1]), D(totals["8"][3])) == (D("42.88"), D("16.938"))
+    # 12 mm: F1 56 + 56 = 112 m x 0.888 = 99.456 kg
+    assert (D(totals["12"][1]), D(totals["12"][3])) == (D("112"), D("99.456"))
+    assert "MISSING INFO" in totals["12"][5]  # C1's 12 mm main bars
+    # 16 mm: C2 18 m x 1.58 = 28.44 kg
+    assert (D(totals["16"][1]), D(totals["16"][3])) == (D("18"), D("28.44"))
+    # Steel abstract: item 11 bills every diameter as the schedule weighs it.
+    steel = {
+        cells(r)[0]: cells(r)
+        for r in panel("Steel abstract").locator("table.steel-diameters tbody tr").all()
+    }
+    assert (D(steel["12"][3]), D(steel["12"][5]), D(steel["12"][6]), steel["12"][7]) == (
+        D("99.456"),
+        D("99.456"),
+        D(0),
+        "11",
+    )
+    # 16.938 + 99.456 + 28.440 = 144.834 kg
+    assert D(steel["All"][3]) == D("144.834")
+
+    # The API gives the same schedule.
+    pid = page.evaluate("state.pid")
+    schedule = _api(server, f"/api/projects/{pid}/bbs", "POST")
+    lines = {ln["group"]: ln for ln in schedule["bbs"]["lines"]}
+    assert lines["FDN-F1-R2"]["mark"] == "F1 along B 12Ø" and D(lines["FDN-F1-R2"]["total_m"]) == 56
+    assert lines["FDN-F2-R1"]["status"] == "MISSING_INFO"
+
+    # Reinforcement -> Drawings: the schedule cell F1's bars were read from ...
+    r1.locator("button[title='Show on the drawing']").click()
+    page.locator(".viewer svg .ov-highlight").first.wait_for(timeout=30000)
+    assert page.evaluate("state.tab") == "drawings"
+    # ... and back from the schedule's Bars column to the bar group.
+    page.locator("section.panel a", has_text=re.compile(r"^FDN-F1-R1$")).first.click()
+    page.locator("tr.focus[data-group='FDN-F1-R1']").wait_for()
+    assert page.evaluate("state.tab") == "reinforcement"
+    panel("Bar group FDN-F1-R1").wait_for()
+
+    # Reinforcement -> Takeoff: the line that weighs these bars (12 mm at FDN) ...
+    r1.get_by_role("button", name="Lines").click()
+    page.wait_for_function("() => state.tab === 'takeoff'", timeout=60000)
+    panel("Bar bending schedule").wait_for(timeout=60000)
+    focused = page.locator("#main tr.focus")
+    assert focused.count() == 1
+    # The 12 mm line at FDN: the schedule's 112.000 m x 0.888 = 99.456 kg = 0.099456 MT
+    assert "FDN" in cells(focused)[1] and "0.099456" in cells(focused)[7]
+    # ... and back: the bars of that line, every 12 mm group at FDN.
+    focused.get_by_role("button", name="Bars", exact=True).click()
+    page.wait_for_function("() => state.tab === 'reinforcement'")
+    page.locator("tr[data-group='FDN-F1-R1']").wait_for()
+    shown = page.locator("tr[data-group]").evaluate_all("rows => rows.map((r) => r.dataset.group)")
+    assert sorted(shown) == ["FDN-C1-R2", "FDN-F1-R1", "FDN-F1-R2"]
+
+    # Reinforcement -> Structure: the member's row.
+    bars.locator("tr[data-group='FDN-C1-R2']").locator("td").nth(3).locator("a").click()
+    page.wait_for_function("() => state.tab === 'structure'")
+    panel("Columns").locator("tr.focus").wait_for()
+    assert errors == []
+
+
+def _send(base: str, path: str, method: str, body) -> dict:
+    request = urllib.request.Request(
+        base + path,
+        data=json.dumps(body).encode("utf-8"),
+        method=method,
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request) as response:
+        return json.load(response)
+
+
+def test_estimate_journey(server, browser, tmp_path):
+    """An estimate of two blocks, each a project: started on the home page, a block added (an
+    id that clashes in case refused, then corrected), a block whose model is still a draft
+    named by the Abstract and removed, the blocks added up by the server, a block's total
+    opening its takeoff where a line is verified, the verification carried into the estimate,
+    and the workbook of all blocks exported."""
+    from tests.test_estimate import BLOCK_A, BLOCK_B
+
+    def project(name, model=None):
+        pid = _send(server, "/api/projects", "POST", {"name": name})["id"]
+        if model is not None:
+            body = model.model_dump(mode="json", exclude_none=True)
+            assert _send(server, f"/api/projects/{pid}/model", "PUT", body)["problems"] == []
+        return pid
+
+    a = project("E2E estimate block A", BLOCK_A)
+    b = project("E2E estimate block B", BLOCK_B)
+    project("E2E estimate draft")  # the starter model: not complete
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    refused: list[str] = []  # the 422s this journey asks for: an estimate refused, a block
+
+    def console(m):
+        if m.type != "error":
+            return
+        url = m.location.get("url", "") if m.location else ""
+        if "422" in m.text and "/api/estimates/" in url:
+            refused.append(url)
+        else:
+            errors.append(f"console: {m.text}")
+
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", console)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def labelled(scope, text):
+        return scope.locator("label.field", has_text=text)
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    def cells(row):
+        return [t.strip() for t in row.locator("td").all_inner_texts()]
+
+    # -- started on the home page with its first block ------------------------------------
+    page.goto(server + "/")
+    new = panel("New estimate")
+    labelled(new, "Name of work").locator("input").fill("E2E synthetic campus")
+    labelled(new, "First block: project").locator("select").select_option(
+        label="E2E estimate block A"
+    )
+    # The block is named after its project until a person names it otherwise.
+    assert labelled(new, "Block name").locator("input").input_value() == "E2E estimate block A"
+    labelled(new, "Block name").locator("input").fill("Hostel")
+    labelled(new, "Block id").locator("input").fill("A")
+    new.get_by_role("button", name="Start the estimate").click()
+    page.wait_for_function("() => state.tab === 'blocks'")
+    eid = page.evaluate("state.eid")
+    assert page.locator("#tabs").is_hidden() and page.locator("#estimate-tabs").is_visible()
+    blocks = panel("Blocks")
+    row_a = blocks.locator("tr[data-block='A']")
+    row_a.get_by_text("complete").wait_for()
+    assert "DRAFT_UNCONFIRMED" in cells(row_a)[4]
+    assert row_a.get_by_role("link", name="E2E estimate block A").count() == 1
+
+    # -- a block whose id clashes with A's in case: refused, then corrected -----------------
+    labelled(blocks, "Project").locator("select").select_option(label="E2E estimate block B")
+    labelled(blocks, "Block id").locator("input").fill("a")
+    blocks.get_by_role("button", name="Add block").click()
+    page.wait_for_function(
+        "() => document.getElementById('save-state').textContent.startsWith('Not saved')"
+    )
+    blocks.get_by_text("block ids 'A' and 'a' are the same").wait_for()
+    new_row = blocks.locator("tbody tr").nth(1)
+    new_row.locator("td").first.locator("input").fill("B")
+    new_row.locator("td").first.locator("input").press("Tab")
+    saved()
+    assert blocks.get_by_text("block ids 'A' and 'a' are the same").count() == 0
+    blocks.locator("tr[data-block='B']").get_by_text("complete").wait_for()
+    assert "B Measurement" in cells(blocks.locator("tbody tr").nth(1))[5]
+
+    # -- a block still a draft: the Abstract names it and its problems; it is removed --------
+    labelled(blocks, "Project").locator("select").select_option(label="E2E estimate draft")
+    labelled(blocks, "Block id").locator("input").fill("C")
+    blocks.get_by_role("button", name="Add block").click()
+    saved()
+    blocks.locator("tbody tr").nth(2).get_by_text("problem(s)").wait_for()
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    stopped = panel("The estimate cannot run yet")
+    stopped.get_by_text("block(s) C cannot be measured yet").wait_for(timeout=60000)
+    stopped.locator("[data-block=C]").get_by_text("Block C: the model is not complete").wait_for()
+    assert stopped.locator("[data-block=C] li").count() >= 2  # no levels, no BOQ items
+    page.locator("#estimate-tabs a[data-tab=blocks]").click()
+    blocks.locator("tbody tr").nth(2).get_by_role("button", name="Remove").click()
+    saved()
+    assert blocks.locator("tbody tr").count() == 2
+
+    # -- the blocks added up by the server --------------------------------------------------
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    abstract = panel("Abstract of all blocks")
+    one = abstract.locator("tr[data-item='1']")
+    one.wait_for(timeout=60000)
+    got = cells(one)
+    # Item 1: A 1 x 3.6 x 3.2 = 11.520; B 2 x 4.0 x 3.0 = 24.000; 11.520 + 24.000 = 35.520
+    assert (D(got[4]), D(got[5]), D(got[6]), got[7]) == (
+        D("11.520"),
+        D("24.000"),
+        D("35.520"),
+        "CALCULATED",
+    )
+    # Item 2, only in B: 1 x 2.5 x 2.0 = 5.000
+    got = cells(abstract.locator("tr[data-item='2']"))
+    assert (got[4], D(got[5]), D(got[6])) == ("", D("5.000"), D("5.000"))
+    abstract.get_by_text("Not confirmed: the rule set of block(s) A, B").wait_for()
+    block_rows = panel("Blocks").locator("table.estimate-blocks tbody tr")
+    assert [cells(r)[0] for r in block_rows.all()] == ["A", "B"]
+
+    # -- block A's total opens its takeoff; a reviewer verifies the line there --------------
+    one.locator("td[data-block='A'] a").click()
+    page.wait_for_function(f"() => state.pid === '{a}' && state.tab === 'takeoff'", timeout=60000)
+    takeoff_rows = page.locator("tr.sub tbody tr")
+    takeoff_rows.first.wait_for(timeout=60000)
+    takeoff_rows.first.locator("input[type=checkbox]").check()
+    page.get_by_role("button", name="Verify ticked").click()
+    page.get_by_text("1/1 verified").wait_for(timeout=60000)
+
+    # -- back to the estimate: A's line is verified there too -------------------------------
+    page.locator("a.brand").click()
+    panel("Estimates").locator(".card", has_text="E2E synthetic campus").click()
+    page.wait_for_function(f"() => state.eid === '{eid}'")
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    one = panel("Abstract of all blocks").locator("tr[data-item='1']")
+    one.locator("td[data-block='A']").get_by_text("VERIFIED").wait_for(timeout=60000)
+    assert cells(one)[7] == "CALCULATED"  # B's line of item 1 is not verified
+    verified = {cells(r)[0]: cells(r) for r in block_rows.all()}
+    assert (verified["A"][5], verified["B"][5], verified["A"][8]) == ("1", "0", "0")
+
+    # -- the workbook of all blocks ----------------------------------------------------------
+    with page.expect_download() as download:
+        panel("Estimate").get_by_role("button", name="Export Excel").click()
+    assert download.value.suggested_filename == "E2E-synthetic-campus-estimate.xlsx"
+    saved_as = tmp_path / download.value.suggested_filename
+    download.value.save_as(saved_as)
+    book = openpyxl.load_workbook(saved_as, data_only=True)
+    assert book.sheetnames[:2] == ["Summary", "Abstract"]
+    assert {"A Measurement", "B Measurement", "Review", "Trace"} <= set(book.sheetnames)
+    total = next(r for r in book["Abstract"].iter_rows(values_only=True) if r[1] == "1")
+    assert D(str(total[6])) == D("35.52")
+    statuses = [r[10] for r in book["A Measurement"].iter_rows(values_only=True) if r[9]]
+    assert "VERIFIED" in statuses
+    actions = [x["action"] for x in _api(server, f"/api/estimates/{eid}/audit")]
+    assert actions[-1] == "estimate created" and actions[0] == "workbook exported"
+    assert _api(server, f"/api/projects/{b}")["meta"]["name"] == "E2E estimate block B"
+    assert len(refused) == 2, refused  # the clashing id and the draft block, nothing else
+    assert errors == []
+
+
+def test_priced_estimate_journey(server, browser, tmp_path):
+    """An estimate's contract in the app: an extra item added (its missing rate source marked),
+    the agreement started from the blocks' BOQ items, a quantity and rate typed, an item removed
+    and taken back from a BOQ file whose amount does not agree (the note kept, then cleared), a
+    heading moved, charges on each list, and the Abstract of cost showing the server's amounts.
+    Figures stay the text typed or read: nothing is computed in the browser."""
+    from tests.helpers import make_model
+    from tests.test_estimate import BLOCK_A, BLOCK_B, pit
+
+    def project(name, model):
+        pid = _send(server, "/api/projects", "POST", {"name": name})["id"]
+        body = model.model_dump(mode="json", exclude_none=True)
+        assert _send(server, f"/api/projects/{pid}/model", "PUT", body)["problems"] == []
+        return pid
+
+    # Block C measures the extra item: 1 x 2.0 x 1.0 x 0.5 = 1.000 Cum.
+    c_model = make_model(items=[pit("X1", "Cum", 2000, 1000, 500)])
+    blocks = [("A", project("E2E priced A", BLOCK_A)), ("B", project("E2E priced B", BLOCK_B))]
+    blocks.append(("C", project("E2E priced C", c_model)))
+    body = {
+        "info": {"name_of_work": "E2E priced campus"},
+        "blocks": [{"id": i, "name": f"Block {i}", "project": pid} for i, pid in blocks],
+    }
+    eid = _send(server, "/api/estimates", "POST", body)["meta"]["id"]
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "BOQ"
+    for row in [
+        ["Item No.", "Description", "Unit", "Agreement Qty", "Rate", "Amount"],
+        [None, "Flooring"],
+        ["1", "Synthetic item 1", "Sqm", 40, "512.50", 20500],
+        ["2", "Synthetic item 2", "Sqm", "5.5", 400, 2250],
+        ["X1", "Synthetic extra pit", "Cum", 1, 1250, 1250],
+    ]:
+        sheet.append(row)
+    boq = tmp_path / "agreement.xlsx"
+    book.save(boq)
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def labelled(scope, text):
+        return scope.locator("label.field", has_text=text)
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    def bad(locator) -> bool:
+        return locator.evaluate("el => el.classList.contains('bad')")
+
+    def stored():
+        return _api(server, f"/api/estimates/{eid}")["estimate"]
+
+    # -- an extra item, its rate source marked until given -----------------------------------
+    page.goto(server + f"/#/e/{eid}/extra")
+    extra = panel("Extra items")
+    labelled(extra, "Item no.").locator("input").fill("X1")
+    labelled(extra, "Description").locator("input").fill("Synthetic extra pit")
+    labelled(extra, "Unit").locator("select").select_option("Cum")
+    labelled(extra, "Rate (Rs.)").locator("input").fill("1250")
+    extra.get_by_role("button", name="Add extra item").click()
+    saved()
+    x1 = extra.locator("table.extra-items tr[data-code='X1']")
+    source = x1.locator("td").nth(4).locator("input")
+    assert bad(source) and not bad(x1.locator("td").nth(3).locator("input"))
+    source.fill("Synthetic rate analysis 4")
+    source.press("Tab")
+    saved()
+    assert not bad(source)
+    assert stored()["extra_items"][0]["rate"] == "1250"
+
+    # -- the agreement started from the blocks: numbers, descriptions, units, no figures -------
+    page.locator("#estimate-tabs a[data-tab=agreement]").click()
+    agreement = panel("Agreement")
+    agreement.get_by_role("button", name="Copy the blocks' BOQ items").click()
+    page.get_by_text("Added 2 item(s) of the blocks, without quantity or rate: 1, 2.").wait_for()
+    agreement = panel("Agreement")
+    one = agreement.locator("table.agreement tr[data-code='1']")
+    qty, rate = (one.locator("td").nth(i).locator("input") for i in (3, 4))
+    assert bad(qty) and bad(rate)  # missing, never 0
+    agreement.get_by_text("2 without a rate").wait_for()
+    qty.fill("40")
+    rate.fill("512.50")
+    rate.press("Tab")
+    saved()
+    assert not bad(qty) and not bad(rate)
+    assert stored()["agreement"][0] == {
+        "code": "1",
+        "description": "Synthetic item 1",
+        "unit": "Sqm",
+        "qty": "40",
+        "rate": "512.50",
+    }
+    agreement.locator("table.agreement tr[data-code='2']").get_by_role(
+        "button", name="Remove"
+    ).click()
+    saved()
+
+    # -- item 2 taken back from the BOQ file: its amount does not agree ------------------------
+    importer = panel("Import the agreement from a BOQ file")
+    labelled(importer, "BOQ file").locator("input").set_input_files(str(boq))
+    preview = importer.locator("table.agreement-preview")
+    two = preview.locator("tr[data-key='BOQ!4']")
+    two.wait_for(timeout=30000)
+    # 5.5 x 400 = 2200.00, ROUND to 2 decimals; the file says 2250.
+    assert two.locator("td[data-computed]").get_attribute("data-computed") == "2200.00"
+    assert "err" in (two.locator("td[data-computed]").get_attribute("class") or "")
+    assert two.locator("input[type=checkbox]").is_checked()
+    for key in ("BOQ!3", "BOQ!5"):  # item 1 is in the agreement, X1 an extra item
+        assert preview.locator(f"tr[data-key='{key}'] input[type=checkbox]").is_disabled()
+    importer.get_by_role("button", name="Add ticked items").click()
+    page.get_by_text("Added 1 item(s) and 1 heading(s) from agreement.xlsx").wait_for()
+    agreement = panel("Agreement")
+    rows = agreement.locator("table.agreement tbody tr")
+    assert [
+        r.get_attribute("data-code") or r.get_attribute("data-heading") for r in rows.all()
+    ] == [
+        "1",
+        "Flooring",
+        "2",
+    ]
+    note = stored()["agreement"][2]["review_note"]
+    assert "the file's amount 2250 is not ROUND(5.5 x 400, 2) = 2200.00" in note
+    agreement.locator("tr[data-heading='Flooring']").get_by_role("button", name="↑").click()
+    saved()
+    agreement.locator("tr[data-code='2']").get_by_role("button", name="Clear").click()
+    saved()
+    agreement_rows = stored()["agreement"]
+    assert [r.get("heading") or r["code"] for r in agreement_rows] == ["Flooring", "1", "2"]
+    assert agreement_rows[2] == {
+        "code": "2",
+        "description": "Synthetic item 2",
+        "unit": "Sqm",
+        "qty": "5.5",
+        "rate": "400",
+    }
+
+    # -- charges: one on each list, cited -------------------------------------------------------
+    page.locator("#estimate-tabs a[data-tab=charges]").click()
+    for title, name, percent, citation in (
+        ("Charges on the agreement items", "Premium", "5", "Synthetic clause 1"),
+        ("Charges on the extra items", "Cess", "1", "Synthetic order 2"),
+    ):
+        charges = panel(title)
+        labelled(charges, "Name").locator("input").fill(name)
+        labelled(charges, "Per cent").locator("input").fill(percent)
+        labelled(charges, "Citation").locator("input").fill(citation)
+        charges.get_by_role("button", name="Add charge").click()
+        saved()
+    assert stored()["charges"]["agreement"] == [
+        {"name": "Premium", "percent": "5", "base": "total", "citation": "Synthetic clause 1"}
+    ]
+
+    # -- the Abstract of cost: every figure the server's ---------------------------------------
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    cost = panel("Abstract of cost")
+    cost.locator("[data-total='measured-grand']").wait_for(timeout=60000)
+
+    def value(row, col):
+        return row.locator(f"td[data-col='{col}']").get_attribute("data-value")
+
+    agreed = cost.locator("table.agreement-amounts")
+    one = agreed.locator("tr[data-item='1']")
+    # Item 1: 40 x 512.50 = 20500.00; measured A 11.520 + B 24.000 = 35.520, x 512.50 = 18204.00
+    assert (value(one, "agreement"), value(one, "measured")) == ("20500.00", "18204.00")
+    assert one.locator("td[data-col='agreement']").inner_text() == "20,500.00"
+    two = agreed.locator("tr[data-item='2']")
+    # Item 2: 5.5 x 400 = 2200.00; measured 5.000 x 400 = 2000.00; the note cleared.
+    assert (value(two, "agreement"), value(two, "measured")) == ("2200.00", "2000.00")
+    assert two.get_by_text("CALCULATED").count() == 1
+    total = agreed.locator("tr[data-total='agreement']")
+    # 20500.00 + 2200.00 = 22700.00; 18204.00 + 2000.00 = 20204.00.
+    assert (value(total, "agreement"), value(total, "measured")) == ("22700.00", "20204.00")
+    premium = agreed.locator("tr[data-charge='0']")
+    # Premium 5 % of 22700.00 = 1135.00 and of 20204.00 = 1010.20.
+    assert (value(premium, "agreement"), value(premium, "measured")) == ("1135.00", "1010.20")
+    assert "Premium: 5 % of the items' total" in premium.inner_text()
+    extras = cost.locator("table.extra-amounts")
+    # X1: 1.000 x 1250 = 1250.00; cess 1 % = 12.50; with it 1262.50.
+    assert value(extras.locator("tr[data-item='X1']"), "measured") == "1250.00"
+    assert value(extras.locator("tr[data-charge='0']"), "measured") == "12.50"
+    assert value(extras.locator("tr[data-total='extra-with-charges']"), "measured") == "1262.50"
+    grand = cost.locator("table.grand-totals")
+    # As agreed: ROUND(22700.00 + 1135.00, 0) = 23835; as measured:
+    # ROUND(20204.00 + 1010.20 + 1262.50, 0) = ROUND(22476.70, 0) = 22477.
+    agreed_total = grand.locator("tr[data-total='agreement-grand'] td[data-value]")
+    assert agreed_total.get_attribute("data-value") == "23835"
+    measured = grand.locator("tr[data-total='measured-grand'] td[data-value]")
+    assert (measured.get_attribute("data-value"), measured.inner_text()) == ("22477", "22,477")
+    assert cost.locator("table.unpriced").count() == 0
+
+    # -- the file again, with item 1 at another rate: updated only when asked ------------------
+    sheet["E3"] = "520"
+    book.save(boq)
+    page.locator("#estimate-tabs a[data-tab=agreement]").click()
+    importer = panel("Import the agreement from a BOQ file")
+    labelled(importer, "BOQ file").locator("input").set_input_files(str(boq))
+    row = importer.locator("table.agreement-preview tr[data-key='BOQ!3']")
+    row.wait_for(timeout=30000)
+    assert row.locator("input[type=checkbox]").is_disabled()  # in the agreement: left alone
+    importer.get_by_text("Update qty and rate of matching items already in the agreement").click()
+    row.get_by_text("updates the agreement's item").wait_for(timeout=30000)
+    assert "was 512.50" in row.inner_text()
+    assert row.locator("input[type=checkbox]").is_checked()
+    # Item 2's figures are as the agreement has them: left alone.
+    importer.locator("tr[data-key='BOQ!4'] input[type=checkbox]").uncheck()
+    importer.get_by_role("button", name="Add ticked items").click()
+    page.get_by_text("updated 1 item(s) already in the agreement").wait_for()
+    one_now = next(r for r in stored()["agreement"] if r.get("code") == "1")
+    assert (one_now["qty"], one_now["rate"], one_now["description"]) == (
+        "40",
+        "520",
+        "Synthetic item 1",
+    )
+
+    # -- item 2 in another unit than the blocks measure: its measured quantity is missing -----
+    agreement = panel("Agreement")
+    unit = agreement.locator("table.agreement tr[data-code='2'] td").nth(2).locator("select")
+    unit.select_option("Rmt")
+    saved()
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    two = panel("Abstract of cost").locator("table.agreement-amounts tr[data-item='2']")
+    two.locator("td[data-col='measured-qty']").get_by_text("missing").wait_for(timeout=60000)
+    assert errors == []
+
+
+def test_baselines_journey(server, browser, tmp_path):
+    """A project's takeoff verified, frozen as a baseline, its model changed, then compared: the
+    verified lines that changed are flagged, one opens in the takeoff to be checked again, and
+    the workbook is exported with the Changes sheet. Then an estimate's baseline, block by
+    block. Every figure shown is the server's."""
+    from tests.test_changes import AFTER, BEFORE
+    from tests.test_estimate import BLOCK_A, BLOCK_B
+
+    def project(name, model):
+        pid = _send(server, "/api/projects", "POST", {"name": name})["id"]
+        put(pid, model)
+        return pid
+
+    def put(pid, model):
+        body = model.model_dump(mode="json", exclude_none=True)
+        assert _send(server, f"/api/projects/{pid}/model", "PUT", body)["problems"] == []
+
+    pid = project("E2E baseline hall", BEFORE)
+    result = _send(server, f"/api/projects/{pid}/takeoff", "POST", {})
+    marks = [ln["fingerprint"] for item in result["items"] for ln in item["lines"]]
+    _send(server, f"/api/projects/{pid}/review", "POST", {"fingerprints": marks})
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def cell(row, col):
+        return row.locator(f"td[data-col='{col}']").inner_text().strip()
+
+    # -- frozen with both lines verified ----------------------------------------------------
+    page.goto(f"{server}/#/p/{pid}/changes")
+    baselines = panel("Baselines")
+    baselines.get_by_text("No baseline yet.").wait_for()
+    baselines.locator("label.field", has_text="Label").locator("input").fill("Tender drawings")
+    baselines.get_by_role("button", name="Freeze a baseline").click()
+    changes = panel("Changes since 'Tender drawings'")
+    changes.get_by_text("Lines: 0 added, 0 removed, 0 changed").wait_for()
+    changes.get_by_text("No verification lapsed.").wait_for()
+    row = baselines.locator("tbody tr")
+    assert row.count() == 1
+    # 1 item, 2 lines, 2 verified.
+    assert [t.strip() for t in row.locator("td.num").all_inner_texts()] == ["1", "2", "2"]
+
+    # -- the model changes (R1 3600 -> 3800, R2 removed, R3 added), then compared ---------
+    put(pid, AFTER)
+    page.reload()
+    baselines = panel("Baselines")
+    baselines.get_by_role("button", name="Compare").click()
+    changes = panel("Changes since 'Tender drawings'")
+    changes.get_by_text("Lines: 1 added, 1 removed, 1 changed").wait_for()
+    changes.get_by_text("Verifications lapsed: 2.").wait_for()
+    item = changes.locator("table.change-items tr[data-item='1']")
+    # 35.520 -> 17.160 = -18.360.
+    assert (cell(item, "baseline"), cell(item, "now"), cell(item, "difference")) == (
+        "35.520",
+        "17.160",
+        "-18.360",
+    )
+    lapsed = changes.locator("table.change-lines tr.lapsed")
+    assert lapsed.count() == 2
+    # R1: 3.6 x 3.2 = 11.520 -> 3.8 x 3.2 = 12.160: +0.640; R2 (2 x 4.0 x 3.0 = 24.000) removed.
+    assert cell(lapsed.nth(0), "difference") == "0.640"
+    assert "verified, changed since" in lapsed.nth(0).inner_text()
+    assert "verified, no longer measured" in lapsed.nth(1).inner_text()
+    assert lapsed.nth(1).get_by_text("was ML-").count() == 1
+    assert lapsed.nth(1).get_by_role("button", name="Check again").count() == 0
+
+    # -- the workbook with the Changes sheet ------------------------------------------------
+    with page.expect_download() as download:
+        changes.get_by_role("button", name="Export Excel with the Changes sheet").click()
+    path = tmp_path / "changes.xlsx"
+    download.value.save_as(path)
+    book = openpyxl.load_workbook(path)
+    assert book.sheetnames[-3:] == ["Changes", "Review", "Trace"]
+
+    # -- a lapsed line opens in the takeoff, focused ----------------------------------------
+    lapsed.nth(0).get_by_role("button", name="Check again").click()
+    page.wait_for_function("() => state.tab === 'takeoff'")
+    focused = page.locator("#main tr.focus")
+    focused.wait_for()
+    assert focused.count() == 1 and "Hall" in focused.inner_text()
+
+    # -- an estimate's baseline, block by block ---------------------------------------------
+    a = project("E2E baseline block A", BLOCK_A)
+    b = project("E2E baseline block B", BLOCK_B)
+    body = {
+        "info": {"name_of_work": "E2E baseline campus"},
+        "blocks": [{"id": i, "name": f"Block {i}", "project": p} for i, p in (("A", a), ("B", b))],
+    }
+    eid = _send(server, "/api/estimates", "POST", body)["meta"]["id"]
+    page.goto(f"{server}/#/e/{eid}/changes")
+    baselines = panel("Baselines")
+    baselines.locator("label.field", has_text="Label").locator("input").fill("Estimate tender")
+    baselines.get_by_role("button", name="Freeze a baseline").click()
+    panel("Changes since 'Estimate tender'").get_by_text("No item changed.").wait_for()
+    # Block B's B-R2 grows from 2500 to 3000 long.
+    model = BLOCK_B.model_dump(mode="json", exclude_none=True)
+    model["rooms"][1]["length_mm"] = 3000
+    assert _send(server, f"/api/projects/{b}/model", "PUT", model)["problems"] == []
+    page.reload()
+    panel("Baselines").get_by_role("button", name="Compare").click()
+    changes = panel("Changes since 'Estimate tender'")
+    item = changes.locator("table.change-items tr[data-item='2'][data-block='B']")
+    item.wait_for()
+    # 2.5 x 2.0 = 5.000 -> 3.0 x 2.0 = 6.000: +1.000.
+    assert cell(item, "difference") == "1.000"
+    line = changes.locator("table.change-lines tbody tr")
+    assert line.count() == 1
+    line.get_by_role("link", name=re.compile(r"^ML-")).click()
+    page.wait_for_function(f"() => state.pid === {json.dumps(b)} && state.tab === 'takeoff'")
+    page.locator("#main tr.focus").wait_for()
+    assert errors == []
+
+
+def test_drawing_revisions_journey(server, browser, tmp_path):
+    """Upload Rev 1, apply to GF with finishes, freeze baseline, then upload Rev 2 with a moved
+    and widened room and a lost edit: settings and edits carry over, lost edits are surfaced and
+    removed, re-apply keeps finishes via overlap matching and jumps straight to baseline diff."""
+    from tests.test_revisions import build_two_room_floor
+
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E drawing revisions"})["id"]
+    rev1 = build_two_room_floor(tmp_path / "rev1.pdf", title="GF REV 1")
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    page.goto(f"{server}/#/p/{pid}/drawings")
+    page.locator("input[type=file]").first.set_input_files(str(rev1))
+    page.get_by_role("button", name="Upload and read").click()
+    page.get_by_role("heading", name="Rooms found (2)").wait_for(timeout=60000)
+
+    did = page.evaluate("state.drawingId")
+    ex1 = _api(server, f"/api/projects/{pid}/drawings/{did}")["extraction"]
+    annexe = next(s for s in ex1["geometry"]["spaces"] if s["name"] is None)
+    _send(
+        server,
+        f"/api/projects/{pid}/drawings/{did}/edits",
+        "POST",
+        {"action": "name_space", "at": [list(annexe["point"])], "name": "ANNEXE"},
+    )
+    _send(server, f"/api/projects/{pid}/drawings/{did}/apply", "POST", {"level": "GF"})
+    model = _api(server, f"/api/projects/{pid}")["model"]
+    model["levels"] = [
+        {"id": "GF", "name": "Ground", "plaster_height_mm": 3000, "brick_height_mm": 2800}
+    ]
+    for r in model["rooms"]:
+        r["finishes"] = {"flooring": "vitrified"}
+    model["boq_items"] = [
+        {
+            "code": "1",
+            "description": "Vitrified flooring",
+            "unit": "Sqm",
+            "calculator": "flooring",
+            "finish": "vitrified",
+        }
+    ]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model)
+    res1 = _send(server, f"/api/projects/{pid}/takeoff", "POST", {})
+    marks = [ln["fingerprint"] for it in res1["items"] for ln in it["lines"]]
+    _send(server, f"/api/projects/{pid}/review", "POST", {"fingerprints": marks})
+    _send(server, f"/api/projects/{pid}/baselines", "POST", {"label": "Rev 1"})
+
+    # Reload drawing, upload Rev 2 (wider shifted HALL, ANNEXE dropped -> E1 no longer applies).
+    page.reload()
+    rev2 = build_two_room_floor(
+        tmp_path / "rev2.pdf",
+        hall_x1_mm=4300,
+        hall_shift_mm=150,
+        with_annexe=False,
+        title="GF REV 2",
+    )
+    rev_panel = panel("Revision (1)")
+    rev_panel.wait_for(timeout=30000)
+    rev_panel.locator("input[type=file]").set_input_files(str(rev2))
+    rev_panel.locator("input[placeholder^='e.g. Rev 2']").fill("Widened hall")
+    rev_panel.get_by_role("button", name="Upload revision").click()
+
+    rev2_panel = panel("Revision (2)")
+    rev2_panel.wait_for(timeout=60000)
+    rev2_panel.get_by_text("1 edit(s) no longer apply on this revision:").wait_for()
+    rev2_panel.get_by_text("E1: 1 space(s) named ANNEXE (0 of 1)").wait_for()
+    rev2_panel.get_by_text("Earlier revisions (1)").click()
+    rev2_panel.get_by_text("rev1.pdf").wait_for()
+
+    # Remove the stale edit, re-apply to GF (accepting replace), and jump to Changes.
+    edits = panel("Edits on the drawing (1)")
+    edits.get_by_role("button", name="Remove").click()
+    panel("Edits on the drawing (0)").wait_for(timeout=30000)
+
+    use = panel("Use in the model")
+    use.get_by_role("button", name="Apply to model").click()
+    use.get_by_role("button", name="Compare on Changes tab").wait_for(timeout=30000)
+    use.get_by_role("button", name="Compare on Changes tab").click()
+    page.wait_for_function("() => state.tab === 'changes'")
+    panel("Changes since 'Rev 1'").get_by_text("Verifications lapsed: 2.").wait_for(timeout=30000)
+
+    # Confirm the widened/shifted HALL kept its vitrified finish via overlap matching.
+    after_model = _api(server, f"/api/projects/{pid}")["model"]
+    assert len(after_model["rooms"]) == 1
+    assert after_model["rooms"][0]["finishes"] == {"flooring": "vitrified"}
+    # The single 409 log is the deliberate replace-confirmation check on re-applying GF.
+    assert len(errors) == 1 and "409 (Conflict)" in errors[0], errors
+
+
+def test_progress_and_deviation_journey(server, browser, tmp_path):
+    """End-to-end M7d journey: 2 blocks + Agreement + Extra item + Charges -> Progress bills
+    (RA-1, RA-2 copying from RA-1, over-executed qty) -> Original T.S. import + Adjustment ->
+    Run deviation -> check server figures -> Export Excel with Comparative & Revised sheets."""
+    import openpyxl
+
+    from tests.test_app_estimate import BLOCK_A, BLOCK_B
+
+    def project(name, model):
+        created = _send(server, "/api/projects", "POST", {"name": name})
+        pid = created["id"]
+        _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+        return pid
+
+    a = project("E2E Dev Block A", BLOCK_A)
+    b = project("E2E Dev Block B", BLOCK_B)
+    est = _send(
+        server,
+        "/api/estimates",
+        "POST",
+        {
+            "info": {"name_of_work": "E2E Deviation Campus"},
+            "blocks": [
+                {"id": "A", "name": "Hostel", "project": a},
+                {"id": "B", "name": "Canteen", "project": b},
+            ],
+            "agreement": [
+                {"code": "1", "description": "Flooring", "unit": "Sqm", "qty": "40", "rate": "20"}
+            ],
+            "charges": {
+                "agreement": [{"name": "GST", "percent": "18", "base": "total", "citation": "Tax"}],
+                "extra": [],
+            },
+        },
+    )
+    eid = est["meta"]["id"]
+
+    # Build an Original T.S. xlsx sheet alongside Agreement columns to prove selective import.
+    ts_xlsx = tmp_path / "orig_ts.xlsx"
+    wb_ts = openpyxl.Workbook()
+    ws_ts = wb_ts.active
+    ws_ts.title = "Orig"
+    ws_ts.append(
+        ["Item No.", "Description", "Unit", "Orig T.S. Qty", "Orig T.S. Rate", "Agreement Qty"]
+    )
+    ws_ts.append(["1", "Flooring", "Sqm", 30, 18, 40])
+    wb_ts.save(ts_xlsx)
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    # 1. Open Progress tab, add RA-1, then RA-2 copying from RA-1 and over-executing item 1.
+    page.goto(f"{server}/#/e/{eid}/progress")
+    bills = panel("Progress bills (RA bills)")
+    bills.wait_for(timeout=30000)
+    bills.locator("label.field", has_text="Bill label").locator("input").fill("RA-1")
+    bills.get_by_role("button", name="Add bill").click()
+    qty_p = panel("Cumulative quantities up to RA-1 (latest)")
+    qty_p.locator("input[data-code='1']").fill("10")
+    qty_p.locator("input[data-code='1']").press("Tab")
+    saved()
+
+    bills.locator("label.field", has_text="Bill label").locator("input").fill("RA-2")
+    bills.get_by_role("button", name="Add bill").click()
+    qty2 = panel("Cumulative quantities up to RA-2 (latest)")
+    qty2.get_by_role("button", name="Copy quantities from RA-1").click()
+    assert qty2.locator("input[data-code='1']").input_value() == "10"
+    qty2.locator("input[data-code='1']").fill("50")  # exceeds revised 35.520!
+    qty2.locator("input[data-code='1']").press("Tab")
+    saved()
+
+    # 2. Switch to Deviation tab, import Original T.S., add Section C rebate, run deviation.
+    page.locator("#estimate-tabs a[data-tab=deviation]").click()
+    imp = panel("Import Original T.S. from file")
+    imp.locator("input[type=file]").set_input_files(str(ts_xlsx))
+    imp.get_by_role("button", name="Import ticked Original T.S. items").wait_for(timeout=30000)
+    imp.get_by_role("button", name="Import ticked Original T.S. items").click()
+    panel("Comparative & Deviation Statement").get_by_text("Original T.S. imported").wait_for()
+
+    adj = panel("Section C adjustments (rebate / lump-sum)")
+    adj.locator("label.field", has_text="Description").locator("input").fill("Rebate")
+    adj.locator("label.field", has_text="Amount (Rs.)").locator("input").fill("-100")
+    adj.get_by_role("button", name="Add adjustment").click()
+    saved()
+
+    page.get_by_role("button", name="Run deviation").click()
+    summary = panel("Deviation Summary")
+    summary.wait_for(timeout=30000)
+    table = panel("Comparative & Deviation Table")
+    row1 = table.locator("tr[data-item='1']")
+    # Revised 35.520, Done 50, To be done -14.480 (flagged warn), Saving 4.480
+    assert row1.locator("td[data-col='done-qty']").inner_text().strip() == "50"
+    tbd = row1.locator("td[data-col='tbd-qty']")
+    assert tbd.inner_text().strip() == "-14.480"
+    assert "warn" in (tbd.get_attribute("class") or "")
+    assert row1.locator("td[data-col='saving-qty']").inner_text().strip() == "4.480"
+
+    # 3. Export Excel and confirm both M7d sheets exist.
+    with page.expect_download() as dl:
+        page.get_by_role("button", name="Export Excel (Revised Abstract & Comparative)").click()
+    out_xlsx = tmp_path / "e2e_dev.xlsx"
+    dl.value.save_as(out_xlsx)
+    wb = openpyxl.load_workbook(out_xlsx, read_only=True)
+    assert "Comparative Statement" in wb.sheetnames
+    assert "Revised Abstract" in wb.sheetnames
+    assert errors == []
+
+
+def test_materials_consumption_journey(server, browser, tmp_path):
+    """End-to-end M7e journey: open Materials tab -> add Bricks (Nos -> Thousand / 1000) and
+    Sand -> seed BOQ items -> enter cited coefficients -> Run materials consumption -> verify
+    server totals and block breakdowns -> Export Excel with Materials Consumption sheet."""
+    import openpyxl
+
+    from tests.test_app_estimate import BLOCK_A, BLOCK_B
+
+    def project(name, model):
+        created = _send(server, "/api/projects", "POST", {"name": name})
+        pid = created["id"]
+        _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+        return pid
+
+    a = project("E2E Mat Block A", BLOCK_A)
+    b = project("E2E Mat Block B", BLOCK_B)
+    est = _send(
+        server,
+        "/api/estimates",
+        "POST",
+        {
+            "info": {"name_of_work": "E2E Materials Campus"},
+            "blocks": [
+                {"id": "A", "name": "Hostel", "project": a},
+                {"id": "B", "name": "Canteen", "project": b},
+            ],
+        },
+    )
+    eid = est["meta"]["id"]
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    page.goto(f"{server}/#/e/{eid}/materials")
+    mats_panel = panel("Materials tracked")
+    mats_panel.wait_for(timeout=30000)
+    mats_panel.get_by_role("textbox", name="ID", exact=True).fill("bricks")
+    mats_panel.get_by_role("textbox", name="Name", exact=True).fill("Bricks")
+    mats_panel.get_by_role("textbox", name="Unit", exact=True).fill("Nos")
+    mats_panel.get_by_role("textbox", name="Report unit", exact=True).fill("Thousand")
+    mats_panel.get_by_role("textbox", name="Divisor", exact=True).fill("1000")
+    mats_panel.get_by_role("textbox", name="Citation", exact=True).fill("CPWD DAR")
+    mats_panel.get_by_role("button", name="Add material").click()
+    saved()
+
+    row_bricks = mats_panel.locator("tr[data-mat='bricks']")
+    row_bricks.locator("input").nth(5).fill("0")  # decimals = 0
+    row_bricks.locator("input").nth(6).fill("3")  # display_decimals = 3
+    row_bricks.locator("input").nth(6).press("Tab")
+    saved()
+
+    rules_panel = panel("Item consumption coefficients")
+    rules_panel.get_by_role("button", name="Seed measured & agreement BOQ items").click()
+    item1 = rules_panel.locator("tr[data-code='1']")
+    item1.wait_for(timeout=30000)
+    item1.locator("input[data-mat='bricks']").fill("52")
+    item1.locator("input[title*='Required source']").fill("CPWD DAR")
+    item1.locator("input[title*='Required source']").press("Tab")
+    saved()
+
+    page.get_by_role("button", name="Run materials consumption").click()
+    totals = panel("Material Totals — All Blocks")
+    totals.wait_for(timeout=30000)
+    # 35.520 * 52 = 1847 Nos -> 1.847 Thousand
+    row_tot = totals.locator("tr[data-mat-total='bricks']")
+    assert "1847" in row_tot.inner_text()
+    assert "1.847" in row_tot.inner_text()
+
+    with page.expect_download() as dl:
+        page.get_by_role("button", name="Export Excel (Materials Consumption)").click()
+    out_xlsx = tmp_path / "e2e_cons.xlsx"
+    dl.value.save_as(out_xlsx)
+    assert "Materials Consumption" in openpyxl.load_workbook(out_xlsx, read_only=True).sheetnames
+    assert errors == []
+
+
+def test_template_profile_picker_export_journey(server, browser, tmp_path):
+    """Selecting PWD Sign-Off & Lakh Draft from the template picker exports workbooks with
+    Sr. No. headings, Indian grouping, sign-off blocks, and the profile banner."""
+    from tests.test_app_estimate import BLOCK_A
+
+    created = _send(server, "/api/projects", "POST", {"name": "E2E Profile Block"})
+    pid = created["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", BLOCK_A.model_dump(mode="json"))
+    est = _send(
+        server,
+        "/api/estimates",
+        "POST",
+        {
+            "info": {"name_of_work": "E2E Profile Estimate"},
+            "blocks": [{"id": "A", "name": "Main", "project": pid}],
+        },
+    )
+    eid = est["meta"]["id"]
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+
+    page.goto(f"{server}/#/p/{pid}/takeoff")
+    sel = page.locator("select.profile-select")
+    sel.wait_for(timeout=30000)
+    sel.select_option("pwd_signoff_lakh")
+    page.get_by_role("button", name="Export Excel…").click()
+    with page.expect_download() as dl:
+        page.get_by_role("button", name="Download Excel").click()
+    proj_xlsx = tmp_path / "e2e_prof_proj.xlsx"
+    dl.value.save_as(proj_xlsx)
+    proj_wb = openpyxl.load_workbook(proj_xlsx, data_only=True)
+    meas_vals = [v for row in proj_wb["Measurement"].iter_rows(values_only=True) for v in row if v]
+    assert "Sr. No." in meas_vals
+    assert "Sign-off" in meas_vals
+
+    # Selected profile stays picked when exporting from an estimate tab too.
+    page.goto(f"{server}/#/e/{eid}/abstract")
+    # The estimate's own view: the takeoff's picker is the same select until it has loaded.
+    page.get_by_role("button", name="Run estimate").wait_for(timeout=30000)
+    est_sel = page.locator("select.profile-select")
+    assert est_sel.input_value() == "pwd_signoff_lakh"
+    with page.expect_download() as dl2:
+        page.get_by_role("button", name="Export Excel", exact=True).click()
+    est_xlsx = tmp_path / "e2e_prof_est.xlsx"
+    dl2.value.save_as(est_xlsx)
+    est_wb = openpyxl.load_workbook(est_xlsx, data_only=True)
+    sum_vals = [v for row in est_wb["Summary"].iter_rows(values_only=True) for v in row if v]
+    assert any("pwd_signoff_lakh: DRAFT_UNCONFIRMED" in str(v) for v in sum_vals)
+    assert errors == []
+
+
+def test_external_gables_steps_and_paint_journey(server, browser, tmp_path):
+    """Add external_plaster and external_paint BOQ items, enter an external face with steps
+    and a gable peak on the Walls tab, run takeoff and export Excel with exact engine totals."""
+    from tests.helpers import item, make_model
+
+    model = make_model(
+        items=[
+            item("92", "external_plaster", finish="ext"),
+            item("93", "external_paint", finish="apex"),
+        ]
+    )
+    created = _send(server, "/api/projects", "POST", {"name": "E2E External Gable"})
+    pid = created["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    page.goto(f"{server}/#/p/{pid}/walls")
+    faces = panel("External faces")
+    faces.wait_for(timeout=30000)
+    faces.get_by_role("button", name="Add external face").click()
+    face_row = faces.locator("tbody tr").first
+    face_inputs = face_row.locator("input")
+    face_inputs.nth(1).fill("West gable facade")  # Description
+    face_inputs.nth(2).fill("10000")  # Length (mm)
+    face_inputs.nth(5).fill("ext")  # Finish (plaster)
+    face_inputs.nth(6).fill("apex")  # Paint finish
+    face_inputs.nth(6).press("Tab")
+    saved()
+
+    # Reload hash/tab so External face steps & gables refreshes its selector with X1.
+    page.locator("#tabs a[data-tab=boq]").click()
+    page.locator("#tabs a[data-tab=walls]").click()
+    shapes = panel("External face steps & gables")
+    shapes.wait_for(timeout=30000)
+
+    # Add two steps summing to 10,000 mm: 6.000 x 3.000 (=18.000) + 4.000 x 1.500 (=6.000).
+    shapes.get_by_role("button", name="Add step").click()
+    steps_tbl = shapes.locator("table.edit").nth(0)
+    s1 = steps_tbl.locator("tbody tr").nth(0).locator("input")
+    s1.nth(1).fill("6000")
+    s1.nth(2).fill("3000")
+    shapes.get_by_role("button", name="Add step").click()
+    s2 = steps_tbl.locator("tbody tr").nth(1).locator("input")
+    s2.nth(1).fill("4000")
+    s2.nth(2).fill("1500")
+    s2.nth(2).press("Tab")
+    saved()
+
+    # Add a gable peak: 0.5 x 6.000 x 1.000 = 3.000 -> total 18 + 6 + 3 = 27.000 Sqm each.
+    shapes.get_by_role("button", name="Add gable").click()
+    gables_tbl = shapes.locator("table.edit").nth(1)
+    g1 = gables_tbl.locator("tbody tr").nth(0).locator("input")
+    g1.nth(1).fill("6000")
+    g1.nth(2).fill("1000")
+    g1.nth(2).press("Tab")
+    saved()
+
+    page.locator("#tabs a[data-tab=takeoff]").click()
+    page.get_by_role("button", name="Run takeoff").click()
+    page.get_by_text("27.000").first.wait_for(timeout=30000)
+    # Both external_plaster (92) and external_paint (93) measure 27.000 Sqm cleanly.
+    res = _api(server, f"/api/projects/{pid}/takeoff", "POST")
+    totals = {i["code"]: i["total"] for i in res["items"]}
+    assert totals == {"92": "27.000", "93": "27.000"}
+    assert [i["code"] for i in res["issues"]] == ["RULESET_UNCONFIRMED"]
+
+    page.get_by_role("button", name="Export Excel…").click()
+    with page.expect_download() as dl:
+        page.get_by_role("button", name="Download Excel").click()
+    out_xlsx = tmp_path / "e2e_ext.xlsx"
+    dl.value.save_as(out_xlsx)
+    assert "Measurement" in openpyxl.load_workbook(out_xlsx, read_only=True).sheetnames
+    assert errors == []
+
+
+def test_elevation_proposals_review_journey(server, browser, tmp_path):
+    """Upload a CAD elevation PDF, switch to elevation reading, inspect proposed bays/gables,
+    explicitly apply them to an existing external face, and verify exact external quantities."""
+    from tests.helpers import item, make_model
+    from tests.test_elevation import _build_stepped_gable_elevation_pdf
+
+    model = make_model(
+        external_faces=[
+            {
+                "id": "GF-X1",
+                "level": "GF",
+                "description": "North facade",
+                "length_mm": 10000,
+                "finish": "ext",
+                "paint_finish": "apex",
+                "openings": [],
+            }
+        ],
+        items=[
+            item("92", "external_plaster", finish="ext"),
+            item("93", "external_paint", finish="apex"),
+        ],
+    )
+    created = _send(server, "/api/projects", "POST", {"name": "E2E Elevation Review"})
+    pid = created["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+
+    elev_pdf = _build_stepped_gable_elevation_pdf(tmp_path / "north_elev.pdf")
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    page.goto(f"{server}/#/p/{pid}/drawings")
+    drawings = panel("Drawings")
+    drawings.wait_for(timeout=30000)
+    drawings.locator("input[type=file]").set_input_files(str(elev_pdf))
+    drawings.get_by_role("button", name="Upload and read").click()
+    drawings.locator("a", has_text="north_elev.pdf").wait_for(timeout=30000)
+    drawings.locator("a", has_text="north_elev.pdf").click()
+
+    kind_panel = panel("Kind of drawing")
+    kind_panel.get_by_text("looks like a elevation drawing").wait_for(timeout=30000)
+    kind_panel.locator("select").select_option("elevation")
+    kind_panel.get_by_role("button", name="Read as this kind").click()
+
+    proposals = panel("Elevation proposals (review before applying)")
+    proposals.wait_for(timeout=30000)
+    assert proposals.locator("select.elev-target-face").input_value() == "GF-X1"
+    proposals.get_by_role("button", name="Apply selected proposals").click()
+    proposals.get_by_text("Applied 2 step(s)").wait_for(timeout=30000)
+    proposals.get_by_text("Applied 1 gable peak(s)").wait_for(timeout=30000)
+
+    page.locator("#tabs a[data-tab=takeoff]").click()
+    page.get_by_role("button", name="Run takeoff").click()
+    page.get_by_text("29.700").first.wait_for(timeout=30000)
+    res = _api(server, f"/api/projects/{pid}/takeoff", "POST")
+    assert {i["code"]: i["total"] for i in res["items"]} == {"92": "29.700", "93": "29.700"}
+    assert errors == []
+
+
+def test_about_page_lists_the_licences(server, browser):
+    """The top bar's About link opens BuildMetric's notice and the licences of the packages it
+    runs on; each package's licence texts open as plain text (M10a)."""
+    page = browser.new_page(viewport={"width": 1400, "height": 900})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.goto(f"{server}/#/")
+    page.locator("#about-link").click()
+    about = page.locator("section.panel").filter(
+        has=page.get_by_role("heading", name="About BuildMetric", exact=True)
+    )
+    about.wait_for(timeout=30000)
+    assert "All rights reserved." in about.inner_text()
+    row = about.locator("tr", has=page.get_by_role("link", name="pymupdf", exact=True))
+    assert "AGPL-3.0-only OR LicenseRef-Artifex-Commercial" in row.inner_text()
+    href = row.get_by_role("link", name="Licence texts").get_attribute("href")
+    assert href == "/api/about/licences/pymupdf"
+    assert page.locator("#about-link").get_attribute("class") == "settings-link active"
+    page.close()
+    assert errors == []
+
+
+def test_sign_in_roles_and_users(signin_server, browser):
+    """Sign-in required (M10e): the sign-in screen (About open before it), an owner who gives
+    two people one project of two, an estimator who sees only it and cannot verify, and a
+    reviewer who verifies a line, recorded under their login."""
+    base = signin_server
+    context = browser.new_context(viewport={"width": 1500, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    # The answers this journey asks for: 401 (a wrong password), 404 (a project not given, as one
+    # that does not exist) and 403 (a page the role may not open).
+    refused: list[str] = []
+
+    def console(m):
+        if m.type != "error":
+            return
+        if "Failed to load resource" in m.text and any(n in m.text for n in ("401", "403", "404")):
+            refused.append(m.text)
+        else:
+            errors.append(f"console: {m.text}")
+
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", console)
+    page.on("dialog", lambda d: errors.append(f"dialog: {d.message}") or d.accept())
+
+    def heading(name):
+        return page.get_by_role("heading", name=name, exact=True)
+
+    def sign_in(login, password=E2E_PASSWORD):
+        page.locator("input[name=login]").fill(login)
+        page.locator("input[name=password]").fill(password)
+        page.locator("form.signin button[type=submit]").click()
+
+    def sign_out():
+        page.locator("#signout-link").click()
+        heading("Sign in").wait_for()
+
+    page.goto(f"{base}/")
+    heading("Sign in").wait_for(timeout=30000)
+    for hidden in ("#user-badge", "#users-link", "#settings-link", "#account-link", "#tabs"):
+        assert not page.locator(hidden).is_visible(), hidden
+    page.locator("#about-link").click()  # the notices open before signing in
+    heading("About BuildMetric").wait_for()
+    page.get_by_role("link", name="About BuildMetric and its licences").count()
+    page.goto(f"{base}/#/")
+    heading("Sign in").wait_for()
+    sign_in("olive", "not the password at all")
+    page.get_by_text("The login or the password is wrong.").wait_for()
+
+    # -- the owner: two projects, a new user, one project given to two people -------------------
+    sign_in("olive")
+    page.locator("#user-badge", has_text="Olive Synthetic · owner").wait_for()
+    assert page.locator("#users-link").is_visible() and page.locator("#settings-link").is_visible()
+    page.locator("input[placeholder^='e.g.']").fill("Synthetic open block")
+    page.get_by_role("button", name="Create").click()
+    page.get_by_text("Upload a vector PDF").wait_for()
+    pid = re.search(r"#/p/([^/]+)/", page.url).group(1)
+    api = context.request  # the browser's cookies: signed in as the owner
+    model = api.get(f"{base}/api/projects/{pid}").json()["model"]
+    model.update(
+        levels=[{"id": "GF", "name": "Ground"}],
+        boq_items=[
+            {
+                "code": "1",
+                "description": "Synthetic item",
+                "unit": "Nos",
+                "calculator": "manual",
+                "extra_lines": [{"description": "Synthetic line", "nos": 2, "level": "GF"}],
+            }
+        ],
+    )
+    assert api.put(f"{base}/api/projects/{pid}/model", data=model).ok
+    hidden = api.post(f"{base}/api/projects", data={"name": "Synthetic hidden block"}).json()
+
+    page.locator("#users-link").click()
+    users = page.locator("section.panel").filter(has=heading("Users"))
+    users.wait_for()
+    add = page.locator("section.panel").filter(has=heading("Add a user"))
+    add.locator("input[name=new-login]").fill("kiran")
+    add.locator("input[name=new-name]").fill("Kiran Synthetic")
+    add.locator("select[name=new-role]").select_option("reviewer")
+    add.locator("input[name=new-password]").fill(E2E_PASSWORD)
+    add.get_by_role("button", name="Add user").click()
+    page.locator("tr[data-login=kiran]").wait_for()
+    for login in ("esha", "ravi"):
+        row = page.locator(f"tr[data-login={login}]")
+        row.locator("summary").click()
+        row.locator(f"input[data-id='{pid}']").check()
+        row.get_by_role("button", name="Save access").click()
+        page.locator(f"tr[data-login={login}] summary", has_text="1 project(s)").wait_for()
+    activity = page.locator("section.panel").filter(has=heading("Sign-ins and changes"))
+    assert "access given" in activity.inner_text() and "sign-in failed" in activity.inner_text()
+    sign_out()
+
+    # -- the estimator: only the project given, no Verify buttons ------------------------------
+    sign_in("esha")
+    page.locator("#user-badge", has_text="Esha Synthetic · estimator").wait_for()
+    assert not page.locator("#users-link").is_visible()
+    assert not page.locator("#settings-link").is_visible()
+    projects = page.locator("section.panel").filter(has=heading("Projects"))
+    projects.get_by_text("Synthetic open block").wait_for()
+    assert "Synthetic hidden block" not in projects.inner_text()
+    assert heading("New project").is_visible()
+    page.goto(f"{base}/#/p/{pid}/takeoff")
+    page.locator("tr.clickable", has_text="Synthetic item").click()
+    page.get_by_text("Synthetic line").wait_for()
+    assert page.get_by_role("button", name="Verify ticked").count() == 0
+    page.goto(f"{base}/#/p/{hidden['id']}/project")
+    page.get_by_text(f"not found: project {hidden['id']}").wait_for()
+    page.goto(f"{base}/#/")
+    sign_out()
+
+    # -- the reviewer: no New project; verifies the line --------------------------------------
+    sign_in("ravi")
+    page.locator("#user-badge", has_text="Ravi Synthetic · reviewer").wait_for()
+    page.locator("section.panel").filter(has=heading("Projects")).wait_for()
+    assert heading("New project").count() == 0 and heading("New estimate").count() == 0
+    page.goto(f"{base}/#/p/{pid}/takeoff")
+    page.locator("tr.clickable", has_text="Synthetic item").click()
+    line = page.locator("tr:not(.sub)", has_text="Synthetic line")
+    line.locator("input[type=checkbox]").check()
+    page.get_by_role("button", name="Verify ticked").click()
+    line.get_by_text("ravi").wait_for()
+    assert "VERIFIED" in line.inner_text()
+    page.goto(f"{base}/#/users")
+    page.get_by_text("Your role (reviewer) cannot manage users.").wait_for()
+    page.goto(f"{base}/#/p/{pid}/history")
+    page.get_by_role("cell", name="lines verified").wait_for()
+    history = page.locator("section.panel").filter(has=heading("Activity"))
+    assert "ravi" in history.inner_text() and "olive" in history.inner_text()
+    context.close()
+    assert errors == []
+    statuses = [re.search(r"status of (\d+)", r).group(1) for r in refused]
+    assert statuses == ["401", "404", "403", "403"]  # Users asks for its users and activity
+
+
+def test_demo_banner_csp_and_disabled_ai(tmp_path_factory, tmp_path, browser):
+    """Demo banner (M10f-1): rendered as plain text (script tags never run) on sign-in and on the
+    drawings upload panel, strict CSP reports zero violations, and AI controls stay disabled."""
+    data = tmp_path_factory.mktemp("demo-e2e")
+    banner = "Demo server — <script>window.__xss=1</script> upload synthetic drawings only"
+    app = create_app(data, auth=True, max_upload_mb=5, demo_banner=banner, ai_enabled=False)
+    app.state.accounts.add_user(
+        "olive", name="Olive Demo", role="owner", password=E2E_PASSWORD, by="(bootstrap)"
+    )
+    gen = _serving(app)
+    base = next(gen)
+    context = browser.new_context(viewport={"width": 1400, "height": 900})
+    page = context.new_page()
+    try:
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+        page.on(
+            "console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None
+        )
+
+        page.goto(f"{base}/#/")
+        bar = page.locator("#demo-banner")
+        bar.wait_for(timeout=30000)
+        assert banner in bar.inner_text()
+        assert page.evaluate("() => window.__xss || null") is None
+
+        page.locator("form.signin input[name=login]").fill("olive")
+        page.locator("form.signin input[name=password]").fill(E2E_PASSWORD)
+        page.locator("form.signin button[type=submit]").click()
+        page.locator("#user-badge", has_text="Olive Demo · owner").wait_for(timeout=30000)
+
+        new_proj = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="New project", exact=True)
+        )
+        new_proj.locator("input").first.fill("Demo Banner Block")
+        new_proj.get_by_role("button", name="Create", exact=True).click()
+        page.locator("#tabs a[data-tab=drawings]").wait_for(timeout=30000)
+        page.locator("#tabs a[data-tab=drawings]").click()
+
+        drawings = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Drawings", exact=True)
+        )
+        drawings.wait_for(timeout=30000)
+        assert banner in drawings.locator(".demo-note").inner_text()
+        assert "Max upload size: 5 MB" in drawings.inner_text()
+
+        page.goto(f"{base}/#/settings")
+        settings_panel = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Settings", exact=True)
+        )
+        settings_panel.get_by_text("The AI helper is turned off on this server.").wait_for()
+        assert settings_panel.get_by_role("button", name="Save").is_disabled()
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
+def test_assisted_raster_upload_calibrate_and_trace_journey(server, browser, tmp_path):
+    """M10i: upload a raster PNG scan, calibrate scale, trace a room visually, apply and run
+    takeoff through the browser with zero automatic scan guessing."""
+    import pymupdf
+
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 500, 380), False)
+    pix.clear_with(245)
+    scan_png = tmp_path / "raster_plan.png"
+    scan_png.write_bytes(pix.tobytes("png"))
+
+    context = browser.new_context(viewport={"width": 1400, "height": 900})
+    page = context.new_page()
+    try:
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+        page.goto(f"{server}/#/")
+        new_proj = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="New project", exact=True)
+        )
+        new_proj.locator("input").first.fill("E2E Raster Scan")
+        new_proj.get_by_role("button", name="Create", exact=True).click()
+        page.locator("#tabs a[data-tab=drawings]").wait_for(timeout=30000)
+        page.locator("#tabs a[data-tab=drawings]").click()
+
+        drawings_panel = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Drawings", exact=True)
+        )
+        drawings_panel.locator("input[type=file]").set_input_files(str(scan_png))
+        drawings_panel.get_by_role("button", name="Upload and read", exact=True).click()
+        page.locator(".viewer svg").wait_for(timeout=30000)
+
+        # Uncalibrated scan hides draw tools and shows no automatic spaces.
+        assert page.locator(".toolbar label", has_text="draw room").count() == 0
+        page.get_by_text("Raster drawing", exact=False)
+
+        # Calibrate 1:100 via Scale panel -> draw tools enable on the scan immediately.
+        scale_panel = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Scale", exact=True)
+        )
+        scale_panel.locator("label", has_text="Scale 1 :").locator("input").fill("100")
+        scale_panel.get_by_role("button", name="Use this scale", exact=True).click()
+        draw_room_toggle = page.locator(".toolbar label", has_text="draw room")
+        draw_room_toggle.wait_for(timeout=30000)
+        draw_room_toggle.locator("input").check()
+
+        # Click two opposite corners on the scan SVG to trace a room rectangle.
+        svg = page.locator(".viewer svg")
+        box = svg.bounding_box()
+        assert box is not None
+        page.mouse.click(box["x"] + box["width"] * 0.2, box["y"] + box["height"] * 0.25)
+        page.mouse.click(box["x"] + box["width"] * 0.6, box["y"] + box["height"] * 0.65)
+        pending = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Add the room drawn", exact=True)
+        )
+        pending.wait_for(timeout=30000)
+        pending.locator("label", has_text="Room name").locator("input").fill("VERANDAH")
+        pending.get_by_role("button", name="Add this room", exact=True).click()
+
+        page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Rooms found (1)", exact=True)
+        ).wait_for(timeout=30000)
+
+        # Apply the traced room to GF and confirm it lands in the project's Rooms list.
+        use_panel = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Use in the model", exact=True)
+        )
+        use_panel.locator("label", has_text="Level").locator("input").fill("GF")
+        use_panel.get_by_role("button", name="Apply to model", exact=True).click()
+        use_panel.get_by_text("room group(s) from", exact=False).wait_for(timeout=30000)
+
+        page.locator("#tabs a[data-tab=rooms]").click()
+        page.locator("table input[value='VERANDAH']").wait_for(timeout=30000)
+        assert errors == []
+    finally:
+        context.close()

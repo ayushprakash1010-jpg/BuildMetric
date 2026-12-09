@@ -61,6 +61,64 @@ class Unit(StrEnum):
     RMT = "Rmt"
     NOS = "Nos"
     KG = "Kg"
+    #: Metric tonnes (reinforcement).
+    MT = "MT"
+    #: The metric quintal, 100 kg (cement and other materials in Indian estimates). Steel
+    #: items are weighed in MT or Kg only.
+    QUINTAL = "Quintal"
+
+
+#: The units a steel (reinforcement) item is weighed in.
+STEEL_UNITS = (Unit.KG, Unit.MT)
+
+
+def by_steel_unit[T](unit: Unit, *, kg: T, mt: T) -> T:
+    """``kg`` for a steel item in Kg, ``mt`` for one in MT. Any other unit is an error: a steel
+    item in quintals (or anything else) is refused by the model and never taken for tonnes."""
+    if unit == Unit.KG:
+        return kg
+    if unit == Unit.MT:
+        return mt
+    raise ValueError(f"a steel item is weighed in MT or Kg, not {unit.value}")
+
+
+class LineForm(StrEnum):
+    """How a measurement line's quantity follows from Nos, L, B and H: a short, closed list of
+    the shapes measurement sheets use (no formula language). Each has one Excel formula."""
+
+    #: Nos x L x B x H, the dimensions given (most lines).
+    PRODUCT = "product"
+    #: Nos x 2(L + B) x H: the four sides of a rectangle, L x B, H high (column and footing
+    #: formwork).
+    PERIMETER = "perimeter"
+    #: Nos x L x (B + 2H): a soffit B wide and two sides H high, L long (beam and lintel
+    #: formwork).
+    U_SECTION = "u_section"
+    #: Nos x 2 x L x H: two sides H high, L long (formwork to a beam cast on the ground).
+    TWO_SIDES = "two_sides"
+    #: Nos x (L + B) x H with L = A1 + A2, B = sqrt(A1 x A2), H = h / 3: the frustum of a
+    #: pyramid (the sloped part of a footing), A1 and A2 the areas of its two ends, h its height.
+    FRUSTUM = "frustum"
+    #: Nos x pi x L^2 / 4 x H: a cylinder of diameter L, H high (circular columns).
+    CIRCLE_AREA = "circle_area"
+    #: Nos x pi x L x H: the curved side of a cylinder of diameter L, H high (its formwork).
+    CIRCUMFERENCE = "circumference"
+
+    @property
+    def formula(self) -> str:
+        """The form as a reader writes it, e.g. 2(L+B)xH."""
+        return _FORM_TEXT[self]
+
+
+_FORM_TEXT = {
+    LineForm.PRODUCT: "Nos x L x B x H",
+    LineForm.PERIMETER: "Nos x 2(L+B) x H",
+    LineForm.U_SECTION: "Nos x L x (B+2H)",
+    LineForm.TWO_SIDES: "Nos x 2 x L x H",
+    LineForm.FRUSTUM: "Nos x (L+B) x H; L = A1+A2, B = sqrt(A1 x A2), H = h/3",
+    LineForm.CIRCLE_AREA: "Nos x pi x L^2/4 x H",
+    LineForm.CIRCUMFERENCE: "Nos x pi x L x H",
+}
 
 
 class OpeningKind(StrEnum):

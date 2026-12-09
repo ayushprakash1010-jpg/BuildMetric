@@ -3,10 +3,33 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
+from decimal import Decimal
 
-from buildmetric.model.enums import Severity
-from buildmetric.model.results import Issue
+from buildmetric.model.building import (
+    FOOTING_CALCULATORS,
+    FRAME_ELEMENTS,
+    STAIR_CALCULATORS,
+    BarGroup,
+    BoqItem,
+)
+from buildmetric.model.enums import Severity, Unit
+from buildmetric.model.results import BarSchedule, BbsLine, Issue, SteelAbstract
+from buildmetric.rules.ruleset import BbsRules
 from buildmetric.takeoff.context import Context
+from buildmetric.takeoff.footings import footing_concrete
+from buildmetric.takeoff.frame import beam_concrete, column_concrete, slab_concrete
+from buildmetric.takeoff.stairs import stair_concrete
+from buildmetric.units import MM_PER_M, round_half_up
+
+
+def _covers(part: BoqItem, level_id: str) -> bool:
+    """The item measures this level (an item without ``levels`` measures every level)."""
+    return part.levels is None or level_id in part.levels
+
+
+def _share_a_level(a: BoqItem, b: BoqItem) -> bool:
+    return a.levels is None or b.levels is None or bool(set(a.levels) & set(b.levels))
 
 
 def check_model(ctx: Context) -> list[Issue]:
@@ -54,7 +77,9 @@ def check_model(ctx: Context) -> list[Issue]:
                 )
             )
 
-    brick_items = [i for i in model.boq_items if i.calculator == "brickwork"]
+    # What each item measures: the item itself and its "also" parts (same code).
+    parts = [part for item in model.boq_items for part in item.parts()]
+    brick_items = [p for p in parts if p.calculator == "brickwork"]
     for op in model.openings:
         if not op.spaces and not op.wall:
             issues.append(
@@ -90,8 +115,8 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
 
-    if rules.flooring.include_door_sills:
-        floor_finishes = {i.finish for i in model.boq_items if i.calculator == "flooring"}
+    if rules.flooring.include_door_sills and any(p.calculator == "flooring" for p in parts):
+        floor_finishes = {p.finish for p in parts if p.calculator == "flooring"}
         for op in model.openings:
             otype = ctx.types.get(op.type)
             if otype is None or otype.kind not in rules.flooring.sill_opening_kinds:
@@ -114,23 +139,61 @@ def check_model(ctx: Context) -> list[Issue]:
                 )
             )
 
-    selectors: dict[tuple[str, str], list[str]] = defaultdict(list)
-    for item in model.boq_items:
-        if item.finish:
-            selectors[(item.calculator, item.finish)].append(item.code)
-    for (calculator, finish), codes in selectors.items():
+    selectors: dict[tuple[str, str], list[BoqItem]] = defaultdict(list)
+    for part in parts:
+        if part.finish:
+            selectors[(part.calculator, part.finish)].append(part)
+    for (calculator, finish), same in selectors.items():
+        # Items that split one finish by level (up to plinth / above it) do not overlap.
+        codes = [
+            a.code
+            for i, a in enumerate(same)
+            if any(_share_a_level(a, b) for j, b in enumerate(same) if j != i)
+        ]
         if len(codes) > 1:
+            unique = list(dict.fromkeys(codes))
+            who = (
+                f"BOQ items {', '.join(unique)} all measure"
+                if len(unique) > 1
+                else f"BOQ item {unique[0]} measures twice"
+            )
+            what = (
+                "external faces"
+                if calculator in ("external_plaster", "external_paint")
+                else "rooms"
+            )
             issues.append(
                 Issue(
                     severity=Severity.WARNING,
                     code="ITEMS_OVERLAP",
-                    message=f"BOQ items {', '.join(codes)} all measure {calculator} finish "
-                    f"'{finish}', so the same rooms are measured more than once.",
-                    entities=[f"boq:{code}" for code in codes],
+                    message=f"{who} {calculator} finish '{finish}', so the same {what} are "
+                    "measured more than once.",
+                    entities=[f"boq:{code}" for code in unique],
                 )
             )
 
-    measured = {(i.calculator, i.finish) for i in model.boq_items if i.finish}
+    used_types = {op.type for op in model.openings}
+    for part in parts:
+        if part.calculator != "openings":
+            continue
+        for tag in part.tags or []:
+            if tag not in used_types:
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="TAG_SELECTS_NOTHING",
+                        message=f"BOQ item {part.code} selects opening type {tag}, but no "
+                        "opening of the model has that type, so it measures nothing for it.",
+                        entities=[f"boq:{part.code}"],
+                    )
+                )
+
+    def measured(calculator: str, finish: str, level_id: str) -> bool:
+        return any(
+            p.calculator == calculator and p.finish == finish and _covers(p, level_id)
+            for p in parts
+        )
+
     for room in model.rooms:
         if not room.finishes:
             issues.append(
@@ -142,7 +205,7 @@ def check_model(ctx: Context) -> list[Issue]:
                 )
             )
         for calculator, finish in room.finishes.items():
-            if (calculator, finish) not in measured:
+            if not measured(calculator, finish, room.level):
                 issues.append(
                     Issue(
                         severity=Severity.WARNING,
@@ -164,17 +227,82 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
 
+    for face in model.external_faces:
+        if face.steps:
+            step_sum = sum(s.length_mm * s.count for s in face.steps)
+            if step_sum != face.length_mm:
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FACE_STEPS_LENGTH_MISMATCH",
+                        message=f"External face {face.id} ({face.description}): step lengths sum "
+                        f"to {step_sum} mm, which differs from face length {face.length_mm} mm.",
+                        entities=[face.id],
+                    )
+                )
+        reasons: list[str] = []
+        if not face.finish and not face.paint_finish:
+            reasons.append("has no finish or paint_finish")
+        else:
+            if face.finish and not measured("external_plaster", face.finish, face.level):
+                reasons.append(
+                    f"has finish '{face.finish}', which no external_plaster BOQ item measures"
+                )
+            if face.paint_finish and not measured("external_paint", face.paint_finish, face.level):
+                reasons.append(
+                    f"has paint_finish '{face.paint_finish}', which no external_paint BOQ item "
+                    "measures"
+                )
+        for reason in reasons:
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="FACE_NOT_MEASURED",
+                    message=f"External face {face.id} ({face.description}, {face.length_mm} mm) "
+                    f"{reason}, so it is not measured.",
+                    entities=[face.id],
+                )
+            )
+    for beam in model.beams:
+        room = ctx.rooms[beam.room]
+        if not room.finishes.get("ceiling_plaster"):
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="BEAM_NOT_MEASURED",
+                    message=f"Beam {beam.id} is in room {room.id}, which has no ceiling_plaster "
+                    "finish, so its sides are not measured.",
+                    entities=[beam.id, room.id],
+                )
+            )
+        elif rules.ceiling is not None and not rules.ceiling.measure_beam_sides:
+            issues.append(
+                Issue(
+                    severity=Severity.INFO,
+                    code="BEAM_SIDES_NOT_MEASURED",
+                    message=f"Beam {beam.id}: the rule set does not measure beam sides with the "
+                    "ceiling (ceiling.measure_beam_sides is false).",
+                    entities=[beam.id],
+                )
+            )
+
+    issues += _footing_checks(ctx, parts)
+    issues += _frame_checks(ctx, parts)
+
     if brick_items:
         for wall in model.walls:
-            codes = [i.code for i in brick_items if ctx.wall_selected(i, wall)]
+            codes = [
+                p.code for p in brick_items if ctx.wall_selected(p, wall) and _covers(p, wall.level)
+            ]
             if len(codes) > 1:
+                unique = list(dict.fromkeys(codes))
                 issues.append(
                     Issue(
                         severity=Severity.WARNING,
                         code="WALL_MEASURED_TWICE",
-                        message=f"Wall {wall.id} is selected by brickwork items "
-                        f"{', '.join(codes)}, so it is measured more than once.",
-                        entities=[wall.id, *(f"boq:{code}" for code in codes)],
+                        message=f"Wall {wall.id} is selected {len(codes)} times by brickwork "
+                        f"item(s) {', '.join(unique)}, so it is measured more than once.",
+                        entities=[wall.id, *(f"boq:{code}" for code in unique)],
                     )
                 )
             if not codes:
@@ -188,3 +316,464 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
     return issues
+
+
+def _footing_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
+    """Footing types not in the schedule or not used; footings no item measures, or two items
+    measure; footing items whose tags select no footing."""
+    model = ctx.model
+    issues: list[Issue] = []
+    unknown: dict[str, list[str]] = defaultdict(list)
+    for footing in model.footings:
+        if footing.type not in ctx.footing_types:
+            unknown[footing.type].append(footing.id)
+    for tag, ids in unknown.items():
+        issues.append(
+            Issue(
+                severity=Severity.ERROR,
+                code="FOOTING_TYPE_NOT_IN_SCHEDULE",
+                message=f"Footing type {tag} is used by {len(ids)} footing entr"
+                f"{'y' if len(ids) == 1 else 'ies'} but is not in the footing schedule. Its "
+                "size is unknown, so its lines have no quantity.",
+                entities=ids,
+            )
+        )
+    used = {f.type for f in model.footings}
+    for ftype in model.footing_types:
+        if ftype.tag not in used:
+            issues.append(
+                Issue(
+                    severity=Severity.INFO,
+                    code="FOOTING_TYPE_UNUSED",
+                    message=f"Footing type {ftype.tag} is not used by any footing.",
+                    entities=[ftype.tag],
+                )
+            )
+
+    footing_parts = [p for p in parts if p.calculator in FOOTING_CALCULATORS]
+    present = {p.calculator for p in footing_parts}
+    for footing in model.footings:
+        ftype = ctx.footing_types.get(footing.type)
+        for calculator in FOOTING_CALCULATORS:
+            covering = [
+                p
+                for p in footing_parts
+                if p.calculator == calculator
+                and ctx.footing_selected(p, footing)
+                and _covers(p, footing.level)
+            ]
+            if len(covering) > 1:
+                codes = list(dict.fromkeys(p.code for p in covering))
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FOOTING_MEASURED_TWICE",
+                        message=f"Footing {footing.id} ({footing.description}) is selected "
+                        f"{len(covering)} times by {calculator} item(s) {', '.join(codes)}, so "
+                        "it is measured more than once.",
+                        entities=[footing.id, *(f"boq:{c}" for c in codes)],
+                    )
+                )
+            no_bed = ftype is not None and ftype.pcc_thickness_mm == 0
+            expected = calculator == "footing_concrete" or calculator in present
+            if not covering and expected and not (calculator == "footing_pcc" and no_bed):
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FOOTING_NOT_MEASURED",
+                        message=f"Footing {footing.id} ({footing.description}) is not selected "
+                        f"by any {calculator} item, so it is not measured for it.",
+                        entities=[footing.id],
+                    )
+                )
+    for part in footing_parts:
+        for tag in part.tags or []:
+            if tag not in used:
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="TAG_SELECTS_NOTHING",
+                        message=f"BOQ item {part.code} selects footing type {tag}, but no "
+                        "footing of the model has that type, so it measures nothing for it.",
+                        entities=[f"boq:{part.code}"],
+                    )
+                )
+    return issues
+
+
+def _frame_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
+    """Column types not in the schedule or not used; columns, beams, slabs and lintels no item
+    measures, or two items measure; lintel rules that overlap; junction rules that measure a
+    junction twice or not at all."""
+    model, rules = ctx.model, ctx.rules
+    issues: list[Issue] = []
+    unknown: dict[str, list[str]] = defaultdict(list)
+    for column in model.columns:
+        if column.type not in ctx.column_types:
+            unknown[column.type].append(column.id)
+    for tag, ids in unknown.items():
+        issues.append(
+            Issue(
+                severity=Severity.ERROR,
+                code="COLUMN_TYPE_NOT_IN_SCHEDULE",
+                message=f"Column type {tag} is used by {', '.join(ids)} but is not in the column "
+                "schedule. Its size is unknown, so its lines have no quantity.",
+                entities=ids,
+            )
+        )
+    used = {c.type for c in model.columns}
+    for ctype in model.column_types:
+        if ctype.tag not in used:
+            issues.append(
+                Issue(
+                    severity=Severity.INFO,
+                    code="COLUMN_TYPE_UNUSED",
+                    message=f"Column type {ctype.tag} is not used by any column.",
+                    entities=[ctype.tag],
+                )
+            )
+
+    Selected = Callable[[BoqItem], bool]
+    every: Selected = lambda part: True  # noqa: E731 - beams and slabs have no selector
+    elements: dict[str, list[tuple[str, str, str, Selected]]] = {
+        "column": [
+            (c.id, c.level, f"column {c.id}", lambda part, c=c: ctx.column_selected(part, c))
+            for c in model.columns
+        ],
+        "beam": [
+            (b.id, b.level, f"beam {b.id} ({b.description})", every) for b in model.frame_beams
+        ],
+        "slab": [(s.id, s.level, f"slab {s.id} ({s.description})", every) for s in model.slabs],
+        "lintel": [
+            (
+                op.id,
+                op.level,
+                f"the lintel over opening {op.id} ({op.type})",
+                lambda part, op=op: part.tags is None or op.type in part.tags,
+            )
+            for op in model.openings
+            if ctx.lintel_rule(op) is not None
+        ],
+    }
+    # Each entity, with the calculators that measure it: the first must measure it, the others
+    # only once the model has an item of theirs.
+    coverage = [
+        (entity, FRAME_ELEMENTS[element])
+        for element, entries in elements.items()
+        for entity in entries
+    ]
+    coverage += [
+        ((st.id, st.level, f"staircase {st.id} ({st.description})", every), STAIR_CALCULATORS)
+        for st in model.staircases
+    ]
+    coverage += [
+        ((s.id, s.level, f"the edge of slab {s.id}", every), ("", "edge_formwork"))
+        for s in model.slabs
+        if s.edge_mm
+    ]
+    coverage += [
+        ((a.id, a.level, f"extra-height area {a.id}", every), ("extra_height_formwork",))
+        for a in model.extra_height_areas
+    ]
+    present = {p.calculator for p in parts}
+    for (entity_id, level_id, label, selected), calculators in coverage:
+        for i, calculator in enumerate(calculators):
+            if not calculator:
+                continue
+            covering = [
+                p
+                for p in parts
+                if p.calculator == calculator and selected(p) and _covers(p, level_id)
+            ]
+            if len(covering) > 1:
+                codes = list(dict.fromkeys(p.code for p in covering))
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FRAME_MEASURED_TWICE",
+                        message=f"{label[0].upper()}{label[1:]} is selected {len(covering)} "
+                        f"times by {calculator} item(s) {', '.join(codes)}, so it is "
+                        "measured more than once.",
+                        entities=[entity_id, *(f"boq:{c}" for c in codes)],
+                    )
+                )
+            if not covering and (i == 0 or calculator in present):
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="FRAME_NOT_MEASURED",
+                        message=f"{label[0].upper()}{label[1:]} is not selected by any "
+                        f"{calculator} item, so it is not measured for it.",
+                        entities=[entity_id],
+                    )
+                )
+
+    formwork = rules.formwork
+    if formwork is not None:
+        for area in model.extra_height_areas:
+            if (
+                area.prop_height_mm is not None
+                and area.prop_height_mm <= formwork.extra_height_above_mm
+            ):
+                issues.append(
+                    Issue(
+                        severity=Severity.INFO,
+                        code="EXTRA_HEIGHT_NOT_EXCEEDED",
+                        message=f"Extra-height area {area.id} is propped {area.prop_height_mm} mm, "
+                        f"not above {formwork.extra_height_above_mm} mm: nothing extra is "
+                        "measured for it.",
+                        entities=[area.id],
+                    )
+                )
+
+    # Tags of column and lintel items that select nothing.
+    column_tags = {c.type for c in model.columns}
+    lintel_tags = {op.type for op in model.openings if ctx.lintel_rule(op) is not None}
+    for part in parts:
+        if part.calculator.startswith("column_"):
+            known, what = column_tags, "column type"
+        elif part.calculator.startswith("lintel_"):
+            known, what = lintel_tags, "opening type with a lintel"
+        else:
+            continue
+        for tag in part.tags or []:
+            if tag not in known:
+                issues.append(
+                    Issue(
+                        severity=Severity.WARNING,
+                        code="TAG_SELECTS_NOTHING",
+                        message=f"BOQ item {part.code} selects {what} {tag}, but the model has "
+                        "none, so it measures nothing for it.",
+                        entities=[f"boq:{part.code}"],
+                    )
+                )
+
+    for tag in sorted({op.type for op in model.openings}):
+        otype = ctx.types.get(tag)
+        rules_for = [i for i, r in enumerate(model.lintels) if r.selects(otype, tag)]
+        if len(rules_for) > 1:
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="LINTEL_RULES_OVERLAP",
+                    message=f"Opening type {tag} is selected by {len(rules_for)} lintel rules; "
+                    "the first is used.",
+                    entities=[tag],
+                )
+            )
+
+    concrete_rules = rules.concrete
+    if model.columns and concrete_rules is not None:
+        mixed = (concrete_rules.column_height, concrete_rules.beam_depth)
+        if mixed in {("storey", "below_slab"), ("to_slab_soffit", "overall")}:
+            if mixed == ("storey", "below_slab"):
+                columns, beams, effect = "the full storey", "below the slab", "twice"
+            else:
+                columns, beams, effect = "the slab soffit", "their full depth", "by no member"
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="JUNCTION_RULES_MIXED",
+                    message=f"The rule set measures columns to {columns} and beams {beams}: "
+                    f"the slab over each column is measured {effect}. Use storey with overall "
+                    "(slabs clear between beams), or to_slab_soffit with below_slab (slabs "
+                    "measured through).",
+                    entities=["concrete.column_height", "concrete.beam_depth"],
+                )
+            )
+    return issues
+
+
+def check_bbs(ctx: Context, schedule: BarSchedule | None) -> list[Issue]:
+    """Post-takeoff checks for bar groups: stock length without laps, double-layer mats
+    without chairs, and indicative kg/m3 ratios against the member's concrete volume."""
+    rules = ctx.rules.bbs
+    if schedule is None or rules is None:
+        return []
+    issues: list[Issue] = []
+    stock_m = Decimal(rules.stock_length_mm) / MM_PER_M
+    for line in schedule.lines:
+        if line.cutting_m is None or line.laps is None:
+            continue
+        pieces = line.laps + 1
+        piece_m = line.cutting_m / pieces
+        if piece_m > stock_m:
+            tail = (
+                "with no laps"
+                if line.laps == 0
+                else f"with {line.laps} lap(s) ({round_half_up(piece_m, 3)} m per bar)"
+            )
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="BAR_EXCEEDS_STOCK_LENGTH",
+                    message=f"Bar group {line.group} ({line.mark}): cutting length "
+                    f"{line.cutting_m} m exceeds stock length {stock_m} m {tail}.",
+                    entities=[line.group, *([line.member] if line.member else [])],
+                )
+            )
+
+    by_member: dict[str, list[BarGroup]] = defaultdict(list)
+    for group in ctx.model.bar_groups:
+        if group.member is not None:
+            by_member[group.member].append(group)
+    for mat_id in [f.id for f in ctx.model.footings] + [s.id for s in ctx.model.slabs]:
+        groups = by_member.get(mat_id, [])
+        layers = {g.layer for g in groups}
+        if "bottom" in layers and "top" in layers and not any(g.shape == "chair" for g in groups):
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="MAT_NO_CHAIRS",
+                    message=f"Member {mat_id} has top and bottom reinforcement layers with no "
+                    "chair bars.",
+                    entities=[mat_id],
+                )
+            )
+
+    issues += _steel_ratio_checks(ctx, schedule, rules)
+    issues += _billing_checks(ctx, schedule)
+    return issues
+
+
+def _billing_checks(ctx: Context, schedule: BarSchedule) -> list[Issue]:
+    """Once the model has reinforcement items, the bars of each diameter at each level are
+    weighed by exactly one of them: none leaves steel out of the BOQ, two count it twice."""
+    parts = [
+        (item.code, part)
+        for item in ctx.model.boq_items
+        for part in item.parts()
+        if part.calculator == "reinforcement"
+    ]
+    if not parts:
+        return []
+    issues: list[Issue] = []
+    for total in schedule.level_totals:
+        assert total.level is not None
+        codes = list(
+            dict.fromkeys(
+                code
+                for code, part in parts
+                if (part.diameters is None or total.dia_mm in part.diameters)
+                and (part.levels is None or total.level in part.levels)
+            )
+        )
+        groups = [
+            ln.group
+            for ln in schedule.lines
+            if ln.level == total.level and ln.dia_mm == total.dia_mm
+        ]
+        where = f"{total.dia_mm} mm bars at level {total.level} ({total.total_m:.3f} m)"
+        if not codes:
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="BAR_DIAMETER_NOT_BILLED",
+                    message=f"{where} are weighed by no reinforcement BOQ item: add the "
+                    "diameter to an item's 'diameters' (or its level to the item's 'levels').",
+                    entities=groups,
+                )
+            )
+        elif len(codes) > 1:
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="BAR_DIAMETER_BILLED_TWICE",
+                    message=f"{where} are weighed by BOQ items {', '.join(codes)}: they are "
+                    "counted in each.",
+                    entities=[f"boq:{code}" for code in codes],
+                )
+            )
+    return issues
+
+
+def _steel_ratio_checks(ctx: Context, schedule: BarSchedule, rules: BbsRules) -> list[Issue]:
+    model = ctx.model
+    lines_by_member: dict[str, list[BbsLine]] = defaultdict(list)
+    for line in schedule.lines:
+        if line.member is not None:
+            lines_by_member[line.member].append(line)
+
+    concrete_by_kind = (
+        ("footing", [f.id for f in model.footings], "footing_concrete", footing_concrete),
+        ("column", [c.id for c in model.columns], "column_concrete", column_concrete),
+        ("beam", [b.id for b in model.frame_beams], "beam_concrete", beam_concrete),
+        ("slab", [s.id for s in model.slabs], "slab_concrete", slab_concrete),
+        ("staircase", [st.id for st in model.staircases], "stair_concrete", stair_concrete),
+    )
+    issues: list[Issue] = []
+    for kind, member_ids, calc_name, concrete_fn in concrete_by_kind:
+        band = rules.ratio_bands_kg_m3.get(kind)
+        if band is None:
+            continue
+        active_ids = [mid for mid in member_ids if mid in lines_by_member]
+        if not active_ids:
+            continue
+        bar_lines = [ln for mid in active_ids for ln in lines_by_member[mid]]
+        if any(
+            ln.total_m is None or ln.dia_mm is None or ln.dia_mm not in rules.unit_weights_kg_m
+            for ln in bar_lines
+        ):
+            continue
+        active_set = set(active_ids)
+        conc_lines = [
+            cln
+            for cln in concrete_fn(
+                BoqItem(code="_RATIO", description="_", unit=Unit.CUM, calculator=calc_name),
+                ctx,
+            )
+            if any(src in active_set for src in cln.sources)
+        ]
+        if not conc_lines or any(cln.quantity is None for cln in conc_lines):
+            continue
+        vol_m3 = sum((cln.quantity for cln in conc_lines if cln.quantity is not None), Decimal(0))
+        if vol_m3 <= 0:
+            continue
+        steel_kg = sum(
+            (ln.total_m * rules.unit_weights_kg_m[ln.dia_mm] for ln in bar_lines), Decimal(0)
+        )
+        ratio = round_half_up(steel_kg / vol_m3, 1)
+        low, high = band
+        if ratio < low or ratio > high:
+            issues.append(
+                Issue(
+                    severity=Severity.INFO,
+                    code="STEEL_RATIO_OUT_OF_BAND",
+                    message=f"{kind.capitalize()} reinforcement is {ratio} kg/m3 "
+                    f"({round_half_up(steel_kg, 1)} kg across {round_half_up(vol_m3, 3)} m3 "
+                    f"of concrete), outside the indicative band {low} to {high} kg/m3 (confirm).",
+                    entities=active_ids,
+                )
+            )
+    return issues
+
+
+def check_steel(abstract: SteelAbstract | None) -> list[Issue]:
+    """The steel items' lines bill each weighed diameter as the schedule's levels weigh it
+    (each level's kilograms once). Otherwise steel is left out or counted twice: one warning
+    with the totals (the diameters are named by BAR_DIAMETER_NOT_BILLED / _BILLED_TWICE).
+    A difference from rounding alone (each level's kilograms, each item's total) is shown on
+    the Steel Abstract sheet, not reported."""
+    if abstract is None:
+        return []
+    off = [
+        row
+        for row in abstract.diameters
+        if row.levels_kg is not None and row.billed_kg != row.levels_kg
+    ]
+    if not off:
+        return []
+    dias = ", ".join(
+        f"{row.dia_mm} mm ({row.billed_kg:.3f} kg billed, {row.levels_kg:.3f} kg weighed)"
+        for row in off
+    )
+    return [
+        Issue(
+            severity=Severity.WARNING,
+            code="STEEL_NOT_RECONCILED",
+            message=f"The steel items bill {abstract.billed_kg:.3f} kg of steel; the bar "
+            f"bending schedule weighs {abstract.bbs_kg:.3f} kg. Not billed as weighed: {dias}. "
+            "See the Steel Abstract sheet.",
+            entities=list(dict.fromkeys(f"boq:{code}" for row in off for code in row.items)),
+        )
+    ]

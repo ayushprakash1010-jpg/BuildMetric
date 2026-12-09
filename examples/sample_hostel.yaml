@@ -18,7 +18,7 @@ levels:
 
 # Door / window schedule
 opening_types:
-  - {tag: D1, kind: door, width_mm: 1800, height_mm: 2100}
+  - {tag: D1, kind: door, width_mm: 1800, height_mm: 2100, leaves: 2}
   - {tag: D2, kind: door, width_mm: 900, height_mm: 2100}
   - {tag: D5, kind: door, width_mm: 750, height_mm: 2000}
   - {tag: W1, kind: window, width_mm: 1200, height_mm: 1500, sill_mm: 900}
@@ -53,7 +53,7 @@ rooms:
     breadth_mm: 1400
     count: 4
     dado_height_mm: 2000
-    finishes: {flooring: ceramic, wall_plaster: cp12, ceiling_plaster: cp6}
+    finishes: {flooring: ceramic, dado: ceramic, wall_plaster: cp12, ceiling_plaster: cp6}
   - id: FF-ROOM
     level: FF
     name: Room
@@ -123,16 +123,10 @@ boq_items:
     calculator: brickwork
     thickness_mm: [115]
   - code: "3"
-    description: Ceramic wall tiles in dado (measured manually for now)
+    description: Ceramic wall tiles in dado, up to the room's dado height
     unit: Sqm
-    calculator: manual
-    extra_lines:
-      - {level: GF, description: "WC & Bath (1800 X 1400) long walls", nos: 8, length_mm: 1800,
-         height_mm: 2000}
-      - {level: GF, description: "WC & Bath (1800 X 1400) short walls", nos: 8, length_mm: 1400,
-         height_mm: 2000}
-      - {level: GF, description: "Deduction for Door (D5)", nos: -4, length_mm: 750,
-         height_mm: 2000}
+    calculator: dado
+    finish: ceramic
   - code: "4"
     description: Ceramic floor tiles 300 x 300 mm
     unit: Sqm
@@ -173,3 +167,26 @@ boq_items:
     unit: Sqm
     calculator: wall_paint
     finish: obd
+  # Doors and windows, from the schedule and the openings (one line per type per level).
+  - code: "10"
+    description: Flush door shutters 35 mm thick, fixed in 50 mm frames (shutter area)
+    unit: Sqm
+    calculator: openings
+    kinds: [door]
+    frame_mm: 50
+  - code: "11"
+    description: Steel glazed windows and ventilators
+    unit: Sqm
+    calculator: openings
+    kinds: [window, ventilator]
+  - code: "12"
+    description: Hardwood door frames 75 x 50 mm (two jambs and the head)
+    unit: Rmt
+    calculator: openings
+    kinds: [door]
+  - code: "13"
+    description: Aluminium tower bolts, one to each door leaf
+    unit: Nos
+    calculator: openings
+    kinds: [door]
+    per_leaf: true

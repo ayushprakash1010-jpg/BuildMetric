@@ -1,0 +1,361 @@
+# SYNTHETIC SAMPLE: invented demonstration data, not taken from any real project.
+#
+# A small RCC frame: the footing schedule and footings (M5a-2), and the frame above them
+# (M5a-3) - columns, beams, slabs and lintels - with the items that measure them. RCC is billed
+# in two items split by level (up to plinth / above it) through `levels` and `also`; formwork in
+# one item per kind of member.
+# All lengths are in millimetres. Quote BOQ codes so YAML keeps them as text.
+#
+# Hand-worked totals (rule set india_pwd_default: working space 300 mm beyond the PCC bed):
+#   Excavation  FA 6 x 2.300 x 2.300 x 1.500 = 47.610   (1500 + 2 x 100 + 2 x 300 = 2300)
+#               FB 2 x 2.800 x 2.600 x 1.800 = 26.208
+#               FC 3 x 2.000 x 2.000 x 1.500 = 18.000                      total 91.818
+#   PCC bed     FA 6 x 1.700 x 1.700 x 0.100 = 1.734
+#               FB 2 x 2.200 x 2.000 x 0.100 = 0.880
+#               FC 3 x 1.400 x 1.400 x 0.100 = 0.588                        total  3.202
+#   Concrete    FA pad   6 x 1.500 x 1.500 x 0.300 = 4.050
+#               FA slope 6 x (2.25 + 0.25 + sqrt(2.25 x 0.25)) x 0.250 / 3
+#                        = 6 x 3.25 x 0.25 / 3 = 1.625
+#               FB       2 x 2.000 x 1.800 x 0.450 = 3.240
+#               FC pad   3 x 1.200 x 1.200 x 0.300 = 1.296
+#               FC pedestal 3 x 0.450 x 0.450 x 0.600 = 0.3645 -> 0.365    total 10.576
+#   Formwork    FA pad 6 x 2(1.5 + 1.5) x 0.3 = 10.800; PCC 6 x 2(1.7 + 1.7) x 0.1 = 4.080
+#               (FA's slope, about 26.6 degrees, is not formed)
+#               FB 2 x 2(2.0 + 1.8) x 0.45 = 6.840; PCC 2 x 2(2.2 + 2.0) x 0.1 = 1.680
+#               FC pad 3 x 2(1.2 + 1.2) x 0.3 = 4.320; pedestal 3 x 2(0.45 + 0.45) x 0.6 = 3.240;
+#               PCC 3 x 2(1.4 + 1.4) x 0.1 = 1.680                          total 32.640
+#   Filling     91.818 - 3.202 - 10.576 = 78.040
+#
+# The frame (rule set: columns their full storey height, beams their full depth, beam formwork
+# soffit + sides below the slab, tie beams formed on their two sides only):
+#   Columns  FDN CA 4 x 0.300 x 0.450 x 1.200 = 0.648; CR 2 x pi x 0.450^2 / 4 x 1.200
+#                 = 0.1215 pi = 0.38170 -> 0.382
+#            GF  CA 4 x 0.300 x 0.450 x 3.200 = 1.728; CR 2 x pi x 0.050625 x 3.2 = 0.324 pi
+#                 = 1.01788 -> 1.018
+#   Beams    TB-1 2 x 4.200 x 0.230 x 0.450 = 0.8694 -> 0.869
+#            FB-1 4 x 4.200 x 0.230 x 0.450 = 1.7388 -> 1.739
+#            FB-2 2 x 3.600 x 0.230 x 0.380 = 0.62928 -> 0.629
+#   Slabs    S-1 2 x 4.200 x 3.600 x 0.125 = 3.780; less the 0.48 m2 shaft 2 x 0.6 x 0.8 x 0.125
+#                 = 0.120 and the 0.35 m2 opening 2 x 0.5 x 0.7 x 0.125 = 0.0875 -> 0.088;
+#                 the 0.09 m2 duct is not deducted (up to 0.1 m2)
+#            S-2 chhajjas 4 x 1.600 x 0.600 x 0.100 = 0.384             slabs 3.956
+#   Lintels  D1 3 x (1.000 + 2 x 0.150) x 0.115 x 0.150 = 0.067275 -> 0.067
+#            W1 4 x (1.200 + 0.300) x 0.230 x 0.150 = 0.207
+#   RCC-1 (up to plinth, FDN): footings 10.576 + columns 1.030 + tie beam 0.869 = 12.475
+#   RCC-2 (above plinth): columns 2.746 + beams 2.368 + slabs 3.956 + lintels 0.274 = 9.344
+#   FW-2 columns: FDN CA 4 x 2(0.3 + 0.45) x 1.2 = 7.200; CR 2 x pi x 0.45 x 1.2 = 1.08 pi
+#        = 3.39292 -> 3.393; GF CA 4 x 1.5 x 3.2 = 19.200; CR 2.88 pi = 9.04779 -> 9.048
+#                                                                          total 38.841
+#   FW-3 beams: TB-1 2 x 2 x 4.2 x 0.45 = 7.560; FB-1 4 x 4.2 x (0.23 + 2 x 0.325) = 14.784;
+#        FB-2 2 x 3.6 x (0.23 + 2 x 0.255) = 5.328; lintels D1 3 x 1.3 x (0.115 + 0.3)
+#        = 1.6185 -> 1.619, W1 4 x 1.5 x (0.23 + 0.3) = 3.180          total 32.471
+#   FW-4 slabs: S-1 2 x 4.2 x 3.6 = 30.240 less the shaft 2 x 0.48 = 0.960 (the 0.35 m2 opening
+#        is not deducted: up to 0.4 m2 each); chhajjas 4 x 1.6 x 0.6 = 3.840  total 33.120
+#
+# The staircase (M5a-4; landing beams below the waist, edges up to 200 mm in running metres,
+# extra for height over 3.5 m for each 1 m or part):
+#   Flight 1 inclined length sqrt(2.700^2 + 1.600^2) = sqrt(9.85) = 3.1384710
+#   RCC-3  Flight 1 1 x 3.1384710 x 1.200 x 0.150 = 0.5649248 -> 0.565
+#          steps    10 x 1.200 x 0.270 x 0.160 / 2 = 0.2592 -> 0.259
+#          Flight 2 1 x 3.140 x 1.200 x 0.150 = 0.5652 -> 0.565; steps 0.259
+#          Mid landing 1 x 2.600 x 1.200 x 0.150 (the waist) = 0.468      total 2.116
+#   Landing beam LB-1 (with RCC-2): 2.600 x 0.230 x (0.450 - 0.150) = 0.1794 -> 0.179
+#        RCC-2 9.344 + 0.179 = 9.523; its formwork (with FW-3) 2.6 x (0.23 + 2 x 0.3) = 2.158,
+#        FW-3 32.471 + 2.158 = 34.629
+#   FW-4 + the landing's soffit 2.6 x 1.2 = 3.120: 33.120 + 3.120 = 36.240
+#   FW-5 flight soffits: 3.1384710 x 1.2 = 3.766; 3.140 x 1.2 = 3.768       total 7.534
+#   FW-6 edges (Rmt): Flight 1 side 3.138, risers 10 x 1.2 = 12.000; Flight 2 side 3.140,
+#        risers 12.000; landing edge 2.600; chhajja edges 4 x 2.800 = 11.200  total 44.078
+#   FW-7 stair well propped 6400: 6400 - 3500 = 2900, 3 stages of 1 m or part:
+#        3 x 2.600 x 2.800 = 21.840
+#
+# Reinforcement (M6a-2, parametric bar_groups, cover footing 50 / col 40 / beam 25 / slab 20):
+#   Footings  F-1, F-2 (FA U 12mm @ 150) 216.00 m; F-3 (FB bottom U 16mm @ 150 129.60 m,
+#             top 10mm @ 200 75.40 m, chairs 12mm 13.60 m); F-4 (FC U 12mm @ 150 72.00 m)
+#             = 518.90 kg / 10.576 m3 = 49.1 kg/m3 (band 40..120)
+#   Columns   CA & CR 6-20mm vertical (L=1.5 m FDN, 4.2 m incl. 1.0 m lap GF: 205.20 m = 506.844 kg)
+#             + ties/rings 8mm @ 150 c/c (240.12 m = 94.847 kg) = 601.69 kg / 3.776 m3 = 159.3 kg/m3
+#   Beams     TB-1, FB-1, FB-2, LB-1 main 16mm U-bars (196.40 m) + stirrups 8mm @ 150 (312.44 m)
+#             = 433.73 kg / 3.416 m3 = 127.0 kg/m3 (band 100..250)
+#   Slabs     S-1 & S-2 bottom mats 10mm (223.88 m) & 8mm (263.32 m)
+#             = 242.15 kg / 3.956 m3 = 61.2 kg/m3 (band 50..120)
+#   Diameter totals: 8mm 815.880m (322.273kg), 10mm 299.28m (184.656kg), 12mm 301.60m (267.821kg),
+#                    16mm 326.00m (515.080kg), 20mm 205.20m (506.844kg); total 1796.674 kg (1.797 MT).
+#
+# Steel items (M6b-1, `reinforcement` in MT; one line per diameter and level, L = that level's
+# tonnes on the BBS sheet; lines unrounded, each item's total to 3 decimals: bbs.item_round_at
+# item_total):
+#   STL-1  8 mm  FDN 140.592 x 0.395 = 55.534 kg; GF 199.848 x 0.395 = 78.940 kg;
+#                FF 475.440 x 0.395 = 187.799 kg         322.273 kg = 0.322273 -> 0.322 MT
+#   STL-2 10 mm  FDN 75.40 x 0.617 = 46.522 kg; FF 223.88 x 0.617 = 138.134 kg
+#         12 mm  FDN 301.60 x 0.888 = 267.821 kg          452.477 kg = 0.452477 -> 0.452 MT
+#   STL-3 16 mm  FDN 171.28 x 1.58 = 270.622 kg; GF 14.44 x 1.58 = 22.815 kg;
+#                FF 140.28 x 1.58 = 221.642 kg
+#         20 mm  FDN 54.00 x 2.47 = 133.380 kg; GF 151.20 x 2.47 = 373.464 kg
+#                                                        1021.923 kg = 1.021923 -> 1.022 MT
+#   The items add up to 0.322 + 0.452 + 1.022 = 1.796 MT; the schedule weighs 1796.674 kg
+#   (1.797 MT): each item's total is rounded on its own.
+schema_version: "0.1"
+
+project:
+  name_of_work: Construction of Sample Frame Building (demonstration data)
+  building: Frame Block
+
+ruleset: india_pwd_default
+
+levels:
+  # Columns from the top of the footings (and of FC's pedestals) to the plinth: 1200 mm.
+  - {id: FDN, name: Foundation to plinth, storey_height_mm: 1200}
+  - {id: GF, name: Ground Floor, storey_height_mm: 3200}
+  - {id: FF, name: First Floor}
+
+footing_types:
+  # A sloped footing: a 300 mm pad, then a slope 250 mm high up to 500 x 500.
+  - {tag: FA, length_mm: 1500, breadth_mm: 1500, depth_mm: 300,
+     slope_height_mm: 250, top_length_mm: 500, top_breadth_mm: 500,
+     pcc_thickness_mm: 100, pcc_projection_mm: 100}
+  # A plain block footing.
+  - {tag: FB, length_mm: 2000, breadth_mm: 1800, depth_mm: 450,
+     pcc_thickness_mm: 100, pcc_projection_mm: 100}
+  # A pad with a pedestal (the column measured with the columns starts on top of it).
+  - {tag: FC, length_mm: 1200, breadth_mm: 1200, depth_mm: 300,
+     pedestal_length_mm: 450, pedestal_breadth_mm: 450, pedestal_height_mm: 600,
+     pcc_thickness_mm: 100, pcc_projection_mm: 100}
+
+footings:
+  # Two entries of type FA: one line with Nos 6.
+  - {id: F-1, level: FDN, type: FA, count: 4, excavation_depth_mm: 1500}
+  - {id: F-2, level: FDN, type: FA, count: 2, excavation_depth_mm: 1500}
+  - {id: F-3, level: FDN, type: FB, count: 2, excavation_depth_mm: 1800}
+  - {id: F-4, level: FDN, type: FC, count: 3, excavation_depth_mm: 1500}
+
+column_types:
+  - {tag: CA, width_mm: 300, depth_mm: 450}
+  - {tag: CR, diameter_mm: 450}
+
+columns:
+  - {id: C-1, level: FDN, type: CA, count: 4}
+  - {id: C-2, level: FDN, type: CR, count: 2}
+  - {id: C-3, level: GF, type: CA, count: 4, slab_thickness_mm: 125}
+  - {id: C-4, level: GF, type: CR, count: 2, slab_thickness_mm: 125}
+
+frame_beams:
+  - {id: TB-1, level: FDN, description: "Tie beam (TB1)", length_mm: 4200, width_mm: 230,
+     depth_mm: 450, count: 2, on_ground: true}
+  - {id: FB-1, level: FF, description: "Floor beam (FB1)", length_mm: 4200, width_mm: 230,
+     depth_mm: 450, count: 4, slab_thickness_mm: 125}
+  - {id: FB-2, level: FF, description: "Floor beam (FB2)", length_mm: 3600, width_mm: 230,
+     depth_mm: 380, count: 2, slab_thickness_mm: 125}
+  - {id: LB-1, level: GF, description: "Landing beam (LB1)", length_mm: 2600, width_mm: 230,
+     depth_mm: 450, landing: true, slab_thickness_mm: 150}
+
+slabs:
+  - id: S-1
+    level: FF
+    description: "Slab S1 (4200 X 3600)"
+    length_mm: 4200
+    breadth_mm: 3600
+    thickness_mm: 125
+    count: 2
+    openings:
+      - {description: Duct, length_mm: 300, breadth_mm: 300}
+      - {description: Opening, length_mm: 500, breadth_mm: 700}
+      - {description: Shaft, length_mm: 600, breadth_mm: 800}
+  - {id: S-2, level: FF, description: "Chhajja over W1", length_mm: 1600, breadth_mm: 600,
+     thickness_mm: 100, count: 4, edge_mm: 2800}
+
+staircases:
+  - id: ST-1
+    level: GF
+    description: "Staircase ST1 (ground to first floor)"
+    waist_mm: 150
+    flights:
+      - {description: Flight 1, width_mm: 1200, going_mm: 2700, rise_mm: 1600, steps: 10,
+         tread_mm: 270, riser_mm: 160, side_edges: 1}
+      - {description: Flight 2, width_mm: 1200, inclined_length_mm: 3140, steps: 10,
+         tread_mm: 270, riser_mm: 160, side_edges: 1}
+    landings:
+      - {description: Mid landing, length_mm: 2600, breadth_mm: 1200, edge_mm: 2600}
+
+extra_height_areas:
+  - {id: XH-1, level: GF, description: "Stair well", length_mm: 2600, breadth_mm: 2800,
+     prop_height_mm: 6400}
+
+# Openings in the ground-floor walls, for their lintels.
+opening_types:
+  - {tag: D1, kind: door, width_mm: 1000, height_mm: 2100}
+  - {tag: W1, kind: window, width_mm: 1200, height_mm: 1500, sill_mm: 900}
+
+walls:
+  - {id: W-1, level: GF, description: "External wall", length_mm: 16000, thickness_mm: 230}
+  - {id: W-2, level: GF, description: "Partition", length_mm: 8000, thickness_mm: 115}
+
+openings:
+  - {id: O-1, type: D1, level: GF, count: 3, wall: W-2}
+  - {id: O-2, type: W1, level: GF, count: 4, wall: W-1}
+
+lintels:
+  - {kinds: [door, window], depth_mm: 150, bearing_mm: 150}
+
+boq_items:
+  - code: "EW-1"
+    description: Earthwork in excavation in foundation trenches, including disposal (demonstration)
+    unit: Cum
+    calculator: excavation
+  - code: "EW-2"
+    description: Filling the foundation trenches with excavated earth, rammed (demonstration)
+    unit: Cum
+    calculator: derived
+    derived:
+      - {description: Excavation, level: FDN, from_item: "EW-1"}
+      - {description: Less PCC bed, level: FDN, from_item: "PCC-1", factor: -1}
+      - {description: Less footing concrete, level: FDN, from_item: "RCC-1",
+         from_group: Footings, factor: -1}
+  - code: "PCC-1"
+    description: Plain cement concrete 1:4:8 in the bed under footings (demonstration)
+    unit: Cum
+    calculator: footing_pcc
+  - code: "RCC-1"
+    description: Reinforced cement concrete up to plinth level - footings, pedestals, columns
+      and tie beams (demonstration)
+    unit: Cum
+    calculator: footing_concrete
+    levels: [FDN]
+    also:
+      - {calculator: column_concrete}
+      - {calculator: beam_concrete}
+  - code: "RCC-2"
+    description: Reinforced cement concrete above plinth level - columns, beams, slabs and
+      lintels (demonstration)
+    unit: Cum
+    calculator: column_concrete
+    levels: [GF, FF]
+    also:
+      - {calculator: beam_concrete}
+      - {calculator: slab_concrete}
+      - {calculator: lintel_concrete}
+  - code: "FW-1"
+    description: Formwork to foundations, footings and bases of columns (demonstration)
+    unit: Sqm
+    calculator: footing_formwork
+  - code: "FW-2"
+    description: Formwork to columns (demonstration)
+    unit: Sqm
+    calculator: column_formwork
+  - code: "FW-3"
+    description: Formwork to beams, tie beams and lintels (demonstration)
+    unit: Sqm
+    calculator: beam_formwork
+    also:
+      - {calculator: lintel_formwork}
+  - code: "FW-4"
+    description: Formwork to suspended floors, landings and chhajjas (demonstration)
+    unit: Sqm
+    calculator: slab_formwork
+    also:
+      - {calculator: landing_formwork}
+  - code: "RCC-3"
+    description: Reinforced cement concrete in staircases - waist slabs, steps, landings
+      (demonstration)
+    unit: Cum
+    calculator: stair_concrete
+  - code: "FW-5"
+    description: Formwork to stairs, excluding landings (demonstration)
+    unit: Sqm
+    calculator: stair_formwork
+  - code: "FW-6"
+    description: Formwork to edges of slabs and breaks under 200 mm (demonstration)
+    unit: Rmt
+    calculator: edge_formwork
+  - code: "FW-7"
+    description: Extra for formwork propped over 3.5 m, for each 1 m or part, plan area
+      (demonstration)
+    unit: Sqm
+    calculator: extra_height_formwork
+  - code: "STL-1"
+    description: Steel reinforcement for RCC work, 8 mm dia bars, cut, bent and placed
+      (demonstration)
+    unit: MT
+    calculator: reinforcement
+    diameters: [8]
+  - code: "STL-2"
+    description: Steel reinforcement for RCC work, 10 and 12 mm dia bars (demonstration)
+    unit: MT
+    calculator: reinforcement
+    diameters: [10, 12]
+  - code: "STL-3"
+    description: Steel reinforcement for RCC work, 16 and 20 mm dia bars (demonstration)
+    unit: MT
+    calculator: reinforcement
+    diameters: [16, 20]
+
+bar_groups:
+  # Footings (FA 1500x1500x300, FB 2000x1800x450 double-mat + chairs, FC 1200x1200x300)
+  - {id: B-F1-X, level: FDN, member: F-1, mark: "FA main X", dia_mm: 12, shape: u_bar,
+     from_member: {along: length}, spacing_mm: 150, layer: bottom}
+  - {id: B-F1-Y, level: FDN, member: F-1, mark: "FA dist Y", dia_mm: 12, shape: u_bar,
+     from_member: {along: breadth}, spacing_mm: 150, layer: bottom}
+  - {id: B-F2-X, level: FDN, member: F-2, mark: "FA main X", dia_mm: 12, shape: u_bar,
+     from_member: {along: length}, spacing_mm: 150, layer: bottom}
+  - {id: B-F2-Y, level: FDN, member: F-2, mark: "FA dist Y", dia_mm: 12, shape: u_bar,
+     from_member: {along: breadth}, spacing_mm: 150, layer: bottom}
+  - {id: B-F3-BX, level: FDN, member: F-3, mark: "FB main bottom X", dia_mm: 16, shape: u_bar,
+     from_member: {along: length}, spacing_mm: 150, layer: bottom}
+  - {id: B-F3-BY, level: FDN, member: F-3, mark: "FB dist bottom Y", dia_mm: 16, shape: u_bar,
+     from_member: {along: breadth}, spacing_mm: 150, layer: bottom}
+  - {id: B-F3-TX, level: FDN, member: F-3, mark: "FB top X", dia_mm: 10, shape: straight,
+     from_member: {along: length}, spacing_mm: 200, layer: top}
+  - {id: B-F3-TY, level: FDN, member: F-3, mark: "FB top Y", dia_mm: 10, shape: straight,
+     from_member: {along: breadth}, spacing_mm: 200, layer: top}
+  - {id: B-F3-CH, level: FDN, member: F-3, mark: "FB chair", dia_mm: 12, shape: chair,
+     from_member: {foot_mm: 300, top_mm: 400}, per_member: 4}
+  - {id: B-F4-X, level: FDN, member: F-4, mark: "FC main X", dia_mm: 12, shape: u_bar,
+     from_member: {along: length}, spacing_mm: 150, layer: bottom}
+  - {id: B-F4-Y, level: FDN, member: F-4, mark: "FC dist Y", dia_mm: 12, shape: u_bar,
+     from_member: {along: breadth}, spacing_mm: 150, layer: bottom}
+
+  # Columns (FDN starters + GF spliced verticals, rectangular stirrups & circular rings)
+  - {id: B-C1-M, level: FDN, member: C-1, mark: "CA vertical (FDN)", dia_mm: 20, shape: l_bar,
+     from_member: {leg_mm: 300}, per_member: 6}
+  - {id: B-C1-S, level: FDN, member: C-1, mark: "CA ties (FDN)", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-C2-M, level: FDN, member: C-2, mark: "CR vertical (FDN)", dia_mm: 20, shape: l_bar,
+     from_member: {leg_mm: 300}, per_member: 6}
+  - {id: B-C2-S, level: FDN, member: C-2, mark: "CR rings (FDN)", dia_mm: 8, shape: ring,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-C3-M, level: GF, member: C-3, mark: "CA vertical (GF)", dia_mm: 20, shape: straight,
+     from_member: {}, per_member: 6, laps: 1}
+  - {id: B-C3-S, level: GF, member: C-3, mark: "CA ties (GF)", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-C4-M, level: GF, member: C-4, mark: "CR vertical (GF)", dia_mm: 20, shape: straight,
+     from_member: {}, per_member: 6, laps: 1}
+  - {id: B-C4-S, level: GF, member: C-4, mark: "CR rings (GF)", dia_mm: 8, shape: ring,
+     from_member: {}, spacing_mm: 150}
+
+  # Beams (tie beam, floor beams, stair landing beam)
+  - {id: B-TB1-M, level: FDN, member: TB-1, mark: "TB1 main", dia_mm: 16, shape: u_bar,
+     from_member: {bearing_mm: 230, leg_mm: 300}, per_member: 4}
+  - {id: B-TB1-S, level: FDN, member: TB-1, mark: "TB1 stirrups", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-FB1-M, level: FF, member: FB-1, mark: "FB1 main", dia_mm: 16, shape: u_bar,
+     from_member: {bearing_mm: 230, leg_mm: 300}, per_member: 5}
+  - {id: B-FB1-S, level: FF, member: FB-1, mark: "FB1 stirrups", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-FB2-M, level: FF, member: FB-2, mark: "FB2 main", dia_mm: 16, shape: u_bar,
+     from_member: {bearing_mm: 230, leg_mm: 250}, per_member: 4}
+  - {id: B-FB2-S, level: FF, member: FB-2, mark: "FB2 stirrups", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+  - {id: B-LB1-M, level: GF, member: LB-1, mark: "LB1 main", dia_mm: 16, shape: u_bar,
+     from_member: {bearing_mm: 230, leg_mm: 300}, per_member: 4}
+  - {id: B-LB1-S, level: GF, member: LB-1, mark: "LB1 stirrups", dia_mm: 8, shape: stirrup,
+     from_member: {}, spacing_mm: 150}
+
+  # Slabs and chhajjas
+  - {id: B-S1-M, level: FF, member: S-1, mark: "S1 main", dia_mm: 10, shape: straight,
+     from_member: {along: breadth, bearing_mm: 150}, spacing_mm: 150, layer: bottom}
+  - {id: B-S1-D, level: FF, member: S-1, mark: "S1 dist", dia_mm: 8, shape: straight,
+     from_member: {along: length, bearing_mm: 150}, spacing_mm: 180, layer: bottom}
+  - {id: B-S2-M, level: FF, member: S-2, mark: "Chhajja main", dia_mm: 8, shape: straight,
+     from_member: {along: breadth, bearing_mm: 300}, spacing_mm: 150, layer: bottom}
+  - {id: B-S2-D, level: FF, member: S-2, mark: "Chhajja dist", dia_mm: 8, shape: straight,
+     from_member: {along: length}, per_member: 4, layer: bottom}

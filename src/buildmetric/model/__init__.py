@@ -1,8 +1,14 @@
 """Domain model: building input, enums."""
 
 from buildmetric.model.building import (
+    FINISH_CALCULATORS,
     ROOM_CALCULATORS,
+    Beam,
     BoqItem,
+    DerivedLine,
+    ExternalFace,
+    ExternalGable,
+    ExternalStep,
     ExtraLine,
     ItemExtraLine,
     Level,
@@ -13,14 +19,28 @@ from buildmetric.model.building import (
     Room,
     Wall,
 )
-from buildmetric.model.enums import OpeningKind, Provenance, Severity, Status, Unit
+from buildmetric.model.enums import (
+    LineForm,
+    OpeningKind,
+    Provenance,
+    Severity,
+    Status,
+    Unit,
+)
 
 __all__ = [
+    "FINISH_CALCULATORS",
     "ROOM_CALCULATORS",
+    "Beam",
     "BoqItem",
+    "DerivedLine",
+    "ExternalFace",
+    "ExternalGable",
+    "ExternalStep",
     "ExtraLine",
     "ItemExtraLine",
     "Level",
+    "LineForm",
     "Opening",
     "OpeningKind",
     "OpeningType",

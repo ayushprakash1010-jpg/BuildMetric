@@ -105,7 +105,9 @@ Built:
     `project`; block ids make sheet names, unique ignoring case);
   - `run_estimate` (`takeoff/estimate.py`): each block's own takeoff, then each BOQ code's
     rounded block totals added up (`EstimateResult`). Blocks whose rule sets are not
-    `RuleSet.same_rules` give `BLOCK_RULESETS_DIFFER` (ERROR, every total NEEDS_REVIEW); an
+    `RuleSet.same_rules` give `BLOCK_RULESETS_DIFFER` (ERROR, every total NEEDS_REVIEW; a rule
+    block one of the two lacks, written before it existed, is left out: by it that block
+    measures nothing, MISSING_INFO); an
     item in two units gives `BLOCK_ITEM_UNIT_DIFFERS` (ERROR, no total); another description
     gives `BLOCK_ITEM_DESCRIPTION_DIFFERS`;
   - `write_estimate_workbook`: Summary and Abstract of all blocks (links to each block's total
@@ -188,7 +190,10 @@ Built:
     exact boxes, then unique bounding-box overlap `PLACE_OVERLAP_MIN` with thin-box padding
     `PLACE_MIN_EXTENT_PT`, strictly a reading tolerance in `drawing/`, not in `RuleSet`),
     carrying manual finishes, heights, materials, sill finishes and bar-group member links over
-    when an entity shifts or resizes on a revision;
+    when an entity shifts or resizes on a revision. Wall and external-face ids are numbered in
+    reading order (`positional_ids`): such an id pairs only where the places agree, or where
+    the boxes still touch and nothing else took either entry. References are renamed only in
+    entries not read again (and in steps carried from an earlier face);
   - non-destructive revision archiving (`Store.revise_drawing`, `drawings/revisions/<did>/rN.*`,
     preserving sibling `file` shares, atomic validation before overwriting); `POST
     .../drawings/{did}/revision` (carries `level`, `kind`, `profile`, `scale`, `region`,
@@ -240,7 +245,8 @@ Built:
       `gable_only` (`model/building.py`, strict mutual-exclusion and opening-uniqueness
       validation), `calculator: external_paint` in `FINISH_CALCULATORS` (`Sqm`);
     - `RuleSet.external_paint` (`ExternalPaintRules` extending `ExternalFinishRules` with
-      `surface_factor > 0`, optional for pre-0.8.0 compatibility; preset `india_pwd_default`
+      `surface_factor > 0`, required, no default; the block is optional for pre-0.8.0 rule sets,
+      which `same_rules` leaves out; preset `india_pwd_default`
       `0.8.0` sets flat `1.0` and mirrors `external_plaster` bands as a `DRAFT_UNCONFIRMED`
       starting point, never inventing unverified rough/corrugated coefficients or Part 15
       bands);
@@ -262,7 +268,9 @@ Built:
     - API `POST /api/projects/{pid}/drawings/{did}/elevation/apply` (`ApplyElevationProposal`)
       and viewer overlays (`.ov-elev-bay`, `.ov-elev-gable`, `.ov-elev-datum`) + **Elevation
       proposals (review before applying)** panel in `app.js` (proposals only — uploading/reading
-      never overwrites `external_faces` until explicitly applied).
+      never overwrites `external_faces` until explicitly applied). The request bodies are
+      strict; a face the route creates is `USER_INPUT` (a person applied every value), so
+      reading the level's plan again keeps it; a length is never guessed from unequal gables.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
 from sections or plans (only schedules are read), and production hosting/auth/DB migration

@@ -1311,7 +1311,9 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       deterministic reading overlap/proximity tolerance `PLACE_OVERLAP_MIN` and
       `PLACE_MIN_EXTENT_PT`, strictly in `drawing/`, not `RuleSet`) carries manual settings and
       member/bar-group references across slightly moved or resized entities on re-apply (refusing
-      far or ambiguous matches). `Store.revise_drawing` archives superseded PDF/DXF/extraction
+      far or ambiguous matches; wall and external-face ids, numbered in reading order, pair by id
+      only where their places agree or still touch, and only entries not read again have their
+      references renamed). `Store.revise_drawing` archives superseded PDF/DXF/extraction
       files under `drawings/revisions/<did>/rN.*` non-destructively (preserving sibling shared
       files); `POST /api/projects/{pid}/drawings/{did}/revision` validates and reads atomically
       before replacing, carries `level`, `kind`, `profile`, `scale`, `region` (when inside the
@@ -1366,7 +1368,9 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
     - **M7g-1 (built):** manual horizontal wall **steps**, triangular **gables** (`0.5 x base x height`
       or `gable_only`), and **`external_paint`** (`ExternalStep`, `ExternalGable`,
       `ExternalFace.paint_finish` / `steps` / `gables` / `gable_only`; `ExternalPaintRules` with
-      `surface_factor > 0`, optional for pre-`0.8.0` rule sets; preset `india_pwd_default@0.8.0`
+      `surface_factor > 0`, required; the block is optional for pre-`0.8.0` rule sets, and
+      `RuleSet.same_rules` leaves out a rule block either rule set lacks, so blocks on 0.6.0,
+      0.7.0 and 0.8.0 still add up; preset `india_pwd_default@0.8.0`
       sets `surface_factor: 1.0` and mirrors `external_plaster` bands with `DRAFT_UNCONFIRMED`
       citations; `takeoff/external.py`, `checks.py` `FACE_STEPS_LENGTH_MISMATCH`, `draft.py`
       carry-over & `step.openings` remapping; Walls UI paint finish + steps/gables editor;
@@ -1380,7 +1384,8 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       `_suggest_kind` + `_elevation_issues`, CLI `extract --elevation`); API
       `POST /api/projects/{pid}/drawings/{did}/elevation/apply` (`ApplyElevationProposal`) and
       SVG overlays + **Elevation proposals (review before applying)** UI panel in `app.js`
-      (proposals only: reading never mutates `external_faces` until explicitly applied); tests in
+      (proposals only: reading never mutates `external_faces` until explicitly applied; strict
+      request bodies; a face created there is `USER_INPUT`, kept when the plan is read again); tests in
       `tests/test_elevation.py` and `test_elevation_proposals_review_journey` in `tests/test_e2e.py`.
 - **Decisions** (2026-12-09):
   - an estimate groups blocks, and each block is an ordinary building model (in the app, one project);

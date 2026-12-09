@@ -68,6 +68,8 @@ _KEPT_FIELDS = {
         "gable_only",
     ),
 }
+#: Entries whose ids are numbered in reading order: on a revision the same id may be another one.
+_POSITIONAL_IDS = ("walls", "external_faces")
 #: Fields the drawing may leave empty, filled from the earlier entry when it had them.
 _FILLED_FIELDS = {"rooms": ("name",), "openings": ("type", "wall_thickness_mm")}
 #: Label and drawn size may differ by this much (mm) before the difference is pointed out.
@@ -637,28 +639,57 @@ def _set_overlap(old_boxes: list[Box], new_boxes: list[Box]) -> float:
     return total / max(len(old_boxes), len(new_boxes))
 
 
+def _same_place(old_boxes: list[Box] | None, new_boxes: list[Box] | None) -> bool:
+    """Whether two entries are at the same place by their boxes: true when either has none."""
+    if not old_boxes or not new_boxes:
+        return True
+    if _place_key(old_boxes) == _place_key(new_boxes):
+        return True
+    return _set_overlap(old_boxes, new_boxes) >= PLACE_OVERLAP_MIN
+
+
+def _touching(old_boxes: list[Box] | None, new_boxes: list[Box] | None) -> bool:
+    """Whether any box of one overlaps any box of the other at all."""
+    return any(_box_iou(a, b) > 0 for a in old_boxes or [] for b in new_boxes or [])
+
+
 def match_by_place(
     earlier: list[dict[str, Any]],
     entries: list[dict[str, Any]],
     old_evidence: dict[str, list[Box]],
     new_evidence: dict[str, list[Box]],
+    *,
+    positional_ids: bool = False,
 ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
     """Pairs earlier draft entries with newly read entries one-to-one: first by exact id, then
     by exact evidence boxes, then by unique overlap within the reading tolerance
     (``PLACE_OVERLAP_MIN``) so slightly moved entities keep their user values across drawing
-    revisions without false-matching far or ambiguous moves."""
+    revisions without false-matching far or ambiguous moves.
+
+    ``positional_ids``: the ids are numbered in reading order (walls ``W3``, external faces
+    ``X2``), so on a revision the same id can name another entity. An id then pairs at once
+    only where the two places agree (or one has no boxes recorded); otherwise only when
+    neither entry was paired by place and their boxes still touch (a wall moved a little),
+    never across the drawing."""
     matched: list[tuple[dict[str, Any], dict[str, Any]]] = []
     used_old: set[int] = set()
     used_new: set[int] = set()
+    held: list[tuple[int, int]] = []  # positional ids at places that disagree
 
     # 1. Exact id.
     old_by_id = {e["id"]: idx for idx, e in enumerate(earlier) if e.get("id")}
     for ni, entry in enumerate(entries):
         oi = old_by_id.get(entry.get("id"))
-        if oi is not None and oi not in used_old:
-            matched.append((earlier[oi], entry))
-            used_old.add(oi)
-            used_new.add(ni)
+        if oi is None or oi in used_old:
+            continue
+        if positional_ids and not _same_place(
+            old_evidence.get(earlier[oi]["id"]), new_evidence.get(entry["id"])
+        ):
+            held.append((oi, ni))
+            continue
+        matched.append((earlier[oi], entry))
+        used_old.add(oi)
+        used_new.add(ni)
 
     # 2. Exact box set (e.g. a room renamed at the same geometry).
     by_place: dict[frozenset[tuple[float, float, float, float]], int | None] = {}
@@ -723,6 +754,15 @@ def match_by_place(
         used_old.add(oi)
         used_new.add(ni)
 
+    # 4. A positional id whose place moved a little, where nothing else took either entry.
+    for oi, ni in held:
+        if oi in used_old or ni in used_new:
+            continue
+        if _touching(old_evidence.get(earlier[oi]["id"]), new_evidence.get(entries[ni]["id"])):
+            matched.append((earlier[oi], entries[ni]))
+            used_old.add(oi)
+            used_new.add(ni)
+
     return matched
 
 
@@ -738,8 +778,19 @@ def _carry_over(
     entry whose id changed are updated."""
     renamed: dict[str, str] = {}
     kept = 0
+    # Entries just read name each other by their new ids: only what was entered before (and
+    # steps carried from an earlier face, which name earlier openings) is renamed below.
+    fresh = {id(e) for entries in new.values() for e in entries}
+    carried_steps: list[dict[str, Any]] = []
     for key, entries in new.items():
-        for old, entry in match_by_place(earlier[key], entries, old_evidence, new_evidence):
+        pairs = match_by_place(
+            earlier[key],
+            entries,
+            old_evidence,
+            new_evidence,
+            positional_ids=key in _POSITIONAL_IDS,
+        )
+        for old, entry in pairs:
             if old["id"] != entry["id"]:
                 renamed[old["id"]] = entry["id"]
             carried = False
@@ -747,6 +798,8 @@ def _carry_over(
                 if old.get(name) not in (None, False, {}, []) and old.get(name) != entry.get(name):
                     entry[name] = copy.deepcopy(old[name])
                     carried = True
+                    if name == "steps":
+                        carried_steps += entry["steps"]
             for name in _FILLED_FIELDS.get(key, ()):
                 if entry.get(name) is None and old.get(name) is not None:
                     entry[name] = old[name]
@@ -755,13 +808,19 @@ def _carry_over(
     for beam in model.get("beams", []):
         beam["room"] = renamed.get(beam.get("room"), beam.get("room"))
     for op in model.get("openings", []):
+        if id(op) in fresh:
+            continue
         op["spaces"] = [renamed.get(s, s) for s in op.get("spaces", [])]
         if op.get("wall"):
             op["wall"] = renamed.get(op["wall"], op["wall"])
+    steps = list(carried_steps)
     for face in model.get("external_faces", []):
+        if id(face) in fresh:
+            continue
         face["openings"] = [renamed.get(o, o) for o in face.get("openings", [])]
-        for step in face.get("steps", []):
-            step["openings"] = [renamed.get(o, o) for o in step.get("openings", [])]
+        steps += face.get("steps", [])
+    for step in steps:
+        step["openings"] = [renamed.get(o, o) for o in step.get("openings", [])]
     notes = []
     if kept:
         notes.append(

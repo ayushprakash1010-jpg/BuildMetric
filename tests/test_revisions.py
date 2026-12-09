@@ -258,6 +258,47 @@ def test_far_or_ambiguous_moves_do_not_false_match():
     assert matches == []
 
 
+def test_walls_numbered_again_keep_their_own_values_and_references():
+    """Wall ids are numbered in reading order: a revision with a new wall first renumbers the
+    others, so the wall read as GF-W1 before is GF-W2 now. Values set by hand follow the
+    place, references entered by hand are renamed, and what the revision reads is untouched."""
+    hall = _space("S1", "HALL", (100, 100, 200, 190), 3600, 3200)
+    a, b, c = (100, 188, 200, 194), (100, 96, 200, 102), (300, 400, 400, 406)
+    ex1 = _arch_extraction(spaces=[hall], walls=[_wall("W1", a, 3600), _wall("W2", b, 3600)])
+    first = apply_extraction(starter_model("Synthetic"), ex1, "GF")
+    model = first.model
+    assert [w["id"] for w in model["walls"]] == ["GF-W1", "GF-W2"]
+    model["walls"][0]["height_mm"] = 2750  # the wall at a
+    model["walls"][1]["height_mm"] = 3100  # the wall at b
+    # A ventilator entered by hand on the wall at b.
+    model["openings"].append(
+        {
+            "id": "GF-V-HAND",
+            "type": "V1",
+            "level": "GF",
+            "count": 1,
+            "spaces": [model["rooms"][0]["id"]],
+            "wall": "GF-W2",
+            "provenance": "USER_INPUT",
+        }
+    )
+
+    # Revision: a new wall at c is read first; the door is read on the wall at a (now GF-W2).
+    ex2 = _arch_extraction(
+        spaces=[hall],
+        walls=[_wall("W1", c, 3600), _wall("W2", a, 3600), _wall("W3", b, 3600)],
+        openings=[_opening("O1", "D1", (130, 188, 158, 194), ["S1"], "W2")],
+    )
+    again = apply_extraction(model, ex2, "GF", replace=True, previous_evidence=first.evidence)
+    heights = {w["id"]: w.get("height_mm") for w in again.model["walls"]}
+    # The new wall at c gets nothing by hand; a keeps 2750 and b keeps 3100 under their new ids.
+    assert heights == {"GF-W1": None, "GF-W2": 2750, "GF-W3": 3100}
+    walls_of = {o["id"]: o["wall"] for o in again.model["openings"]}
+    # The door read now stays on the wall it was read on (a = GF-W2); the ventilator entered
+    # by hand follows the wall at b to its new id GF-W3.
+    assert walls_of == {"GF-D1": "GF-W2", "GF-V-HAND": "GF-W3"}
+
+
 def test_moved_structural_beam_keeps_settings_and_bar_group_link():
     def struct_ex(length_mm: int, bbox: tuple[float, float, float, float]) -> DrawingExtraction:
         geom = StructureGeometry(

@@ -12,7 +12,7 @@ from decimal import Decimal
 from importlib import resources
 from itertools import pairwise
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -97,7 +97,8 @@ class ExternalPaintRules(ExternalFinishRules):
     one-face, reveal and sill settings and adds ``surface_factor`` for textured/corrugated faces
     when the contract or IS 1200 Part 15 specifies one (1.0 for flat smooth surfaces)."""
 
-    surface_factor: Dec = Field(default=Decimal("1.0"), gt=0)
+    #: Required like every convention (the preset gives 1.0, cited): never a silent default.
+    surface_factor: Dec = Field(gt=0)
 
 
 def _check_bands(bands: list[OpeningBand]) -> None:
@@ -371,8 +372,23 @@ class RuleSet(_Strict):
     def same_rules(self, other: RuleSet, *, amounts: bool = True) -> bool:
         """The same conventions and citations (names, status and confirmation aside). With
         ``amounts=False`` the amount rules and their citations are left out: the blocks of an
-        estimate are measured alike whatever their money is rounded to."""
-        return _conventions(self, amounts) == _conventions(other, amounts)
+        estimate are measured alike whatever their money is rounded to.
+
+        A rule block that one of the two lacks (written before it existed, e.g. a 0.7.0 rule
+        set without ``external_paint``) is left out too: a block whose rule set lacks it
+        measures nothing by it (those lines are MISSING_INFO), so it never measures otherwise.
+        Where both have the block, its values and citations must agree."""
+        mine, theirs = _conventions(self, amounts), _conventions(other, amounts)
+        for name in _OPTIONAL_BLOCKS:
+            if mine.get(name) is None or theirs.get(name) is None:
+                for data in (mine, theirs):
+                    data.pop(name, None)
+                    data["citations"] = {
+                        ref: text
+                        for ref, text in data["citations"].items()
+                        if not ref.startswith(f"{name}.")
+                    }
+        return mine == theirs
 
     def unconfirmed(self) -> RuleSet:
         return self.model_copy(
@@ -425,7 +441,16 @@ _IDENTITY = {
 }
 
 
-def _conventions(rules: RuleSet, amounts: bool) -> dict[str, object]:
+#: Rule blocks a rule set may lack (those added in later versions): measuring by a block a rule
+#: set lacks gives MISSING_INFO. The amount rules are compared as ``same_rules`` is asked.
+_OPTIONAL_BLOCKS = tuple(
+    name
+    for name, field in RuleSet.model_fields.items()
+    if name not in _IDENTITY and name != "amounts" and field.default is None
+)
+
+
+def _conventions(rules: RuleSet, amounts: bool) -> dict[str, Any]:
     """The rule set's conventions and citations, compared by ``RuleSet.same_rules``."""
     exclude = _IDENTITY - {"citations"}
     if not amounts:

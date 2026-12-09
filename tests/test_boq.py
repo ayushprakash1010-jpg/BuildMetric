@@ -280,3 +280,24 @@ def test_a_list_without_figures_reads_as_before():
     boq = [r for r in found.rows if r.sheet == "BOQ"]
     assert all((r.qty, r.rate, r.amount) == (None, None, None) for r in boq)
     assert boq[2].heading == "Miscellaneous:"  # the heading line above 7.3
+
+
+def test_original_mode_prefers_original_ts_and_ignores_agreement_and_revised_columns():
+    sheet = [
+        [
+            "Item No.",
+            "Description",
+            "Unit",
+            "Agreement Qty",
+            "Agreement Rate",
+            "Original T.S. Qty",
+            "T.S. Rate",
+            "Work Done Qty",
+            "Revised Qty",
+        ],
+        ["1", "PCC 1:4:8", "Cum", 12, 5000, 10, 4800, 8, 13],
+    ]
+    agr = read_boq(_workbook({"Comp": sheet}), "comp.xlsx")
+    orig = read_boq(_workbook({"Comp": sheet}), "comp.xlsx", mode="original")
+    assert (agr.rows[0].qty, agr.rows[0].rate) == (D("12"), D("5000"))
+    assert (orig.rows[0].qty, orig.rows[0].rate) == (D("10"), D("4800"))

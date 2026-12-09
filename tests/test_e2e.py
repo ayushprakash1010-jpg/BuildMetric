@@ -1486,3 +1486,122 @@ def test_drawing_revisions_journey(server, browser, tmp_path):
     assert after_model["rooms"][0]["finishes"] == {"flooring": "vitrified"}
     # The single 409 log is the deliberate replace-confirmation check on re-applying GF.
     assert len(errors) == 1 and "409 (Conflict)" in errors[0], errors
+
+
+def test_progress_and_deviation_journey(server, browser, tmp_path):
+    """End-to-end M7d journey: 2 blocks + Agreement + Extra item + Charges -> Progress bills
+    (RA-1, RA-2 copying from RA-1, over-executed qty) -> Original T.S. import + Adjustment ->
+    Run deviation -> check server figures -> Export Excel with Comparative & Revised sheets."""
+    import openpyxl
+
+    from tests.test_app_estimate import BLOCK_A, BLOCK_B
+
+    def project(name, model):
+        created = _send(server, "/api/projects", "POST", {"name": name})
+        pid = created["id"]
+        _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+        return pid
+
+    a = project("E2E Dev Block A", BLOCK_A)
+    b = project("E2E Dev Block B", BLOCK_B)
+    est = _send(
+        server,
+        "/api/estimates",
+        "POST",
+        {
+            "info": {"name_of_work": "E2E Deviation Campus"},
+            "blocks": [
+                {"id": "A", "name": "Hostel", "project": a},
+                {"id": "B", "name": "Canteen", "project": b},
+            ],
+            "agreement": [
+                {"code": "1", "description": "Flooring", "unit": "Sqm", "qty": "40", "rate": "20"}
+            ],
+            "charges": {
+                "agreement": [{"name": "GST", "percent": "18", "base": "total", "citation": "Tax"}],
+                "extra": [],
+            },
+        },
+    )
+    eid = est["meta"]["id"]
+
+    # Build an Original T.S. xlsx sheet alongside Agreement columns to prove selective import.
+    ts_xlsx = tmp_path / "orig_ts.xlsx"
+    wb_ts = openpyxl.Workbook()
+    ws_ts = wb_ts.active
+    ws_ts.title = "Orig"
+    ws_ts.append(
+        ["Item No.", "Description", "Unit", "Orig T.S. Qty", "Orig T.S. Rate", "Agreement Qty"]
+    )
+    ws_ts.append(["1", "Flooring", "Sqm", 30, 18, 40])
+    wb_ts.save(ts_xlsx)
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+
+    # 1. Open Progress tab, add RA-1, then RA-2 copying from RA-1 and over-executing item 1.
+    page.goto(f"{server}/#/e/{eid}/progress")
+    bills = panel("Progress bills (RA bills)")
+    bills.wait_for(timeout=30000)
+    bills.locator("label.field", has_text="Bill label").locator("input").fill("RA-1")
+    bills.get_by_role("button", name="Add bill").click()
+    qty_p = panel("Cumulative quantities up to RA-1 (latest)")
+    qty_p.locator("input[data-code='1']").fill("10")
+    qty_p.locator("input[data-code='1']").press("Tab")
+    saved()
+
+    bills.locator("label.field", has_text="Bill label").locator("input").fill("RA-2")
+    bills.get_by_role("button", name="Add bill").click()
+    qty2 = panel("Cumulative quantities up to RA-2 (latest)")
+    qty2.get_by_role("button", name="Copy quantities from RA-1").click()
+    assert qty2.locator("input[data-code='1']").input_value() == "10"
+    qty2.locator("input[data-code='1']").fill("50")  # exceeds revised 35.520!
+    qty2.locator("input[data-code='1']").press("Tab")
+    saved()
+
+    # 2. Switch to Deviation tab, import Original T.S., add Section C rebate, run deviation.
+    page.locator("#estimate-tabs a[data-tab=deviation]").click()
+    imp = panel("Import Original T.S. from file")
+    imp.locator("input[type=file]").set_input_files(str(ts_xlsx))
+    imp.get_by_role("button", name="Import ticked Original T.S. items").wait_for(timeout=30000)
+    imp.get_by_role("button", name="Import ticked Original T.S. items").click()
+    panel("Comparative & Deviation Statement").get_by_text("Original T.S. imported").wait_for()
+
+    adj = panel("Section C adjustments (rebate / lump-sum)")
+    adj.locator("label.field", has_text="Description").locator("input").fill("Rebate")
+    adj.locator("label.field", has_text="Amount (Rs.)").locator("input").fill("-100")
+    adj.get_by_role("button", name="Add adjustment").click()
+    saved()
+
+    page.get_by_role("button", name="Run deviation").click()
+    summary = panel("Deviation Summary")
+    summary.wait_for(timeout=30000)
+    table = panel("Comparative & Deviation Table")
+    row1 = table.locator("tr[data-item='1']")
+    # Revised 35.520, Done 50, To be done -14.480 (flagged warn), Saving 4.480
+    assert row1.locator("td[data-col='done-qty']").inner_text().strip() == "50"
+    tbd = row1.locator("td[data-col='tbd-qty']")
+    assert tbd.inner_text().strip() == "-14.480"
+    assert "warn" in (tbd.get_attribute("class") or "")
+    assert row1.locator("td[data-col='saving-qty']").inner_text().strip() == "4.480"
+
+    # 3. Export Excel and confirm both M7d sheets exist.
+    with page.expect_download() as dl:
+        page.get_by_role("button", name="Export Excel (Revised Abstract & Comparative)").click()
+    out_xlsx = tmp_path / "e2e_dev.xlsx"
+    dl.value.save_as(out_xlsx)
+    wb = openpyxl.load_workbook(out_xlsx, read_only=True)
+    assert "Comparative Statement" in wb.sheetnames
+    assert "Revised Abstract" in wb.sheetnames
+    assert errors == []

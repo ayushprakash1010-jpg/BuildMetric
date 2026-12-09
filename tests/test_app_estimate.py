@@ -758,3 +758,119 @@ def test_matching_agreement_items_are_updated_only_when_asked(client):
     refused = send(update="true", apply="true", rows=["BOQ!3"])
     assert refused.status_code == 422
     assert client.app.state.store.estimate_bytes(eid) == before
+
+
+def _original_ts_file() -> bytes:
+    """Comparative/TS sheet containing Original TS columns alongside Agreement columns."""
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "TS"
+    for row in [
+        [
+            "Item No.",
+            "Description",
+            "Unit",
+            "Original T.S. Qty",
+            "Original T.S. Rate",
+            "Original T.S. Amount",
+            "Agreement Qty",
+            "Rate",
+        ],
+        ["1", "Item 1", "Sqm", "30", "18.00", "540.00", "40", "20"],
+        ["2", "Unknown TS item", "Sqm", "5", "10", "50", "5", "10"],
+        ["9", "Wrong unit", "Cum", "2", "10", "20", "2", "10"],
+        ["10", "Negative rate", "Sqm", "2", "-5", "-10", "2", "10"],
+    ]:
+        sheet.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_original_import_progress_adjustments_and_deviation_api_flow(client):
+    a = _project(client, "Dev A", BLOCK_A)
+    b = _project(client, "Dev B", BLOCK_B)
+    eid = _estimate(client, ("A", a), ("B", b))
+    shown = client.get(f"/api/estimates/{eid}").json()["estimate"]
+    shown["agreement"] = [
+        {"code": "1", "description": "Flooring", "unit": "Sqm", "qty": "40", "rate": "20"},
+        {"code": "9", "description": "Wrong unit test", "unit": "Sqm", "qty": "5", "rate": "10"},
+        {"code": "10", "description": "Neg rate test", "unit": "Sqm", "qty": "5", "rate": "10"},
+    ]
+    shown["extra_items"] = [
+        {
+            "code": "X1",
+            "description": "Extra item",
+            "unit": "Nos",
+            "rate": "50",
+            "rate_source": "SOR",
+        }
+    ]
+    shown["charges"] = {
+        "agreement": [{"name": "GST", "percent": "18", "base": "total", "citation": "Tax"}],
+        "extra": [],
+    }
+    assert client.put(f"/api/estimates/{eid}", json=shown).status_code == 200
+
+    # Preview Original T.S. import (prefers Original TS columns; blocks invalid rows).
+    files = {"file": ("ts.xlsx", io.BytesIO(_original_ts_file()))}
+    prev = client.post(f"/api/estimates/{eid}/original/import", files=files).json()
+    states = {r["code"]: (r["state"], r["addable"], r["qty"], r["rate"]) for r in prev["rows"]}
+    assert states["1"] == ("new", True, "30", "18.00")
+    assert states["2"][:2] == ("not_in_agreement", False)
+    assert states["9"][:2] == ("unit_differs", False)
+    assert states["10"][:2] == ("negative", False)
+
+    # Apply ticks item 1 only; rejected on unknown rows or non-addable rows.
+    assert (
+        client.post(
+            f"/api/estimates/{eid}/original/import",
+            files={"file": ("ts.xlsx", io.BytesIO(_original_ts_file()))},
+            data={"apply": "true", "rows": ["TS!3"]},
+        ).status_code
+        == 422
+    )
+    applied = client.post(
+        f"/api/estimates/{eid}/original/import",
+        files={"file": ("ts.xlsx", io.BytesIO(_original_ts_file()))},
+        data={"apply": "true"},
+    )
+    assert applied.status_code == 200
+    assert applied.json()["imported"] == {"items": 1, "updated": 0, "review_notes": 0}
+
+    # Add cumulative progress bills (item 1 over-executed to 50 > 35.520) and an adjustment.
+    stored = applied.json()["estimate"]["estimate"]
+    stored["progress"] = [
+        {"bill": "RA-1", "date": "2026-11-01", "quantities": {"1": "50"}},
+    ]
+    stored["adjustments"] = [
+        {"description": "Rebate", "amount": "-100", "applies_to": "both", "citation": "C1"}
+    ]
+    saved = client.put(f"/api/estimates/{eid}", json=stored)
+    assert saved.status_code == 200
+    log = client.get(f"/api/estimates/{eid}/audit").json()
+    assert any("progress changed" in entry["detail"] for entry in log)
+    assert any(entry["action"] == "original T.S. imported from a BOQ file" for entry in log)
+
+    # Server takeoff computes full deviation breakdown; Excel exports both new sheets.
+    res = client.post(f"/api/estimates/{eid}/takeoff").json()
+    dev = res["deviation"]
+    assert dev is not None
+    assert dev["latest_bill"] == "RA-1"
+    line1 = next(ln for ln in dev["agreement"]["lines"] if ln["code"] == "1")
+    # Block A (11.520) + Block B (24.000) = 35.520; done = 50 -> tbd = -14.480; saving = 4.480.
+    assert (line1["revised_qty"], line1["done_qty"], line1["to_be_done_qty"]) == (
+        "35.520",
+        "50",
+        "-14.480",
+    )
+    assert (line1["saving_qty"], line1["excess_qty"], line1["exceeds_revised"]) == (
+        "4.480",
+        "0",
+        True,
+    )
+    wb_res = client.get(f"/api/estimates/{eid}/export.xlsx")
+    assert wb_res.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(wb_res.content), read_only=True)
+    assert "Comparative Statement" in wb.sheetnames
+    assert "Revised Abstract" in wb.sheetnames

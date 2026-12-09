@@ -362,6 +362,20 @@ def _unpriced_line(
     )
 
 
+def apply_charge_chain(
+    total: Decimal | None, charges: list[Charge], rules: AmountRules | None
+) -> tuple[list[Decimal | None], Decimal | None]:
+    """Each charge ROUND(base x percent / 100, charge_decimals) in order, then ``total`` with
+    all charges added."""
+    applied: list[Decimal | None] = []
+    running = total
+    for charge in charges:
+        c = _charge(charge, total, running, rules)
+        applied.append(c)
+        running = None if running is None or c is None else running + c
+    return applied, running
+
+
 def _section(
     kind: str, lines: list[AmountLine], charges: list[Charge], rules: AmountRules | None
 ) -> AmountSection:
@@ -373,14 +387,16 @@ def _section(
             line.agreement_status or Status.MISSING_INFO for line in lines
         )
         agreement_total = _total([line.agreement_amount for line in lines], rules)
-    amounts: list[ChargeAmount] = []
-    running_a, running_m = agreement_total, measured_total
-    for charge in charges:
-        a = _charge(charge, agreement_total, running_a, rules)
-        m = _charge(charge, measured_total, running_m, rules)
-        amounts.append(ChargeAmount(charge=charge, agreement=a, measured=m))
-        running_a = None if running_a is None or a is None else running_a + a
-        running_m = None if running_m is None or m is None else running_m + m
+    applied_a, running_a = (
+        apply_charge_chain(agreement_total, charges, rules)
+        if kind == "agreement"
+        else ([None] * len(charges), None)
+    )
+    applied_m, running_m = apply_charge_chain(measured_total, charges, rules)
+    amounts = [
+        ChargeAmount(charge=charge, agreement=a if kind == "agreement" else None, measured=m)
+        for charge, a, m in zip(charges, applied_a, applied_m, strict=True)
+    ]
     return AmountSection(
         kind=kind,  # type: ignore[arg-type]
         lines=lines,
@@ -394,18 +410,26 @@ def _section(
     )
 
 
-def _amount(qty: Decimal | None, rate: Decimal | None, rules: AmountRules | None) -> Decimal | None:
+def item_amount(
+    qty: Decimal | None, rate: Decimal | None, rules: AmountRules | None
+) -> Decimal | None:
     if qty is None or rate is None or rules is None:
         return None
     return round_half_up(qty * rate, rules.item_decimals)
 
 
-def _total(amounts: list[Decimal | None], rules: AmountRules | None) -> Decimal | None:
+_amount = item_amount
+
+
+def sum_amounts(amounts: list[Decimal | None], rules: AmountRules | None) -> Decimal | None:
     """The amounts known, added up (the status of the section says when some are missing);
     None without amount rules."""
     if rules is None:
         return None
     return sum((a for a in amounts if a is not None), Decimal(0))
+
+
+_total = sum_amounts
 
 
 def _charge(

@@ -9,6 +9,7 @@ later.
 
 from __future__ import annotations
 
+from datetime import date as dt_date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -156,6 +157,45 @@ class Charges(_Strict):
     extra: list[Charge] = Field(default_factory=list)
 
 
+class OriginalItem(_Strict):
+    """One item from the original technical sanction (T.S.), keyed by agreement item code."""
+
+    code: BoqCode
+    qty: Dec | None = Field(None, ge=0)
+    rate: Dec | None = Field(None, ge=0)
+    remark: str | None = None
+
+
+class ProgressBill(_Strict):
+    """Cumulative quantities executed up to a running account (RA) bill, per BOQ code."""
+
+    bill: str = Field(min_length=1)
+    date: dt_date | None = None
+    entered_by: str | None = None
+    note: str | None = None
+    quantities: dict[BoqCode, Dec] = Field(default_factory=dict)
+
+    @field_validator("quantities")
+    @classmethod
+    def _non_negative_quantities(cls, value: dict[str, Dec]) -> dict[str, Dec]:
+        bad = sorted(k for k, v in value.items() if v < 0)
+        if bad:
+            raise ValueError(
+                f"progress quantities must be 0 or more (negative on {', '.join(bad)})"
+            )
+        return value
+
+
+class Adjustment(_Strict):
+    """An explicit lump-sum adjustment in Section C of the comparative statement (e.g. price
+    adjustment / escalation), never computed from an unstated formula."""
+
+    description: str = Field(min_length=1)
+    amount: Dec
+    applies_to: Literal["both", "executed", "revised"] = "both"
+    citation: str | None = None
+
+
 class Estimate(_Strict):
     schema_version: Literal["0.1"] = "0.1"
     info: EstimateInfo
@@ -164,6 +204,11 @@ class Estimate(_Strict):
     agreement: list[AgreementItem] = Field(default_factory=list)
     extra_items: list[ExtraItem] = Field(default_factory=list)
     charges: Charges = Field(default_factory=Charges)
+    #: Original technical sanction quantities and rates, cumulative RA bill progress, and Section C
+    #: adjustments (M7d).
+    original: list[OriginalItem] = Field(default_factory=list)
+    progress: list[ProgressBill] = Field(default_factory=list)
+    adjustments: list[Adjustment] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _unique_blocks(self) -> Estimate:
@@ -200,12 +245,35 @@ class Estimate(_Strict):
             raise ValueError("charges.agreement are given, but the estimate has no agreement items")
         if self.charges.extra and not extra:
             raise ValueError("charges.extra are given, but the estimate has no extra_items")
+        orig_codes = [row.code for row in self.original]
+        twice_orig = sorted({c for c in orig_codes if orig_codes.count(c) > 1})
+        if twice_orig:
+            raise ValueError(f"original: BOQ item(s) {', '.join(twice_orig)} are given twice")
+        bill_names = [b.bill.strip().casefold() for b in self.progress]
+        twice_bills = sorted(
+            {
+                b.bill.strip()
+                for b in self.progress
+                if bill_names.count(b.bill.strip().casefold()) > 1
+            }
+        )
+        if twice_bills:
+            raise ValueError(f"progress: bill(s) {', '.join(twice_bills)} are given twice")
+        if (self.original or self.progress or self.adjustments) and not (agreement or extra):
+            raise ValueError(
+                "original, progress and adjustments require agreement items or extra_items"
+            )
         return self
 
     @property
     def priced(self) -> bool:
         """The estimate prices its items: it has agreement items or extra items."""
         return any(row.code is not None for row in self.agreement) or bool(self.extra_items)
+
+    @property
+    def has_deviation(self) -> bool:
+        """The estimate tracks progress / original TS / comparative deviations (M7d)."""
+        return bool(self.original or self.progress or self.adjustments)
 
     def block(self, block_id: str) -> Block:
         return next(b for b in self.blocks if b.id == block_id)

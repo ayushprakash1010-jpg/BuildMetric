@@ -821,6 +821,19 @@ charge and total is the server's.
 - **Charges.** Two ordered lists, on the agreement items and on the extra items: each charge's
   name, percentage (a rebate is negative), base (the items' total, or the running total with
   the charges above it) and citation, all required.
+- **Progress.** Running account (RA) bills in chronological order, holding cumulative executed
+  quantities up to each bill. Omitting an item in a submitted bill counts as 0 executed;
+  use **Copy quantities from …** to start the next RA bill from the previous one. Negative
+  quantities are refused; cumulative decreases or work done exceeding the revised measured qty
+  are flagged (with the negative balance kept).
+- **Deviation.** Optional **Original T.S.** quantities and rates (entered by hand, seeded from
+  agreement items, or imported via **Import Original T.S. from file**, which prefers Original T.S.
+  / Sanction columns cleanly), plus **Section C adjustments** (signed lump sums on executed,
+  revised or both). **Run deviation** shows the server-computed **Comparative & Deviation
+  Statement** (`Saving = MAX(Agreement - Revised, 0)`, `Excess = MAX(Revised - Agreement, 0)`,
+  work done, balance to be done, section charges and `%` deviations). **Export Excel** adds the
+  **Comparative Statement** and **Revised Abstract** sheets alongside **Abstract** and
+  **Extra Items**.
 - **Abstract.** With an agreement or extra items, the **Abstract of cost** comes first: each
   agreement item under its heading with its agreement quantity, rate and amount and its measured
   quantity and amount, the totals, each charge and the totals with the charges; the extra items
@@ -908,4 +921,5 @@ committed.
   stepped roof) comes from what you enter.
 - Raw drawing-to-drawing overlay comparisons are not drawn yet: upload a revision (keeping
   your settings and edits) and compare the takeoff with a frozen baseline on the **Changes** tab
-  (section 7). Work done, deviation statements and materials consumption are not worked out yet.
+  (section 7). Materials consumption (coefficient tables) and department template profiles are not
+  built yet.

@@ -8,8 +8,8 @@ const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "open
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "changes", "history"];
-const ESTIMATE_TABS = ["blocks", "agreement", "extra", "charges", "abstract", "changes"];
-const ESTIMATE_TAB_LABELS = { blocks: "Blocks", agreement: "Agreement", extra: "Extra items", charges: "Charges", abstract: "Abstract", changes: "Changes" };
+const ESTIMATE_TABS = ["blocks", "agreement", "extra", "charges", "progress", "deviation", "abstract", "changes"];
+const ESTIMATE_TAB_LABELS = { blocks: "Blocks", agreement: "Agreement", extra: "Extra items", charges: "Charges", progress: "Progress", deviation: "Deviation", abstract: "Abstract", changes: "Changes" };
 
 const state = {
   info: null,
@@ -48,6 +48,7 @@ const state = {
   estimateResult: null,
   estimateNotice: null, // what an import or a copy did, shown once by the next view
   revisionNotice: null, // what uploading a drawing revision carried over, and edits that stopped matching
+  progressBillIndex: null, // active bill index in the Progress tab
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -294,7 +295,7 @@ async function loadEstimate(eid) {
 async function leaveEstimate() {
   if (!state.eid) return;
   await saveEstimate();
-  Object.assign(state, { eid: null, estimate: null, estimateDraft: null, estimateDirty: false, estimateErrors: [], estimateResult: null, estimateNotice: null });
+  Object.assign(state, { eid: null, estimate: null, estimateDraft: null, estimateDirty: false, estimateErrors: [], estimateResult: null, estimateNotice: null, progressBillIndex: null });
 }
 
 async function loadProject(pid) {
@@ -344,6 +345,8 @@ function render() {
     agreement: viewAgreement,
     extra: viewExtraItems,
     charges: viewCharges,
+    progress: viewProgress,
+    deviation: viewDeviation,
     abstract: viewEstimateAbstract,
     // Both a project and an estimate have a Changes tab.
     changes: () => (state.eid ? viewEstimateChanges() : viewProjectChanges()),
@@ -5038,4 +5041,518 @@ async function viewEstimateChanges() {
       location.hash = projectHash(block.project, "takeoff");
     },
   });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Progress (cumulative RA bills) and Deviation / Comparative Statement (M7d).
+// Every total, charge, saving, excess, balance and % difference comes from the server.
+
+function billableEstimateItems(draft) {
+  const out = [];
+  for (const row of draft.agreement || []) {
+    if (!isHeading(row) && row.code) out.push({ kind: "Agreement", code: String(row.code), description: row.description || "", unit: row.unit || "", qty: row.qty });
+  }
+  for (const row of draft.extra_items || []) {
+    if (row.code) out.push({ kind: "Extra", code: String(row.code), description: row.description || "", unit: row.unit || "", qty: null });
+  }
+  return out;
+}
+
+async function viewProgress() {
+  const draft = state.estimateDraft;
+  draft.progress = draft.progress || [];
+  const bills = draft.progress;
+  const [errors, showErrors] = estimateErrorBox();
+  const notice = estimateNotice();
+  if (bills.length && (state.progressBillIndex === null || state.progressBillIndex >= bills.length || state.progressBillIndex < 0)) {
+    state.progressBillIndex = bills.length - 1;
+  } else if (!bills.length) {
+    state.progressBillIndex = null;
+  }
+
+  const billsBody = h("tbody");
+  const qtyBox = h("div");
+
+  const drawQtyPanel = () => {
+    if (state.progressBillIndex === null || !bills[state.progressBillIndex]) {
+      qtyBox.replaceChildren(panel("Cumulative work done", h("p", { class: "muted" }, "Add a progress bill above to enter cumulative quantities up to that bill.")));
+      return;
+    }
+    const idx = state.progressBillIndex;
+    const bill = bills[idx];
+    bill.quantities = bill.quantities || {};
+    const items = billableEstimateItems(draft);
+    const known = new Set(items.map((x) => x.code));
+    const unknown = Object.keys(bill.quantities).filter((c) => !known.has(c)).sort(natural);
+    const prev = idx > 0 ? bills[idx - 1] : null;
+    const devLines = new Map([
+      ...(state.estimateResult?.deviation?.agreement?.lines || []),
+      ...(state.estimateResult?.deviation?.extra?.lines || []),
+    ].map((ln) => [String(ln.code), ln]));
+
+    const rows = [
+      ...items.map((it) => ({ ...it, unknown: false })),
+      ...unknown.map((c) => ({ kind: "Unknown", code: c, description: "Not in agreement or extra items", unit: "", qty: null, unknown: true })),
+    ];
+
+    const copyPrev = () => {
+      if (!prev) return;
+      bill.quantities = structuredClone(prev.quantities || {});
+      estimateChanged();
+      drawBills();
+      drawQtyPanel();
+    };
+
+    qtyBox.replaceChildren(
+      panel(
+        `Cumulative quantities up to ${bill.bill}${idx === bills.length - 1 ? " (latest)" : ""}`,
+        h("p", { class: "hint" }, "Enter cumulative executed quantities from the start of the work up to this bill. Omitting an item in a submitted bill counts as 0 executed; values cannot be negative. If cumulative work done exceeds the measured revised qty, the server flags it and keeps the negative balance."),
+        prev ? h("div", { class: "row", style: "margin-bottom:8px" }, h("button", { onclick: copyPrev }, `Copy quantities from ${prev.bill}`)) : null,
+        rows.length
+          ? h("div", { class: "table-wrap", style: "max-height:60vh" }, h("table", { class: "edit progress-quantities" }, h("thead", {}, h("tr", {}, ["Item no.", "Section", "Description", "Unit", "Agreement qty", "Cumulative done qty", "Revised qty", "To be done"].map((t) => h("th", { class: ["Agreement qty", "Cumulative done qty", "Revised qty", "To be done"].includes(t) ? "num" : null }, t)))), h("tbody", {}, rows.map((it) => {
+              const dl = devLines.get(it.code);
+              const qInput = h("input", {
+                value: fmt(bill.quantities[it.code]),
+                inputmode: "decimal",
+                "data-code": it.code,
+                placeholder: "0 (if omitted)",
+              });
+              const mark = () => {
+                const raw = bill.quantities[it.code];
+                qInput.classList.toggle("bad", raw !== undefined && (!DECIMAL_TEXT.test(String(raw)) || String(raw).startsWith("-")));
+              };
+              qInput.addEventListener("change", () => {
+                const v = figureText(qInput.value);
+                if (v) bill.quantities[it.code] = v;
+                else delete bill.quantities[it.code];
+                qInput.value = fmt(bill.quantities[it.code]);
+                mark();
+                estimateChanged();
+                drawBills();
+              });
+              mark();
+              return h(
+                "tr",
+                { "data-code": it.code },
+                h("td", {}, it.code, it.unknown ? h("span", { class: "err" }, " (unknown)") : null),
+                h("td", {}, it.kind),
+                h("td", {}, it.description),
+                h("td", {}, it.unit),
+                h("td", { class: "num" }, it.qty ?? "—"),
+                h("td", { class: "num" }, qInput),
+                h("td", { class: "num" }, dl?.revised_qty ?? "—"),
+                h("td", { class: dl?.exceeds_revised ? "num warn" : "num" }, dl?.to_be_done_qty ?? "—"),
+              );
+            }))))
+          : h("p", { class: "muted" }, "Add agreement or extra items first."),
+      ),
+    );
+  };
+
+  const drawBills = () => {
+    billsBody.replaceChildren(
+      ...bills.map((bill, i) => {
+        const selectBtn = h("button", {
+          class: i === state.progressBillIndex ? "small primary" : "small",
+          onclick: () => {
+            state.progressBillIndex = i;
+            drawBills();
+            drawQtyPanel();
+          },
+        }, i === state.progressBillIndex ? "Editing" : "Edit qty");
+        const count = Object.keys(bill.quantities || {}).length;
+        const nameInput = textInput(bill, "bill", { required: true, width: 120 });
+        nameInput.addEventListener("change", () => {
+          nameInput.closest("tr").dataset.bill = bill.bill || "";
+          drawQtyPanel();
+        });
+        return h(
+          "tr",
+          { "data-bill": bill.bill, class: i === state.progressBillIndex ? "focus" : null },
+          h("td", {}, String(i + 1)),
+          h("td", {}, nameInput),
+          h("td", {}, textInput(bill, "date", { width: 110, title: "YYYY-MM-DD" })),
+          h("td", {}, textInput(bill, "entered_by", { width: 140 })),
+          h("td", { class: "num" }, String(count)),
+          h("td", {}, textInput(bill, "note", { width: 200 })),
+          h("td", { class: "nowrap" }, selectBtn),
+          listButtons(bills, i, () => {
+            if (state.progressBillIndex !== null && state.progressBillIndex >= bills.length) {
+              state.progressBillIndex = bills.length ? bills.length - 1 : null;
+            }
+            drawBills();
+            drawQtyPanel();
+          }, `bill ${bill.bill}`),
+        );
+      }),
+    );
+  };
+  drawBills();
+  drawQtyPanel();
+  state.afterSave = showErrors;
+
+  const addBill = addForm(
+    [
+      ["bill", "Bill label", "text", { required: true, width: 120, placeholder: "e.g. RA-1" }],
+      ["date", "Date", "text", { width: 110, placeholder: "YYYY-MM-DD" }],
+      ["entered_by", "Entered by", "text", { width: 140 }],
+      ["note", "Note", "text", { width: 200 }],
+    ],
+    "Add bill",
+    (entry) => {
+      bills.push({ ...entry, quantities: {} });
+      state.progressBillIndex = bills.length - 1;
+      drawBills();
+      drawQtyPanel();
+    },
+  );
+
+  return [
+    panel(
+      "Progress bills (RA bills)",
+      h("p", { class: "hint" }, "Record running account (RA) bills in chronological order; the last bill in this list is taken as cumulative work done to date. Saving checks that quantities are non-negative and flags unknown BOQ codes or cumulative decreases."),
+      notice,
+      errors,
+      h("div", { class: "table-wrap" }, h("table", { class: "edit progress-bills" }, h("thead", {}, h("tr", {}, ["#", "Bill", "Date", "Entered by", "Items entered", "Note", "", ""].map((t) => h("th", { class: t === "Items entered" ? "num" : null }, t)))), billsBody)),
+      addBill,
+    ),
+    qtyBox,
+  ];
+}
+
+function originalImport() {
+  const file = h("input", { type: "file", accept: ".xlsx,.xlsm,.csv" });
+  const out = h("div");
+  const read = async (sheets) => {
+    if (!file.files.length) return;
+    if (!(await savedEstimate())) return;
+    const chosen = file.files[0];
+    const form = new FormData();
+    form.append("file", chosen);
+    for (const s of sheets || []) form.append("sheets", s);
+    out.replaceChildren(h("p", { class: "muted" }, "Reading…"));
+    try {
+      const r = await api("POST", estimateUrl("/original/import"), form, true);
+      out.replaceChildren(originalPreview(r, chosen, sheets, read));
+    } catch (e) {
+      out.replaceChildren(h("p", { class: "err" }, e.message), sheets ? h("button", { onclick: () => read(null) }, "Read every sheet") : null);
+    }
+  };
+  file.addEventListener("change", () => read(null));
+  return panel(
+    "Import Original T.S. from file",
+    h("p", { class: "hint" }, "Reads Original Technical Sanction (T.S.) quantities, rates and amounts from an Excel/CSV file (preferring Original T.S. / Sanction columns and leaving Agreement, Work Done or Revised columns unread). Only matching Agreement item numbers can be imported."),
+    field("Original T.S. file", file),
+    out,
+  );
+}
+
+function originalPreview(r, file, sheets, reread) {
+  const ticked = new Set(r.rows.filter((row) => row.addable).map((row) => row.key));
+  const failed = h("div");
+  const many = r.sheets.length > 1;
+  const apply = async () => {
+    if (!ticked.size) return alert("Tick the rows to import.");
+    if (!(await savedEstimate())) return;
+    const form = new FormData();
+    form.append("file", file);
+    for (const s of sheets || []) form.append("sheets", s);
+    for (const row of r.rows) if (ticked.has(row.key)) form.append("rows", row.key);
+    form.append("apply", "true");
+    try {
+      const done = await api("POST", estimateUrl("/original/import"), form, true);
+      const n = done.imported;
+      replaceEstimate(done.estimate, `Original T.S. imported from ${file.name}: ${n.items} added, ${n.updated} updated.`);
+    } catch (e) {
+      failed.replaceChildren(h("p", { class: "err" }, e.message), h("ul", { class: "issues err" }, (e.detail?.problems || []).map((p) => h("li", {}, p))));
+    }
+  };
+  const LABELS = {
+    update: ["warn", " updates existing Original T.S."],
+    not_in_agreement: ["prov", " not in agreement"],
+    unit_differs: ["err", " unit differs"],
+    clash: ["warn", " number used twice"],
+  };
+  const body = r.rows.map((row) => h(
+    "tr",
+    { "data-key": row.key },
+    h("td", {}, h("input", { type: "checkbox", checked: ticked.has(row.key), disabled: !row.addable, title: row.why, onchange: (e) => (e.target.checked ? ticked.add(row.key) : ticked.delete(row.key)) })),
+    h("td", {}, row.code || "—", LABELS[row.state] ? h("span", { class: LABELS[row.state][0] }, LABELS[row.state][1]) : null),
+    h("td", {}, row.description),
+    h("td", {}, row.unit ?? (row.unit_text || "")),
+    h("td", { class: "num" }, row.qty ?? (row.qty_text ? `${row.qty_text} ?` : "")),
+    h("td", { class: "num" }, row.rate ?? (row.rate_text ? `${row.rate_text} ?` : "")),
+    h("td", { class: "num" }, row.amount ?? (row.amount_text ? `${row.amount_text} ?` : "")),
+    h("td", { class: row.amount_differs ? "num err" : "num" }, row.computed_amount ?? ""),
+    h("td", { class: "notes" }, row.addable ? row.review_note || "" : h("span", { class: "err" }, row.why)),
+  ));
+  return h(
+    "div",
+    {},
+    sheetPicker(r, reread),
+    h("p", { class: "notes" }, `${r.rows.length} row(s) found${many ? ` across ${r.sheets.length} sheet(s)` : ""}. `, r.notes.join(" ")),
+    h("div", { class: "table-wrap", style: "max-height:50vh" }, table(["", "Item no.", "Description", "Unit", "Orig T.S. qty", "Orig T.S. rate", "File amount", r.item_decimals === null ? "Computed" : `ROUND(qty × rate, ${r.item_decimals})`, "To check"], body, { class: "original-preview", num: ["Orig T.S. qty", "Orig T.S. rate", "File amount"] })),
+    h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: apply }, "Import ticked Original T.S. items")),
+    failed,
+  );
+}
+
+const APPLIES_TO = {
+  both: "Executed & Revised (both)",
+  executed: "Executed only",
+  revised: "Revised only",
+};
+
+async function viewDeviation() {
+  const draft = state.estimateDraft;
+  draft.original = draft.original || [];
+  draft.adjustments = draft.adjustments || [];
+  const [errors, showErrors] = estimateErrorBox();
+  const notice = estimateNotice();
+  const out = h("div");
+  const failed = h("p", { class: "err" });
+  const origBody = h("tbody");
+  const adjBody = h("tbody");
+
+  const agrDesc = new Map((draft.agreement || []).filter((r) => !isHeading(r) && r.code).map((r) => [String(r.code), r.description || ""]));
+
+  const drawOrig = () => {
+    origBody.replaceChildren(
+      ...draft.original.map((row, i) => {
+        const code = textInput(row, "code", { required: true, width: 70 });
+        code.addEventListener("change", () => (code.closest("tr").dataset.code = row.code || ""));
+        return h(
+          "tr",
+          { "data-code": row.code },
+          h("td", {}, code),
+          h("td", { class: "notes" }, agrDesc.get(String(row.code)) || h("span", { class: "warn" }, "not in agreement")),
+          h("td", { class: "num" }, figureInput(row, "qty")),
+          h("td", { class: "num" }, figureInput(row, "rate")),
+          h("td", {}, textInput(row, "remark")),
+          listButtons(draft.original, i, drawOrig, `Original T.S. item ${row.code}`),
+        );
+      }),
+    );
+  };
+  drawOrig();
+
+  const seedOrig = () => {
+    const have = new Set(draft.original.map((o) => String(o.code)));
+    let added = 0;
+    for (const r of draft.agreement || []) {
+      if (!isHeading(r) && r.code && !have.has(String(r.code))) {
+        draft.original.push({ code: String(r.code) });
+        have.add(String(r.code));
+        added += 1;
+      }
+    }
+    if (!added) return alert("All agreement items are already listed.");
+    drawOrig();
+    estimateChanged();
+  };
+
+  const addOrig = addForm(
+    [
+      ["code", "Item no.", "text", { required: true, width: 70 }],
+      ["qty", "Orig T.S. qty", "figure"],
+      ["rate", "Orig T.S. rate", "figure"],
+      ["remark", "Remark", "text", { width: 180 }],
+    ],
+    "Add Original T.S. item",
+    (entry) => {
+      if (draft.original.some((o) => String(o.code) === String(entry.code))) return `Item ${entry.code} is already in Original T.S.`;
+      draft.original.push(entry);
+      drawOrig();
+    },
+  );
+
+  const drawAdj = () => {
+    adjBody.replaceChildren(
+      ...draft.adjustments.map((row, i) => {
+        const appSel = h("select", {}, Object.entries(APPLIES_TO).map(([v, lbl]) => h("option", { value: v, selected: (row.applies_to || "both") === v }, lbl)));
+        appSel.addEventListener("change", () => {
+          row.applies_to = appSel.value;
+          estimateChanged();
+        });
+        return h(
+          "tr",
+          { "data-adj": row.description },
+          h("td", {}, textInput(row, "description", { required: true, width: 240 })),
+          h("td", { class: "num" }, figureInput(row, "amount", { required: true, title: "Signed lump-sum amount in rupees; use negative for deductions/rebates" })),
+          h("td", {}, appSel),
+          h("td", {}, textInput(row, "citation", { width: 200 })),
+          listButtons(draft.adjustments, i, drawAdj, `adjustment '${row.description}'`),
+        );
+      }),
+    );
+  };
+  drawAdj();
+
+  const addAdj = addForm(
+    [
+      ["description", "Description", "text", { required: true, width: 220 }],
+      ["amount", "Amount (Rs.)", "figure", { required: true }],
+      ["citation", "Citation", "text", { width: 180 }],
+    ],
+    "Add adjustment",
+    (entry) => {
+      draft.adjustments.push({ ...entry, applies_to: "both" });
+      drawAdj();
+    },
+  );
+
+  const runDeviation = async () => {
+    if (!(await savedEstimate())) return;
+    out.replaceChildren(h("p", { class: "muted" }, "Running deviation…"));
+    try {
+      state.estimateResult = await api("POST", estimateUrl("/takeoff"));
+      if (state.estimateResult.deviation) {
+        out.replaceChildren(deviationPanel(state.estimateResult.deviation));
+      } else {
+        out.replaceChildren(panel("Comparative Statement", h("p", { class: "muted" }, "Enter Original T.S. items, a Progress bill or an Adjustment to generate the Comparative Statement and Revised Abstract.")));
+      }
+    } catch (e) {
+      state.estimateResult = null;
+      out.replaceChildren(estimateBlocked(e));
+    }
+  };
+
+  if (state.estimateResult?.deviation) {
+    out.replaceChildren(deviationPanel(state.estimateResult.deviation));
+  } else {
+    out.replaceChildren(panel("Comparative Statement", h("p", { class: "muted" }, "Click 'Run deviation' to compute the Revised Abstract and Comparative Statement from the server.")));
+  }
+  state.afterSave = showErrors;
+
+  return [
+    panel(
+      "Comparative & Deviation Statement",
+      h("p", { class: "hint" }, "Saving and excess are both against the agreement quantity (MAX(Agreement - Revised, 0) and MAX(Revised - Agreement, 0)). Cumulative work done comes from the latest RA bill. All figures, charge chains, adjustments and comparative percentages are computed by the server."),
+      notice,
+      errors,
+      h("div", { class: "row" },
+        h("button", { class: "primary", onclick: runDeviation }, "Run deviation"),
+        h("button", { onclick: () => downloadFrom(estimateUrl("/export.xlsx"), "estimate.xlsx", failed) }, "Export Excel (Revised Abstract & Comparative)")),
+      failed,
+    ),
+    out,
+    panel(
+      "Original Technical Sanction (T.S.)",
+      h("p", { class: "hint" }, "Sanctioned quantities and rates by agreement item code. Leaving this table empty omits Original T.S. comparisons cleanly without treating them as 0."),
+      h("div", { class: "table-wrap" }, h("table", { class: "edit original-ts" }, h("thead", {}, h("tr", {}, ["Item no.", "Agreement item", "Orig T.S. qty", "Orig T.S. rate", "Remark", ""].map((t) => h("th", { class: ["Orig T.S. qty", "Orig T.S. rate"].includes(t) ? "num" : null }, t)))), origBody)),
+      addOrig,
+      h("div", { class: "row", style: "margin-top:8px" }, h("button", { onclick: seedOrig }, "Seed agreement item codes")),
+    ),
+    originalImport(),
+    panel(
+      "Section C adjustments (rebate / lump-sum)",
+      h("p", { class: "hint" }, "Explicit signed lump-sum adjustments applied after Section A and B charges (e.g., rebate or escalation)."),
+      h("div", { class: "table-wrap" }, h("table", { class: "edit adjustments" }, h("thead", {}, h("tr", {}, ["Description", "Amount (Rs.)", "Applies to", "Citation", ""].map((t) => h("th", { class: t === "Amount (Rs.)" ? "num" : null }, t)))), adjBody)),
+      addAdj,
+    ),
+  ];
+}
+
+function deviationPanel(dev) {
+  const moneyTd = (v, status, col) => h("td", { class: "num", "data-col": col, "data-value": v ?? "" }, v === null || v === undefined ? h("span", { class: "muted" }, "—") : money(v), status && status !== "CALCULATED" ? [" ", badge(status)] : null);
+  const qtyTd = (v, col, warn = false) => h("td", { class: warn ? "num warn" : "num", "data-col": col, "data-value": v ?? "" }, v === null || v === undefined ? "—" : v);
+  const sumRow = (label, v, extra = "") => h("tr", {}, h("td", {}, label), h("td", { class: "num total" }, v === null || v === undefined ? "—" : money(v)), h("td", { class: "notes" }, extra));
+  const summaryRows = [
+    sumRow("Original T.S. total", dev.original_total),
+    sumRow("Agreement total", dev.agreement_total),
+    sumRow(`Work done total${dev.latest_bill ? ` (${dev.latest_bill})` : ""}`, dev.done_total),
+    sumRow("Work to be done total", dev.to_be_done_total),
+    sumRow("Saving vs Agreement", dev.saving_total),
+    sumRow("Excess vs Agreement", dev.excess_total),
+    sumRow("Revised estimate total", dev.revised_total),
+    sumRow("Executed vs Original T.S.", dev.executed_vs_original, dev.executed_vs_original_pct !== null && dev.executed_vs_original_pct !== undefined ? `${dev.executed_vs_original_pct}%` : ""),
+    sumRow("Revised vs Original T.S.", dev.revised_vs_original, dev.revised_vs_original_pct !== null && dev.revised_vs_original_pct !== undefined ? `${dev.revised_vs_original_pct}%` : ""),
+    sumRow("Revised vs Agreement", dev.revised_vs_agreement, dev.revised_vs_agreement_pct !== null && dev.revised_vs_agreement_pct !== undefined ? `${dev.revised_vs_agreement_pct}%` : ""),
+  ];
+
+  const rows = [];
+  const addSection = (sec, headingLabel, isAgr) => {
+    if (!sec) return;
+    rows.push(h("tr", { class: "heading-row" }, h("td", { colspan: 18 }, headingLabel)));
+    for (const ln of sec.lines) {
+      rows.push(h(
+        "tr",
+        { "data-item": ln.code },
+        h("td", {}, ln.code),
+        h("td", {}, ln.description),
+        h("td", {}, ln.unit),
+        qtyTd(isAgr ? ln.original_qty : null, "orig-qty"),
+        moneyTd(isAgr ? ln.original_amount : null, null, "orig-amt"),
+        qtyTd(isAgr ? ln.agreement_qty : null, "agr-qty"),
+        h("td", { class: "num" }, fmt(ln.rate)),
+        moneyTd(isAgr ? ln.agreement_amount : null, null, "agr-amt"),
+        qtyTd(ln.done_qty, "done-qty"),
+        moneyTd(ln.done_amount, null, "done-amt"),
+        qtyTd(ln.to_be_done_qty, "tbd-qty", ln.exceeds_revised),
+        moneyTd(ln.to_be_done_amount, null, "tbd-amt"),
+        qtyTd(isAgr ? ln.saving_qty : null, "saving-qty"),
+        moneyTd(isAgr ? ln.saving_amount : null, null, "saving-amt"),
+        qtyTd(isAgr ? ln.excess_qty : null, "excess-qty"),
+        moneyTd(isAgr ? ln.excess_amount : null, null, "excess-amt"),
+        qtyTd(ln.revised_qty, "rev-qty"),
+        moneyTd(ln.revised_amount, ln.status, "rev-amt"),
+      ));
+    }
+    const pushTotalRow = (label, getVal, getStatus, totalCls = false) => {
+      rows.push(h(
+        "tr",
+        { class: totalCls ? "total" : "sub" },
+        h("td", { colspan: 4 }, label),
+        moneyTd(isAgr ? getVal(sec.original) : null, isAgr ? getStatus(sec.original) : null),
+        h("td"),
+        h("td"),
+        moneyTd(isAgr ? getVal(sec.agreement) : null, isAgr ? getStatus(sec.agreement) : null),
+        h("td"),
+        moneyTd(getVal(sec.done), getStatus(sec.done)),
+        h("td"),
+        moneyTd(getVal(sec.to_be_done), getStatus(sec.to_be_done)),
+        h("td"),
+        moneyTd(isAgr ? getVal(sec.saving) : null, isAgr ? getStatus(sec.saving) : null),
+        h("td"),
+        moneyTd(isAgr ? getVal(sec.excess) : null, isAgr ? getStatus(sec.excess) : null),
+        h("td"),
+        moneyTd(getVal(sec.revised), getStatus(sec.revised)),
+      ));
+    };
+    pushTotalRow(isAgr ? "Subtotal — Agreement items" : "Subtotal — Extra items", (c) => c?.items_total, (c) => c?.status);
+    sec.charges.forEach((ch, idx) => {
+      pushTotalRow(`${ch.name} (${ch.percent}% of ${ch.base})`, (c) => c?.charges?.[idx], () => null);
+    });
+    if (sec.charges.length) {
+      pushTotalRow(isAgr ? "Total with charges — Agreement" : "Total with charges — Extra", (c) => c?.with_charges, (c) => c?.status, true);
+    }
+  };
+
+  addSection(dev.agreement, "A. Agreement items", true);
+  addSection(dev.extra, dev.agreement ? "B. Extra items" : "A. Extra items", false);
+  if (dev.adjustments.length) {
+    rows.push(h("tr", { class: "heading-row" }, h("td", { colspan: 18 }, "Section C adjustments")));
+    for (const adj of dev.adjustments) {
+      rows.push(h("tr", {}, h("td", { colspan: 8 }, adj.description, adj.citation ? h("span", { class: "prov" }, ` (${adj.citation})`) : null), h("td"), moneyTd(adj.executed_amount), h("td", { colspan: 7 }), moneyTd(adj.revised_amount)));
+    }
+    rows.push(h("tr", { class: "total" }, h("td", { colspan: 8 }, "Total adjustments"), h("td"), moneyTd(dev.adjustments_executed), h("td", { colspan: 7 }), moneyTd(dev.adjustments_revised)));
+  }
+
+  return h(
+    "div",
+    {},
+    panel(
+      "Deviation Summary",
+      h("p", { class: "notes" }, `Status: `, badge(dev.status), dev.latest_bill ? ` · latest bill ${dev.latest_bill}${dev.latest_bill_date ? ` (${dev.latest_bill_date})` : ""}` : " · no progress bill yet"),
+      h("div", { class: "table-wrap" }, table(["Metric", "Amount (Rs.)", "% Deviation"], summaryRows, { class: "deviation-summary", num: ["Amount (Rs.)", "% Deviation"] })),
+    ),
+    panel(
+      "Comparative & Deviation Table",
+      h("div", { class: "table-wrap", style: "max-height:65vh" }, table(
+        ["Code", "Description", "Unit", "Orig qty", "Orig amt", "Agr qty", "Rate", "Agr amt", "Done qty", "Done amt", "To be done qty", "To be done amt", "Saving qty", "Saving amt", "Excess qty", "Excess amt", "Revised qty", "Revised amt"],
+        rows,
+        { class: "deviation-table", num: ["Orig qty", "Orig amt", "Agr qty", "Rate", "Agr amt", "Done qty", "Done amt", "To be done qty", "To be done amt", "Saving qty", "Saving amt", "Excess qty", "Excess amt", "Revised qty", "Revised amt"] },
+      )),
+    ),
+  );
 }

@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from buildmetric.model.enums import LineForm, Status, worst_status
-from buildmetric.model.results import MeasurementLine, TakeoffResult
+from buildmetric.model.results import BlockResult, MeasurementLine, TakeoffResult
 
 #: Lines in these statuses can be verified; lines without a quantity cannot.
 VERIFIABLE = frozenset({Status.CALCULATED, Status.NEEDS_REVIEW})
@@ -62,6 +62,19 @@ def apply_review(result: TakeoffResult, review: dict[str, Any]) -> tuple[Takeoff
         if item.lines:
             item.status = worst_status(ln.status for ln in item.lines)
     return result, len(set(verified) - matched)
+
+
+def apply_block_reviews(
+    blocks: list[BlockResult], reviews: dict[str, dict[str, Any]]
+) -> list[BlockResult]:
+    """Each block of an estimate with its project's stored review applied (``apply_review``;
+    ``reviews``: block id -> that review), and the number of its verifications that lapsed.
+    The estimate is then combined from these, so its statuses are the reviewed ones."""
+    reviewed = []
+    for block in blocks:
+        result, lapsed = apply_review(block.result, reviews.get(block.id, {}))
+        reviewed.append(block.model_copy(update={"result": result, "verifications_lapsed": lapsed}))
+    return reviewed
 
 
 def record(

@@ -71,9 +71,14 @@ def estimate_sheet_names(result: EstimateResult) -> tuple[str, ...]:
     return ("Summary", "Abstract", *blocks, "Review", "Trace")
 
 
+def estimate_block_prefixes(block_ids: list[str]) -> dict[str, str]:
+    """Block id -> the prefix its sheets' names begin with in the estimate workbook."""
+    return block_prefixes(block_ids, reserved=ESTIMATE_SHEETS)
+
+
 def _block_sheets(result: EstimateResult) -> dict[str, tuple[SheetNames, tuple[str, ...]]]:
     """Block id -> the names of its sheets, and those it has, in order."""
-    prefixes = block_prefixes((b.id for b in result.blocks), reserved=ESTIMATE_SHEETS)
+    prefixes = estimate_block_prefixes([b.id for b in result.blocks])
     out: dict[str, tuple[SheetNames, tuple[str, ...]]] = {}
     for block in result.blocks:
         names = SheetNames.for_prefix(prefixes[block.id])
@@ -308,7 +313,7 @@ def _estimate_summary(
 ) -> None:
     info = result.estimate.info
     row = _estimate_heading(ws, styles, result, "Estimate Summary", 4)
-    for col, width in enumerate((26, 60, 18, 18, 14, 14, 44, 50, 66)):
+    for col, width in enumerate((26, 60, 18, 18, 14, 14, 12, 14, 44, 50, 66)):
         ws.set_column(col, col, width)
 
     lines = [line for block in result.blocks for line in block.result.all_lines()]
@@ -328,6 +333,7 @@ def _estimate_summary(
         ("Generated", when.isoformat(sep=" ")),
         ("BOQ items", str(len(result.items))),
         ("Measurement lines", str(len(lines))),
+        ("Lines verified", str(count[Status.VERIFIED])),
         ("Lines needing review", str(count[Status.NEEDS_REVIEW])),
         ("Lines with missing info", str(count[Status.MISSING_INFO] + count[Status.UNSUPPORTED])),
         (
@@ -351,36 +357,46 @@ def _estimate_summary(
         "Lines",
         "Needs review",
         "Missing info",
+        "Verified",
+        "Verifications lapsed",
         "Sheets",
         "Rule set",
         "Model SHA-256",
     )
+    rules_col, lapsed_col = headers.index("Rule set"), headers.index("Verifications lapsed")
     for col, text in enumerate(headers):
         ws.write_string(row, col, text, styles.get("header"))
     row += 1
-    names = {block.id: block.name for block in result.blocks}
+    blocks = {block.id: block for block in result.blocks}
+    attention = FILL_FOR_STATUS[Status.NEEDS_REVIEW]
     for part in parts:
+        block = blocks[part.block or ""]
         block_result = part.result
         block_lines = list(block_result.all_lines())
-        unconfirmed = block_result.ruleset.status != "CONFIRMED"
-        fill = FILL_FOR_STATUS[Status.NEEDS_REVIEW] if unconfirmed else None
         statuses = [ln.status for ln in block_lines]
+        lapsed = block.verifications_lapsed
         cells: tuple[str | int, ...] = (
             part.block or "",
-            f"{names[part.block or '']} / {block_result.model.project.building}",
+            f"{block.name} / {block_result.model.project.building}",
             len(block_result.items),
             len(block_lines),
             statuses.count(Status.NEEDS_REVIEW),
             statuses.count(Status.MISSING_INFO) + statuses.count(Status.UNSUPPORTED),
+            statuses.count(Status.VERIFIED),
+            "(no review)" if lapsed is None else lapsed,
             ", ".join(_building_sheets(block_result, part.names)),
             _ruleset_status(block_result),
             block_result.input_sha256 or "(not recorded)",
         )
+        fills = {
+            rules_col: attention if block_result.ruleset.status != "CONFIRMED" else None,
+            lapsed_col: attention if lapsed else None,
+        }
         for col, value in enumerate(cells):
             if isinstance(value, int):
-                ws.write_number(row, col, value, styles.get("int"))
+                ws.write_number(row, col, value, styles.get("int", fills.get(col)))
             else:
-                ws.write_string(row, col, value, styles.get("text", fill if col == 7 else None))
+                ws.write_string(row, col, value, styles.get("text", fills.get(col)))
         row += 1
 
     row += 1

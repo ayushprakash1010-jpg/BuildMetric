@@ -1,4 +1,5 @@
-"""Local web app: projects, drawings, model editing, review, takeoff and Excel export.
+"""Local web app: projects, drawings, model editing, review, takeoff and Excel export, and
+estimates of several blocks (each block one of the app's projects).
 
 Runs on the user's own machine (``buildmetric serve``); drawings never leave it. The optional AI
 helper sends short texts only (BOQ descriptions, room names, layer names), and only when the user
@@ -22,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from buildmetric import __version__
-from buildmetric.app.review import apply_review, fingerprint, record
+from buildmetric.app.review import apply_block_reviews, apply_review, fingerprint, record
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import read_boq
 from buildmetric.drawing import DraftConflict, apply_extraction, extract_drawing, render_png
@@ -30,14 +31,15 @@ from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.dxf import DxfError, convert_dxf
 from buildmetric.drawing.layers import ROLES
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, check_ratio, ratio_from_points
-from buildmetric.excel import write_workbook
+from buildmetric.excel import estimate_block_prefixes, write_estimate_workbook, write_workbook
 from buildmetric.geometry.edits import describe as describe_edit
 from buildmetric.geometry.models import DrawingEdit
-from buildmetric.inputs import validate_model_data
+from buildmetric.inputs import describe_errors, validate_model_data
 from buildmetric.model.enums import Severity, Status
-from buildmetric.model.results import TakeoffResult
+from buildmetric.model.estimate import Estimate
+from buildmetric.model.results import BlockResult, EstimateResult, TakeoffResult
 from buildmetric.rules import RuleSet, list_presets, load_ruleset
-from buildmetric.takeoff import run_takeoff
+from buildmetric.takeoff import combine_blocks, run_takeoff
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -762,6 +764,81 @@ def create_app(data_dir: str | Path) -> FastAPI:
         store.audit(pid, "AI suggestions asked", f"roles for {len(layers)} layer name(s)")
         return {"suggestions": [s.model_dump() for s in found]}
 
+    # -- estimates of several blocks -----------------------------------------------------------
+
+    @app.get("/api/estimates")
+    def estimates() -> list[dict[str, Any]]:
+        return store.list_estimates()
+
+    @app.post("/api/estimates", status_code=201)
+    def create_estimate(raw: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+        estimate = _valid_estimate(store, raw)
+        try:
+            meta = store.create_estimate(estimate)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        store.estimate_audit(
+            meta["id"],
+            "estimate created",
+            [meta["name"]] + [_describe_block(b) for b in estimate.blocks],
+        )
+        return estimate_view(meta["id"])
+
+    @app.get("/api/estimates/{eid}")
+    def estimate_view(eid: str) -> dict[str, Any]:
+        """The estimate, and for each block what stands between it and a takeoff: its project
+        missing, its model not complete, its rule set. Nothing is measured here."""
+        estimate = _stored_estimate(store, eid)
+        return {
+            "meta": store.estimate_meta(eid),
+            "estimate": estimate.model_dump(mode="json", exclude_none=True),
+            "blocks": [_block_state(store, block.id, block.project) for block in estimate.blocks],
+            "sheets": estimate_block_prefixes([block.id for block in estimate.blocks]),
+        }
+
+    @app.put("/api/estimates/{eid}")
+    def save_estimate(eid: str, raw: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+        """Replaces the estimate (its information and its blocks). It is checked first, strictly:
+        an estimate that is not valid is not stored, and the answer says why (422)."""
+        store.estimate_meta(eid)
+        estimate = _valid_estimate(store, raw)
+        try:
+            old: Estimate | None = store.estimate(eid)
+        except (ValidationError, yaml.YAMLError):
+            old = None  # the stored file had been broken by hand: replaced now
+        store.save_estimate(eid, estimate)
+        changes = _estimate_changes(old, estimate)
+        if changes:
+            store.estimate_audit(eid, "estimate changed", changes)
+        return estimate_view(eid)
+
+    @app.post("/api/estimates/{eid}/takeoff")
+    def estimate_takeoff(eid: str) -> dict[str, Any]:
+        """Each block measured from its project, with the project's human review applied, then
+        the blocks' item totals added up by the engine (``combine_blocks``)."""
+        return _estimate_result_view(_run_estimate(store, eid))
+
+    @app.get("/api/estimates/{eid}/export.xlsx")
+    def export_estimate(eid: str) -> FileResponse:
+        result = _run_estimate(store, eid)
+        where = {block.id: _where(store, block.project or "") for block in result.estimate.blocks}
+        name = _safe_name(store.estimate_meta(eid)["name"])
+        path = write_estimate_workbook(
+            result, store.estimate_export_dir(eid) / f"{name}-estimate.xlsx", where=where
+        )
+        store.estimate_audit(eid, "workbook exported", path.name)
+        return FileResponse(
+            path,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            filename=path.name,
+        )
+
+    @app.get("/api/estimates/{eid}/audit")
+    def estimate_audit(
+        eid: str, limit: Annotated[int, Query(ge=1, le=2000)] = 300
+    ) -> list[dict[str, Any]]:
+        return store.estimate_audit_log(eid, limit)
+
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app
 
@@ -1000,6 +1077,218 @@ def _preset(store: Store, pid: str) -> str:
             },
         )
     return str(name)
+
+
+# -- estimates -----------------------------------------------------------------------------------
+
+_NOT_A_PROJECT = (
+    "in the app a block is one of its projects (project: id); a building model file "
+    "(model: path) is read only by the command line"
+)
+
+
+def _valid_estimate(store: Store, raw: dict[str, Any]) -> Estimate:
+    """The estimate checked strictly (``Estimate``), with every block one of this app's
+    projects: a path to a model file on this machine is never followed here."""
+    try:
+        estimate = Estimate.model_validate(raw)
+    except ValidationError as exc:
+        raise HTTPException(
+            422, {"message": "the estimate is not valid", "problems": describe_errors(exc, raw)}
+        ) from exc
+    problems = []
+    for block in estimate.blocks:
+        if block.project is None:
+            problems.append(f"block {block.id}: {_NOT_A_PROJECT}")
+            continue
+        try:
+            store.meta(block.project)
+        except NotFound:
+            problems.append(f"block {block.id}: project {block.project} not found")
+    if problems:
+        raise HTTPException(422, {"message": "the estimate is not valid", "problems": problems})
+    return estimate
+
+
+def _stored_estimate(store: Store, eid: str, data: bytes | None = None) -> Estimate:
+    """The stored estimate (``data``: its file's bytes, if already read). A file broken by hand
+    is a 422 that says what is wrong with it."""
+    data = store.estimate_bytes(eid) if data is None else data
+    try:
+        raw = yaml.safe_load(data)
+        return Estimate.model_validate(raw)
+    except yaml.YAMLError as exc:
+        problems = [f"not valid YAML: {exc}"]
+    except ValidationError as exc:
+        problems = describe_errors(exc, raw if isinstance(raw, dict) else {})
+    raise HTTPException(
+        422, {"message": f"the stored estimate {eid} is not valid", "problems": problems}
+    )
+
+
+def _block_state(store: Store, block_id: str, pid: str | None) -> dict[str, Any]:
+    """What stands between one block and a takeoff, without measuring it: its project
+    missing, its model not complete, its rule set not a packaged preset."""
+    found: dict[str, Any] = {
+        "id": block_id,
+        "project": pid,
+        "project_name": None,
+        "missing": False,
+        "problems": [],
+        "ruleset": None,
+    }
+    if pid is None:
+        found["problems"] = [_NOT_A_PROJECT]
+        return found
+    try:
+        meta = store.meta(pid)
+    except NotFound:
+        found["missing"] = True
+        found["problems"] = [f"project {pid} not found: it was deleted or moved"]
+        return found
+    found["project_name"] = meta["name"]
+    _, found["problems"] = validate_model_data(store.model(pid))
+    try:
+        rules, _ = store.ruleset(pid, _preset(store, pid))
+    except HTTPException as exc:
+        found["problems"] += exc.detail["problems"]
+    else:
+        found["ruleset"] = {"ref": rules.ref, "status": rules.status}
+    return found
+
+
+def _describe_block(block: Any) -> str:
+    return f"block {block.id} ({block.name}): project {block.project}"
+
+
+def _estimate_changes(old: Estimate | None, new: Estimate) -> list[str]:
+    """What changed in an estimate, for its audit log."""
+    if old is None:
+        return ["the stored estimate was not valid: replaced"]
+    was, now = old.info.model_dump(), new.info.model_dump()
+    out = [f"{key.replace('_', ' ')} changed" for key in now if was.get(key) != now[key]]
+    before = {b.project: b for b in old.blocks}
+    after = {b.project: b for b in new.blocks}
+    for pid, block in after.items():
+        earlier = before.get(pid)
+        if earlier is None:
+            out.append(f"{_describe_block(block)} added")
+            continue
+        if earlier.id != block.id:
+            out.append(f"block {earlier.id} renamed {block.id}")
+        if earlier.name != block.name:
+            out.append(f"block {block.id}: name changed to {block.name}")
+    out += [f"{_describe_block(b)} removed" for pid, b in before.items() if pid not in after]
+    kept_before = [b.project for b in old.blocks if b.project in after]
+    kept_after = [b.project for b in new.blocks if b.project in before]
+    if kept_before != kept_after:
+        out.append("blocks reordered")
+    return out
+
+
+def _run_estimate(store: Store, eid: str) -> EstimateResult:
+    """Each block measured from its project (``_run``) with the project's stored human review
+    applied to it, then the blocks combined by the engine. A block that cannot be measured yet
+    (its project missing, its model not complete, its rule set not a packaged preset) stops
+    the estimate: a 422 naming each such block and its problems."""
+    data = store.estimate_bytes(eid)
+    estimate = _stored_estimate(store, eid, data)
+    blocks: list[BlockResult] = []
+    failed: dict[str, dict[str, Any]] = {}
+    for block in estimate.blocks:
+        if block.project is None:
+            failed[block.id] = {
+                "project": None,
+                "message": "not a project",
+                "problems": [_NOT_A_PROJECT],
+            }
+            continue
+        try:
+            result = _run(store, block.project)
+        except NotFound:
+            failed[block.id] = {
+                "project": block.project,
+                "message": "project not found",
+                "problems": [
+                    f"project {block.project} not found: it was deleted or moved; remove the "
+                    "block from the estimate"
+                ],
+            }
+            continue
+        except HTTPException as exc:
+            if exc.status_code != 422 or not isinstance(exc.detail, dict):
+                raise
+            failed[block.id] = {"project": block.project, **exc.detail}
+            continue
+        blocks.append(BlockResult(id=block.id, name=block.name, result=result))
+    if failed:
+        raise HTTPException(
+            422,
+            {
+                "message": f"block(s) {', '.join(failed)} cannot be measured yet",
+                "problems": [
+                    f"{block_id}: {problem}"
+                    for block_id, why in failed.items()
+                    for problem in why["problems"]
+                ],
+                "blocks": failed,
+            },
+        )
+    reviews = {block.id: store.review(block.project or "") for block in estimate.blocks}
+    reviewed = apply_block_reviews(blocks, reviews)
+    return combine_blocks(estimate, reviewed, input_sha256=hashlib.sha256(data).hexdigest())
+
+
+def _estimate_result_view(result: EstimateResult) -> dict[str, Any]:
+    """The estimate as the engine computed it, for the Abstract tab: each item's block totals,
+    total and status, each block's takeoff in counts, and every issue with its block. Lines
+    are counted by status here for display; no quantity is computed."""
+    blocks = []
+    for block in result.blocks:
+        lines = list(block.result.all_lines())
+        statuses = [line.status for line in lines]
+        rules = block.result.ruleset
+        blocks.append(
+            {
+                "id": block.id,
+                "name": block.name,
+                "project": result.estimate.block(block.id).project,
+                "building": block.result.model.project.building,
+                "ruleset": {"ref": rules.ref, "status": rules.status, "based_on": rules.based_on},
+                "items": len(block.result.items),
+                "lines": len(lines),
+                "verified": statuses.count(Status.VERIFIED),
+                "needs_review": statuses.count(Status.NEEDS_REVIEW),
+                "missing_info": statuses.count(Status.MISSING_INFO)
+                + statuses.count(Status.UNSUPPORTED),
+                "verifications_lapsed": block.verifications_lapsed,
+            }
+        )
+    statuses = {
+        block.id: {item.item.code: item.status.value for item in block.result.items}
+        for block in result.blocks
+    }
+    return {
+        "engine_version": result.engine_version,
+        "name_of_work": result.estimate.info.name_of_work,
+        "rules_confirmed": result.rules_confirmed,
+        "blocks": blocks,
+        "items": [
+            {
+                **item.model_dump(mode="json"),
+                "block_status": {
+                    block_id: found[item.code]
+                    for block_id, found in statuses.items()
+                    if item.code in found
+                },
+            }
+            for item in result.items
+        ],
+        "issues": [
+            {"block": block_id, **issue.model_dump(mode="json")}
+            for block_id, issue in result.all_issues()
+        ],
+    }
 
 
 def _preflight(store: Store, pid: str) -> dict[str, Any]:

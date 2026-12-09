@@ -859,3 +859,177 @@ def test_reinforcement_journey(server, browser, tmp_path):
     page.wait_for_function("state.tab === 'structure'")
     panel("Columns").locator("tr.focus").wait_for()
     assert errors == []
+
+
+def _send(base: str, path: str, method: str, body) -> dict:
+    request = urllib.request.Request(
+        base + path,
+        data=json.dumps(body).encode("utf-8"),
+        method=method,
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(request) as response:
+        return json.load(response)
+
+
+def test_estimate_journey(server, browser, tmp_path):
+    """An estimate of two blocks, each a project: started on the home page, a block added (an
+    id that clashes in case refused, then corrected), a block whose model is still a draft
+    named by the Abstract and removed, the blocks added up by the server, a block's total
+    opening its takeoff where a line is verified, the verification carried into the estimate,
+    and the workbook of all blocks exported."""
+    from tests.test_estimate import BLOCK_A, BLOCK_B
+
+    def project(name, model=None):
+        pid = _send(server, "/api/projects", "POST", {"name": name})["id"]
+        if model is not None:
+            body = model.model_dump(mode="json", exclude_none=True)
+            assert _send(server, f"/api/projects/{pid}/model", "PUT", body)["problems"] == []
+        return pid
+
+    a = project("E2E estimate block A", BLOCK_A)
+    b = project("E2E estimate block B", BLOCK_B)
+    project("E2E estimate draft")  # the starter model: not complete
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    refused: list[str] = []  # the 422s this journey asks for: an estimate refused, a block
+
+    def console(m):
+        if m.type != "error":
+            return
+        url = m.location.get("url", "") if m.location else ""
+        if "422" in m.text and "/api/estimates/" in url:
+            refused.append(url)
+        else:
+            errors.append(f"console: {m.text}")
+
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", console)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def labelled(scope, text):
+        return scope.locator("label.field", has_text=text)
+
+    def saved():
+        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+
+    def cells(row):
+        return [t.strip() for t in row.locator("td").all_inner_texts()]
+
+    # -- started on the home page with its first block ------------------------------------
+    page.goto(server + "/")
+    new = panel("New estimate")
+    labelled(new, "Name of work").locator("input").fill("E2E synthetic campus")
+    labelled(new, "First block: project").locator("select").select_option(
+        label="E2E estimate block A"
+    )
+    # The block is named after its project until a person names it otherwise.
+    assert labelled(new, "Block name").locator("input").input_value() == "E2E estimate block A"
+    labelled(new, "Block name").locator("input").fill("Hostel")
+    labelled(new, "Block id").locator("input").fill("A")
+    new.get_by_role("button", name="Start the estimate").click()
+    page.wait_for_function("state.tab === 'blocks'")
+    eid = page.evaluate("state.eid")
+    assert page.locator("#tabs").is_hidden() and page.locator("#estimate-tabs").is_visible()
+    blocks = panel("Blocks")
+    row_a = blocks.locator("tr[data-block='A']")
+    row_a.get_by_text("complete").wait_for()
+    assert "DRAFT_UNCONFIRMED" in cells(row_a)[4]
+    assert row_a.get_by_role("link", name="E2E estimate block A").count() == 1
+
+    # -- a block whose id clashes with A's in case: refused, then corrected -----------------
+    labelled(blocks, "Project").locator("select").select_option(label="E2E estimate block B")
+    labelled(blocks, "Block id").locator("input").fill("a")
+    blocks.get_by_role("button", name="Add block").click()
+    page.wait_for_function(
+        "document.getElementById('save-state').textContent.startsWith('Not saved')"
+    )
+    blocks.get_by_text("block ids 'A' and 'a' are the same").wait_for()
+    new_row = blocks.locator("tbody tr").nth(1)
+    new_row.locator("td").first.locator("input").fill("B")
+    new_row.locator("td").first.locator("input").press("Tab")
+    saved()
+    assert blocks.get_by_text("block ids 'A' and 'a' are the same").count() == 0
+    blocks.locator("tr[data-block='B']").get_by_text("complete").wait_for()
+    assert "B Measurement" in cells(blocks.locator("tbody tr").nth(1))[5]
+
+    # -- a block still a draft: the Abstract names it and its problems; it is removed --------
+    labelled(blocks, "Project").locator("select").select_option(label="E2E estimate draft")
+    labelled(blocks, "Block id").locator("input").fill("C")
+    blocks.get_by_role("button", name="Add block").click()
+    saved()
+    blocks.locator("tbody tr").nth(2).get_by_text("problem(s)").wait_for()
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    stopped = panel("The estimate cannot run yet")
+    stopped.get_by_text("block(s) C cannot be measured yet").wait_for(timeout=60000)
+    stopped.locator("[data-block=C]").get_by_text("Block C: the model is not complete").wait_for()
+    assert stopped.locator("[data-block=C] li").count() >= 2  # no levels, no BOQ items
+    page.locator("#estimate-tabs a[data-tab=blocks]").click()
+    blocks.locator("tbody tr").nth(2).get_by_role("button", name="Remove").click()
+    saved()
+    assert blocks.locator("tbody tr").count() == 2
+
+    # -- the blocks added up by the server --------------------------------------------------
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    abstract = panel("Abstract of all blocks")
+    one = abstract.locator("tr[data-item='1']")
+    one.wait_for(timeout=60000)
+    got = cells(one)
+    # Item 1: A 1 x 3.6 x 3.2 = 11.520; B 2 x 4.0 x 3.0 = 24.000; 11.520 + 24.000 = 35.520
+    assert (D(got[4]), D(got[5]), D(got[6]), got[7]) == (
+        D("11.520"),
+        D("24.000"),
+        D("35.520"),
+        "CALCULATED",
+    )
+    # Item 2, only in B: 1 x 2.5 x 2.0 = 5.000
+    got = cells(abstract.locator("tr[data-item='2']"))
+    assert (got[4], D(got[5]), D(got[6])) == ("", D("5.000"), D("5.000"))
+    abstract.get_by_text("Not confirmed: the rule set of block(s) A, B").wait_for()
+    block_rows = panel("Blocks").locator("table.estimate-blocks tbody tr")
+    assert [cells(r)[0] for r in block_rows.all()] == ["A", "B"]
+
+    # -- block A's total opens its takeoff; a reviewer verifies the line there --------------
+    one.locator("td[data-block='A'] a").click()
+    page.wait_for_function(f"state.pid === '{a}' && state.tab === 'takeoff'", timeout=60000)
+    takeoff_rows = page.locator("tr.sub tbody tr")
+    takeoff_rows.first.wait_for(timeout=60000)
+    takeoff_rows.first.locator("input[type=checkbox]").check()
+    page.get_by_role("button", name="Verify ticked").click()
+    page.get_by_text("1/1 verified").wait_for(timeout=60000)
+
+    # -- back to the estimate: A's line is verified there too -------------------------------
+    page.locator("a.brand").click()
+    panel("Estimates").locator(".card", has_text="E2E synthetic campus").click()
+    page.wait_for_function(f"state.eid === '{eid}'")
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    one = panel("Abstract of all blocks").locator("tr[data-item='1']")
+    one.locator("td[data-block='A']").get_by_text("VERIFIED").wait_for(timeout=60000)
+    assert cells(one)[7] == "CALCULATED"  # B's line of item 1 is not verified
+    verified = {cells(r)[0]: cells(r) for r in block_rows.all()}
+    assert (verified["A"][5], verified["B"][5], verified["A"][8]) == ("1", "0", "0")
+
+    # -- the workbook of all blocks ----------------------------------------------------------
+    with page.expect_download() as download:
+        panel("Estimate").get_by_role("button", name="Export Excel").click()
+    assert download.value.suggested_filename == "E2E-synthetic-campus-estimate.xlsx"
+    saved_as = tmp_path / download.value.suggested_filename
+    download.value.save_as(saved_as)
+    book = openpyxl.load_workbook(saved_as, data_only=True)
+    assert book.sheetnames[:2] == ["Summary", "Abstract"]
+    assert {"A Measurement", "B Measurement", "Review", "Trace"} <= set(book.sheetnames)
+    total = next(r for r in book["Abstract"].iter_rows(values_only=True) if r[1] == "1")
+    assert D(str(total[6])) == D("35.52")
+    statuses = [r[10] for r in book["A Measurement"].iter_rows(values_only=True) if r[9]]
+    assert "VERIFIED" in statuses
+    actions = [x["action"] for x in _api(server, f"/api/estimates/{eid}/audit")]
+    assert actions[-1] == "estimate created" and actions[0] == "workbook exported"
+    assert _api(server, f"/api/projects/{b}")["meta"]["name"] == "E2E estimate block B"
+    assert len(refused) == 2, refused  # the clashing id and the draft block, nothing else
+    assert errors == []

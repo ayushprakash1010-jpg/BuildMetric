@@ -40,6 +40,19 @@ def run_estimate(
         model, rules, sha256 = inputs[block.id]
         result = run_takeoff(model, rules, input_sha256=sha256)
         blocks.append(BlockResult(id=block.id, name=block.name, result=result))
+    return combine_blocks(estimate, blocks, input_sha256=input_sha256)
+
+
+def combine_blocks(
+    estimate: Estimate, blocks: list[BlockResult], *, input_sha256: str | None = None
+) -> EstimateResult:
+    """The estimate of blocks already measured, one ``BlockResult`` per block of ``estimate``,
+    in its order. The app measures each block itself and applies the block's stored human
+    review to it first, so the estimate's statuses are the reviewed ones."""
+    given = [b.id for b in blocks]
+    wanted = [b.id for b in estimate.blocks]
+    if given != wanted:
+        raise ValueError(f"the blocks measured ({given}) are not the estimate's ({wanted})")
     rule_issues = _rule_set_issues(blocks)
     issues = list(rule_issues)
     items = _items(blocks, issues, rules_differ=bool(rule_issues))

@@ -21,6 +21,7 @@ from buildmetric.excel.names import MAX_PREFIX, SheetNames, block_prefixes, shee
 from buildmetric.inputs import load_estimate
 from buildmetric.model.enums import Severity, Status
 from buildmetric.model.estimate import Estimate
+from buildmetric.rules import RuleSet
 from buildmetric.takeoff import combine_blocks, run_estimate
 from tests.helpers import item, make_model, room, rules
 from tests.workbook_check import excel_eval
@@ -163,6 +164,23 @@ def test_the_same_rules_confirmed_in_one_block_only_are_not_an_error():
     assert result.issues == []
     assert not result.rules_confirmed
     assert run(BLOCK_A, BLOCK_B, rule_sets=[confirmed, confirmed]).rules_confirmed
+
+
+def test_a_block_on_a_rule_set_older_than_a_rule_block_adds_up_with_the_others():
+    """A project kept with a 0.7.0 rule set (no external_paint rules) and one on the preset
+    measure alike: no BLOCK_RULESETS_DIFFER, and the same totals as both on the preset."""
+    data = rules().model_dump(mode="json")
+    del data["external_paint"]
+    data["citations"] = {
+        ref: text
+        for ref, text in data["citations"].items()
+        if not ref.startswith("external_paint.")
+    }
+    older = RuleSet.model_validate(data)
+    mixed = run(BLOCK_A, BLOCK_B, rule_sets=[older, rules()])
+    assert mixed.issues == []
+    same = run(BLOCK_A, BLOCK_B)
+    assert [(i.code, i.total) for i in mixed.items] == [(i.code, i.total) for i in same.items]
 
 
 def test_a_block_without_a_model_is_an_error():

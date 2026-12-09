@@ -256,7 +256,7 @@ def test_elevation_proposals_only_and_explicit_apply_endpoint(tmp_path):
         "93": "29.700",
     }
 
-    # Creating a brand new external face when target_face_id=None assigns CAD_GEOMETRY provenance.
+    # A brand new external face (target_face_id=None) is the person's: USER_INPUT provenance.
     new_face = client.post(
         f"/api/projects/{pid}/drawings/{did}/elevation/apply",
         json={
@@ -272,6 +272,25 @@ def test_elevation_proposals_only_and_explicit_apply_endpoint(tmp_path):
     assert len(faces) == 2
     assert (faces[1]["id"], faces[1]["provenance"], faces[1]["gable_only"]) == (
         "GF-EL1",
-        "CAD_GEOMETRY",
+        "USER_INPUT",
         True,
     )
+    # Strict body: a misspelt key is refused, not dropped; gables of different bases need a
+    # length given, never the first one's base guessed.
+    url = f"/api/projects/{pid}/drawings/{did}/elevation/apply"
+    typo = {"level": "GF", "length_mm": 6000, "set_level_external_heigth_mm": 3000}
+    assert client.post(url, json=typo).status_code == 422
+    two = [
+        {"description": "A", "base_mm": 6000, "height_mm": 1500},
+        {"description": "B", "base_mm": 4000, "height_mm": 1000},
+    ]
+    refused = client.post(url, json={"level": "GF", "gables": two, "gable_only": True})
+    assert refused.status_code == 400 and "different bases" in refused.json()["detail"]
+    # Reading a plan of GF again replaces what was read from drawings, never this face.
+    from buildmetric.drawing import apply_extraction
+    from tests.test_revisions import _arch_extraction, _space
+
+    plan = _arch_extraction(spaces=[_space("S1", "HALL", (100, 100, 200, 190), 3600, 3200)])
+    model = client.get(f"/api/projects/{pid}").json()["model"]
+    again = apply_extraction(model, plan, "GF", replace=True)
+    assert "GF-EL1" in [f["id"] for f in again.model.get("external_faces", [])]

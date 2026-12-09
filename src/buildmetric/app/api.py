@@ -124,6 +124,7 @@ class ReadOptions(BaseModel):
 
 
 class ElevationStepInput(BaseModel):
+    model_config = {"extra": "forbid"}
     description: str = Field(default="Step", min_length=1, max_length=120)
     length_mm: int = Field(gt=0)
     height_mm: int = Field(gt=0)
@@ -131,6 +132,7 @@ class ElevationStepInput(BaseModel):
 
 
 class ElevationGableInput(BaseModel):
+    model_config = {"extra": "forbid"}
     description: str = Field(default="Gable", min_length=1, max_length=120)
     base_mm: int = Field(gt=0)
     height_mm: int = Field(gt=0)
@@ -138,7 +140,10 @@ class ElevationGableInput(BaseModel):
 
 
 class ApplyElevationProposal(BaseModel):
-    """Explicitly reviewed elevation proposals applied to an ExternalFace (and/or level height)."""
+    """Explicitly reviewed elevation proposals applied to an ExternalFace (and/or level height).
+    Strict: a key misspelt would otherwise be dropped without a word, and this writes the model."""
+
+    model_config = {"extra": "forbid"}
 
     level: str = Field(min_length=1)
     target_face_id: str | None = None
@@ -854,11 +859,14 @@ def create_app(data_dir: str | Path) -> FastAPI:
             length = body.length_mm
             if length is None and body.steps:
                 length = sum(s.length_mm * s.count for s in body.steps)
-            if length is None and body.gables:
-                length = body.gables[0].base_mm
+            bases = {g.base_mm for g in body.gables}
+            if length is None and len(bases) == 1:
+                length = bases.pop()  # the face is as long as its gables' common base
             if length is None:
                 raise HTTPException(
-                    400, "give length_mm or steps when creating a new external face"
+                    400,
+                    "give length_mm or steps when creating a new external face"
+                    + (" (its gables have different bases)" if bases else ""),
                 )
             taken = {f["id"] for f in faces}
             n = 1
@@ -870,7 +878,9 @@ def create_app(data_dir: str | Path) -> FastAPI:
                 "description": (body.description or f"{entry['filename']} elevation").strip(),
                 "length_mm": length,
                 "openings": [],
-                "provenance": Provenance.CAD_GEOMETRY.value,
+                # A person reviewed and applied every value: the elevation only proposed them.
+                # Not a drawing provenance, so reading the plan of the level again keeps it.
+                "provenance": Provenance.USER_INPUT.value,
             }
             faces.append(target)
             notes.append(f"Added external face {target['id']} on {body.level}")

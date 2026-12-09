@@ -80,6 +80,34 @@ def test_same_rules_ignores_names_but_not_values_or_citations():
     assert not RuleSet.model_validate(data).same_rules(preset)
 
 
+def test_same_rules_leaves_out_a_rule_block_only_one_has():
+    """A rule set written before a rule block existed (0.7.0 had no external_paint, 0.6.0 no
+    amounts either) is measured alike: by that block it measures nothing (MISSING_INFO). Where
+    both have the block, its values and citations still count."""
+    preset = load_ruleset(PRESET)
+    data = preset.model_dump(mode="json")
+    del data["external_paint"]
+    data["citations"] = {
+        ref: text
+        for ref, text in data["citations"].items()
+        if not ref.startswith("external_paint.")
+    }
+    older = RuleSet.model_validate(data)
+    assert older.same_rules(preset) and preset.same_rules(older)
+    # Another value in a block the older rule set lacks: still alike (it cannot measure by it).
+    data = preset.model_dump(mode="json")
+    data["external_paint"]["surface_factor"] = "1.25"
+    data["citations"]["external_paint.surface_factor"] = "a contract's roughcast factor"
+    rough = RuleSet.model_validate(data)
+    assert older.same_rules(rough)
+    # Both have it with other values: not alike.
+    assert not rough.same_rules(preset)
+    # A block both have, written otherwise: not alike, whatever the other blocks.
+    data = older.model_dump(mode="json")
+    data["external_plaster"]["one_face_factor"] = "1"
+    assert not RuleSet.model_validate(data).same_rules(preset)
+
+
 def test_confirming_names_the_engineer_and_the_date():
     from datetime import date
 
@@ -207,6 +235,9 @@ def test_external_plaster_and_ceiling_rules_are_cited_and_checked():
     data["external_plaster"]["reveal_depth_share"] = "0.5"
     data["external_paint"]["surface_factor"] = "0"
     with pytest.raises(ValidationError, match="surface_factor"):
+        RuleSet.model_validate(data)
+    del data["external_paint"]["surface_factor"]
+    with pytest.raises(ValidationError, match="surface_factor"):  # no default: a convention
         RuleSet.model_validate(data)
     data["external_paint"]["surface_factor"] = "1.0"
     data["external_plaster"]["bands"] = [{"max_area_m2": "3", "mode": "none"}]

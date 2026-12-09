@@ -473,6 +473,7 @@ def test_apply_extraction_carries_over_paint_steps_gables_and_remaps_openings():
             }
         ],
     }
+    # Read now: the face names the opening as read now (O-NEW), as the reader writes it.
     new_face = {
         "id": "EF-NEW",
         "level": "GF",
@@ -480,14 +481,24 @@ def test_apply_extraction_carries_over_paint_steps_gables_and_remaps_openings():
         "length_mm": 8100,
         "height_mm": None,
         "count": 1,
+        "openings": ["O-NEW"],
+    }
+    # Entered by hand before: it names the opening by its earlier id, renamed below.
+    hand_face = {
+        "id": "EF-HAND",
+        "level": "GF",
+        "description": "Parapet",
+        "length_mm": 2000,
+        "count": 1,
         "openings": ["O-X1"],
+        "provenance": "USER_INPUT",
     }
     new_out = {
         "rooms": [],
         "openings": [{"id": "O-NEW", "type": "W1", "level": "GF", "spaces": []}],
         "walls": [],
         "beams": [],
-        "external_faces": [new_face],
+        "external_faces": [hand_face, new_face],
     }
     notes = _carry_over(
         new_out,
@@ -503,6 +514,8 @@ def test_apply_extraction_carries_over_paint_steps_gables_and_remaps_openings():
     )
     assert new_face["paint_finish"] == "apex"
     assert new_face["gables"][0]["base_mm"] == 8000
+    # The steps carried from the earlier face named the earlier opening: renamed.
     assert new_face["steps"][0]["openings"] == ["O-NEW"]
     assert new_face["openings"] == ["O-NEW"]
+    assert hand_face["openings"] == ["O-NEW"]
     assert any("Kept what was set by hand" in n for n in notes)

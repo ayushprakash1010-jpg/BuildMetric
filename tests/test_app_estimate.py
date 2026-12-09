@@ -544,7 +544,7 @@ def test_the_rows_chosen_are_added_to_the_agreement_with_their_headings_and_note
     response = _import(client, eid, apply="true")
     assert response.status_code == 200, response.json()
     out = response.json()
-    assert out["imported"] == {"items": 3, "headings": 2, "review_notes": 2}
+    assert out["imported"] == {"items": 3, "headings": 2, "updated": 0, "review_notes": 2}
     agreement = out["estimate"]["estimate"]["agreement"]
     assert [row.get("heading") or row["code"] for row in agreement] == [
         "9",
@@ -669,3 +669,92 @@ def test_the_agreement_is_started_from_the_blocks_items_without_figures(client):
     out = client.post(f"/api/estimates/{other}/agreement/seed").json()
     assert out["added"] == ["1"]
     assert out["skipped"] == ["2: the blocks measure it in different units"]
+
+
+def _update_file() -> bytes:
+    """Item 9 again (rate 2 -> 2.75, quantity left blank), item 7 is an extra item, item 8 with
+    a negative rate, item 6 in a unit the agreement does not give it."""
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "BOQ"
+    for row in [
+        ["Item No.", "Description", "Unit", "Agreement Qty", "Rate", "Amount"],
+        ["9", "Item 9 as the file words it", "Sqm", None, "2.75", None],
+        ["6", "Item 6", "Rmt", 3, 4, 12],
+        ["8", "Item 8", "Sqm", 1, -5, -5],
+        ["5", "Item 5", "Sqm", "-2", 1, -2],
+    ]:
+        sheet.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_matching_agreement_items_are_updated_only_when_asked(client):
+    a = _project(client, "Block A project", BLOCK_A)
+    eid = _estimate(client, ("A", a))
+    shown = client.get(f"/api/estimates/{eid}").json()["estimate"]
+    shown["agreement"] = [
+        {"heading": "Synthetic heading"},
+        {"code": "9", "description": "Synthetic item 9", "unit": "Sqm", "qty": "1", "rate": "2"},
+        {"code": "6", "description": "Synthetic item 6", "unit": "Sqm", "qty": "3", "rate": "4"},
+    ]
+    assert client.put(f"/api/estimates/{eid}", json=shown).status_code == 200
+
+    def send(**form):
+        files = {"file": ("update.xlsx", io.BytesIO(_update_file()))}
+        return client.post(f"/api/estimates/{eid}/boq/import", files=files, data=form)
+
+    states = {r["code"]: (r["state"], r["addable"], r["why"]) for r in send().json()["rows"]}
+    assert states["9"] == ("in_agreement", False, "already in the agreement")
+    # Negative figures are refused in the preview, before anything is applied.
+    assert states["8"] == (
+        "negative",
+        False,
+        "the file's rate -5 is negative: an agreement rate is 0 or more",
+    )
+    assert states["5"] == (
+        "negative",
+        False,
+        "the file's quantity -2 is negative: an agreement quantity is 0 or more",
+    )
+
+    rows = {r["code"]: r for r in send(update="true").json()["rows"]}
+    nine = rows["9"]
+    assert (nine["state"], nine["addable"]) == ("update", True)
+    assert (nine["current_qty"], nine["current_rate"], nine["rate"]) == ("1", "2", "2.75")
+    assert nine["review_note"] == (
+        "Imported from sheet BOQ, row 2: the file gives no quantity: the agreement's 1 is kept."
+    )
+    assert rows["6"]["state"] == "unit_differs" and not rows["6"]["addable"]
+    assert rows["6"]["why"] == "unit Rmt in the file, Sqm in the agreement: not updated"
+
+    response = send(update="true", apply="true")
+    assert response.status_code == 200, response.json()
+    assert response.json()["imported"] == {
+        "items": 0,
+        "headings": 0,
+        "updated": 1,
+        "review_notes": 1,
+    }
+    # Updated in place: description, heading and order kept; the rate is the file's text, the
+    # quantity the agreement's, the note says so.
+    assert response.json()["estimate"]["estimate"]["agreement"] == [
+        {"heading": "Synthetic heading"},
+        {
+            "code": "9",
+            "description": "Synthetic item 9",
+            "unit": "Sqm",
+            "qty": "1",
+            "rate": "2.75",
+            "review_note": nine["review_note"],
+        },
+        {"code": "6", "description": "Synthetic item 6", "unit": "Sqm", "qty": "3", "rate": "4"},
+    ]
+    entry = client.get(f"/api/estimates/{eid}/audit").json()[0]
+    assert "1 item(s) updated from the file: 9" in entry["detail"]
+    # Naming a row whose unit differs is refused, and nothing is stored.
+    before = client.app.state.store.estimate_bytes(eid)
+    refused = send(update="true", apply="true", rows=["BOQ!3"])
+    assert refused.status_code == 422
+    assert client.app.state.store.estimate_bytes(eid) == before

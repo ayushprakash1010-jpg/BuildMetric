@@ -845,6 +845,7 @@ def create_app(data_dir: str | Path) -> FastAPI:
         sheets: Annotated[list[str] | None, Form()] = None,
         rows: Annotated[list[str] | None, Form()] = None,
         headings: Annotated[bool, Form()] = True,
+        update: Annotated[bool, Form()] = False,
         apply: Annotated[bool, Form()] = False,
     ) -> dict[str, Any]:
         """Reads a BOQ workbook or CSV for the estimate's agreement: each item with its
@@ -854,7 +855,9 @@ def create_app(data_dir: str | Path) -> FastAPI:
         it against. Nothing is stored unless ``apply``: then the ``rows`` chosen by key (every
         row that can be added, when none are named) are added to the agreement in the file's
         order, under their headings (``headings``), each with a review note where the file's
-        figures need checking."""
+        figures need checking. With ``update``, a row whose number the agreement already has, in
+        the same unit, updates that item's quantity and rate (and its note) in place: its
+        description, heading and place are kept."""
         store.estimate_meta(eid)
         estimate = _stored_estimate(store, eid)
         data = file.file.read(MAX_UPLOAD_BYTES + 1)
@@ -864,7 +867,7 @@ def create_app(data_dir: str | Path) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         rules, rules_note = _estimate_amount_rules(store, estimate)
-        preview = _agreement_preview(estimate, found, rules)
+        preview = _agreement_preview(estimate, found, rules, update=update)
         out: dict[str, Any] = {
             **found.model_dump(mode="json", exclude={"rows", "notes"}),
             "rows": preview,
@@ -877,7 +880,8 @@ def create_app(data_dir: str | Path) -> FastAPI:
         if rows:
             chosen = set(rows)
         else:
-            chosen = {row["key"] for row in preview if row["addable"] and row["state"] == "new"}
+            default = {"new", "update"}
+            chosen = {row["key"] for row in preview if row["addable"] and row["state"] in default}
         problems = [f"row {key}: not in the file as read" for key in sorted(chosen - keys)]
         problems += [
             f"row {row['key']} ({row['code'] or 'no number'}): {row['why']}"
@@ -891,29 +895,53 @@ def create_app(data_dir: str | Path) -> FastAPI:
                 422, {"message": "these rows cannot be added", "problems": problems}
             )
         added: list[dict[str, Any]] = []
+        updates: dict[str, dict[str, Any]] = {}
         heading: str | None = None
         count = noted = 0
         for row in preview:
             if row["key"] not in chosen:
                 continue
+            if row["review_note"]:
+                noted += 1
+            if row["state"] == "update":
+                updates[row["code"]] = row
+                continue
             if headings and row["heading"] and row["heading"] != heading:
                 added.append({"heading": row["heading"]})
             heading = row["heading"]
             item = {k: row[k] for k in ("code", "description", "unit", "qty", "rate")}
-            if row["review_note"]:
-                item["review_note"] = row["review_note"]
-                noted += 1
+            item["review_note"] = row["review_note"]
             added.append({k: v for k, v in item.items() if v is not None})
             count += 1
         raw = estimate.model_dump(mode="json", exclude_none=True)
+        for target in raw.get("agreement", []):
+            row = updates.get(target.get("code"))
+            if row is None:
+                continue
+            for key in ("qty", "rate"):  # a figure the file does not give is kept (noted)
+                if row[key] is not None:
+                    target[key] = row[key]
+            if row["review_note"]:
+                target["review_note"] = row["review_note"]
+            else:
+                target.pop("review_note", None)
         raw["agreement"] = raw.get("agreement", []) + added
         new = _valid_estimate(store, raw)
         store.save_estimate(eid, new)
         details = [f"{filename}: {count} item(s), {len(added) - count} heading(s)"]
+        if updates:
+            details.append(
+                f"{len(updates)} item(s) updated from the file: {', '.join(sorted(updates))}"
+            )
         if noted:
             details.append(f"{noted} item(s) with a review note on the file's figures")
         store.estimate_audit(eid, "agreement imported from a BOQ file", details)
-        out["imported"] = {"items": count, "headings": len(added) - count, "review_notes": noted}
+        out["imported"] = {
+            "items": count,
+            "headings": len(added) - count,
+            "updated": len(updates),
+            "review_notes": noted,
+        }
         out["estimate"] = estimate_view(eid)
         return out
 
@@ -1317,21 +1345,37 @@ def _estimate_amount_rules(
 
 
 def _agreement_preview(
-    estimate: Estimate, found: BoqImport, rules: AmountRules | None
+    estimate: Estimate, found: BoqImport, rules: AmountRules | None, *, update: bool = False
 ) -> list[dict[str, Any]]:
-    """Each BOQ row read, as it would be added to the agreement: whether it can be, why not,
-    the engine's amount for its quantity and rate, and its review note."""
-    agreement = {row.code for row in estimate.agreement if row.code is not None}
+    """Each BOQ row read, as it would be added to the agreement (or, with ``update``, update the
+    agreement's item of its number): whether it can be, why not, the engine's amount for its
+    quantity and rate, and its review note."""
+    agreement = {row.code: row for row in estimate.agreement if row.code is not None}
     extra = {item.code for item in estimate.extra_items}
     out = []
     for row in found.rows:
         state, why = "new", None
+        current = agreement.get(row.code) if row.code else None
+        negative = [
+            f"the file's {name} {value} is negative: an agreement {name} is 0 or more"
+            for name, value in (("quantity", row.qty), ("rate", row.rate))
+            if value is not None and value < 0
+        ]
         if not row.code:
             state, why = "no_code", "no item number: add the item by hand"
         elif row.unit is None:
             state, why = "unit_unknown", f"unit '{row.unit_text}' is not one the estimate knows"
-        elif row.code in agreement:
+        elif negative:
+            state, why = "negative", "; ".join(negative)
+        elif current is not None and not update:
             state, why = "in_agreement", "already in the agreement"
+        elif current is not None and current.unit is not None and current.unit != row.unit:
+            state = "unit_differs"
+            why = f"unit {row.unit} in the file, {current.unit.value} in the agreement: not updated"
+        elif current is not None and row.clash:
+            state, why = "clash", "the file gives this number twice: update the item by hand"
+        elif current is not None:
+            state = "update"
         elif row.code in extra:
             state, why = "extra_item", "an extra item of the estimate"
         elif row.clash:
@@ -1339,6 +1383,17 @@ def _agreement_preview(
         computed = None
         if rules is not None and row.qty is not None and row.rate is not None:
             computed = imported_amount(row.qty, row.rate, rules)
+        kept = []
+        if state == "update":
+            assert current is not None
+            kept = [
+                f"the file gives no {name}: the agreement's {value} is kept"
+                for name, value, new in (
+                    ("quantity", current.qty, row.qty),
+                    ("rate", current.rate, row.rate),
+                )
+                if new is None and value is not None
+            ]
         out.append(
             {
                 "key": f"{row.sheet}!{row.row}" if row.sheet else str(row.row),
@@ -1346,19 +1401,30 @@ def _agreement_preview(
                 "state": state,
                 "addable": why is None,
                 "why": why,
+                "current_qty": _text(current.qty) if current is not None else None,
+                "current_rate": _text(current.rate) if current is not None else None,
                 "computed_amount": None if computed is None else str(computed),
                 "amount_differs": computed is not None
                 and row.amount is not None
                 and computed != row.amount,
-                "review_note": _import_note(row, computed, rules),
+                "review_note": _import_note(row, computed, rules, kept),
             }
         )
     return out
 
 
-def _import_note(row: BoqRow, computed: Decimal | None, rules: AmountRules | None) -> str | None:
+def _text(value: Decimal | None) -> str | None:
+    return None if value is None else str(value)
+
+
+def _import_note(
+    row: BoqRow,
+    computed: Decimal | None,
+    rules: AmountRules | None,
+    kept: tuple[str, ...] | list[str] = (),
+) -> str | None:
     """What a person should check in an imported row's figures; None when nothing."""
-    parts = []
+    parts = list(kept)
     differs = computed is not None and row.amount is not None and computed != row.amount
     if rules is not None and differs:
         parts.append(

@@ -163,7 +163,8 @@ Built:
     until a person clears it; `takeoff/amounts.py:imported_amount` is what a file's amount is
     checked against;
   - `POST /api/estimates/{eid}/boq/import` (preview, then `apply` with row keys; a note where
-    the file's amount is not ROUND(qty x rate) or a figure is not a number) and
+    the file's amount is not ROUND(qty x rate) or a figure is not a number; opt-in `update` of
+    matching items' qty and rate in place; negative figures not addable) and
     `POST .../agreement/seed` (the blocks' items, no qty or rate);
   - the **Agreement**, **Extra items** and **Charges** tabs and the Abstract's **Abstract of
     cost**. Figures stay strings in JS (the API sends Decimals as strings); the JS does no

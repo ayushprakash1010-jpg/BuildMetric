@@ -748,8 +748,13 @@ charge and total is the server's.
     numbers; `as per actual` or `L.S.` is not a number and is not read.
   - The preview shows each row with the file's figures and the amount the estimate gives it,
     ROUND(qty x rate) as the blocks' rule set rounds money. Rows without a number, in a unit
-    the estimate does not know, already in the agreement or an extra item cannot be added; a
-    number the file uses twice starts unticked. **Add ticked items** adds the rows ticked in the
+    the estimate does not know, with a negative quantity or rate, already in the agreement or
+    an extra item cannot be added; a number the file uses twice starts unticked.
+  - **Update qty and rate of matching items already in the agreement** (off by default): a
+    row whose number the agreement has, in the same unit, then updates that item's quantity
+    and rate (shown beside what the item has now) and its note to check; its description,
+    heading and place are kept. A figure the file does not give is kept, and the note says so.
+    A row in another unit than the agreement's item is not updated. **Add ticked items** adds the rows ticked in the
     file's order, under the file's headings (untick **Add the file's headings** to leave them).
   - Where the file's amount is not that ROUND(qty x rate), or a figure is not a number, the
     item is added with a **note to check** (in the To check column). Nothing is corrected: the

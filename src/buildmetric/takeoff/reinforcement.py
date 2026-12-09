@@ -11,7 +11,7 @@ line NEEDS_REVIEW (their weight is not in the total).
 from __future__ import annotations
 
 from buildmetric.model.building import BoqItem
-from buildmetric.model.enums import Status, Unit
+from buildmetric.model.enums import Status, by_steel_unit
 from buildmetric.model.results import MeasurementLine
 from buildmetric.takeoff.context import Context
 from buildmetric.takeoff.factory import LineFactory
@@ -50,7 +50,7 @@ def reinforcement(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                 )
             )
             continue
-        value = total.kg if item.unit == Unit.KG else total.mt
+        value = by_steel_unit(item.unit, kg=total.kg, mt=total.mt)
         notes = [f"{total.total_m:.3f} m x {total.unit_kg_m} kg/m = {total.kg} kg", *total.notes]
         status = Status.CALCULATED
         worst = total.status

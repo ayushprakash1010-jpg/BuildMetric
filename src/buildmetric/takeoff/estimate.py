@@ -4,7 +4,8 @@ item's block totals added up by code, in Decimal.
 A block's item total is rounded as its rule set says; the estimate adds up those rounded
 totals (as a measurement workbook's abstract adds up the blocks' sheets) and rounds nothing
 again. The blocks can be added up only if they measure by the same rules and each item in the
-same unit: otherwise the estimate says so (an ERROR issue) and its totals need review.
+same unit: otherwise the estimate says so (an ERROR issue) and its totals need review. A priced
+estimate (agreement items or extra items) then has its amounts worked out (``amounts.py``).
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from buildmetric.model.results import (
     ItemResult,
 )
 from buildmetric.rules.ruleset import RuleSet
+from buildmetric.takeoff.amounts import price_estimate
 from buildmetric.takeoff.engine import run_takeoff
 
 #: Block id -> the block's building model, its rule set and the model file's SHA-256.
@@ -56,6 +58,10 @@ def combine_blocks(
     rule_issues = _rule_set_issues(blocks)
     issues = list(rule_issues)
     items = _items(blocks, issues, rules_differ=bool(rule_issues))
+    amounts = None
+    if estimate.priced:
+        amounts, amount_issues = price_estimate(estimate, blocks, items)
+        issues += amount_issues
     return EstimateResult(
         engine_version=__version__,
         estimate=estimate,
@@ -63,17 +69,19 @@ def combine_blocks(
         items=items,
         issues=issues,
         input_sha256=input_sha256,
+        amounts=amounts,
     )
 
 
 def rule_set_groups(blocks: list[BlockResult]) -> list[tuple[RuleSet, list[str]]]:
     """The blocks grouped by the measurement rules they use (``RuleSet.same_rules``: the same
-    conventions and citations, whatever the rule set's name, status or confirmation)."""
+    conventions and citations, whatever the rule set's name, status or confirmation; the amount
+    rules aside, which ``amounts.py`` compares)."""
     groups: list[tuple[RuleSet, list[str]]] = []
     for block in blocks:
         rules = block.result.ruleset
         for first, ids in groups:
-            if first.same_rules(rules):
+            if first.same_rules(rules, amounts=False):
                 ids.append(block.id)
                 break
         else:

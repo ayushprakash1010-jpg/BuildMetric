@@ -1,0 +1,207 @@
+# SYNTHETIC SAMPLE: invented demonstration data, not taken from any real project. Every rate,
+# agreement quantity and charge below is made up for the example.
+#
+# A priced estimate (M7b-1): the three blocks of sample_estimate.yaml under an agreement. The
+# agreement lists its items (under headings) with the quantity it was let for and its rate; the
+# blocks measure the same BOQ codes. Two items the agreement does not have are extra items, with
+# their own rates and rate sources. Charges are applied in the order given, separately to the
+# agreement items and to the extra items; their percentages are the contract's, entered here
+# (nothing is assumed). Amounts are rounded as the blocks' rule set says (india_pwd_default
+# 0.7.0: amounts.item_decimals, charge_decimals, total_decimals).
+#   uv run buildmetric estimate examples/sample_estimate_priced.yaml -o out/priced.xlsx
+schema_version: "0.1"
+
+info:
+  name_of_work: Construction of Sample Campus - hostel, annexe and frame blocks (demonstration data)
+  client: Demo Client
+  agreement_no: DEMO/AGR/001 (synthetic)
+
+blocks:
+  - {id: HOSTEL, name: Hostel block, model: sample_hostel.yaml}
+  - {id: ANNEXE, name: Annexe block, model: sample_annexe.yaml}
+  - {id: FRAME, name: Frame block, model: sample_frame.yaml}
+
+# The agreement's schedule of quantities: headings, and items with their agreement quantity
+# (qty) and rate in rupees. A rate or quantity left out is reported as missing, never 0.
+agreement:
+  - heading: Earth work
+  - code: "EW-1"
+    description: "Earthwork in excavation in foundation trenches, including disposal (demonstration)"
+    unit: Cum
+    qty: 99.2
+    rate: 245.50
+  - code: "EW-2"
+    description: "Filling the foundation trenches with excavated earth, rammed (demonstration)"
+    unit: Cum
+    qty: 84.3
+    rate: 98.20
+  - heading: Concrete
+  - code: "PCC-1"
+    description: "Plain cement concrete 1:4:8 in the bed under footings (demonstration)"
+    unit: Cum
+    qty: 3.5
+    rate: 5620.00
+  - code: "RCC-1"
+    description: "Reinforced cement concrete up to plinth level - footings, pedestals, columns and tie beams (demonstration)"
+    unit: Cum
+    qty: 13.5
+    rate: 7845.75
+  - code: "RCC-2"
+    description: "Reinforced cement concrete above plinth level - columns, beams, slabs and lintels (demonstration)"
+    unit: Cum
+    qty: 10.3
+    rate: 8410.30
+  - code: "RCC-3"
+    description: "Reinforced cement concrete in staircases - waist slabs, steps, landings (demonstration)"
+    unit: Cum
+    qty: 2.3
+    rate: 8655.00
+  - heading: Formwork
+  - code: "FW-1"
+    description: "Formwork to foundations, footings and bases of columns (demonstration)"
+    unit: Sqm
+    qty: 35.3
+    rate: 412.60
+  - code: "FW-2"
+    description: "Formwork to columns (demonstration)"
+    unit: Sqm
+    qty: 41.9
+    rate: 598.45
+  - code: "FW-3"
+    description: "Formwork to beams, tie beams and lintels (demonstration)"
+    unit: Sqm
+    qty: 37.4
+    rate: 655.10
+  - code: "FW-4"
+    description: "Formwork to suspended floors, landings and chhajjas (demonstration)"
+    unit: Sqm
+    qty: 39.1
+    rate: 702.85
+  - code: "FW-5"
+    description: "Formwork to stairs, excluding landings (demonstration)"
+    unit: Sqm
+    qty: 8.1
+    rate: 742.00
+  - code: "FW-6"
+    description: "Formwork to edges of slabs and breaks under 200 mm (demonstration)"
+    unit: Rmt
+    qty: 47.6
+    rate: 118.40
+  - heading: Reinforcement
+  - code: "STL-1"
+    description: "Steel reinforcement for RCC work, 8 mm dia bars, cut, bent and placed (demonstration)"
+    unit: MT
+    qty: 0.348
+    rate: 78450.00
+  - code: "STL-2"
+    description: "Steel reinforcement for RCC work, 10 and 12 mm dia bars (demonstration)"
+    unit: MT
+    qty: 0.488
+    rate: 76920.00
+  - code: "STL-3"
+    description: "Steel reinforcement for RCC work, 16 and 20 mm dia bars (demonstration)"
+    unit: MT
+    qty: 1.104
+    rate: 75880.00
+  - heading: Masonry
+  - code: "1"
+    description: "Brick work 230 mm thick in cement mortar 1:6 in superstructure"
+    unit: Cum
+    qty: 53.9
+    rate: 6890.40
+  - code: "2"
+    description: "Half-brick masonry 115 mm thick in cement mortar 1:4"
+    unit: Sqm
+    qty: 127.8
+    rate: 812.35
+  - heading: Flooring and tiling
+  - code: "3"
+    description: "Ceramic wall tiles in dado, up to the room's dado height"
+    unit: Sqm
+    qty: 53.5
+    rate: 1185.60
+  - code: "4"
+    description: "Ceramic floor tiles 300 x 300 mm"
+    unit: Sqm
+    qty: 11.6
+    rate: 965.20
+  - code: "5"
+    description: "Vitrified floor tiles 600 x 600 mm"
+    unit: Sqm
+    qty: 227.2
+    rate: 1420.75
+  - code: "5a"
+    description: "Vitrified tile skirting 100 mm high"
+    unit: Sqm
+    qty: 24.8
+    rate: 385.50
+  - code: "6"
+    description: "Kota stone flooring 25 mm thick"
+    unit: Sqm
+    qty: 72.8
+    rate: 1102.90
+  - code: "6a"
+    description: "Kota stone skirting 100 mm high"
+    unit: Sqm
+    qty: 6.7
+    rate: 298.40
+  - heading: Finishing
+  - code: "7"
+    description: "12 mm cement plaster 1:6 to walls"
+    unit: Sqm
+    qty: 1006.3
+    rate: 305.65
+  - code: "8"
+    description: "6 mm cement plaster 1:4 to ceiling"
+    unit: Sqm
+    qty: 306.2
+    rate: 268.90
+  - code: "9"
+    description: "Oil bound distemper, two coats, on walls"
+    unit: Sqm
+    qty: 936.1
+    rate: 142.30
+  - heading: Doors and windows
+  - code: "10"
+    description: "Flush door shutters 35 mm thick, fixed in 50 mm frames (shutter area)"
+    unit: Sqm
+    qty: 42.9
+    rate: 3150.00
+  - code: "11"
+    description: "Steel glazed windows and ventilators"
+    unit: Sqm
+    qty: 37.6
+    rate: 4275.80
+  - code: "12"
+    description: "Hardwood door frames 75 x 50 mm (two jambs and the head)"
+    unit: Rmt
+    qty: 131.7
+    rate: 1485.25
+
+# Work the agreement does not have, priced on its own. The blocks measure it under these codes.
+extra_items:
+  - code: "13"
+    description: Aluminium tower bolts, one to each door leaf
+    unit: Nos
+    rate: 185.00
+    rate_source: "Example schedule of rates, item 9.12 (synthetic)"
+    approval: "Example order no. 1 (synthetic)"
+    reference: "Doors and windows"
+  - code: "FW-7"
+    description: Extra for formwork propped over 3.5 m, for each 1 m or part, plan area (demonstration)
+    unit: Sqm
+    rate: 96.50
+    rate_source: "Example rate analysis R-1 (synthetic)"
+    reference: "FW-4"
+
+# Charges, in the order they apply. base: total (a percentage of the items' total) or running
+# (of that total and the charges above).
+charges:
+  agreement:
+    - {name: Tender premium (example), percent: 4.75, base: total,
+       citation: "SYNTHETIC: an example figure, not any contract's - enter the agreement's"}
+    - {name: Welfare cess (example), percent: 1, base: running,
+       citation: "SYNTHETIC: an example figure, not any order's - enter the governing order's"}
+  extra:
+    - {name: Welfare cess (example), percent: 1, base: total,
+       citation: "SYNTHETIC: an example figure, not any order's - enter the governing order's"}

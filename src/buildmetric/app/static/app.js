@@ -5,7 +5,7 @@
 
 const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster"];
 const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "reinforcement", "manual", "derived"];
-const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT"];
+const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "history"];
 const ESTIMATE_TABS = ["blocks", "abstract"];

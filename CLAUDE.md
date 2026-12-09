@@ -131,11 +131,36 @@ Built:
     **New estimate** panel and an **Estimates** list on the home page; a block's total opens
     that block's takeoff. The app has no project delete: a project folder removed by hand
     shows as a missing block.
+- priced estimates (M7b-1, engine, command line and workbook; the app stores and exports
+  them):
+  - `Estimate.agreement` (headings and items: code, description, unit, `qty`, `rate`),
+    `extra_items` (`rate`, `rate_source`, `approval`, `reference`) and `charges` (ordered lists
+    `agreement` and `extra`: `name`, `percent`, `base: total | running`, `citation`; never a
+    key `on`, which YAML reads as True). No percentage is in code or a rule set;
+  - `RuleSet.amounts` (`AmountRules`: `item_decimals`, `charge_decimals`, `total_decimals`;
+    preset 0.7.0: 2, 2, 0, cited). Optional: a 0.6.0 rule set still validates and measures
+    alike (`same_rules(..., amounts=False)` groups blocks), but a priced estimate then gets
+    `AMOUNT_RULES_MISSING` (ERROR) and no amount; blocks rounding money differently give
+    `BLOCK_AMOUNT_RULES_DIFFER`;
+  - `takeoff/amounts.py` (`price_estimate`, from `combine_blocks` when `Estimate.priced`):
+    `ROUND(qty x rate)`, charges `ROUND(base x percent / 100)` in order, grand totals
+    rounded; totals add the amounts known and are MISSING_INFO while one is missing. Issues:
+    `RATE_MISSING`, `AGREEMENT_QTY_MISSING` (ERROR), `AGREEMENT_UNIT_DIFFERS`,
+    `EXTRA_ITEM_UNIT_DIFFERS` (ERROR, never converted), `ITEM_NOT_IN_AGREEMENT` (ERROR, listed
+    as unpriced), `AGREEMENT_ITEM_NOT_MEASURED`, `EXTRA_ITEM_NOT_MEASURED`,
+    `EXTRA_RATE_SOURCE_MISSING`, `*_DESCRIPTION_DIFFERS` (WARNING). `EstimateResult.amounts`;
+  - the workbook's priced Abstract ("Abstract of Cost": agreement qty, rate,
+    `ROUND(E*F,2)`, block links, measured qty and amount, totals, charge rows with the
+    percentage in the rate column, grand totals) and `Extra Items` sheet (after the Abstract);
+    the Summary links the grand totals, the Review lists the amount rules;
+    `examples/sample_estimate_priced.yaml`;
+  - `Unit.QUINTAL` (BOQ import reads qtl, qntl, quintal); steel items stay MT or Kg
+    (`STEEL_UNITS`, `by_steel_unit` raises on any other unit).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read); contract data: rates and amounts,
-progress, deviation statements, materials consumption, extra items (M7b-M7e); department
+schedules are read); contract data: rates read from a BOQ workbook and an agreement editor in
+the app (M7b-2), progress, deviation statements, materials consumption (M7c-M7e); department
 template profiles (M7f).
 
 ## Non-negotiable engineering rules
@@ -184,6 +209,7 @@ uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json
 uv run buildmetric check examples/sample_hostel.yaml
 uv run buildmetric takeoff examples/sample_frame.yaml -o out/frame.xlsx   # footings (synthetic)
 uv run buildmetric estimate examples/sample_estimate.yaml -o out/estimate.xlsx   # three blocks
+uv run buildmetric estimate examples/sample_estimate_priced.yaml -o out/priced.xlsx  # priced
 uv run buildmetric extract plan.pdf --draft out/draft.yaml --level GF   # PDF or DXF
 uv run buildmetric extract fdn.pdf --structural --draft out/fdn.yaml --level FDN
 uv run buildmetric extract plan.pdf --scale 1:100                        # scale given by hand
@@ -205,7 +231,8 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
   for columns, beams, slabs and lintels, stairs for staircases, edges and the extra for
   height, bbs for the bar bending schedule, reinforcement for steel items by weight, steel
   for the steel abstract), checks,
-  schedules, the engine, and estimate for estimates of several blocks.
+  schedules, the engine, estimate for estimates of several blocks, and amounts for a priced
+  estimate's amounts and charges.
 - `src/buildmetric/excel/`: workbook writer (XlsxWriter); the BBS sheet only with bar groups,
   the Steel Abstract only with steel items too (`sheet_names`); the estimate workbook
   (`estimate_sheet_names`) and sheet names and quoting (`names.py`).

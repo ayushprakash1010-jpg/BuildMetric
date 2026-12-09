@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
-from buildmetric.model.enums import Unit, worst_status
+from buildmetric.model.enums import Unit, by_steel_unit, worst_status
 from buildmetric.model.results import (
     BarSchedule,
     ItemResult,
@@ -74,7 +74,7 @@ def steel_abstract(schedule: BarSchedule, items: list[ItemResult]) -> SteelAbstr
             unit=r.item.unit,
             diameters=r.item.diameters,
             total=r.total,
-            mt=r.total if r.item.unit == Unit.MT else r.total / _KG_PER_MT,
+            mt=_kg(r.total, r.item.unit) / _KG_PER_MT,
             status=r.status,
         )
         for r in steel
@@ -97,4 +97,6 @@ def steel_abstract(schedule: BarSchedule, items: list[ItemResult]) -> SteelAbstr
 
 
 def _kg(quantity: Decimal, unit: Unit) -> Decimal:
-    return quantity * _KG_PER_MT if unit == Unit.MT else quantity
+    """A steel item's quantity in kilograms, from MT or Kg (``STEEL_UNITS``); any other unit is
+    an error, never taken for tonnes."""
+    return by_steel_unit(unit, kg=quantity, mt=quantity * _KG_PER_MT)

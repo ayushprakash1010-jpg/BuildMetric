@@ -63,6 +63,23 @@ class Unit(StrEnum):
     KG = "Kg"
     #: Metric tonnes (reinforcement).
     MT = "MT"
+    #: The metric quintal, 100 kg (cement and other materials in Indian estimates). Steel
+    #: items are weighed in MT or Kg only.
+    QUINTAL = "Quintal"
+
+
+#: The units a steel (reinforcement) item is weighed in.
+STEEL_UNITS = (Unit.KG, Unit.MT)
+
+
+def by_steel_unit[T](unit: Unit, *, kg: T, mt: T) -> T:
+    """``kg`` for a steel item in Kg, ``mt`` for one in MT. Any other unit is an error: a steel
+    item in quintals (or anything else) is refused by the model and never taken for tonnes."""
+    if unit == Unit.KG:
+        return kg
+    if unit == Unit.MT:
+        return mt
+    raise ValueError(f"a steel item is weighed in MT or Kg, not {unit.value}")
 
 
 class LineForm(StrEnum):

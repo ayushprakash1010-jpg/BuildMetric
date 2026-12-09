@@ -16,12 +16,24 @@ import xlsxwriter
 from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
-from buildmetric.excel.names import SheetNames, block_prefixes
+from buildmetric.excel.names import SheetNames, block_prefixes, sheet_ref
 from buildmetric.excel.styles import FILL_FOR_SEVERITY, FILL_FOR_STATUS, Styles
-from buildmetric.model.enums import LineForm, Provenance, Severity, Status, Unit
+from buildmetric.model.enums import (
+    LineForm,
+    Provenance,
+    Severity,
+    Status,
+    by_steel_unit,
+    worst_status,
+)
 from buildmetric.model.results import (
+    AmountLine,
+    AmountSection,
     BarSchedule,
     BbsLine,
+    BlockResult,
+    EstimateAmounts,
+    EstimateItem,
     EstimateResult,
     FrustumTerms,
     Issue,
@@ -59,16 +71,22 @@ def _building_sheets(result: TakeoffResult, names: SheetNames) -> tuple[str, ...
     return (names.measurement, names.abstract, *extra, names.schedules)
 
 
-#: An estimate's own sheets; each block's come between its Abstract and its Review.
-ESTIMATE_SHEETS = ("Summary", "Abstract", "Review", "Trace")
+#: The sheet of a priced estimate's extra items.
+EXTRA_ITEMS = "Extra Items"
+#: An estimate's own sheets; each block's come between its Abstract (or its Extra Items) and
+#: its Review.
+ESTIMATE_SHEETS = ("Summary", "Abstract", EXTRA_ITEMS, "Review", "Trace")
 
 
 def estimate_sheet_names(result: EstimateResult) -> tuple[str, ...]:
-    """The estimate workbook's sheets, in order: the Summary and the Abstract of all blocks,
-    each block's sheets (a project's, their names begun by the block's prefix: "A Measurement"),
-    then the Review and the Trace of all blocks."""
+    """The estimate workbook's sheets, in order: the Summary and the Abstract of all blocks
+    (priced, when the estimate has an agreement or extra items), the Extra Items when it has
+    them, each block's sheets (a project's, their names begun by the block's prefix: "A
+    Measurement"), then the Review and the Trace of all blocks."""
     blocks = (name for block in result.blocks for name in _block_sheets(result)[block.id][1])
-    return ("Summary", "Abstract", *blocks, "Review", "Trace")
+    amounts = result.amounts
+    extra = (EXTRA_ITEMS,) if amounts is not None and amounts.extra is not None else ()
+    return ("Summary", "Abstract", *extra, *blocks, "Review", "Trace")
 
 
 def estimate_block_prefixes(block_ids: list[str]) -> dict[str, str]:
@@ -188,7 +206,18 @@ def write_estimate_workbook(
             for block in result.blocks
         ]
         totals = {part.block: _building(sheets, styles, part) for part in parts}
-        _estimate_abstract(sheets["Abstract"], styles, result, parts, totals, places)
+        grand: list[tuple[str, str | None, Decimal | None, Status | None]] = []
+        if result.amounts is None:
+            _estimate_abstract(sheets["Abstract"], styles, result, parts, totals, places)
+        else:
+            extra = None
+            if result.amounts.extra is not None:
+                extra = _extra_items(
+                    sheets[EXTRA_ITEMS], styles, result, result.amounts, parts, totals, places
+                )
+            grand = _priced_abstract(
+                sheets["Abstract"], styles, result, result.amounts, parts, totals, places, extra
+            )
         review = sheets["Review"]
         subtitle = "Review & Assumptions - all blocks"
         _review(
@@ -197,12 +226,13 @@ def write_estimate_workbook(
             _estimate_heading(review, styles, result, subtitle, 7),
             parts,
             result.issues,
+            result.amounts,
         )
         trace = sheets["Trace"]
         subtitle = f"{TRACE_TITLE} - all blocks"
         width = len(TRACE_COLUMNS) + 1
         _trace(trace, styles, _estimate_heading(trace, styles, result, subtitle, width), parts)
-        _estimate_summary(sheets["Summary"], styles, result, parts, when)
+        _estimate_summary(sheets["Summary"], styles, result, parts, when, grand)
         sheets["Summary"].activate()
     finally:
         workbook.close()
@@ -248,9 +278,7 @@ def _estimate_abstract(
     )
     blocks = {block.id: block for block in result.blocks}
     headers = ["SL No.", "BOQ No.", "Description of work", "Unit"]
-    for part in parts:
-        block = blocks[part.block or ""]
-        headers.append(block.name if block.name == block.id else f"{block.name} ({block.id})")
+    headers += [_block_header(blocks[part.block or ""]) for part in parts]
     headers += ["Total", "Status"]
     for col, text in enumerate(headers):
         ws.write_string(row, col, text, styles.get("header"))
@@ -298,6 +326,548 @@ def _estimate_abstract(
     _print_setup(ws, landscape=True)
 
 
+#: An amount the engine could not work out (a missing rate, quantity or rule).
+NO_AMOUNT = "-"
+
+
+def _block_links(
+    ws: Worksheet,
+    styles: Styles,
+    row: int,
+    col: int,
+    item: EstimateItem | None,
+    parts: list[_Part],
+    totals: dict[str | None, dict[str, str]],
+) -> None:
+    """Each block's total of ``item``: a link to its cell on the block's measurement sheet
+    (blank where the block does not measure it)."""
+    for j, part in enumerate(parts):
+        value = None if item is None else item.block_totals.get(part.block or "")
+        if item is None or value is None:
+            ws.write_blank(row, col + j, None, styles.get("qty"))
+            continue
+        cell = totals[part.block][item.code]
+        ws.write_formula(row, col + j, f"={cell}", styles.get("qty"), float(value))
+
+
+def _measured_qty(
+    ws: Worksheet,
+    styles: Styles,
+    row: int,
+    col: int,
+    line: AmountLine,
+    first: int,
+    places: int,
+) -> None:
+    """The blocks' quantity of a priced item: the sum of its block links (columns ``first`` to
+    ``col`` - 1), or why there is none."""
+    fill = FILL_FOR_STATUS.get(line.measured_status)
+    if line.measured_qty is None:
+        text = "UNITS DIFFER" if line.measured else "not measured"
+        ws.write_string(row, col, text, styles.get("text", fill))
+        return
+    r = row + 1
+    span = f"{xl_col_to_name(first)}{r}:{xl_col_to_name(col - 1)}{r}"
+    ws.write_formula(
+        row, col, f"=ROUND(SUM({span}),{places})", styles.get("qty"), float(line.measured_qty)
+    )
+
+
+def _money(
+    ws: Worksheet,
+    styles: Styles,
+    row: int,
+    col: int,
+    formula: str,
+    value: Decimal | None,
+    places: int,
+    *,
+    total: bool = False,
+    fill: str | None = None,
+) -> None:
+    """An amount: its formula with the engine's value, or NO_AMOUNT where the engine has none."""
+    if value is None:
+        ws.write_string(row, col, NO_AMOUNT, styles.get("center", fill))
+    else:
+        ws.write_formula(row, col, formula, styles.money(places, total=total), float(value))
+
+
+def _number_or_missing(
+    ws: Worksheet, styles: Styles, row: int, col: int, value: Decimal | None, kind: str
+) -> None:
+    if value is None:
+        ws.write_string(
+            row, col, "not given", styles.get("text", FILL_FOR_STATUS[Status.MISSING_INFO])
+        )
+    else:
+        ws.write_number(row, col, float(value), styles.get(kind))
+
+
+def _charge_text(section: AmountSection, index: int) -> str:
+    charge = section.charges[index].charge
+    of = "the total" if charge.base == "total" else "the total and the charges above"
+    return f"{charge.name}: {_number(charge.percent)}% of {of}"
+
+
+def _charge_rows(
+    ws: Worksheet,
+    styles: Styles,
+    row: int,
+    section: AmountSection,
+    total_row: int,
+    cols: dict[str, int],
+    places: int,
+    label_col: int,
+    remark_col: int,
+    status_col: int,
+) -> tuple[int, int]:
+    """The section's charges below its total row (``total_row``, 1-based), each
+    ROUND(base x percent / 100, charge_decimals) with its percentage in the ``pct`` column, then
+    the total with the charges. ``cols``: "agreement" and/or "measured" -> the column of those
+    amounts. Returns the next free row and the (1-based) row of the total with charges."""
+    if not section.charges:
+        return row, total_row
+    pct = xl_col_to_name(cols["pct"])
+    status = worst_status([section.agreement_status or Status.CALCULATED, section.measured_status])
+    fill = FILL_FOR_STATUS.get(status)
+    for index, charge in enumerate(section.charges):
+        r = row + 1
+        ws.write_string(row, label_col, _charge_text(section, index), styles.get("text"))
+        ws.write_number(row, cols["pct"], float(charge.charge.percent), styles.get("percent"))
+        for kind, value, status in (
+            ("agreement", charge.agreement, section.agreement_status),
+            ("measured", charge.measured, section.measured_status),
+        ):
+            if kind not in cols:
+                continue
+            c = xl_col_to_name(cols[kind])
+            base = (
+                f"{c}{total_row}"
+                if charge.charge.base == "total"
+                else f"SUM({c}{total_row}:{c}{r - 1})"
+            )
+            formula = f"=ROUND({base}*{pct}{r}/100,{places})"
+            _money(
+                ws,
+                styles,
+                row,
+                cols[kind],
+                formula,
+                value,
+                places,
+                fill=FILL_FOR_STATUS.get(status),
+            )
+        ws.write_string(row, status_col, status.value, styles.get("text", fill))
+        ws.write_string(row, remark_col, charge.charge.citation, styles.get("text"))
+        row += 1
+    last = row
+    ws.write_string(row, label_col, "Total with the charges", styles.get("total_label"))
+    ws.write_string(row, status_col, status.value, styles.get("text", fill))
+    for kind, value in (
+        ("agreement", section.agreement_with_charges),
+        ("measured", section.measured_with_charges),
+    ):
+        if kind in cols:
+            c = xl_col_to_name(cols[kind])
+            _money(
+                ws,
+                styles,
+                row,
+                cols[kind],
+                f"=SUM({c}{total_row}:{c}{last})",
+                value,
+                places,
+                total=True,
+            )
+    return row + 1, row + 1
+
+
+def _extra_items(
+    ws: Worksheet,
+    styles: Styles,
+    result: EstimateResult,
+    amounts: EstimateAmounts,
+    parts: list[_Part],
+    totals: dict[str | None, dict[str, str]],
+    places: int,
+) -> tuple[str, Decimal | None]:
+    """The Extra Items sheet: each extra item's blocks' quantities (links), their total, its
+    rate and amount, rate source and approval; the total, the extra items' charges and the
+    total with them. Returns that last cell (absolute, with its sheet) and its value."""
+    section = amounts.extra
+    assert section is not None
+    rules = amounts.rules
+    money = rules.item_decimals if rules else 2
+    charge_places = rules.charge_decimals if rules else 2
+    qty_col = 5 + len(parts)
+    rate_col, amount_col = qty_col + 1, qty_col + 2
+    source_col, approval_col, status_col, remark_col = range(qty_col + 3, qty_col + 7)
+    row = _estimate_heading(ws, styles, result, "Extra Items - all blocks", remark_col + 1)
+    blocks = {block.id: block for block in result.blocks}
+    headers = ["SL No.", "BOQ No.", "Reference", "Description of work", "Unit"]
+    headers += [_block_header(blocks[part.block or ""]) for part in parts]
+    headers += [
+        "Quantity",
+        "Rate (Rs)",
+        "Amount (Rs)",
+        "Rate source",
+        "Approval",
+        "Status",
+        "Remark",
+    ]
+    for col, text in enumerate(headers):
+        ws.write_string(row, col, text, styles.get("header"))
+    ws.set_column(0, 1, 8)
+    ws.set_column(2, 2, 16)
+    ws.set_column(3, 3, 50)
+    ws.set_column(4, 4, 7)
+    ws.set_column(5, amount_col, 14)
+    ws.set_column(source_col, approval_col, 24)
+    ws.set_column(status_col, status_col, 14)
+    ws.set_column(remark_col, remark_col, 40)
+    ws.freeze_panes(row + 1, 0)
+    row += 1
+    first = row + 1
+    measured = {item.code: item for item in result.items}
+    for sl, line in enumerate(section.lines, start=1):
+        r = row + 1
+        fill = FILL_FOR_STATUS.get(line.status)
+        ws.write_number(row, 0, sl, styles.get("center"))
+        ws.write_string(row, 1, line.code, styles.get("center"))
+        ws.write_string(row, 2, line.reference or "", styles.get("text"))
+        ws.write_string(row, 3, line.description, styles.get("text"))
+        ws.write_string(row, 4, line.unit.value, styles.get("center"))
+        _block_links(ws, styles, row, 5, measured.get(line.code), parts, totals)
+        _measured_qty(ws, styles, row, qty_col, line, 5, places)
+        _number_or_missing(ws, styles, row, rate_col, line.rate, "rate")
+        q, rt = xl_col_to_name(qty_col), xl_col_to_name(rate_col)
+        _money(
+            ws,
+            styles,
+            row,
+            amount_col,
+            f"=ROUND({q}{r}*{rt}{r},{money})",
+            line.measured_amount,
+            money,
+            fill=fill,
+        )
+        ws.write_string(
+            row,
+            source_col,
+            line.rate_source or "not given",
+            styles.get("text", None if line.rate_source else FILL_FOR_STATUS[Status.NEEDS_REVIEW]),
+        )
+        ws.write_string(row, approval_col, line.approval or "", styles.get("text"))
+        ws.write_string(row, status_col, line.status.value, styles.get("text", fill))
+        ws.write_string(row, remark_col, line.remark or "", styles.get("text"))
+        row += 1
+    last = row
+    a = xl_col_to_name(amount_col)
+    ws.write_string(row, 3, "Total of the extra items", styles.get("total_label"))
+    _money(
+        ws,
+        styles,
+        row,
+        amount_col,
+        f"=SUM({a}{first}:{a}{last})",
+        section.measured_total,
+        money,
+        total=True,
+    )
+    status_fill = FILL_FOR_STATUS.get(section.measured_status)
+    ws.write_string(row, status_col, section.measured_status.value, styles.get("text", status_fill))
+    total_row = row + 1
+    row += 1
+    row, with_row = _charge_rows(
+        ws,
+        styles,
+        row,
+        section,
+        total_row,
+        {"measured": amount_col, "pct": rate_col},
+        charge_places,
+        3,
+        remark_col,
+        status_col,
+    )
+    ws.write_string(
+        row + 1,
+        3,
+        "Each block's figure is its item total on its own measurement sheet; an amount is "
+        "ROUND(quantity x rate), as the rule set's amount rules say. '-': no amount (see the "
+        "Review sheet).",
+        styles.get("value"),
+    )
+    _print_setup(ws, landscape=True)
+    cell = f"{sheet_ref(EXTRA_ITEMS)}!${a}${with_row}"
+    return cell, section.measured_with_charges
+
+
+def _block_header(block: BlockResult) -> str:
+    """A block's column heading: its name, and its id when that differs."""
+    return block.name if block.name == block.id else f"{block.name} ({block.id})"
+
+
+def _priced_abstract(
+    ws: Worksheet,
+    styles: Styles,
+    result: EstimateResult,
+    amounts: EstimateAmounts,
+    parts: list[_Part],
+    totals: dict[str | None, dict[str, str]],
+    places: int,
+    extra: tuple[str, Decimal | None] | None,
+) -> list[tuple[str, str | None, Decimal | None, Status | None]]:
+    """The Abstract of a priced estimate: A, each agreement item (under its headings) with its
+    agreement quantity, rate and amount, each block's quantity (links), their total and its
+    amount; the total, the charges and the total with them. B, the extra items with their
+    charges (from the Extra Items sheet). C, items measured that have no rate. Then the grand
+    totals. Returns the grand totals (label, cell, value, status) for the Summary."""
+    rules = amounts.rules
+    money = rules.item_decimals if rules else 2
+    charge_places = rules.charge_decimals if rules else 2
+    total_places = rules.total_decimals if rules else 0
+    n = len(parts)
+    aq_col, rate_col, aa_col = 4, 5, 6
+    qty_col = 7 + n
+    ma_col, status_col, remark_col = qty_col + 1, qty_col + 2, qty_col + 3
+    row = _estimate_heading(ws, styles, result, "Abstract of Cost - all blocks", remark_col + 1)
+    blocks = {block.id: block for block in result.blocks}
+    headers = ["SL No.", "BOQ No.", "Description of work", "Unit", "Agreement qty", "Rate (Rs)"]
+    headers += ["Agreement amount (Rs)"]
+    headers += [_block_header(blocks[part.block or ""]) for part in parts]
+    headers += ["Measured qty", "Measured amount (Rs)", "Status", "Remark"]
+    for col, text in enumerate(headers):
+        ws.write_string(row, col, text, styles.get("header"))
+    ws.set_column(0, 1, 8)
+    ws.set_column(2, 2, 50)
+    ws.set_column(3, 3, 7)
+    ws.set_column(4, ma_col, 14)
+    ws.set_column(status_col, status_col, 14)
+    ws.set_column(remark_col, remark_col, 44)
+    ws.freeze_panes(row + 1, 0)
+    row += 1
+    measured = {item.code: item for item in result.items}
+    e, f, g = xl_col_to_name(aq_col), xl_col_to_name(rate_col), xl_col_to_name(aa_col)
+    q, m = xl_col_to_name(qty_col), xl_col_to_name(ma_col)
+    sl = 0
+    grand: list[tuple[str, str | None, Decimal | None, Status | None]] = []
+    agreement_row: int | None = None  # the (1-based) row of A's total with its charges
+
+    def status_cell(r: int, status: Status | None) -> None:
+        if status is not None:
+            ws.write_string(
+                r, status_col, status.value, styles.get("text", FILL_FOR_STATUS.get(status))
+            )
+
+    section = amounts.agreement
+    if section is not None:
+        ws.write_string(row, 2, "A. Agreement items", styles.get("section"))
+        row += 1
+        first = row + 1
+        heading: str | None = None
+        for line in section.lines:
+            if line.heading is not None and line.heading != heading:
+                ws.write_string(row, 2, line.heading, styles.get("group"))
+                row += 1
+            heading = line.heading
+            sl += 1
+            r = row + 1
+            ws.write_number(row, 0, sl, styles.get("center"))
+            ws.write_string(row, 1, line.code, styles.get("center"))
+            ws.write_string(row, 2, line.description, styles.get("text"))
+            ws.write_string(row, 3, line.unit.value, styles.get("center"))
+            _number_or_missing(ws, styles, row, aq_col, line.agreement_qty, "qty")
+            _number_or_missing(ws, styles, row, rate_col, line.rate, "rate")
+            _money(
+                ws,
+                styles,
+                row,
+                aa_col,
+                f"=ROUND({e}{r}*{f}{r},{money})",
+                line.agreement_amount,
+                money,
+                fill=FILL_FOR_STATUS.get(line.agreement_status or Status.MISSING_INFO),
+            )
+            _block_links(ws, styles, row, 7, measured.get(line.code), parts, totals)
+            _measured_qty(ws, styles, row, qty_col, line, 7, places)
+            _money(
+                ws,
+                styles,
+                row,
+                ma_col,
+                f"=ROUND({q}{r}*{f}{r},{money})",
+                line.measured_amount,
+                money,
+                fill=FILL_FOR_STATUS.get(line.measured_status),
+            )
+            status_cell(row, line.status)
+            ws.write_string(row, remark_col, line.remark or "", styles.get("text"))
+            row += 1
+        last = row
+        ws.write_string(row, 2, "Total of the agreement items", styles.get("total_label"))
+        _money(
+            ws,
+            styles,
+            row,
+            aa_col,
+            f"=SUM({g}{first}:{g}{last})",
+            section.agreement_total,
+            money,
+            total=True,
+        )
+        _money(
+            ws,
+            styles,
+            row,
+            ma_col,
+            f"=SUM({m}{first}:{m}{last})",
+            section.measured_total,
+            money,
+            total=True,
+        )
+        status_cell(
+            row,
+            worst_status([section.agreement_status or Status.CALCULATED, section.measured_status]),
+        )
+        total_row = row + 1
+        row += 1
+        row, with_row = _charge_rows(
+            ws,
+            styles,
+            row,
+            section,
+            total_row,
+            {"agreement": aa_col, "measured": ma_col, "pct": rate_col},
+            charge_places,
+            2,
+            remark_col,
+            status_col,
+        )
+        agreement_row = with_row
+
+    if extra is not None and amounts.extra is not None:
+        row += 1
+        ws.write_string(
+            row, 2, f"{'B' if section is not None else 'A'}. Extra items", styles.get("section")
+        )
+        row += 1
+        ws.write_string(
+            row, 2, f"The extra items with their charges (sheet {EXTRA_ITEMS})", styles.get("text")
+        )
+        cell, value = extra
+        _money(ws, styles, row, ma_col, f"={cell}", value, money, total=True)
+        status_cell(row, amounts.extra.measured_status)
+        extra_row = row + 1
+        row += 1
+    else:
+        extra_row = None
+
+    if amounts.unpriced:
+        row += 1
+        ws.write_string(
+            row,
+            2,
+            "Measured, with no rate (neither an agreement item nor an extra item)",
+            styles.get("section"),
+        )
+        row += 1
+        for line in amounts.unpriced:
+            sl += 1
+            ws.write_number(row, 0, sl, styles.get("center"))
+            ws.write_string(row, 1, line.code, styles.get("center"))
+            ws.write_string(row, 2, line.description, styles.get("text"))
+            ws.write_string(row, 3, line.unit.value, styles.get("center"))
+            _block_links(ws, styles, row, 7, measured.get(line.code), parts, totals)
+            _measured_qty(ws, styles, row, qty_col, line, 7, places)
+            _money(
+                ws, styles, row, ma_col, "", None, money, fill=FILL_FOR_STATUS[Status.MISSING_INFO]
+            )
+            status_cell(row, line.status)
+            ws.write_string(
+                row,
+                remark_col,
+                "No rate: not in the agreement, not an extra item",
+                styles.get("text"),
+            )
+            row += 1
+
+    row += 1
+    if agreement_row is not None:
+        r = agreement_row
+        label = f"Value of the agreement (grand total, to {total_places} decimals)"
+        ws.write_string(row, 2, label, styles.get("total_label"))
+        _money(
+            ws,
+            styles,
+            row,
+            aa_col,
+            f"=ROUND({g}{r},{total_places})",
+            amounts.agreement_grand_total,
+            total_places,
+            total=True,
+        )
+        status_cell(row, amounts.agreement_grand_status)
+        grand.append(
+            (
+                "Value of the agreement",
+                f"Abstract!${g}${row + 1}",
+                amounts.agreement_grand_total,
+                amounts.agreement_grand_status,
+            )
+        )
+        row += 1
+    terms = []
+    if agreement_row is not None:
+        terms.append(f"{m}{agreement_row}")
+    if extra_row is not None:
+        terms.append(f"{m}{extra_row}")
+    label = f"Measured work priced (grand total, to {total_places} decimals)"
+    ws.write_string(row, 2, label, styles.get("total_label"))
+    _money(
+        ws,
+        styles,
+        row,
+        ma_col,
+        f"=ROUND({'+'.join(terms)},{total_places})",
+        amounts.measured_grand_total,
+        total_places,
+        total=True,
+    )
+    status_cell(row, amounts.measured_grand_status)
+    grand.append(
+        (
+            "Measured work priced",
+            f"Abstract!${m}${row + 1}",
+            amounts.measured_grand_total,
+            amounts.measured_grand_status,
+        )
+    )
+    row += 2
+    ws.write_string(
+        row,
+        2,
+        "Each block's figure is its item total on its own measurement sheet; the measured "
+        "quantity adds them up. An amount is ROUND(quantity x rate), a charge ROUND(base x "
+        "percent / 100), a grand total ROUND(total), to the decimals the rule set's amount rules "
+        "give. '-': no amount (a rate, a quantity or the amount rules are missing: see the "
+        "Review sheet).",
+        styles.get("value"),
+    )
+    _print_setup(ws, landscape=True)
+    return grand
+
+
+def _amount_rules_text(amounts: EstimateAmounts) -> str:
+    rules = amounts.rules
+    if rules is None:
+        return "none: no amount is worked out (see the Review sheet)"
+    return (
+        f"amounts to {rules.item_decimals} decimals, charges to {rules.charge_decimals}, the "
+        f"grand totals to {rules.total_decimals} ({amounts.ruleset_ref})"
+    )
+
+
 def _per_block(result: EstimateResult, describe) -> str:
     """A fact of each block's takeoff, said once where the blocks agree."""
     found: dict[str, list[str]] = {}
@@ -309,7 +879,12 @@ def _per_block(result: EstimateResult, describe) -> str:
 
 
 def _estimate_summary(
-    ws: Worksheet, styles: Styles, result: EstimateResult, parts: list[_Part], when: datetime
+    ws: Worksheet,
+    styles: Styles,
+    result: EstimateResult,
+    parts: list[_Part],
+    when: datetime,
+    grand: list[tuple[str, str | None, Decimal | None, Status | None]],
 ) -> None:
     info = result.estimate.info
     row = _estimate_heading(ws, styles, result, "Estimate Summary", 4)
@@ -342,9 +917,29 @@ def _estimate_summary(
             f"{severity[Severity.INFO]} info",
         ),
     ]
+    amounts = result.amounts
+    if amounts is not None:
+        facts += [
+            ("Amount rules", _amount_rules_text(amounts)),
+            ("Agreement items", str(len(amounts.agreement.lines) if amounts.agreement else 0)),
+            ("Extra items", str(len(amounts.extra.lines) if amounts.extra else 0)),
+            ("Measured items with no rate", str(len(amounts.unpriced))),
+        ]
     for key, value in facts:
         ws.write_string(row, 0, key, styles.get("key"))
         ws.write_string(row, 1, value, styles.get("value"))
+        row += 1
+    places = amounts.rules.total_decimals if amounts and amounts.rules else 0
+    for key, cell, total, status in grand:
+        ws.write_string(row, 0, key, styles.get("key"))
+        fill = FILL_FOR_STATUS.get(status) if status else None
+        if total is None or cell is None:
+            ws.write_string(
+                row, 1, "not worked out: see the Review sheet", styles.get("text", fill)
+            )
+        else:
+            ws.write_formula(row, 1, f"={cell}", styles.money(places, fill=fill), float(total))
+        ws.write_string(row, 2, status.value if status else "", styles.get("text", fill))
         row += 1
 
     row += 1
@@ -548,7 +1143,7 @@ def _measurement(
                 pending.append((row, line, FILL_FOR_STATUS.get(line.status)))
             if line.bar_dia_mm is not None and line.length_m is not None:
                 kg_cell, mt_cell = weight_cells[(line.level, line.bar_dia_mm)]
-                cell = kg_cell if item.unit == Unit.KG else mt_cell
+                cell = by_steel_unit(item.unit, kg=kg_cell, mt=mt_cell)
                 ws.write_formula(
                     row,
                     COL_L,
@@ -896,7 +1491,7 @@ def _steel(
         ws.write_formula(
             row, 4, f"={totals[item.code]}", styles.get("qty", fill), float(item.total)
         )
-        in_mt = f"=E{r}" if item.unit == Unit.MT else f"=E{r}/1000"
+        in_mt = by_steel_unit(item.unit, kg=f"=E{r}/1000", mt=f"=E{r}")
         ws.write_formula(row, 5, in_mt, styles.get("dim", fill), float(item.mt))
         ws.write_string(row, 6, item.status.value, styles.get("text", fill))
         row += 1
@@ -1219,10 +1814,12 @@ def _review(
     row: int,
     parts: list[_Part],
     own_issues: list[Issue] | None = None,
+    amounts: EstimateAmounts | None = None,
 ) -> None:
     """Issues, the lines needing attention and the measurement rules used, below the title rows
-    (``row``: the first free row). In an estimate (parts with a block) a first column names the
-    block of each row ("Estimate" for the estimate's own issues)."""
+    (``row``: the first free row), and a priced estimate's amount rules. In an estimate (parts
+    with a block) a first column names the block of each row ("Estimate" for the estimate's own
+    issues and amount rules)."""
     shift = 1 if parts[0].block is not None else 0
     if shift:
         ws.set_column(0, 0, 10)
@@ -1319,6 +1916,27 @@ def _review(
             citation = rules.citations.get(ref, "(no citation)")
             put(row, label, (rules.status, ref, rules.describe(ref), citation), fill)
             row += 1
+    if amounts is not None:
+        row += 1
+        ws.write_string(row, 0, "4. Amount rules used", styles.get("section"))
+        row += 1
+        headers(row, ("Status", "Rule", "Value", "Source / justification"))
+        row += 1
+        first = parts[0].result.ruleset
+        fill = FILL_FOR_STATUS[Status.NEEDS_REVIEW] if first.status != "CONFIRMED" else None
+        if amounts.rules is None:
+            text = (
+                "No amount rules: no amount is worked out (see the issues "
+                "AMOUNT_RULES_MISSING or BLOCK_AMOUNT_RULES_DIFFER above)."
+            )
+            put(row, None, ("", "amounts", text, None), FILL_FOR_STATUS[Status.MISSING_INFO])
+            row += 1
+        else:
+            for name, value in amounts.rules.model_dump().items():
+                ref = f"amounts.{name}"
+                citation = amounts.citations.get(ref, "(no citation)")
+                put(row, None, (first.status, ref, str(value), citation), fill)
+                row += 1
     _print_setup(ws, landscape=True)
 
 

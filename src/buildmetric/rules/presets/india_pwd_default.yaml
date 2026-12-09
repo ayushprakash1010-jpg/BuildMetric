@@ -8,12 +8,13 @@
 # NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
 # against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.6.0
+version: 0.7.0
 status: DRAFT_UNCONFIRMED
 description: >
   Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling, external
-  plaster, masonry, door/window items, and structural excavation, concrete and formwork.
-  Quantities in m / m2 / m3, 3 decimals.
+  plaster, masonry, door/window items, structural excavation, concrete and formwork, bar
+  bending schedules, and the amounts of a priced estimate. Quantities in m / m2 / m3, 3
+  decimals; amounts in rupees, 2 decimals, the grand total to the rupee.
 
 rounding:
   quantity_decimals: 3
@@ -122,6 +123,11 @@ bbs:
   ratio_bands_kg_m3: {footing: [40, 120], column: [100, 300], beam: [100, 250],
                       slab: [50, 120], staircase: [60, 150]}
 
+amounts:
+  item_decimals: 2
+  charge_decimals: 2
+  total_decimals: 0
+
 citations:
   rounding.quantity_decimals: "Observed in a state PWD measurement sheet: quantities to 3 decimals; IS 1200 general rules to be confirmed"
   rounding.round_at: "Observed in a state PWD measurement sheet: finishes rounded line by line to 3 decimals, structural lines (excavation, concrete, formwork) left unrounded; for those use item_total. IS 1200 (Part 2):1974 cl. 2.4.3 works out cubic contents to the nearest 0.01 m3 and IS 1200 (Part 5):1982 cl. 2.4.2 areas to the nearest 0.01 m2 - confirm which the contract follows"
@@ -188,3 +194,6 @@ citations:
   bbs.count_rounding: "Observed in a state PWD measurement sheet: bars at a spacing counted as ROUND((span - 2 x end) / spacing + 1, 0), half up - confirm (or round up)"
   bbs.cover_mm: "IS 456:2000 cl. 26.4.2.1 (columns at least 40 mm), cl. 26.4.2.2 (footings at least 50 mm) and Table 16 (mild exposure at least 20 mm; beams commonly 25 mm) - confirm per project exposure condition"
   bbs.ratio_bands_kg_m3: "Indicative steel per m3 of concrete by member, for review only (reported as information, never changes a quantity) - confirm with the engineer"
+  amounts.item_decimals: "Common practice in Indian public-works abstracts of cost: an item's amount is its quantity x its agreement rate, in rupees to 2 decimals (the paisa), as ROUND(quantity x rate, 2) - confirm against the contract's schedule of quantities"
+  amounts.charge_decimals: "Common practice in Indian public-works abstracts of cost: a charge (a tender premium or rebate, a cess, a tax) is a percentage of a total, in rupees to 2 decimals, as ROUND(base x percent / 100, 2); the percentages themselves are never in a rule set, they are the contract's and are entered on the estimate - confirm"
+  amounts.total_decimals: "Common practice in Indian public-works abstracts of cost: the grand total of the abstract is rounded to the nearest rupee (0 decimals), half up - confirm against the contract (some round the total down, or to the nearest 10 rupees)"

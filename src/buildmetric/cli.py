@@ -26,7 +26,7 @@ from buildmetric import __version__
 from buildmetric.excel import write_estimate_workbook, write_workbook
 from buildmetric.inputs import is_estimate_file, load_estimate, load_model
 from buildmetric.model.enums import Severity, Status
-from buildmetric.model.results import EstimateResult, TakeoffResult
+from buildmetric.model.results import EstimateAmounts, EstimateResult, TakeoffResult
 from buildmetric.rules import list_presets, load_ruleset
 from buildmetric.takeoff import run_estimate, run_takeoff
 
@@ -553,6 +553,8 @@ def _print_estimate_report(result: EstimateResult) -> None:
         )
         total = "UNITS DIFFER" if item.total is None else str(item.total)
         print(f"{item.code:<8}{item.unit.value:<6}{cells}{total:>14}  {item.status.value}")
+    if result.amounts is not None:
+        _print_amounts(result.amounts)
     counts = {s: sum(1 for i in result.issues if i.severity == s) for s in Severity}
     print(
         f"\nEstimate issues: {counts[Severity.ERROR]} error(s), "
@@ -562,6 +564,48 @@ def _print_estimate_report(result: EstimateResult) -> None:
     for issue in result.issues:
         if issue.severity != Severity.INFO:
             print(f"  {issue.severity.value:<8}{issue.code}: {issue.message}")
+
+
+def _print_amounts(amounts: EstimateAmounts) -> None:
+    """The amounts as the engine gives them (the CLI computes none)."""
+
+    def money(value: object) -> str:
+        return "-" if value is None else str(value)
+
+    rules = amounts.rules
+    if rules is None:
+        print("\nAmounts: no amount rules in the blocks' rule sets: no amount is worked out")
+    else:
+        print(
+            f"\nAmounts ({amounts.ruleset_ref}: items to {rules.item_decimals} decimals, "
+            f"charges to {rules.charge_decimals}, grand totals to {rules.total_decimals})"
+        )
+    for section in (amounts.agreement, amounts.extra):
+        if section is None:
+            continue
+        name = "Agreement items" if section.kind == "agreement" else "Extra items"
+        print(f"  {name}: {len(section.lines)}")
+        if section.kind == "agreement":
+            print(f"    agreement total {money(section.agreement_total):>16}")
+        print(f"    measured total  {money(section.measured_total):>16}")
+        for charge in section.charges:
+            label = f"{charge.charge.name} {charge.charge.percent}% ({charge.charge.base})"
+            if section.kind == "agreement":
+                print(
+                    f"    {label}: agreement {money(charge.agreement)}, measured "
+                    f"{money(charge.measured)}"
+                )
+            else:
+                print(f"    {label}: {money(charge.measured)}")
+    if amounts.unpriced:
+        print(f"  Measured with no rate: {', '.join(line.code for line in amounts.unpriced)}")
+    if amounts.agreement is not None:
+        status = amounts.agreement_grand_status.value if amounts.agreement_grand_status else ""
+        print(f"  Value of the agreement  {money(amounts.agreement_grand_total):>16}  {status}")
+    print(
+        f"  Measured work priced    {money(amounts.measured_grand_total):>16}  "
+        f"{amounts.measured_grand_status.value}"
+    )
 
 
 if __name__ == "__main__":

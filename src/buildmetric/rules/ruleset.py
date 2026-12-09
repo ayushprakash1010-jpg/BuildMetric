@@ -204,6 +204,17 @@ class BbsRules(_Strict):
         return small if dia_mm <= 25 else large
 
 
+class AmountRules(_Strict):
+    """How a priced estimate rounds its money (M7b): every field is stated, none assumed."""
+
+    #: Decimal places of an item's amount, ROUND(quantity x rate, item_decimals).
+    item_decimals: int = Field(ge=0, le=4)
+    #: Decimal places of a charge, ROUND(base x percent / 100, charge_decimals).
+    charge_decimals: int = Field(ge=0, le=4)
+    #: Decimal places of the grand total (0: to the rupee).
+    total_decimals: int = Field(ge=0, le=4)
+
+
 class RoundingRules(_Strict):
     quantity_decimals: int = Field(3, ge=0, le=6)
     #: line: each line's quantity is rounded and the item total adds up the rounded lines;
@@ -300,6 +311,10 @@ class RuleSet(_Strict):
     formwork: FormworkRules | None = None
     #: Bar bending schedules; None in rule sets written before them: bars are UNSUPPORTED.
     bbs: BbsRules | None = None
+    #: Amounts of a priced estimate (quantity x rate, charges, grand total); None in rule sets
+    #: written before them (0.6.0 and older): such an estimate's amounts are MISSING_INFO,
+    #: never rounded by a guessed rule.
+    amounts: AmountRules | None = None
     #: rule reference (e.g. "wall_plaster.shared_split") -> source / justification.
     citations: dict[str, str] = Field(default_factory=dict)
 
@@ -343,11 +358,11 @@ class RuleSet(_Strict):
             update={"status": "CONFIRMED", "confirmed_by": by.strip(), "confirmed_on": on}
         )
 
-    def same_rules(self, other: RuleSet) -> bool:
-        """The same conventions and citations (names, status and confirmation aside)."""
-        return self.model_dump(exclude=_IDENTITY - {"citations"}) == other.model_dump(
-            exclude=_IDENTITY - {"citations"}
-        )
+    def same_rules(self, other: RuleSet, *, amounts: bool = True) -> bool:
+        """The same conventions and citations (names, status and confirmation aside). With
+        ``amounts=False`` the amount rules and their citations are left out: the blocks of an
+        estimate are measured alike whatever their money is rounded to."""
+        return _conventions(self, amounts) == _conventions(other, amounts)
 
     def unconfirmed(self) -> RuleSet:
         return self.model_copy(
@@ -398,6 +413,19 @@ _IDENTITY = {
     "based_on",
     "citations",
 }
+
+
+def _conventions(rules: RuleSet, amounts: bool) -> dict[str, object]:
+    """The rule set's conventions and citations, compared by ``RuleSet.same_rules``."""
+    exclude = _IDENTITY - {"citations"}
+    if not amounts:
+        exclude |= {"amounts"}
+    data = rules.model_dump(exclude=exclude)
+    if not amounts:
+        data["citations"] = {
+            ref: text for ref, text in data["citations"].items() if not ref.startswith("amounts.")
+        }
+    return data
 
 
 def _refs(model: BaseModel, prefix: str = "") -> Iterator[str]:

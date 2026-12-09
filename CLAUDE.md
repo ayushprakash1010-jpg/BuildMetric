@@ -271,6 +271,9 @@ Built:
       never overwrites `external_faces` until explicitly applied). The request bodies are
       strict; a face the route creates is `USER_INPUT` (a person applied every value), so
       reading the level's plan again keeps it; a length is never guessed from unequal gables.
+      Applied onto an existing face, the face keeps its evidence (the plan's boxes, by which a
+      plan revision finds it); only a face created there, or one without evidence, gets the
+      elevation's boxes.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
 from sections or plans (only schedules are read), and production hosting/auth/DB migration

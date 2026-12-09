@@ -842,6 +842,7 @@ def create_app(data_dir: str | Path) -> FastAPI:
 
         faces = model.setdefault("external_faces", [])
         notes: list[str] = []
+        created = body.target_face_id is None
         if body.target_face_id is not None:
             target = next((f for f in faces if f["id"] == body.target_face_id), None)
             if target is None:
@@ -916,10 +917,19 @@ def create_app(data_dir: str | Path) -> FastAPI:
                 f"Set {body.level} external height to {body.set_level_external_height_mm} mm"
             )
 
+        # A face that already has evidence (read from the plan) keeps it: a revision of that
+        # plan finds the face again by those boxes. Only a face created here, or one without
+        # evidence, gets the elevation's boxes.
+        ev = dict(store.evidence(pid))
+        keep = not created and target["id"] in ev
+        if body.evidence_boxes and keep:
+            notes.append(
+                f"Kept the evidence of {target['id']} on the drawing it was read from; the "
+                "elevation's boxes are not stored over it"
+            )
         store.save_model(pid, model, reason=f"elevation proposals applied from {entry['filename']}")
         store.update_drawing(pid, did, level=body.level)
-        if body.evidence_boxes:
-            ev = dict(store.evidence(pid))
+        if body.evidence_boxes and not keep:
             ev[target["id"]] = {
                 "drawing": did,
                 "page": entry.get("page", 0),

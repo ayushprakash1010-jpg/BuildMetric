@@ -1385,7 +1385,8 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       `POST /api/projects/{pid}/drawings/{did}/elevation/apply` (`ApplyElevationProposal`) and
       SVG overlays + **Elevation proposals (review before applying)** UI panel in `app.js`
       (proposals only: reading never mutates `external_faces` until explicitly applied; strict
-      request bodies; a face created there is `USER_INPUT`, kept when the plan is read again); tests in
+      request bodies; a face created there is `USER_INPUT`, kept when the plan is read again; an
+      existing face keeps its plan evidence); tests in
       `tests/test_elevation.py` and `test_elevation_proposals_review_journey` in `tests/test_e2e.py`.
 - **Decisions** (2026-12-09):
   - an estimate groups blocks, and each block is an ordinary building model (in the app, one project);

@@ -294,3 +294,35 @@ def test_elevation_proposals_only_and_explicit_apply_endpoint(tmp_path):
     model = client.get(f"/api/projects/{pid}").json()["model"]
     again = apply_extraction(model, plan, "GF", replace=True)
     assert "GF-EL1" in [f["id"] for f in again.model.get("external_faces", [])]
+
+    # A face with evidence from the plan keeps it when an elevation is applied onto it (so a
+    # revision of the plan still finds the face); a face created here gets the elevation's.
+    from buildmetric.app.store import Store
+
+    store = Store(tmp_path / "data")
+    plan_boxes = {"drawing": "plan", "page": 0, "boxes": [[10.0, 10.0, 200.0, 16.0]]}
+    store.save_evidence(pid, {**store.evidence(pid), "GF-X1": plan_boxes})
+    onto = client.post(
+        url,
+        json={
+            "level": "GF",
+            "target_face_id": "GF-X1",
+            "height_mm": 3000,
+            "evidence_boxes": [[1.0, 2.0, 30.0, 40.0]],
+        },
+    )
+    assert onto.status_code == 200
+    assert any("Kept the evidence of GF-X1" in n for n in onto.json()["notes"])
+    made = client.post(
+        url,
+        json={
+            "level": "GF",
+            "length_mm": 4000,
+            "height_mm": 2800,
+            "evidence_boxes": [[5.0, 6.0, 50.0, 60.0]],
+        },
+    ).json()
+    new_id = made["model"]["external_faces"][-1]["id"]
+    shown = client.get(f"/api/projects/{pid}/evidence").json()
+    assert shown["GF-X1"] == plan_boxes
+    assert shown[new_id] == {"drawing": did, "page": 0, "boxes": [[5.0, 6.0, 50.0, 60.0]]}

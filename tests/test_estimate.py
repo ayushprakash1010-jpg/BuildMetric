@@ -232,9 +232,9 @@ def test_the_example_reads_its_blocks_relative_to_itself():
     assert [b.id for b in est.blocks] == ["HOSTEL", "ANNEXE", "FRAME"]
     assert len(sha256) == 64
     assert {i: (m.project.building, r.ref) for i, (m, r, _) in blocks.items()} == {
-        "HOSTEL": ("Hostel Block", "india_pwd_default@0.6.0"),
-        "ANNEXE": ("Annexe Block", "india_pwd_default@0.6.0"),
-        "FRAME": ("Frame Block", "india_pwd_default@0.6.0"),
+        "HOSTEL": ("Hostel Block", "india_pwd_default@0.7.0"),
+        "ANNEXE": ("Annexe Block", "india_pwd_default@0.7.0"),
+        "FRAME": ("Frame Block", "india_pwd_default@0.7.0"),
     }
 
 
@@ -422,7 +422,7 @@ def test_summary_and_review_say_which_blocks_rules_are_not_confirmed(tmp_path):
     write_estimate_workbook(result, out, generated_at=GENERATED_AT)
     wv = openpyxl.load_workbook(out, data_only=True)
     banner = (
-        "Not confirmed: rule set india_pwd_default@0.6.0 is DRAFT_UNCONFIRMED in block(s) B. "
+        "Not confirmed: rule set india_pwd_default@0.7.0 is DRAFT_UNCONFIRMED in block(s) B. "
         "Measurement conventions must be confirmed by the engineer-in-charge. See the Review "
         "sheet."
     )
@@ -430,17 +430,17 @@ def test_summary_and_review_say_which_blocks_rules_are_not_confirmed(tmp_path):
         assert wv[name]["A3"].value == banner, name
     summary = _texts(wv["Summary"])
     assert (
-        "A: india_pwd_default@0.6.0 (CONFIRMED by A. Engineer on 2026-12-09); "
-        "B: india_pwd_default@0.6.0 (DRAFT_UNCONFIRMED)"
+        "A: india_pwd_default@0.7.0 (CONFIRMED by A. Engineer on 2026-12-09); "
+        "B: india_pwd_default@0.7.0 (DRAFT_UNCONFIRMED)"
     ) in summary
     review = _texts(wv["Review"])
     # Each block's own warning, under its block; each rule set once, with its blocks.
     assert "RULESET_UNCONFIRMED" in review
-    assert "A: india_pwd_default@0.6.0 (CONFIRMED by A. Engineer on 2026-12-09)" in review
-    assert "B: india_pwd_default@0.6.0 (DRAFT_UNCONFIRMED)" in review
+    assert "A: india_pwd_default@0.7.0 (CONFIRMED by A. Engineer on 2026-12-09)" in review
+    assert "B: india_pwd_default@0.7.0 (DRAFT_UNCONFIRMED)" in review
     # Block A's own sheets carry no warning; block B's do.
     assert wv["A Measurement"]["A3"].value is None
-    assert wv["B Measurement"]["A3"].value.startswith("Rule set india_pwd_default@0.6.0 is DRAFT")
+    assert wv["B Measurement"]["A3"].value.startswith("Rule set india_pwd_default@0.7.0 is DRAFT")
     # All confirmed: no warning anywhere.
     out2 = tmp_path / "e2.xlsx"
     both = run(BLOCK_A, BLOCK_B, rule_sets=[confirmed, confirmed])
@@ -517,7 +517,7 @@ def test_the_estimate_command_writes_the_workbook_and_json(tmp_path, capsys):
     code = main(["estimate", str(EXAMPLE), "-o", str(out), "--json", str(js)])
     assert code == 0
     printed = capsys.readouterr().out
-    assert "Block HOSTEL (Hostel block): rule set india_pwd_default@0.6.0" in printed
+    assert "Block HOSTEL (Hostel block): rule set india_pwd_default@0.7.0" in printed
     assert "HOSTEL        ANNEXE         FRAME         Total" in printed
     assert out.is_file() and js.is_file()
     assert openpyxl.load_workbook(out).sheetnames[:3] == [

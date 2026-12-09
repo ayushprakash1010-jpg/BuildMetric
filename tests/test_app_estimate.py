@@ -364,11 +364,66 @@ def test_blocks_measured_by_other_rules_or_units_need_review(client):
     codes = [i["code"] for i in result["issues"] if i["block"] is None]
     assert codes == ["BLOCK_RULESETS_DIFFER", "BLOCK_ITEM_UNIT_DIFFERS"]
     rules = {blk["id"]: blk["ruleset"] for blk in result["blocks"]}
-    assert (rules["A"]["status"], rules["B"]["ref"]) == ("CONFIRMED", "two_decimals@0.6.0")
+    assert (rules["A"]["status"], rules["B"]["ref"]) == ("CONFIRMED", "two_decimals@0.7.0")
     assert result["rules_confirmed"] is False
     book = openpyxl.load_workbook(
         io.BytesIO(client.get(f"/api/estimates/{eid}/export.xlsx").content)
     )
     assert book["Summary"]["A3"].value.startswith(
-        "Not confirmed: rule set two_decimals@0.6.0 is DRAFT_UNCONFIRMED in block(s) B."
+        "Not confirmed: rule set two_decimals@0.7.0 is DRAFT_UNCONFIRMED in block(s) B."
     )
+
+
+def test_a_priced_estimate_in_the_app(client):
+    """The agreement, extra items and charges are kept with the estimate (stored, shown, saved
+    back by the app as it loaded them), audited when they change, priced by the engine and
+    exported in the workbook's priced Abstract and Extra Items sheet."""
+    a = _project(client, "Block A project", BLOCK_A)
+    b = _project(client, "Block B project", BLOCK_B)
+    eid = _estimate(client, ("A", a), ("B", b))
+    shown = client.get(f"/api/estimates/{eid}").json()["estimate"]
+    shown["agreement"] = [
+        {"heading": "Flooring"},
+        {"code": "1", "description": "Synthetic item 1", "unit": "Sqm", "qty": 40, "rate": "512.5"},
+    ]
+    shown["extra_items"] = [
+        {
+            "code": "2",
+            "description": "Synthetic item 2",
+            "unit": "Sqm",
+            "rate": 300,
+            "rate_source": "Synthetic rate analysis 1",
+        },
+    ]
+    shown["charges"] = {
+        "agreement": [{"name": "Premium", "percent": "2.5", "base": "total", "citation": "S"}]
+    }
+    saved = client.put(f"/api/estimates/{eid}", json=shown)
+    assert saved.status_code == 200, saved.json()
+    # As the app loads it and saves it back unchanged (the Blocks tab's draft): nothing lost.
+    again = saved.json()["estimate"]
+    assert again["agreement"][1]["rate"] == "512.5"
+    assert client.put(f"/api/estimates/{eid}", json=again).json()["estimate"] == again
+    stored = yaml.safe_load(client.app.state.store.estimate_bytes(eid))
+    assert stored["charges"]["agreement"][0]["base"] == "total"
+    changes = [entry["detail"] for entry in client.get(f"/api/estimates/{eid}/audit").json()]
+    assert any("agreement changed" in str(d) and "charges changed" in str(d) for d in changes)
+
+    amounts = client.post(f"/api/estimates/{eid}/takeoff").json()["amounts"]
+    [one] = amounts["agreement"]["lines"]
+    # Item 1: agreement 40 x 512.5 = 20500.00; measured 35.520 x 512.5 = 18204.00.
+    assert (D(one["agreement_amount"]), D(one["measured_amount"])) == (D("20500.00"), D("18204.00"))
+    # Premium 2.5 % of 20500.00 = 512.50 and of 18204.00 = 455.10.
+    [premium] = amounts["agreement"]["charges"]
+    assert (D(premium["agreement"]), D(premium["measured"])) == (D("512.50"), D("455.10"))
+    # Extra item 2: 5.000 x 300 = 1500.00. Grand totals: ROUND(20500.00 + 512.50, 0) = 21013;
+    # ROUND(18204.00 + 455.10 + 1500.00, 0) = ROUND(20159.10, 0) = 20159.
+    assert D(amounts["extra"]["measured_total"]) == D("1500.00")
+    assert D(amounts["agreement_grand_total"]) == D("21013")
+    assert D(amounts["measured_grand_total"]) == D("20159")
+
+    exported = client.get(f"/api/estimates/{eid}/export.xlsx")
+    assert exported.status_code == 200
+    book = openpyxl.load_workbook(io.BytesIO(exported.content), data_only=True)
+    assert book.sheetnames[:3] == ["Summary", "Abstract", "Extra Items"]
+    assert book["Abstract"]["A2"].value == "Abstract of Cost - all blocks"

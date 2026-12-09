@@ -20,7 +20,7 @@ from pydantic import (
     model_validator,
 )
 
-from buildmetric.model.enums import LineForm, OpeningKind, Provenance, Unit
+from buildmetric.model.enums import STEEL_UNITS, LineForm, OpeningKind, Provenance, Unit
 from buildmetric.units import Dec, mm2_to_m2
 
 CalculatorName = Literal[
@@ -125,8 +125,9 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "landing_formwork": frozenset({Unit.SQM}),
     "edge_formwork": frozenset({Unit.RMT}),
     "extra_height_formwork": frozenset({Unit.SQM}),
-    #: The weight of bars on the bar bending schedule, by diameter.
-    "reinforcement": frozenset({Unit.MT, Unit.KG}),
+    #: The weight of bars on the bar bending schedule, by diameter: MT or Kg only (a steel
+    #: item in quintals is refused here, never converted).
+    "reinforcement": frozenset(STEEL_UNITS),
     "manual": frozenset(Unit),
     #: Lines from other items' totals, in this item's unit (the same unit as theirs).
     "derived": frozenset(Unit),

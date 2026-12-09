@@ -139,6 +139,13 @@ def test_a_workbook_without_a_header_is_refused():
         ("MT", "MT"),  # the metric tonne, not the metre
         ("M.T.", "MT"),
         ("Metric Tonne", "MT"),
+        # The metric quintal (100 kg), as Indian schedules write it.
+        ("Qtl", "Quintal"),
+        ("Qtls.", "Quintal"),
+        ("Quintal", "Quintal"),
+        ("quintals", "Quintal"),
+        ("QNTL", "Quintal"),
+        ("Qntls", "Quintal"),
         ("Set", None),
         ("Sqft", None),
     ],

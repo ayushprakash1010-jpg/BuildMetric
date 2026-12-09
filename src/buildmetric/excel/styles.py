@@ -61,6 +61,10 @@ class Styles:
             "key": {"bold": True, "valign": "top"},
             "value": {"text_wrap": True, "valign": "top"},
             "section": {"bold": True, "font_size": 11, "bottom": 1},
+            #: A rate in rupees: 2 decimals, up to 4 when it has them.
+            "rate": {**cell, "num_format": "#,##0.00##"},
+            #: A charge's percentage.
+            "percent": {**cell, "num_format": '0.00##"%"'},
             #: A bar diameter heading the BBS sheet's column of that diameter (a number).
             "dia_header": {
                 "bold": True,
@@ -71,6 +75,21 @@ class Styles:
                 "num_format": '0" mm"',
             },
         }
+
+    def money(self, places: int, *, total: bool = False, fill: str | None = None) -> Format:
+        """Rupees to ``places`` decimals, with thousands separators (bold, ruled above, for a
+        total)."""
+        kind = f"money{places}{'_total' if total else ''}"
+        if kind not in self._base:
+            props: dict[str, Any] = {
+                "border": 1,
+                "valign": "top",
+                "num_format": "#,##0" + ("." + "0" * places if places else ""),
+            }
+            if total:
+                props |= {"bold": True, "top": 2}
+            self._base[kind] = props
+        return self.get(kind, fill)
 
     def get(self, kind: str, fill: str | None = None) -> Format:
         key = (kind, fill)

@@ -653,6 +653,78 @@ blocks:
   - Block ids that would give the same sheet names are told apart by "~2", "~3".
   - Block ids cannot contain `[ ] : * ? / \` or differ only in capitals.
 
+### The agreement, rates and extra items
+
+An estimate can also carry the agreement's schedule of quantities and rates, the extra items,
+and the charges (a tender premium or rebate, a cess, a tax). The workbook then prices the work:
+each item's amount from the agreement and from what the blocks measure.
+
+```yaml
+agreement:                       # the agreement's rows, in its order
+  - heading: Earth work
+  - code: "EW-1"
+    description: Earthwork in excavation in foundation trenches
+    unit: Cum
+    qty: 99.2                    # the quantity the agreement was let for
+    rate: 245.50                 # rupees per unit
+extra_items:                     # work the agreement does not have
+  - code: "13"
+    description: Aluminium tower bolts
+    unit: Nos
+    rate: 185.00
+    rate_source: Schedule of rates, item 9.12
+    approval: Order no. 1        # when there is one
+charges:                         # applied in this order; each states its own percentage
+  agreement:
+    - {name: Tender premium, percent: 4.75, base: total, citation: Agreement clause ...}
+    - {name: Cess, percent: 1, base: running, citation: Government order ...}
+  extra:
+    - {name: Cess, percent: 1, base: total, citation: Government order ...}
+```
+
+`examples/sample_estimate_priced.yaml` is a complete example (with made-up figures):
+
+```
+uv run buildmetric estimate examples/sample_estimate_priced.yaml -o out/priced.xlsx
+```
+
+- **Codes.** The blocks measure the agreement items and the extra items under the same BOQ
+  codes. An item the blocks measure that is in neither list has no rate: it is listed apart,
+  with an error, and left out of the amounts. A code cannot be both an agreement item and an
+  extra item.
+- **Amounts.** An amount is ROUND(quantity x rate, 2); a charge is ROUND(base x percent / 100,
+  2), its base the items' total (`base: total`) or that total and the charges above it (`base:
+  running`; a negative percentage is a rebate); the grand totals are rounded to the rupee.
+  These decimals are rules of the rule set (`amounts`, india_pwd_default 0.7.0), with their
+  citations, for the engineer to confirm. The percentages of the charges are never assumed:
+  each is entered with its citation.
+- **Nothing is taken as 0.** An item without a rate, or an agreement item without its
+  quantity, has no amount: the workbook shows "-", the Review lists an error, and the totals,
+  which add up the amounts there are, are marked MISSING_INFO. An agreement item no block
+  measures has no measured quantity (a warning). An extra item without a rate source needs
+  review.
+- **Units.** An item the blocks measure in another unit than the agreement's (Sqm against Rmt,
+  or quintals against MT) is not priced and is an error: quantities are never converted.
+  Quintals (`Quintal`; a BOQ's "Qtl" or "Qntl" is read as it) are for materials such as
+  cement; steel items are weighed in MT or Kg only.
+- **Rule sets before 0.7.0** have no amount rules. Blocks measured by them still add up as
+  before, but a priced estimate then has no amount at all (an error says which blocks): measure
+  the blocks by the packaged preset 0.7.0, or add an `amounts` block with citations to your
+  rule set. Blocks whose rule sets round money differently are an error too.
+- **The workbook.** The Abstract becomes an Abstract of Cost: under A, each agreement item
+  under its heading with the agreement quantity, rate and amount, each block's quantity (linked
+  to its measurement sheet), the measured quantity and its amount; the total, each charge (its
+  percentage in the Rate column, its citation in the Remark) and the total with the charges.
+  Under B, the extra items with their charges, from the **Extra Items** sheet that follows the
+  Abstract (each extra item's quantities, rate, amount, rate source and approval; its lines stay
+  on the blocks' measurement sheets). Then the value of the agreement and the measured work
+  priced, each a grand total. The Summary repeats the grand totals; the Review lists the amount
+  rules with their citations. Every amount is a formula.
+- **In the app**, an estimate keeps its agreement, extra items and charges (as in its
+  `estimate.yaml`), the takeoff answer carries the amounts, and **Export Excel** writes the
+  priced workbook. Entering the agreement in the app and reading rates from a BOQ workbook
+  come next.
+
 ## Benchmark against a past estimate
 
 To see how BuildMetric compares with a measurement already made by hand:

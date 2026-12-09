@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from buildmetric.model.building import BoqItem, ProjectModel
 from buildmetric.model.enums import LineForm, OpeningKind, Severity, Status, Unit
-from buildmetric.model.estimate import Estimate
-from buildmetric.rules.ruleset import RuleSet
+from buildmetric.model.estimate import Charge, Estimate
+from buildmetric.rules.ruleset import AmountRules, RuleSet
 
 
 class FrustumTerms(BaseModel):
@@ -291,6 +292,89 @@ class EstimateItem(BaseModel):
     status: Status
 
 
+class AmountLine(BaseModel):
+    """A priced BOQ item: an agreement item (its agreement quantity and rate) or an extra item,
+    with the quantity the blocks measure (``EstimateItem.total``) and the amounts. An item the
+    blocks measure that is neither has no rate (``kind`` unpriced). Amounts are
+    ROUND(quantity x rate, amounts.item_decimals); None where a figure is missing."""
+
+    kind: Literal["agreement", "extra", "unpriced"]
+    code: str
+    #: The agreement's (or the extra item's) description; the blocks' for an unpriced item.
+    description: str
+    unit: Unit
+    #: The agreement heading the item comes under.
+    heading: str | None = None
+    agreement_qty: Decimal | None = None
+    rate: Decimal | None = None
+    agreement_amount: Decimal | None = None
+    #: The blocks' total (None: not measured, or measured in units that do not add up).
+    measured_qty: Decimal | None = None
+    #: The blocks measure the item (an ``EstimateItem`` of this code exists).
+    measured: bool
+    measured_amount: Decimal | None = None
+    reference: str | None = None
+    rate_source: str | None = None
+    approval: str | None = None
+    remark: str | None = None
+    #: Of the agreement amount (None: not an agreement item).
+    agreement_status: Status | None = None
+    #: Of the measured quantity and amount.
+    measured_status: Status
+    #: The worse of the two.
+    status: Status
+
+
+class ChargeAmount(BaseModel):
+    """A charge applied to a section: ROUND(base x percent / 100, amounts.charge_decimals), the
+    base being the section's total or (``running``) that total and the charges before it."""
+
+    charge: Charge
+    agreement: Decimal | None = None
+    measured: Decimal | None = None
+
+
+class AmountSection(BaseModel):
+    """The agreement items or the extra items of a priced estimate, their totals and charges.
+    A total adds up the amounts known (its status says when some are missing); None only when
+    no amount can be worked out (no amount rules)."""
+
+    kind: Literal["agreement", "extra"]
+    lines: list[AmountLine]
+    #: None for the extra items (they have no agreement quantities).
+    agreement_total: Decimal | None = None
+    agreement_status: Status | None = None
+    measured_total: Decimal | None = None
+    measured_status: Status
+    charges: list[ChargeAmount]
+    agreement_with_charges: Decimal | None = None
+    measured_with_charges: Decimal | None = None
+
+
+class EstimateAmounts(BaseModel):
+    """The amounts of a priced estimate (``takeoff/amounts.py``)."""
+
+    #: The blocks' amount rules; None when a block's rule set has none or they differ (every
+    #: amount is then None and MISSING_INFO, never rounded by a guessed rule).
+    rules: AmountRules | None
+    #: The rule set the amount rules are read from (the first block's).
+    ruleset_ref: str
+    #: Rule reference ("amounts.item_decimals") -> its citation, from that rule set.
+    citations: dict[str, str]
+    agreement: AmountSection | None
+    extra: AmountSection | None
+    #: Items the blocks measure that are neither agreement items nor extra items: no rate.
+    unpriced: list[AmountLine]
+    #: The agreement's value: its items' agreement amounts with their charges, rounded to
+    #: amounts.total_decimals (None without agreement items).
+    agreement_grand_total: Decimal | None = None
+    agreement_grand_status: Status | None = None
+    #: The measured work priced: the agreement items' and the extra items' measured amounts
+    #: with their charges, rounded to amounts.total_decimals.
+    measured_grand_total: Decimal | None = None
+    measured_grand_status: Status
+
+
 class EstimateResult(BaseModel):
     engine_version: str
     estimate: Estimate
@@ -299,6 +383,8 @@ class EstimateResult(BaseModel):
     #: The estimate's own issues (each block's are in its result).
     issues: list[Issue]
     input_sha256: str | None = None
+    #: Amounts, when the estimate has agreement items or extra items.
+    amounts: EstimateAmounts | None = None
 
     def all_issues(self) -> Iterator[tuple[str | None, Issue]]:
         """(block id, issue): the estimate's own (block None), then each block's."""

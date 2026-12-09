@@ -29,6 +29,9 @@ _UNITS = {
     # In Indian estimates "MT" is the metric tonne (reinforcement), never the metre.
     "mt": "MT", "m.t": "MT", "mts": "MT", "tonne": "MT", "tonnes": "MT", "metric tonne": "MT",
     "metric tonnes": "MT", "metric ton": "MT", "metric tons": "MT",
+    # The metric quintal (100 kg), as Indian schedules write it.
+    "qtl": "Quintal", "qtls": "Quintal", "quintal": "Quintal", "quintals": "Quintal",
+    "qntl": "Quintal", "qntls": "Quintal",
 }  # fmt: skip
 
 _DESCRIPTION = re.compile(r"description|particulars|item of work|name of item", re.I)

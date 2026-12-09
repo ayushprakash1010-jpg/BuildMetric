@@ -1183,6 +1183,13 @@ def _estimate_changes(old: Estimate | None, new: Estimate) -> list[str]:
     kept_after = [b.project for b in new.blocks if b.project in before]
     if kept_before != kept_after:
         out.append("blocks reordered")
+    for name, was_part, now_part in (
+        ("agreement", old.agreement, new.agreement),
+        ("extra items", old.extra_items, new.extra_items),
+        ("charges", old.charges, new.charges),
+    ):
+        if was_part != now_part:
+            out.append(f"{name} changed")
     return out
 
 
@@ -1241,8 +1248,9 @@ def _run_estimate(store: Store, eid: str) -> EstimateResult:
 
 def _estimate_result_view(result: EstimateResult) -> dict[str, Any]:
     """The estimate as the engine computed it, for the Abstract tab: each item's block totals,
-    total and status, each block's takeoff in counts, and every issue with its block. Lines
-    are counted by status here for display; no quantity is computed."""
+    total and status, each block's takeoff in counts, every issue with its block, and a priced
+    estimate's amounts. Lines are counted by status here for display; no quantity or amount is
+    computed."""
     blocks = []
     for block in result.blocks:
         lines = list(block.result.all_lines())
@@ -1288,6 +1296,8 @@ def _estimate_result_view(result: EstimateResult) -> dict[str, Any]:
             {"block": block_id, **issue.model_dump(mode="json")}
             for block_id, issue in result.all_issues()
         ],
+        # A priced estimate's amounts, as the engine worked them out (None: not priced).
+        "amounts": None if result.amounts is None else result.amounts.model_dump(mode="json"),
     }
 
 

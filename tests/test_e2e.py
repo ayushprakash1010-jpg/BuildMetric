@@ -1033,3 +1033,204 @@ def test_estimate_journey(server, browser, tmp_path):
     assert _api(server, f"/api/projects/{b}")["meta"]["name"] == "E2E estimate block B"
     assert len(refused) == 2, refused  # the clashing id and the draft block, nothing else
     assert errors == []
+
+
+def test_priced_estimate_journey(server, browser, tmp_path):
+    """An estimate's contract in the app: an extra item added (its missing rate source marked),
+    the agreement started from the blocks' BOQ items, a quantity and rate typed, an item removed
+    and taken back from a BOQ file whose amount does not agree (the note kept, then cleared), a
+    heading moved, charges on each list, and the Abstract of cost showing the server's amounts.
+    Figures stay the text typed or read: nothing is computed in the browser."""
+    from tests.helpers import make_model
+    from tests.test_estimate import BLOCK_A, BLOCK_B, pit
+
+    def project(name, model):
+        pid = _send(server, "/api/projects", "POST", {"name": name})["id"]
+        body = model.model_dump(mode="json", exclude_none=True)
+        assert _send(server, f"/api/projects/{pid}/model", "PUT", body)["problems"] == []
+        return pid
+
+    # Block C measures the extra item: 1 x 2.0 x 1.0 x 0.5 = 1.000 Cum.
+    c_model = make_model(items=[pit("X1", "Cum", 2000, 1000, 500)])
+    blocks = [("A", project("E2E priced A", BLOCK_A)), ("B", project("E2E priced B", BLOCK_B))]
+    blocks.append(("C", project("E2E priced C", c_model)))
+    body = {
+        "info": {"name_of_work": "E2E priced campus"},
+        "blocks": [{"id": i, "name": f"Block {i}", "project": pid} for i, pid in blocks],
+    }
+    eid = _send(server, "/api/estimates", "POST", body)["meta"]["id"]
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "BOQ"
+    for row in [
+        ["Item No.", "Description", "Unit", "Agreement Qty", "Rate", "Amount"],
+        [None, "Flooring"],
+        ["1", "Synthetic item 1", "Sqm", 40, "512.50", 20500],
+        ["2", "Synthetic item 2", "Sqm", "5.5", 400, 2250],
+        ["X1", "Synthetic extra pit", "Cum", 1, 1250, 1250],
+    ]:
+        sheet.append(row)
+    boq = tmp_path / "agreement.xlsx"
+    book.save(boq)
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def labelled(scope, text):
+        return scope.locator("label.field", has_text=text)
+
+    def saved():
+        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+
+    def bad(locator) -> bool:
+        return locator.evaluate("el => el.classList.contains('bad')")
+
+    def stored():
+        return _api(server, f"/api/estimates/{eid}")["estimate"]
+
+    # -- an extra item, its rate source marked until given -----------------------------------
+    page.goto(server + f"/#/e/{eid}/extra")
+    extra = panel("Extra items")
+    labelled(extra, "Item no.").locator("input").fill("X1")
+    labelled(extra, "Description").locator("input").fill("Synthetic extra pit")
+    labelled(extra, "Unit").locator("select").select_option("Cum")
+    labelled(extra, "Rate (Rs.)").locator("input").fill("1250")
+    extra.get_by_role("button", name="Add extra item").click()
+    saved()
+    x1 = extra.locator("table.extra-items tr[data-code='X1']")
+    source = x1.locator("td").nth(4).locator("input")
+    assert bad(source) and not bad(x1.locator("td").nth(3).locator("input"))
+    source.fill("Synthetic rate analysis 4")
+    source.press("Tab")
+    saved()
+    assert not bad(source)
+    assert stored()["extra_items"][0]["rate"] == "1250"
+
+    # -- the agreement started from the blocks: numbers, descriptions, units, no figures -------
+    page.locator("#estimate-tabs a[data-tab=agreement]").click()
+    agreement = panel("Agreement")
+    agreement.get_by_role("button", name="Copy the blocks' BOQ items").click()
+    page.get_by_text("Added 2 item(s) of the blocks, without quantity or rate: 1, 2.").wait_for()
+    agreement = panel("Agreement")
+    one = agreement.locator("table.agreement tr[data-code='1']")
+    qty, rate = (one.locator("td").nth(i).locator("input") for i in (3, 4))
+    assert bad(qty) and bad(rate)  # missing, never 0
+    agreement.get_by_text("2 without a rate").wait_for()
+    qty.fill("40")
+    rate.fill("512.50")
+    rate.press("Tab")
+    saved()
+    assert not bad(qty) and not bad(rate)
+    assert stored()["agreement"][0] == {
+        "code": "1",
+        "description": "Synthetic item 1",
+        "unit": "Sqm",
+        "qty": "40",
+        "rate": "512.50",
+    }
+    agreement.locator("table.agreement tr[data-code='2']").get_by_role(
+        "button", name="Remove"
+    ).click()
+    saved()
+
+    # -- item 2 taken back from the BOQ file: its amount does not agree ------------------------
+    importer = panel("Import the agreement from a BOQ file")
+    labelled(importer, "BOQ file").locator("input").set_input_files(str(boq))
+    preview = importer.locator("table.agreement-preview")
+    two = preview.locator("tr[data-key='BOQ!4']")
+    two.wait_for(timeout=30000)
+    # 5.5 x 400 = 2200.00, ROUND to 2 decimals; the file says 2250.
+    assert two.locator("td[data-computed]").get_attribute("data-computed") == "2200.00"
+    assert "err" in (two.locator("td[data-computed]").get_attribute("class") or "")
+    assert two.locator("input[type=checkbox]").is_checked()
+    for key in ("BOQ!3", "BOQ!5"):  # item 1 is in the agreement, X1 an extra item
+        assert preview.locator(f"tr[data-key='{key}'] input[type=checkbox]").is_disabled()
+    importer.get_by_role("button", name="Add ticked items").click()
+    page.get_by_text("Added 1 item(s) and 1 heading(s) from agreement.xlsx").wait_for()
+    agreement = panel("Agreement")
+    rows = agreement.locator("table.agreement tbody tr")
+    assert [
+        r.get_attribute("data-code") or r.get_attribute("data-heading") for r in rows.all()
+    ] == [
+        "1",
+        "Flooring",
+        "2",
+    ]
+    note = stored()["agreement"][2]["review_note"]
+    assert "the file's amount 2250 is not ROUND(5.5 x 400, 2) = 2200.00" in note
+    agreement.locator("tr[data-heading='Flooring']").get_by_role("button", name="↑").click()
+    saved()
+    agreement.locator("tr[data-code='2']").get_by_role("button", name="Clear").click()
+    saved()
+    agreement_rows = stored()["agreement"]
+    assert [r.get("heading") or r["code"] for r in agreement_rows] == ["Flooring", "1", "2"]
+    assert agreement_rows[2] == {
+        "code": "2",
+        "description": "Synthetic item 2",
+        "unit": "Sqm",
+        "qty": "5.5",
+        "rate": "400",
+    }
+
+    # -- charges: one on each list, cited -------------------------------------------------------
+    page.locator("#estimate-tabs a[data-tab=charges]").click()
+    for title, name, percent, citation in (
+        ("Charges on the agreement items", "Premium", "5", "Synthetic clause 1"),
+        ("Charges on the extra items", "Cess", "1", "Synthetic order 2"),
+    ):
+        charges = panel(title)
+        labelled(charges, "Name").locator("input").fill(name)
+        labelled(charges, "Per cent").locator("input").fill(percent)
+        labelled(charges, "Citation").locator("input").fill(citation)
+        charges.get_by_role("button", name="Add charge").click()
+        saved()
+    assert stored()["charges"]["agreement"] == [
+        {"name": "Premium", "percent": "5", "base": "total", "citation": "Synthetic clause 1"}
+    ]
+
+    # -- the Abstract of cost: every figure the server's ---------------------------------------
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    cost = panel("Abstract of cost")
+    cost.locator("[data-total='measured-grand']").wait_for(timeout=60000)
+
+    def value(row, col):
+        return row.locator(f"td[data-col='{col}']").get_attribute("data-value")
+
+    agreed = cost.locator("table.agreement-amounts")
+    one = agreed.locator("tr[data-item='1']")
+    # Item 1: 40 x 512.50 = 20500.00; measured A 11.520 + B 24.000 = 35.520, x 512.50 = 18204.00
+    assert (value(one, "agreement"), value(one, "measured")) == ("20500.00", "18204.00")
+    assert one.locator("td[data-col='agreement']").inner_text() == "20,500.00"
+    two = agreed.locator("tr[data-item='2']")
+    # Item 2: 5.5 x 400 = 2200.00; measured 5.000 x 400 = 2000.00; the note cleared.
+    assert (value(two, "agreement"), value(two, "measured")) == ("2200.00", "2000.00")
+    assert two.get_by_text("CALCULATED").count() == 1
+    total = agreed.locator("tr[data-total='agreement']")
+    # 20500.00 + 2200.00 = 22700.00; 18204.00 + 2000.00 = 20204.00.
+    assert (value(total, "agreement"), value(total, "measured")) == ("22700.00", "20204.00")
+    premium = agreed.locator("tr[data-charge='0']")
+    # Premium 5 % of 22700.00 = 1135.00 and of 20204.00 = 1010.20.
+    assert (value(premium, "agreement"), value(premium, "measured")) == ("1135.00", "1010.20")
+    assert "Premium: 5 % of the items' total" in premium.inner_text()
+    extras = cost.locator("table.extra-amounts")
+    # X1: 1.000 x 1250 = 1250.00; cess 1 % = 12.50; with it 1262.50.
+    assert value(extras.locator("tr[data-item='X1']"), "measured") == "1250.00"
+    assert value(extras.locator("tr[data-charge='0']"), "measured") == "12.50"
+    assert value(extras.locator("tr[data-total='extra-with-charges']"), "measured") == "1262.50"
+    grand = cost.locator("table.grand-totals")
+    # As agreed: ROUND(22700.00 + 1135.00, 0) = 23835; as measured:
+    # ROUND(20204.00 + 1010.20 + 1262.50, 0) = ROUND(22476.70, 0) = 22477.
+    agreed_total = grand.locator("tr[data-total='agreement-grand'] td[data-value]")
+    assert agreed_total.get_attribute("data-value") == "23835"
+    measured = grand.locator("tr[data-total='measured-grand'] td[data-value]")
+    assert (measured.get_attribute("data-value"), measured.inner_text()) == ("22477", "22,477")
+    assert cost.locator("table.unpriced").count() == 0
+    assert errors == []

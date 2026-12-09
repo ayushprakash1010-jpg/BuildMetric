@@ -173,3 +173,11 @@ svg.bar-sketch text { font-size: 10px; font-weight: 700; fill: var(--accent); te
 table.kv { width: auto; }
 table.kv th { position: static; background: none; width: 190px; }
 table.bar-groups td.notes { font-size: 12px; }
+
+/* An estimate's agreement, extra items, charges and amounts */
+tr.heading-row td { font-weight: 600; background: #f4f6f8; }
+tr.heading-row td input { font-weight: 600; }
+p.notice { background: #eaf4ec; border: 1px solid #b9dcc0; padding: 6px 10px; border-radius: 4px; max-width: 100ch; }
+.row.add-form { margin-top: 10px; align-items: flex-end; }
+table.edit td.to-check { max-width: 44ch; }
+table.amounts td.num { white-space: nowrap; }

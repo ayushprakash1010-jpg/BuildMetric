@@ -317,6 +317,9 @@ The banner at the top lists what is still missing.
   - The agreement or BOQ number is taken as the item number, not the serial number.
   - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`) are recognised. `MT` (and
     `M.T.`, `tonne`) is read as the metric tonne, as estimates use it, never as metres.
+  - A project takes the item numbers, descriptions and units only. The file's quantities,
+    rates and amounts are read by an estimate's **Agreement** tab (see "The agreement in the
+    app" below).
 
   For each item, choose the calculator that measures it and the finish key it applies to. An
   item that BuildMetric does not measure can be removed or entered as a manual item.
@@ -720,10 +723,52 @@ uv run buildmetric estimate examples/sample_estimate_priced.yaml -o out/priced.x
   on the blocks' measurement sheets). Then the value of the agreement and the measured work
   priced, each a grand total. The Summary repeats the grand totals; the Review lists the amount
   rules with their citations. Every amount is a formula.
-- **In the app**, an estimate keeps its agreement, extra items and charges (as in its
-  `estimate.yaml`), the takeoff answer carries the amounts, and **Export Excel** writes the
-  priced workbook. Entering the agreement in the app and reading rates from a BOQ workbook
-  come next.
+
+### The agreement in the app
+
+An estimate's **Agreement**, **Extra items** and **Charges** tabs edit the same lists as its
+`estimate.yaml`. Every change is saved when the estimate is valid; until then its problems are
+listed and nothing is stored. Quantities, rates and percentages are kept exactly as typed (a
+comma or a space is dropped, nothing else). The browser never computes a figure: every amount,
+charge and total is the server's.
+
+- **Agreement.** Headings and items in the agreement's order, each with its number,
+  description, unit, agreement quantity, rate and remark; move a row with ↑ and ↓, add an item
+  or a heading below the table. An item without a quantity or a rate is marked, and its amount
+  stays missing, never 0.
+  - **Copy the blocks' BOQ items** adds each BOQ item of the blocks' projects that neither the
+    agreement nor the extra items has, with its number, description and unit only. An item the
+    blocks give in different units is not added; the message says which.
+  - **Import the agreement from a BOQ file** reads the agreement's BOQ (.xlsx or .csv). Besides
+    numbers, descriptions and units, it reads the quantity, rate and amount where the file has
+    those columns: `Qty`, `Quantity`, `Agreement Qty`, `BOQ Qty`, `Rate`, `Rate (Rs.)`,
+    `Amount`. A column of executed, revised, excess or saving quantities, or of a rate in
+    words, is not the agreement's and is left unread; the preview names the columns read and
+    left out. Figures are read as written: `1,250.50`, `Rs. 98.20` and `1,22,799.10/-` are
+    numbers; `as per actual` or `L.S.` is not a number and is not read.
+  - The preview shows each row with the file's figures and the amount the estimate gives it,
+    ROUND(qty x rate) as the blocks' rule set rounds money. Rows without a number, in a unit
+    the estimate does not know, already in the agreement or an extra item cannot be added; a
+    number the file uses twice starts unticked. **Add ticked items** adds the rows ticked in the
+    file's order, under the file's headings (untick **Add the file's headings** to leave them).
+  - Where the file's amount is not that ROUND(qty x rate), or a figure is not a number, the
+    item is added with a **note to check** (in the To check column). Nothing is corrected: the
+    estimate prices the quantity and rate, and the item is NEEDS_REVIEW (a warning
+    `AGREEMENT_REVIEW_NOTE`) until a person checks the figures and clicks **Clear**. Without
+    amount rules in the blocks' rule sets the file's amounts are not checked, and the preview
+    says so.
+- **Extra items.** Number, description, unit, rate, rate source, reference, approval and
+  remark. A missing rate or rate source is marked.
+- **Charges.** Two ordered lists, on the agreement items and on the extra items: each charge's
+  name, percentage (a rebate is negative), base (the items' total, or the running total with
+  the charges above it) and citation, all required.
+- **Abstract.** With an agreement or extra items, the **Abstract of cost** comes first: each
+  agreement item under its heading with its agreement quantity, rate and amount and its measured
+  quantity and amount, the totals, each charge and the totals with the charges; the extra items
+  likewise; the items measured but not priced; and the grand totals, as agreed and as measured.
+  Each figure is the server's, with thousands separators added; a missing one says "missing",
+  and the issues say why. **Export Excel** writes the priced workbook, where a note to check is
+  in the item's Remark.
 
 ## Benchmark against a past estimate
 

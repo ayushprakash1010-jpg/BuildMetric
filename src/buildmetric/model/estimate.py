@@ -86,17 +86,29 @@ class AgreementItem(_Strict):
     #: The agreement rate, in rupees per unit.
     rate: Dec | None = Field(None, ge=0)
     remark: str | None = None
+    #: What a person should check in this row (set when it is imported from a BOQ file whose
+    #: amount does not agree, or whose figures are not numbers): the item needs review until
+    #: the note is cleared.
+    review_note: str | None = None
 
     @model_validator(mode="after")
     def _item_or_heading(self) -> AgreementItem:
-        fields = (self.code, self.description, self.unit, self.qty, self.rate, self.remark)
+        fields = (
+            self.code,
+            self.description,
+            self.unit,
+            self.qty,
+            self.rate,
+            self.remark,
+            self.review_note,
+        )
         if self.heading is not None:
             if not self.heading.strip():
                 raise ValueError("an agreement heading must not be empty")
             if any(value is not None for value in fields):
                 raise ValueError(
                     f"agreement heading '{self.heading}': a heading has no code, description, "
-                    "unit, qty, rate or remark (give the item on its own row)"
+                    "unit, qty, rate, remark or review note (give the item on its own row)"
                 )
             return self
         if self.code is None or not self.code.strip():

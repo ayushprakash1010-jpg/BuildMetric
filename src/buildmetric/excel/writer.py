@@ -707,7 +707,11 @@ def _priced_abstract(
                 fill=FILL_FOR_STATUS.get(line.measured_status),
             )
             status_cell(row, line.status)
-            ws.write_string(row, remark_col, line.remark or "", styles.get("text"))
+            remark = [
+                line.remark or "",
+                f"To check: {line.review_note}" if line.review_note else "",
+            ]
+            ws.write_string(row, remark_col, " ".join(filter(None, remark)), styles.get("text"))
             row += 1
         last = row
         ws.write_string(row, 2, "Total of the agreement items", styles.get("total_label"))

@@ -23,6 +23,7 @@ from buildmetric.model.enums import STEEL_UNITS, Severity, Status, Unit, by_stee
 from buildmetric.model.estimate import Estimate
 from buildmetric.rules.ruleset import RuleSet, load_ruleset
 from buildmetric.takeoff import run_estimate
+from buildmetric.takeoff.amounts import imported_amount
 from tests.helpers import item, make_model, rules
 from tests.workbook_check import excel_eval
 
@@ -784,3 +785,53 @@ def test_the_command_line_prints_the_amounts(tmp_path, capsys):
 def test_a_model_file_is_still_a_project_model():
     # The estimate's contract data never enters a block's model.
     assert "agreement" not in ProjectModel.model_fields
+
+
+def test_an_agreement_item_with_a_review_note_needs_review_until_it_is_cleared():
+    noted = [dict(row) for row in AGREEMENT]
+    noted[1]["review_note"] = "Imported from row 4: the file's amount differs."
+    result = run(priced(agreement=noted))
+    assert (Severity.WARNING, "AGREEMENT_REVIEW_NOTE", ["1"]) in codes(result)
+    one = lines(result)["1"]
+    # The figures are still the engine's: 12 x 450.55 = 5406.60; 11.000 x 450.55 = 4956.05.
+    assert (one.agreement_amount, one.measured_amount) == (D("5406.60"), D("4956.05"))
+    assert one.review_note == "Imported from row 4: the file's amount differs."
+    assert one.agreement_status == one.measured_status == one.status == Status.NEEDS_REVIEW
+    assert result.amounts.agreement.agreement_status == Status.NEEDS_REVIEW
+    assert result.amounts.agreement_grand_status == Status.NEEDS_REVIEW
+    # Cleared, the item is priced as before.
+    noted[1].pop("review_note")
+    assert lines(run(priced(agreement=noted)))["1"].status == Status.CALCULATED
+
+
+def test_a_heading_has_no_review_note():
+    with pytest.raises(ValidationError, match="review note"):
+        Estimate.model_validate(
+            {
+                "blocks": [{"id": "A", "model": "A.yaml"}],
+                "agreement": [{"heading": "Flooring", "review_note": "check"}],
+            }
+        )
+
+
+def test_an_imported_amount_is_checked_against_the_estimates_rounding():
+    amounts = rules().amounts
+    assert amounts is not None
+    # 1250.50 x 98.20 = 122799.100 -> 122799.10; 99.2 x 245.5 = 24353.60.
+    assert imported_amount(D("1250.50"), D("98.20"), amounts) == D("122799.10")
+    assert imported_amount(D("99.2"), D("245.5"), amounts) == D("24353.60")
+    # Half up, as Excel's ROUND: 0.125 x 1 = 0.125 -> 0.13; 2.345 x 1 = 2.345 -> 2.35.
+    assert imported_amount(D("0.125"), D("1"), amounts) == D("0.13")
+    assert imported_amount(D("2.345"), D("1"), amounts) == D("2.35")
+
+
+def test_the_review_note_is_written_beside_the_item(tmp_path):
+    noted = [dict(row) for row in AGREEMENT]
+    noted[1]["review_note"] = "Check the rate."
+    path = tmp_path / "noted.xlsx"
+    write_estimate_workbook(run(priced(agreement=noted)), path, generated_at=GENERATED_AT)
+    ws = openpyxl.load_workbook(path)["Abstract"]
+    found = [
+        c.value for row in ws.iter_rows() for c in row if c.value == "To check: Check the rate."
+    ]
+    assert found == ["To check: Check the rate."]

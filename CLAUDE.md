@@ -305,10 +305,28 @@ Built:
       `0.0.0.0` without `--allowed-host`; `buildmetric user add|list|passwd|role|disable|enable|
       grant|revoke`; the app's sign-in screen, Account, Sign out and **Users** (owners).
     The tests take Starlette's test client as this computer and hash cheaply (`conftest.py`).
+  - Hosted stores (M10d), optional (`uv sync --extra hosted`: pg8000, boto3; imported only by
+    `app/hosted.py`; `licences.HOSTED`):
+    - key rules in `objects.py` for every store: audit logs (`APPEND_ONLY`) only appended,
+      baselines (`CREATE_ONLY`) only created, `delete_prefix` refuses either (`KeyRuleError`);
+      a merged autosave appends a `"merge": true` line that `Store._log` folds as the old
+      rewrite did (never rewrite a log line);
+    - `PostgresObjects` (schema v1: `bm_objects`, `bm_lines` one row per append, `bm_schema`;
+      CHECK constraints and triggers refusing changes to lines and baselines; owner and app roles,
+      or one role, where the triggers still refuse; PostgreSQL 14+; TLS checked unless
+      `sslmode=disable`) and `S3Objects` (path-style, `If-None-Match` create, `If-Match` append);
+    - settings `BUILDMETRIC_STORE=hosted` (`--store hosted` on `serve`, `user`),
+      `BUILDMETRIC_DATABASE_URL`, `_ADMIN_URL`, `_SCHEMA`, `BUILDMETRIC_S3_ENDPOINT`, `_BUCKET`,
+      `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY`, `_REGION`, `_PREFIX`;
+    - `buildmetric storage init|check|migrate|export` (`app/transfer.py`: copies only into an
+      empty store or `--resume`, never sessions or `settings.json`, every object checked by size
+      and SHA-256, a manifest in `migrations/`; migrate copies nothing without `--yes`);
+    - `deploy/hosted-test/` (Compose: PostgreSQL 17, SeaweedFS; synthetic `test.env`);
+      `BUILDMETRIC_TEST_STORE=hosted` runs the tests on it (`tests/hosted_env.py`).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
-from sections or plans (only schedules are read), and production hosting/DB migration
-(Phase 10).
+from sections or plans (only schedules are read), and the hosted deployment itself (M10f: a
+container, Neon, R2, a tunnel) and what follows it (Phase 10).
 
 ## Non-negotiable engineering rules
 
@@ -363,7 +381,8 @@ uv sync                                   # install
 uv run pytest                             # tests, the Playwright browser test included
 BUILDMETRIC_TEST_STORE=memory uv run pytest   # the same, the app on memory object stores
 uv run ruff check . && uv run ruff format --check .
-uv run python -m buildmetric.licences --check   # third-party licences up to date
+uv run python -m buildmetric.licences --check   # third-party licences up to date (also with
+                                                # --extra hosted; --write needs the extra)
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
 uv run buildmetric check examples/sample_hostel.yaml
 uv run buildmetric takeoff examples/sample_frame.yaml -o out/frame.xlsx   # footings (synthetic)
@@ -379,6 +398,10 @@ uv run pytest tests/test_e2e.py           # browser test only; Edge/Chrome if no
 uv run buildmetric serve --data data       # local web app, http://localhost:8765
 uv run buildmetric user add NAME --role owner --data data   # an account (asks the password)
 uv run buildmetric serve --auth --data data                  # sign-in required
+uv sync --extra hosted                                       # the hosted stores' libraries
+docker compose -f deploy/hosted-test/compose.yaml up -d --wait   # PostgreSQL + S3, synthetic
+BUILDMETRIC_TEST_STORE=hosted uv run --extra hosted pytest       # the tests on them
+uv run --extra hosted buildmetric storage init|check|migrate|export   # deploy/hosted-test/README.md
 ```
 
 ## Layout
@@ -424,6 +447,8 @@ uv run buildmetric serve --auth --data data                  # sign-in required
   - `store.py`: the project store (model history, audit log, evidence and review records,
     drawings, baselines, estimates) over `objects.py`: the files under `data/` (git-ignored), or
     any other object store; never hand out a path into it;
+  - `hosted.py`: PostgreSQL and S3 object stores, their settings, `storage init|check` (M10d);
+    `transfer.py`: copying a project store, checked object by object (`storage migrate|export`);
   - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.

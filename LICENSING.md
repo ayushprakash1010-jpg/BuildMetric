@@ -38,6 +38,10 @@ their notice go with any copy given to someone. The exceptions:
   Exception). The exception lets it be shipped inside any program.
 - **fontTools** includes fonts for its own tests (SIL Open Font License); BuildMetric never uses
   them, and the licence lets them be shipped with any software.
+- The optional **hosted extra** (`uv sync --extra hosted`, M10d: the PostgreSQL driver pg8000 and
+  the S3 client boto3) is permissive throughout, but for one file inside botocore: Mozilla's list
+  of trusted certificate authorities (`cacert.pem`, MPL-2.0), an unmodified data file the
+  licence lets be shipped as it is. Running BuildMetric on your own computer never installs it.
 
 Programs BuildMetric can start but does not include: Tesseract OCR (Apache-2.0, optional). A DWG
 converter (M10h) will be another such program, run separately and never shipped with BuildMetric.
@@ -86,5 +90,8 @@ commercial licence from Artifex. Until that is decided, do not give copies away.
   real project data lives in `benchmarks/private/` and `data/`, both git-ignored.
 - A hosted demo uses synthetic or public drawings only, unless a client has agreed in writing to
   their drawings being uploaded to it.
+- `buildmetric storage migrate` copies a whole data folder, drawings included, into the hosted
+  stores. It shows what it would copy and copies nothing without `--yes`: run it only on a data
+  folder whose drawings may leave your computer.
 - The optional AI helper sends only short texts (BOQ descriptions, room names, layer names), only
   when you click, and never drawings or quantities.

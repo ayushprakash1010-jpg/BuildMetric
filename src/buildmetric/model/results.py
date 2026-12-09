@@ -271,6 +271,9 @@ class BlockResult(BaseModel):
     id: str
     name: str
     result: TakeoffResult
+    #: Earlier human verifications of the block's lines that no longer match a line (their
+    #: inputs changed since). None: no review was applied (the command line has none).
+    verifications_lapsed: int | None = None
 
 
 class EstimateItem(BaseModel):

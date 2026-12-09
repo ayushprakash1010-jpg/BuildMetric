@@ -592,7 +592,34 @@ Each of these steps is recorded in the activity list.
 
 An estimate often covers several buildings under one agreement (a college block and a hostel
 block, say). Each block is measured as its own building model; the estimate adds up the blocks'
-quantities of each BOQ item. For now this is done on the command line:
+quantities of each BOQ item.
+
+### In the app
+
+1. Make one project for each block and complete it as usual (drawings, model, BOQ items, rule
+   set, verified lines).
+2. On the home page, under **New estimate**, type the name of work, choose the first block's
+   project, and give the block an id (it begins the names of the block's sheets: "A
+   Measurement") and a name. Click **Start the estimate**.
+3. In the estimate's **Blocks** tab, add the other blocks one at a time. Each row shows whether
+   the block's project is found, whether its model is complete (click to see its problems),
+   and its rule set. Rename, reorder or remove blocks there; removing a block keeps its
+   project. The estimate is saved as you go, but only when it is valid: two ids that differ
+   only in capitals, an id with `[ ] : * ? / \`, or the same project twice are refused, and
+   the tab lists why until you fix it.
+4. Open the **Abstract** tab. Each block is measured from its project with the lines its
+   reviewers verified, and the blocks' totals of each item are added up. A block's figure
+   opens that block's Takeoff tab with the item open, where you can check and verify its
+   lines; back in the estimate, verified lines show as VERIFIED. If a block cannot be measured
+   yet (its model is not complete), the Abstract names the block and lists its problems.
+5. Click **Export Excel** for the workbook of all blocks (described below). Its Trace sheet
+   says on which drawing each block's entries were read, and its Summary how many lines of
+   each block are verified and how many earlier verifications no longer match.
+
+The app has no way to delete a project. If a project's folder is removed from the data folder
+by hand, its block shows "not found": remove the block from the estimate.
+
+### On the command line
 
 ```
 uv run buildmetric estimate examples/sample_estimate.yaml -o out/estimate.xlsx --json out/estimate.json
@@ -703,6 +730,5 @@ committed.
   bars in zones, cranked and extra bars, and helical bars are left for you to enter.
 - External faces are read from the plan only: the height of each face (a parapet, a plinth, a
   stepped roof) comes from what you enter.
-- Estimates of several blocks are made on the command line only, not yet in the app. Rates and
-  amounts, work done, deviation statements, materials consumption and extra items are not
-  worked out yet.
+- Estimates of several blocks add up quantities only. Rates and amounts, work done, deviation
+  statements, materials consumption and extra items are not worked out yet.

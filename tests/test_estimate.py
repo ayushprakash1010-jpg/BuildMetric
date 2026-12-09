@@ -21,7 +21,7 @@ from buildmetric.excel.names import MAX_PREFIX, SheetNames, block_prefixes, shee
 from buildmetric.inputs import load_estimate
 from buildmetric.model.enums import Severity, Status
 from buildmetric.model.estimate import Estimate
-from buildmetric.takeoff import run_estimate
+from buildmetric.takeoff import combine_blocks, run_estimate
 from tests.helpers import item, make_model, room, rules
 from tests.workbook_check import excel_eval
 
@@ -168,6 +168,17 @@ def test_the_same_rules_confirmed_in_one_block_only_are_not_an_error():
 def test_a_block_without_a_model_is_an_error():
     with pytest.raises(ValueError, match="no building model given for block"):
         run_estimate(estimate("A", "B"), {"A": (BLOCK_A, rules(), None)})
+
+
+def test_blocks_measured_elsewhere_are_combined_in_the_estimates_order():
+    # The app measures each block itself (and applies its review), then combines them.
+    measured = run(BLOCK_A, BLOCK_B).blocks
+    again = combine_blocks(estimate("A", "B"), measured)
+    assert by_code(again)["1"].total == D("35.520")  # 11.520 + 24.000, as run_estimate
+    with pytest.raises(ValueError, match="are not the estimate's"):
+        combine_blocks(estimate("A", "B"), list(reversed(measured)))
+    with pytest.raises(ValueError, match="are not the estimate's"):
+        combine_blocks(estimate("A", "B"), measured[:1])
 
 
 # ------------------------------------------------------------------------------------------
@@ -457,6 +468,16 @@ def test_review_and_trace_name_the_block_of_each_row(tmp_path):
     assert header[:3] == ["Block", "Ref", "BOQ No."]
     lines = [(row[0].value, row[1].value) for row in trace.iter_rows(min_row=6)]
     assert lines == [("A", "ML-00001"), ("B", "ML-00001")]
+    # The Summary's Blocks table: no review applied on the command line.
+    summary = [[c.value for c in row] for row in wv["Summary"].iter_rows()]
+    header = next(r for r in summary if r[0] == "Block" and "Verified" in r)
+    a_row = dict(zip(header, summary[summary.index(header) + 1], strict=False))
+    assert (a_row["Block"], a_row["Verified"], a_row["Verifications lapsed"]) == (
+        "A",
+        0,
+        "(no review)",
+    )
+    assert next(r[:2] for r in summary if r[0] == "Lines verified") == ["Lines verified", "0"]
     # The item that cannot be added up says so in the Abstract.
     abstract = wv["Abstract"]
     r = _abstract_rows(openpyxl.load_workbook(out))["9"]

@@ -115,10 +115,26 @@ Built:
     them in formulas (`sheet_ref`); a single project's workbook keeps its bare names;
   - `buildmetric estimate` and `buildmetric check` of an estimate file;
     `examples/sample_estimate.yaml`.
+- estimates in the app (M7a-2):
+  - stored under `data/estimates/<eid>/` (`estimate.yaml`, `meta.json`, `audit.jsonl`,
+    `exports/`), only when valid: `Estimate`, and every block an existing app `project` (a
+    `model` path is never followed by the app);
+  - routes `GET/POST /api/estimates`, `GET/PUT /api/estimates/{eid}` (each block's state:
+    project found, model problems, rule set; sheet prefixes), `POST .../takeoff`,
+    `GET .../export.xlsx`, `GET .../audit`. Each block is measured from its project (`_run`)
+    with its stored review applied (`app/review.py:apply_block_reviews`, lapsed counts on
+    `BlockResult.verifications_lapsed`), then combined by `takeoff/estimate.py:combine_blocks`;
+    a block that cannot be measured (model incomplete, project missing) is a 422 naming it
+    (`detail.blocks[id].problems`). The workbook's Trace gets each block's drawing locations;
+    its Summary lists verified lines and lapsed verifications per block;
+  - the frontend's **Blocks** and **Abstract** tabs (`#/e/<eid>/blocks|abstract`), a
+    **New estimate** panel and an **Estimates** list on the home page; a block's total opens
+    that block's takeoff. The app has no project delete: a project folder removed by hand
+    shows as a missing block.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read); estimates in the app (M7a-2), and contract data: rates and amounts,
+schedules are read); contract data: rates and amounts,
 progress, deviation statements, materials consumption, extra items (M7b-M7e); department
 template profiles (M7f).
 
@@ -213,10 +229,10 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
   outside faces) and `edits.py` (edits made on the drawing; they change the reading only).
 - `src/buildmetric/ai/`: the Gemini provider, settings (key in `data/`) and suggestion tasks.
 - `src/buildmetric/app/`:
-  - `api.py`: the FastAPI app;
+  - `api.py`: the FastAPI app (projects, and estimates of several projects);
   - `store.py`: the file store under `data/` (git-ignored), with model history, audit log,
-    evidence and review records;
-  - `review.py`: human verifications;
+    evidence and review records, and estimates;
+  - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.
 - `src/buildmetric/cli.py`: the `buildmetric` command.

@@ -1323,6 +1323,28 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       - every formula of the three-block workbook recalculated, with quoted sheet names parsed by `tests/workbook_check.py`;
       - a LibreOffice headless recalculation of the three-block workbook, which runs when `soffice` is installed.
     - **Private check** (git-ignored): the GF model as an estimate's only block gives the single-project takeoff and sheets exactly.
+  - **M7a-2 (built):** estimates in the local web app.
+    - **Store:** `data/estimates/<eid>/` holds `estimate.yaml`, `meta.json`, `audit.jsonl` and `exports/`. Ids are checked like project ids, and writes are atomic. An estimate is stored only when it validates (`Estimate`) and every block names an existing app project. A `model` path is never followed by the app.
+    - **Routes:**
+      - `GET /api/estimates` and `POST /api/estimates` (201, or 422 with `problems`, nothing stored);
+      - `GET /api/estimates/{eid}`: the estimate, each block's state (project found, model problems, rule set, without measuring), the sheet prefixes;
+      - `PUT /api/estimates/{eid}`: strict, audited;
+      - `POST .../takeoff`, `GET .../export.xlsx` and `GET .../audit`.
+    - **Review carried through:** each block is measured from its project (`_run`), and its stored human review is applied by `app/review.py:apply_block_reviews`. Lapsed counts go on `BlockResult.verifications_lapsed`. Then `takeoff/estimate.py:combine_blocks` adds the blocks up, so the estimate's statuses are the reviewed ones. `run_estimate` is `run_takeoff` per block, then `combine_blocks`.
+    - **Blocks that cannot be measured:** a model that is not complete, a project folder removed by hand, or a rule set that is not a packaged preset gives a 422. Its `detail.blocks[<id>]` holds the project, a message and the problems, and `detail.problems` repeats them prefixed with the block id.
+    - **Workbook:** the export passes each block's drawing locations to the shared Trace sheet (`where`). The Summary lists, per block, the verified lines and the verifications that lapsed ("(no review)" on the command line).
+    - **Frontend:**
+      - the **Blocks** tab: information, blocks with their state, add, rename, reorder and remove, saved as edited and only when valid, with the problems shown otherwise, and an activity log;
+      - the **Abstract** tab: block totals, total and status per item, a block's figure opening its project's takeoff with the item open; then the blocks with their rule set and verified, review and missing counts and lapsed verifications; then the issues, and the export;
+      - on the home page, **New estimate** and **Estimates**.
+      - Every figure and count comes from the API.
+    - **Kept as they were:** the single-project routes and tabs.
+    - **Fixed on the way:** the hidden project tab bar was shown (`.tabs` overrode `[hidden]`).
+    - **No project delete:** the app cannot delete a project, so the guard is on references. A missing project is reported by its block on reading, measuring and saving.
+    - **Tests:**
+      - `tests/test_app_estimate.py` (API: hand-calculated sums, reviews and lapses into the totals and the workbook, Trace locations, incomplete and missing blocks, strict saving and audit, unsafe ids, a file broken by hand, differing rules and units);
+      - `test_estimate_journey` in `tests/test_e2e.py`;
+      - a guardrail test that `takeoff/` and `excel/` never import the app.
 
 #### Phase 10: Production readiness and broader inputs (6–10+ weeks)
 

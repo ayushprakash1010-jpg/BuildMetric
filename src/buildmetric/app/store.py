@@ -13,8 +13,15 @@
         review.json            measurement lines a human has verified
         exports/               generated workbooks
 
+    <data>/estimates/<estimate id>/
+        meta.json              name, timestamps, number of blocks
+        estimate.yaml          the estimate: its information and its blocks (app projects)
+        audit.jsonl            what was done, when
+        exports/               generated workbooks
+
 Drafts are stored as plain data so an incomplete model can be saved and finished later; the
-takeoff validates strictly.
+takeoff validates strictly. An estimate is small and is stored only when it is valid
+(``Estimate``): its blocks name projects, whose models may still be drafts.
 """
 
 from __future__ import annotations
@@ -31,6 +38,7 @@ from typing import Any
 import yaml
 
 from buildmetric.drawing.models import DrawingExtraction
+from buildmetric.model.estimate import Estimate
 from buildmetric.rules import RuleSet, load_ruleset
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
@@ -65,6 +73,8 @@ class Store:
     def __init__(self, root: str | Path) -> None:
         self.projects = Path(root) / "projects"
         self.projects.mkdir(parents=True, exist_ok=True)
+        self.estimates = Path(root) / "estimates"
+        self.estimates.mkdir(parents=True, exist_ok=True)
 
     # -- projects ------------------------------------------------------------------------------
 
@@ -319,6 +329,73 @@ class Store:
         folder.mkdir(exist_ok=True)
         return folder
 
+    # -- estimates -----------------------------------------------------------------------------
+
+    def list_estimates(self) -> list[dict[str, Any]]:
+        metas = []
+        for folder in self.estimates.iterdir():
+            meta_path = folder / "meta.json"
+            if folder.is_dir() and meta_path.is_file():
+                metas.append(json.loads(meta_path.read_text(encoding="utf-8")))
+        return sorted(metas, key=lambda m: m["updated"], reverse=True)
+
+    def create_estimate(self, estimate: Estimate) -> dict[str, Any]:
+        name = estimate.info.name_of_work.strip()
+        if not name:
+            raise ValueError("the name of work is required")
+        slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "estimate"
+        eid = f"{slug}-{secrets.token_hex(3)}"
+        folder = self.estimates / eid
+        folder.mkdir(parents=True)
+        now = _now()
+        meta = {"id": eid, "name": name, "created": now, "updated": now, "blocks": 0}
+        _write_json(folder / "meta.json", meta)
+        self._write_estimate(eid, estimate)
+        return self.estimate_meta(eid)
+
+    def estimate_meta(self, eid: str) -> dict[str, Any]:
+        return json.loads((self._estimate_folder(eid) / "meta.json").read_text(encoding="utf-8"))
+
+    def estimate_bytes(self, eid: str) -> bytes:
+        return (self._estimate_folder(eid) / "estimate.yaml").read_bytes()
+
+    def estimate(self, eid: str) -> Estimate:
+        """The stored estimate, validated again (the file may have been edited by hand:
+        ``yaml.YAMLError`` or ``pydantic.ValidationError`` then)."""
+        return Estimate.model_validate(yaml.safe_load(self.estimate_bytes(eid)))
+
+    def save_estimate(self, eid: str, estimate: Estimate) -> None:
+        self._estimate_folder(eid)
+        self._write_estimate(eid, estimate)
+
+    def _write_estimate(self, eid: str, estimate: Estimate) -> None:
+        data = estimate.model_dump(mode="json", exclude_none=True)
+        text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100)
+        folder = self.estimates / eid
+        _write_bytes(folder / "estimate.yaml", text.encode("utf-8"))
+        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        meta.update(name=estimate.info.name_of_work, blocks=len(estimate.blocks), updated=_now())
+        _write_json(folder / "meta.json", meta)
+
+    def estimate_audit(self, eid: str, action: str, detail: list[str] | str | None = None) -> None:
+        path = self._estimate_folder(eid) / "audit.jsonl"
+        details = [detail] if isinstance(detail, str) else list(detail or [])
+        entry = {"time": _now(), "action": action, "detail": details}
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def estimate_audit_log(self, eid: str, limit: int = 300) -> list[dict[str, Any]]:
+        path = self._estimate_folder(eid) / "audit.jsonl"
+        if not path.is_file():
+            return []
+        lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
+        return [json.loads(line) for line in reversed(lines) if line.strip()]
+
+    def estimate_export_dir(self, eid: str) -> Path:
+        folder = self._estimate_folder(eid) / "exports"
+        folder.mkdir(exist_ok=True)
+        return folder
+
     # -- helpers -------------------------------------------------------------------------------
 
     def _folder(self, pid: str) -> Path:
@@ -327,6 +404,14 @@ class Store:
         folder = self.projects / pid
         if not (folder / "meta.json").is_file():
             raise NotFound(f"project {pid}")
+        return folder
+
+    def _estimate_folder(self, eid: str) -> Path:
+        if not _ID_RE.fullmatch(eid):
+            raise NotFound(f"estimate {eid}")
+        folder = self.estimates / eid
+        if not (folder / "meta.json").is_file():
+            raise NotFound(f"estimate {eid}")
         return folder
 
 

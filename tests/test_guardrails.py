@@ -29,6 +29,14 @@ def test_takeoff_and_excel_never_import_ai_code():
             assert not (name == "buildmetric.ai" or name.startswith("buildmetric.ai.")), path
 
 
+def test_takeoff_and_excel_never_import_the_app():
+    # The app applies human reviews to takeoff results (app/review.py), never the reverse: an
+    # estimate's blocks are reviewed in the app, then combined by the engine.
+    for path in _modules("takeoff", "excel"):
+        for name in _imported_modules(path):
+            assert not (name == "buildmetric.app" or name.startswith("buildmetric.app.")), path
+
+
 def test_excel_and_cli_do_no_quantity_arithmetic():
     for path in [*_modules("excel"), PACKAGE / "cli.py"]:
         assert "buildmetric.units" not in _imported_modules(path), path

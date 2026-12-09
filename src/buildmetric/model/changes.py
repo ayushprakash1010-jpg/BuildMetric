@@ -69,6 +69,8 @@ class Baseline(_Frozen):
     label: str = Field(min_length=1)
     created_at: datetime
     note: str | None = None
+    #: The login of who froze it, when the app was used with sign-in (M10e).
+    created_by: str | None = None
     name_of_work: str
     engine_version: str
     #: The rule set each block was measured by ("" for a project).
@@ -134,6 +136,7 @@ class TakeoffChanges(BaseModel):
 
     baseline_label: str
     baseline_created_at: datetime
+    baseline_created_by: str | None = None
     kind: Literal["project", "estimate"]
     baseline_engine_version: str
     engine_version: str

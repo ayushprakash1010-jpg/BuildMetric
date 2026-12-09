@@ -81,8 +81,10 @@ def freeze(
     label: str,
     created_at: datetime,
     note: str | None = None,
+    created_by: str | None = None,
 ) -> Baseline:
-    """A frozen snapshot of the takeoff as it stands (its reviewed statuses included)."""
+    """A frozen snapshot of the takeoff as it stands (its reviewed statuses included);
+    ``created_by``: the login of who froze it, in the app with sign-in."""
     if isinstance(result, EstimateResult):
         parts = [(block.id, block.result) for block in result.blocks]
         kind, name, blocks = "estimate", result.estimate.info.name_of_work, [b[0] for b in parts]
@@ -134,6 +136,7 @@ def freeze(
         label=label,
         created_at=created_at,
         note=note or None,
+        created_by=created_by,
         name_of_work=name,
         engine_version=result.engine_version,
         rulesets={block or "": run.ruleset.ref for block, run in parts},
@@ -197,6 +200,7 @@ def compare(baseline: Baseline, result: TakeoffResult | EstimateResult) -> Takeo
     return TakeoffChanges(
         baseline_label=baseline.label,
         baseline_created_at=baseline.created_at,
+        baseline_created_by=baseline.created_by,
         kind=baseline.kind,
         baseline_engine_version=baseline.engine_version,
         engine_version=now.engine_version,

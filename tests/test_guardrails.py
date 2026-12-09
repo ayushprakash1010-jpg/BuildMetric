@@ -137,8 +137,10 @@ def test_the_app_reaches_stored_files_only_through_the_store():
     api = (PACKAGE / "app" / "api.py").read_text(encoding="utf-8")
     for banned in ("FileResponse", "drawing_path", "revision_path", "export_dir", "data_dir /"):
         assert banned not in api, banned
-    # The routes use the store's methods, never its object stores directly.
-    assert "store.docs" not in api and "store.blobs" not in api
+    # The routes use the store's methods, never its object stores directly; the one exception is
+    # the accounts of sign-in (M10e, ``auth.py``), records kept in the documents store.
+    assert api.count("store.docs") == api.count("Accounts(store.docs)") == 1
+    assert "store.blobs" not in api
     store = (PACKAGE / "app" / "store.py").read_text(encoding="utf-8")
     for banned in ("open(", "read_bytes", "write_bytes", "shutil", "os.replace", "mkdir", "glob("):
         assert banned not in store, banned

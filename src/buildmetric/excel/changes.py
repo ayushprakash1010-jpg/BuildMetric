@@ -75,7 +75,8 @@ def write_changes(
     width = changes_width(changes)
     c = changes.counts
     texts = [
-        f"Baseline '{changes.baseline_label}' of {changes.baseline_created_at:%Y-%m-%d %H:%M}, "
+        f"Baseline '{changes.baseline_label}' of {changes.baseline_created_at:%Y-%m-%d %H:%M}"
+        f"{f' (frozen by {changes.baseline_created_by})' if changes.baseline_created_by else ''}, "
         f"measured by BuildMetric {changes.baseline_engine_version}; now "
         f"{changes.engine_version}.",
         f"Lines: {c['added']} added, {c['removed']} removed, {c['changed']} changed, "

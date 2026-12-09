@@ -978,6 +978,55 @@ otherwise BuildMetric refuses to start:
 Put it behind HTTPS (a proxy or a tunnel in front of it): without HTTPS, passwords travel in
 the clear. Before anyone other than you uses it over a network, read `LICENSING.md`.
 
+## Keeping projects in a database and a bucket (optional)
+
+On your own computer projects stay in the data folder; nothing below is needed. For a hosted
+demo, BuildMetric can keep its records in PostgreSQL (14 or later) and the drawings and
+workbooks in a private S3-compatible bucket (such as Cloudflare R2). Client drawings stay on
+your computer unless the client has agreed to them being uploaded (`LICENSING.md`).
+
+Install the extra libraries once: `uv sync --extra hosted`. Then say where the stores are, in
+environment variables (never in a file you share):
+
+| Variable | What |
+|---|---|
+| `BUILDMETRIC_STORE` | `hosted` to use them (or `--store hosted` on `serve` and `user`) |
+| `BUILDMETRIC_DATABASE_URL` | `postgresql://USER:PASSWORD@HOST/DB?sslmode=require`, the role the app signs in as |
+| `BUILDMETRIC_DATABASE_ADMIN_URL` | the role that owns the tables, for `storage init` (with two roles) |
+| `BUILDMETRIC_DATABASE_SCHEMA` | the schema (default `buildmetric`) |
+| `BUILDMETRIC_S3_ENDPOINT`, `BUILDMETRIC_S3_BUCKET` | the bucket's https address and name |
+| `BUILDMETRIC_S3_ACCESS_KEY_ID`, `BUILDMETRIC_S3_SECRET_ACCESS_KEY` | its key |
+| `BUILDMETRIC_S3_REGION`, `BUILDMETRIC_S3_PREFIX` | optional (`auto`; a folder in the bucket) |
+
+The database's certificate is always checked; `sslmode=disable` only for a database on your own
+computer. Then, once:
+
+    uv run --extra hosted buildmetric storage init --app-role APPROLE --create-bucket
+    uv run --extra hosted buildmetric storage check
+
+`storage init` creates the tables as their owner and gives the app's role only what the app
+needs: it can add to an audit log but never change or delete a line of it, nor a baseline, nor
+the database's rules that refuse this. With a database that has a single account, leave
+`--app-role` out: the rules still refuse, but that account could remove them, and `storage check`
+says so. Running `init` again changes nothing, but puts back a rule someone switched off.
+`storage check` signs in as the app and checks the tables, their rules, the app's privileges and
+the bucket (written, read back, never handed out without a key).
+
+To move the projects of a data folder into the stores, stop the app, then:
+
+    uv run --extra hosted buildmetric storage migrate --data data          # what it would copy
+    uv run --extra hosted buildmetric storage migrate --data data --yes    # copies
+
+It copies only into empty stores, never the sign-in sessions (everyone signs in again) or the AI
+settings and key (`settings.json`), and lists what it leaves. Every object is read back and
+compared, and a record of each (its name, size and SHA-256) is written into the folder's
+`migrations/`. A copy that stopped goes on with `--resume`. The way back, into a new folder:
+
+    uv run --extra hosted buildmetric storage export --to exported-data
+
+Then `uv run --extra hosted buildmetric serve --store hosted` (and `user ... --store hosted`)
+use the stores; the AI settings stay in the data folder on the computer the app runs on.
+
 ## What BuildMetric does not do yet
 
 - Scanned drawings: they would need OCR of the whole sheet. Only text drawn as lines on a

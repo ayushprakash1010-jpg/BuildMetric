@@ -14,12 +14,17 @@ buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draf
                     [--no-bars]
 buildmetric compare MODEL.yaml|RESULT.json REFERENCE.xlsx|.csv [--sheet NAME] [--tolerance 0.5]
                     [--csv OUT.csv] [--report OUT.md] [--rules RULES] [--floor GF [--level ID]]
-buildmetric serve [--data DIR] [--host 127.0.0.1] [--port 8765] [--auth]
+buildmetric serve [--data DIR] [--store local|hosted] [--host 127.0.0.1] [--port 8765] [--auth]
                   [--allowed-host NAME ...] [--no-browser]
 buildmetric user add LOGIN --role owner|estimator|reviewer [--name NAME] [--password-stdin]
 buildmetric user list | passwd LOGIN | role LOGIN ROLE | disable LOGIN | enable LOGIN
 buildmetric user grant|revoke LOGIN (--project ID | --estimate ID)
-                  (every user command takes --data DIR)
+                  (every user command takes --data DIR and --store local|hosted)
+buildmetric storage init [--app-role ROLE] [--create-bucket]
+buildmetric storage check
+buildmetric storage migrate [--data DIR] [--yes] [--resume] [--manifest FILE]
+buildmetric storage export --to DIR [--resume] [--manifest FILE]
+                  (the hosted stores: BUILDMETRIC_DATABASE_URL, BUILDMETRIC_S3_*; USER_GUIDE.md)
 """
 
 from __future__ import annotations
@@ -57,6 +62,8 @@ from buildmetric.takeoff.changes import compare as changes_since
 from buildmetric.takeoff.changes import freeze
 
 if TYPE_CHECKING:  # the drawing package loads the PDF library: only when reading
+    from buildmetric.app.hosted import HostedConfig
+    from buildmetric.app.store import Store
     from buildmetric.drawing.models import DrawingExtraction
 
 EXIT_OK, EXIT_INPUT_ERROR, EXIT_STRICT = 0, 1, 2
@@ -191,8 +198,17 @@ def main(argv: list[str] | None = None) -> int:
         "--level", help="with --floor: the model level to compare (default: the floor, e.g. GF)"
     )
 
+    def store_option(cmd: argparse.ArgumentParser) -> None:
+        cmd.add_argument(
+            "--store",
+            choices=["local", "hosted"],
+            help="where projects are kept: the data folder (local, the default) or PostgreSQL "
+            "and a bucket (hosted; also BUILDMETRIC_STORE=hosted)",
+        )
+
     serve = sub.add_parser("serve", help="start the local web app")
     serve.add_argument("--data", type=Path, default=Path("data"), help="project folder (./data)")
+    store_option(serve)
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--no-browser", action="store_true", help="do not open a browser")
@@ -218,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
         if login:
             cmd.add_argument("login")
         cmd.add_argument("--data", type=Path, default=Path("data"), help="project folder (./data)")
+        store_option(cmd)
         return cmd
 
     add = user_parser("add", "add a user (asks for the password)")
@@ -244,6 +261,43 @@ def main(argv: list[str] | None = None) -> int:
         which.add_argument("--project", metavar="ID")
         which.add_argument("--estimate", metavar="ID")
 
+    storage = sub.add_parser(
+        "storage", help="the hosted stores: PostgreSQL and an S3 bucket (USER_GUIDE.md)"
+    )
+    storage_sub = storage.add_subparsers(dest="storage_command", required=True)
+    init = storage_sub.add_parser(
+        "init", help="create the database schema, or bring it up to date, as its owner"
+    )
+    init.add_argument(
+        "--app-role",
+        metavar="ROLE",
+        help="the role the app signs in as (BUILDMETRIC_DATABASE_URL's user), given only what "
+        "the app needs; leave it out with one role",
+    )
+    init.add_argument(
+        "--create-bucket", action="store_true", help="create the bucket too if it is not there"
+    )
+    storage_sub.add_parser("check", help="check the schema, its rules and the bucket, as the app")
+    migrate = storage_sub.add_parser(
+        "migrate",
+        help="copy a data folder into the hosted stores: shows what it would copy, copies with "
+        "--yes",
+    )
+    migrate.add_argument("--data", type=Path, default=Path("data"), help="data folder (./data)")
+    migrate.add_argument(
+        "--yes", action="store_true", help="copy it, drawings included, to the hosted stores"
+    )
+    export = storage_sub.add_parser("export", help="copy the hosted stores into a new data folder")
+    export.add_argument("--to", type=Path, required=True, help="a new or empty folder")
+    for cmd in (migrate, export):
+        cmd.add_argument("--resume", action="store_true", help="go on with a copy that stopped")
+        cmd.add_argument(
+            "--manifest",
+            type=Path,
+            help="the copy's record: every object's key, size and SHA-256 (default: in the data "
+            "folder, migrations/)",
+        )
+
     args = parser.parse_args(argv)
     if args.command == "rules":
         for name in list_presets():
@@ -259,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
         return _serve(args)
     if args.command == "user":
         return _user(args)
+    if args.command == "storage":
+        return _storage(args)
     if args.command == "compare":
         return _compare(args)
     if args.command == "estimate":
@@ -722,7 +778,6 @@ def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from buildmetric.app import auth, create_app
-    from buildmetric.app.store import Store
 
     mode = os.environ.get("BUILDMETRIC_AUTH", "").strip().lower()
     if mode not in ("", "off", "required"):
@@ -731,7 +786,10 @@ def _serve(args: argparse.Namespace) -> int:
     required = args.auth or mode == "required"
     given = os.environ.get("BUILDMETRIC_ALLOWED_HOSTS", "")
     allowed = frozenset(n.strip() for n in [*args.allowed_host, *given.split(",")] if n.strip())
-    store = Store(args.data)
+    opened = _open_store(args)
+    if isinstance(opened, int):
+        return opened
+    store, where = opened
     accounts = auth.Accounts(store.docs)
     problems = auth.serve_problems(
         args.host, required=required, accounts=accounts, allowed_hosts=allowed
@@ -753,7 +811,7 @@ def _serve(args: argparse.Namespace) -> int:
     local = auth.is_loopback_host(args.host) or bare in auth.WILDCARD_HOSTS
     shown = "localhost" if local else (f"[{bare}]" if ":" in bare else bare)
     url = f"http://{shown}:{args.port}/"
-    print(f"BuildMetric {__version__}: projects in {args.data.resolve()}")
+    print(f"BuildMetric {__version__}: {where}")
     print(f"Sign-in {'required' if required else 'off'}. Open {url}  (Ctrl+C to stop)")
     if not args.no_browser:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
@@ -773,11 +831,14 @@ def _serve(args: argparse.Namespace) -> int:
 
 
 def _user(args: argparse.Namespace) -> int:
-    """``buildmetric user``: accounts of the web app, kept in the data folder (auth/)."""
+    """``buildmetric user``: accounts of the web app, kept with the projects (auth/)."""
     from buildmetric.app import auth
-    from buildmetric.app.store import NotFound, Store
+    from buildmetric.app.store import NotFound
 
-    store = Store(args.data)
+    opened = _open_store(args)
+    if isinstance(opened, int):
+        return opened
+    store, where = opened
     accounts = auth.Accounts(store.docs)
     by = "(command line)"
     command = args.user_command
@@ -785,7 +846,7 @@ def _user(args: argparse.Namespace) -> int:
         if command == "list":
             users = accounts.users()
             if not users:
-                print(f"No users in {args.data.resolve()}.")
+                print(f"No users: {where}.")
             for u in users:
                 state = "active" if u["active"] else "disabled"
                 last = u["last_sign_in"] or "never signed in"
@@ -840,6 +901,12 @@ def _user(args: argparse.Namespace) -> int:
     except NotFound as exc:
         print(f"error: not found: {exc}", file=sys.stderr)
         return EXIT_INPUT_ERROR
+    except Exception as exc:  # the hosted stores out of reach; anything else is raised
+        from buildmetric.app.hosted import store_mode
+
+        if store_mode(args.store) != "hosted":
+            raise
+        return _hosted_failure(exc)
 
 
 def _new_password(args: argparse.Namespace, login: str) -> str | None:
@@ -861,6 +928,127 @@ def _new_password(args: argparse.Namespace, login: str) -> str | None:
         print(f"error: {problem}", file=sys.stderr)
         return None
     return password
+
+
+def _hosted_failure(exc: Exception) -> int:
+    """A hosted store that cannot be opened or reached: one line, never a password or a key.
+    Any other error is BuildMetric's own and is raised."""
+    from buildmetric.app import hosted
+
+    text = str(exc) if isinstance(exc, hosted.HostedConfigError) else hosted.service_error(exc)
+    if text is None:
+        raise exc
+    print(f"error: {text}", file=sys.stderr)
+    return EXIT_INPUT_ERROR
+
+
+def _open_store(args: argparse.Namespace) -> tuple[Store, str] | int:
+    """The project store of ``serve`` and ``user`` and where it is (the data folder, or the
+    hosted stores with ``--store hosted`` or ``BUILDMETRIC_STORE=hosted``), or an exit code."""
+    from buildmetric.app import hosted
+
+    try:
+        return hosted.open_store(args.data, args.store)
+    except Exception as exc:
+        return _hosted_failure(exc)
+
+
+def _storage(args: argparse.Namespace) -> int:
+    """``buildmetric storage``: the hosted stores set up, checked, and copied to and from a
+    data folder (``app/transfer.py``)."""
+    from buildmetric.app import hosted
+
+    try:
+        if args.storage_command == "init":
+            done = hosted.init_stores(app_role=args.app_role, create_bucket=args.create_bucket)
+            for line in done:
+                print(line)
+            return EXIT_OK
+        config = hosted.HostedConfig.from_env()
+        print(f"Hosted stores: {config.describe()}")
+        if args.storage_command == "check":
+            found, problems = hosted.check_stores(config)
+            for line in found:
+                print(f"  ok: {line}" if not line.startswith("note:") else f"  {line}")
+            for problem in problems:
+                print(f"error: {problem}", file=sys.stderr)
+            return EXIT_INPUT_ERROR if problems else EXIT_OK
+        return _copy_store(args, config)
+    except Exception as exc:
+        return _hosted_failure(exc)
+
+
+def _copy_store(args: argparse.Namespace, config: HostedConfig) -> int:
+    """``storage migrate`` (a data folder to the hosted stores) or ``storage export`` (back)."""
+    from buildmetric.app import hosted, transfer
+    from buildmetric.app.objects import LocalObjects
+
+    stamp = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
+    hosted_stores = hosted.hosted_store(config)
+    if args.storage_command == "migrate":
+        folder: Path = args.data
+        if not folder.is_dir():
+            print(f"error: there is no data folder {folder.resolve()}", file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        local = LocalObjects(folder)
+        source, target = (local, local), (hosted_stores.docs, hosted_stores.blobs)
+        the_plan = transfer.plan(local, local, folder)
+        source_text, target_text = f"data folder {folder.resolve()}", config.describe()
+        verb = "migrate"
+    else:
+        folder = args.to
+        if folder.exists() and (not folder.is_dir() or any(folder.iterdir())) and not args.resume:
+            print(
+                f"error: {folder.resolve()} is not empty: export only into a new or empty folder",
+                file=sys.stderr,
+            )
+            return EXIT_INPUT_ERROR
+        local = LocalObjects(folder)
+        source, target = (hosted_stores.docs, hosted_stores.blobs), (local, local)
+        the_plan = transfer.plan(*source)
+        source_text, target_text = config.describe(), f"data folder {folder.resolve()}"
+        verb = "export"
+    print(f"From {source_text}")
+    print(f"To   {target_text}")
+    for line in the_plan.summary():
+        print(f"  {line}")
+    if verb == "migrate" and not args.yes:
+        print(
+            "Nothing copied. Stop the app on this folder, then run again with --yes to copy it, "
+            "drawings included, to the hosted stores (read LICENSING.md: client drawings stay on "
+            "this computer unless the client has agreed)."
+        )
+        return EXIT_OK
+    total = len(the_plan.items)
+    step = max(1, total // 10)
+
+    def progress(n: int, of: int) -> None:
+        if n % step == 0 or n == of:
+            print(f"  copied {n} of {of}", file=sys.stderr)
+
+    try:
+        report = transfer.copy(the_plan, source, target, resume=args.resume, progress=progress)
+    except transfer.TransferError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    problems = transfer.verify(report.manifest, target)
+    manifest = args.manifest or folder / "migrations" / f"{stamp}-{verb}.json"
+    transfer.write_manifest(
+        manifest,
+        source=source_text,
+        target=target_text,
+        the_plan=the_plan,
+        report=report,
+        problems=problems,
+    )
+    print(
+        f"Copied {report.copied} object(s)"
+        + (f", {report.already} already there" if report.already else "")
+        + f"; every object read back and checked (size and SHA-256). Record: {manifest.resolve()}"
+    )
+    for problem in problems:
+        print(f"error: {problem}", file=sys.stderr)
+    return EXIT_INPUT_ERROR if problems else EXIT_OK
 
 
 def _tolerant_console() -> None:

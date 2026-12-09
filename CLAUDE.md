@@ -338,9 +338,21 @@ Built:
       read-only rootfs, `/tmp` tmpfs, dropped caps, no published app port, pinned
       `cloudflared:2026.3.0` quick & named tunnel profiles; placeholder `.env.example`; `README.md`
       for Neon + R2 + Render/Koyeb).
+  - Backups, stored-schema migrations and diagnostics (M10g):
+    - `model/migrations.py`: `CURRENT_MODEL_SCHEMA = "0.1"`, `CURRENT_ESTIMATE_SCHEMA = "0.1"`,
+      `SchemaVersionError` (refuses newer/unknown `schema_version` across `inputs.py`, `store.py`,
+      `api.py` HTTP 400, and archive preflight); deterministic `upgrade_model_data` /
+      `upgrade_estimate_data`; `Store.check_schemas()` & `Store.upgrade_schemas()` (refuses
+      atomically if any item fails, snapshots projects before upgrading on disk, logs audit lines);
+    - `app/backup.py`: `buildmetric-backup-v1` single-file `.zip` backup and verified restore
+      across local folders and PostgreSQL + S3 (`--project`/`--estimate` selective or full store,
+      excludes `auth/sessions/` & `settings.json`, blocks zip-slip & duplicate/unlisted entries,
+      checks sizes & SHA-256 on create and restore, verifies restored bytes & Postgres `digest()`);
+    - CLI `buildmetric storage backup|restore|upgrade-schemas` and `buildmetric doctor` (`--json`),
+      plus `BuildMetric.bat` polish (`.venv` runner fallback, `BUILDMETRIC_DATA`, `doctor`).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
-from sections or plans (only schedules are read), and what follows M10f in Phase 10 (M10g backups/migrations, M10h external DWG converters, M10i assisted raster).
+from sections or plans (only schedules are read), and what follows M10g in Phase 10 (M10h external DWG converters, M10i assisted raster).
 
 ## Non-negotiable engineering rules
 
@@ -416,12 +428,16 @@ uv sync --extra hosted                                       # the hosted stores
 docker compose -f deploy/hosted-test/compose.yaml up -d --wait   # PostgreSQL + S3, synthetic
 BUILDMETRIC_TEST_STORE=hosted uv run --extra hosted pytest       # the tests on them
 uv run --extra hosted buildmetric storage init|check|migrate|export   # deploy/hosted-test/README.md
+uv run buildmetric storage backup -o backup.zip [--data data] [--store local|hosted]
+uv run buildmetric storage restore backup.zip [--data data] [--store local|hosted] [--resume]
+uv run buildmetric storage upgrade-schemas [--data data] [--store local|hosted] [--dry-run]
+uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
 ```
 
 ## Layout
 
 - `src/buildmetric/model/`: building input (`building.py`), estimates of several blocks
-  (`estimate.py`), enums, takeoff and estimate results.
+  (`estimate.py`), enums, takeoff and estimate results, stored schema migrations (`migrations.py`).
 - `src/buildmetric/rules/`: rule-set schema and YAML presets.
 - `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
   and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
@@ -463,6 +479,7 @@ uv run --extra hosted buildmetric storage init|check|migrate|export   # deploy/h
     any other object store; never hand out a path into it;
   - `hosted.py`: PostgreSQL and S3 object stores, their settings, `storage init|check` (M10d);
     `transfer.py`: copying a project store, checked object by object (`storage migrate|export`);
+    `backup.py`: verified ZIP backups and restores (`storage backup|restore`, M10g);
   - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.

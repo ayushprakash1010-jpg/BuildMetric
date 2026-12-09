@@ -11,6 +11,11 @@ from pydantic import ValidationError
 
 from buildmetric.model.building import ProjectModel
 from buildmetric.model.estimate import Estimate
+from buildmetric.model.migrations import (
+    SchemaVersionError,
+    upgrade_estimate_data,
+    upgrade_model_data,
+)
 from buildmetric.rules import RuleSet, load_ruleset
 
 _MODEL_ERROR_PREFIX = "invalid building model:"
@@ -23,7 +28,8 @@ def load_model(path: str | Path) -> tuple[ProjectModel, str]:
     raw = yaml.safe_load(data)
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected a YAML mapping at the top level")
-    return ProjectModel.model_validate(raw), hashlib.sha256(data).hexdigest()
+    upgraded, _ = upgrade_model_data(raw)
+    return ProjectModel.model_validate(upgraded), hashlib.sha256(data).hexdigest()
 
 
 def is_estimate_file(path: str | Path) -> bool:
@@ -44,7 +50,8 @@ def load_estimate(
     raw = yaml.safe_load(data)
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected a YAML mapping at the top level")
-    estimate = Estimate.model_validate(raw)
+    upgraded, _ = upgrade_estimate_data(raw)
+    estimate = Estimate.model_validate(upgraded)
     every = load_ruleset(rules) if rules else None
     blocks: dict[str, tuple[ProjectModel, RuleSet, str]] = {}
     for block in estimate.blocks:
@@ -78,7 +85,10 @@ def validate_model_data(raw: Any) -> tuple[ProjectModel | None, list[str]]:
     if not isinstance(raw, dict):
         return None, ["expected a mapping (YAML/JSON object) at the top level"]
     try:
-        return ProjectModel.model_validate(raw), []
+        upgraded, _ = upgrade_model_data(raw)
+        return ProjectModel.model_validate(upgraded), []
+    except SchemaVersionError as exc:
+        return None, [str(exc)]
     except ValidationError as exc:
         return None, describe_errors(exc, raw)
 

@@ -24,6 +24,10 @@ buildmetric storage init [--app-role ROLE] [--create-bucket]
 buildmetric storage check
 buildmetric storage migrate [--data DIR] [--yes] [--resume] [--manifest FILE]
 buildmetric storage export --to DIR [--resume] [--manifest FILE]
+buildmetric storage backup -o BACKUP.zip [--data DIR] [--store local|hosted] [--project ID]
+buildmetric storage restore BACKUP.zip [--data DIR] [--store local|hosted] [--resume]
+buildmetric storage upgrade-schemas [--data DIR] [--store local|hosted] [--dry-run]
+buildmetric doctor [--data DIR] [--store local|hosted] [--json]
                   (the hosted stores: BUILDMETRIC_DATABASE_URL, BUILDMETRIC_S3_*; USER_GUIDE.md)
 """
 
@@ -34,7 +38,7 @@ import os
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from pydantic import ValidationError
@@ -299,6 +303,54 @@ def main(argv: list[str] | None = None) -> int:
             help="the copy's record: every object's key, size and SHA-256 (default: in the data "
             "folder, migrations/)",
         )
+    backup_cmd = storage_sub.add_parser(
+        "backup", help="save projects, estimates, drawings and accounts into one verified ZIP file"
+    )
+    backup_cmd.add_argument("-o", "--out", type=Path, required=True, help="output .zip archive")
+    backup_cmd.add_argument("--data", type=Path, default=Path("data"), help="data folder (./data)")
+    store_option(backup_cmd)
+    backup_cmd.add_argument(
+        "--project", action="append", metavar="ID", help="back up only this project id (repeatable)"
+    )
+    backup_cmd.add_argument(
+        "--estimate",
+        action="append",
+        metavar="ID",
+        help="back up only this estimate id and its block projects (repeatable)",
+    )
+    restore_cmd = storage_sub.add_parser(
+        "restore", help="restore a verified ZIP backup into a data folder or hosted stores"
+    )
+    restore_cmd.add_argument(
+        "archive", type=Path, help="backup .zip file written by storage backup"
+    )
+    restore_cmd.add_argument("--data", type=Path, default=Path("data"), help="data folder (./data)")
+    store_option(restore_cmd)
+    restore_cmd.add_argument(
+        "--resume", action="store_true", help="continue a restore whose objects match"
+    )
+    restore_cmd.add_argument(
+        "--no-schema-check",
+        action="store_true",
+        help="skip pre-checking model/estimate schema versions in the archive",
+    )
+    upgrade_cmd = storage_sub.add_parser(
+        "upgrade-schemas",
+        help="upgrade older project/estimate stored schemas cleanly after taking snapshots",
+    )
+    upgrade_cmd.add_argument("--data", type=Path, default=Path("data"), help="data folder (./data)")
+    store_option(upgrade_cmd)
+    upgrade_cmd.add_argument(
+        "--dry-run", action="store_true", help="report what needs upgrading without modifying files"
+    )
+
+    doctor = sub.add_parser(
+        "doctor",
+        help="check environment, store health, stored schemas, optional tools and auth config",
+    )
+    doctor.add_argument("--data", type=Path, default=Path("data"), help="data folder (./data)")
+    store_option(doctor)
+    doctor.add_argument("--json", action="store_true", help="write machine-readable JSON")
 
     args = parser.parse_args(argv)
     if args.command == "rules":
@@ -317,6 +369,8 @@ def main(argv: list[str] | None = None) -> int:
         return _user(args)
     if args.command == "storage":
         return _storage(args)
+    if args.command == "doctor":
+        return _doctor(args)
     if args.command == "compare":
         return _compare(args)
     if args.command == "estimate":
@@ -1005,6 +1059,8 @@ def _storage(args: argparse.Namespace) -> int:
             for line in done:
                 print(line)
             return EXIT_OK
+        if args.storage_command in ("backup", "restore", "upgrade-schemas"):
+            return _backup_or_upgrade(args)
         config = hosted.HostedConfig.from_env()
         print(f"Hosted stores: {config.describe()}")
         if args.storage_command == "check":
@@ -1017,6 +1073,229 @@ def _storage(args: argparse.Namespace) -> int:
         return _copy_store(args, config)
     except Exception as exc:
         return _hosted_failure(exc)
+
+
+def _backup_or_upgrade(args: argparse.Namespace) -> int:
+    from buildmetric.app import backup, hosted
+
+    mode = hosted.store_mode(args.store)
+    cmd = args.storage_command
+    if cmd == "backup":
+        if mode == "local" and not args.data.is_dir():
+            print(f"error: there is no data folder {args.data.resolve()}", file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        opened = _open_store(args)
+        if isinstance(opened, int):
+            return opened
+        store, where = opened
+        folder = args.data if mode == "local" else None
+        try:
+            report = backup.create_backup(
+                store.docs,
+                store.blobs,
+                args.out,
+                folder=folder,
+                source=where,
+                project_ids=args.project,
+                estimate_ids=args.estimate,
+            )
+        except backup.BackupError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        scope = "selective" if report.partial else "full"
+        print(
+            f"Wrote {scope} backup {report.archive.resolve()} "
+            f"({report.objects} object(s), {report.total_bytes:,} bytes; "
+            f"{report.projects} project(s), {report.estimates} estimate(s), "
+            f"{report.users} user(s), {report.drawings} drawing(s))"
+        )
+        print(f"Archive SHA-256: {report.archive_sha256}")
+        for path, why in report.skipped:
+            print(f"  skipped: {path}: {why}")
+        return EXIT_OK
+
+    if cmd == "restore":
+        opened = _open_store(args)
+        if isinstance(opened, int):
+            return opened
+        store, where = opened
+        try:
+            report = backup.restore_backup(
+                args.archive,
+                store.docs,
+                store.blobs,
+                resume=args.resume,
+                verify_schemas=not args.no_schema_check,
+            )
+        except backup.BackupError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        print(
+            f"Restored {report.restored} object(s)"
+            + (f", {report.already} already present" if report.already else "")
+            + f" into {where}."
+        )
+        for note in report.schema_notes:
+            print(f"  schema note: {note}")
+        for problem in report.problems:
+            print(f"error: {problem}", file=sys.stderr)
+        return EXIT_INPUT_ERROR if report.problems else EXIT_OK
+
+    opened = _open_store(args)
+    if isinstance(opened, int):
+        return opened
+    store, where = opened
+    try:
+        rows = store.upgrade_schemas(dry_run=args.dry_run)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    print(f"Schemas ({where}): {len(rows)} record(s) checked")
+    for row in rows:
+        extra = f" — {'; '.join(row['notes'])}" if row["notes"] else ""
+        print(
+            f"  {row['kind']:<8} {row['id']}  {row['version']} -> {row['target']}"
+            f"  {row['status']}{extra}"
+        )
+    return EXIT_OK
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    """Self-diagnostics for local or hosted setup: runtime, stores, schemas, tools, and auth."""
+    import importlib
+    import json
+    import platform
+    import shutil
+
+    from buildmetric.app import auth, hosted
+    from buildmetric.drawing import ocr
+
+    problems: list[str] = []
+    notes: list[str] = []
+    deps: dict[str, str] = {}
+    for mod in ("pymupdf", "ezdxf", "shapely", "openpyxl", "xlsxwriter", "pydantic", "yaml"):
+        try:
+            loaded = importlib.import_module(mod)
+            deps[mod] = str(getattr(loaded, "__version__", "installed"))
+        except Exception as exc:
+            deps[mod] = f"missing ({exc})"
+            problems.append(f"core package {mod} unavailable: {exc}")
+    for opt in ("pg8000", "boto3"):
+        try:
+            loaded = importlib.import_module(opt)
+            deps[opt] = str(getattr(loaded, "__version__", "installed"))
+        except ImportError:
+            deps[opt] = "not installed"
+
+    reader = ocr.find_reader()
+    soffice = shutil.which("soffice")
+    tools = {
+        "tesseract": reader.name if reader is not None else None,
+        "libreoffice": soffice,
+    }
+    if reader is None:
+        notes.append("Tesseract OCR not found (optional: only needed for raster/scanned crop OCR)")
+    if soffice is None:
+        notes.append(
+            "LibreOffice (soffice) not found (optional: only needed for headless workbook recalc)"
+        )
+
+    presets = list_presets()
+    profiles = list_profiles()
+    if not presets:
+        problems.append("no rule presets found")
+    if not profiles:
+        problems.append("no workbook profiles found")
+
+    mode = hosted.store_mode(args.store)
+    store_desc = f"local ({args.data.resolve()})" if mode == "local" else "hosted"
+    schema_rows: list[dict[str, Any]] = []
+    if mode == "local":
+        try:
+            args.data.mkdir(parents=True, exist_ok=True)
+            probe = args.data / ".doctor-write-test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+        except OSError as exc:
+            problems.append(f"data folder {args.data.resolve()} is not writable: {exc}")
+        opened = _open_store(args)
+        if not isinstance(opened, int):
+            store, store_desc = opened
+            schema_rows = store.check_schemas()
+    else:
+        try:
+            cfg = hosted.HostedConfig.from_env()
+            store_desc = cfg.describe()
+            found, h_problems = hosted.check_stores(cfg)
+            notes.extend(found)
+            problems.extend(h_problems)
+            if not h_problems:
+                store = hosted.hosted_store(cfg)
+                schema_rows = store.check_schemas()
+        except Exception as exc:
+            msg = hosted.service_error(exc) or str(exc)
+            problems.append(msg)
+
+    for row in schema_rows:
+        if row["status"] == "error":
+            problems.append(f"{row['kind']} {row['id']}: {'; '.join(row['notes'])}")
+        elif row["status"] == "needs_upgrade":
+            notes.append(
+                f"{row['kind']} {row['id']} uses older schema {row['version']}: "
+                "run `buildmetric storage upgrade-schemas`"
+            )
+
+    if os.environ.get("BUILDMETRIC_AUTH", "").strip().lower() in ("1", "true", "required"):
+        opened = _open_store(args)
+        if not isinstance(opened, int):
+            store, _ = opened
+            allowed_raw = [
+                h.strip()
+                for h in os.environ.get("BUILDMETRIC_ALLOWED_HOSTS", "").split(",")
+                if h.strip()
+            ]
+            problems.extend(
+                auth.serve_problems(
+                    os.environ.get("BUILDMETRIC_HOST", "127.0.0.1"),
+                    required=True,
+                    accounts=auth.Accounts(store.docs),
+                    allowed_hosts=frozenset(allowed_raw),
+                )
+            )
+
+    payload = {
+        "version": __version__,
+        "python": platform.python_version(),
+        "os": platform.platform(),
+        "store_mode": mode,
+        "store": store_desc,
+        "dependencies": deps,
+        "presets": presets,
+        "profiles": profiles,
+        "optional_tools": tools,
+        "schemas": schema_rows,
+        "notes": notes,
+        "problems": problems,
+        "ok": not problems,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=1, ensure_ascii=False))
+    else:
+        print(f"BuildMetric {__version__} (Python {payload['python']}, {platform.system()})")
+        print(f"Store ({mode}): {store_desc}")
+        print(f"Presets: {', '.join(presets)} | Profiles: {', '.join(profiles)}")
+        print(
+            f"Optional tools: tesseract={tools['tesseract'] or 'none'}, "
+            f"libreoffice={tools['libreoffice'] or 'none'}"
+        )
+        print(f"Schemas checked: {len(schema_rows)}")
+        for note in notes:
+            print(f"  note: {note}")
+        for problem in problems:
+            print(f"error: {problem}", file=sys.stderr)
+        if not problems:
+            print("Doctor: ok")
+    return EXIT_INPUT_ERROR if problems else EXIT_OK
 
 
 def _copy_store(args: argparse.Namespace, config: HostedConfig) -> int:

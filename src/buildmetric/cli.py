@@ -34,6 +34,7 @@ from buildmetric.model.changes import Baseline, TakeoffChanges
 from buildmetric.model.enums import Severity, Status
 from buildmetric.model.results import (
     EstimateAmounts,
+    EstimateConsumption,
     EstimateDeviation,
     EstimateResult,
     TakeoffResult,
@@ -667,6 +668,8 @@ def _print_estimate_report(result: EstimateResult) -> None:
         _print_amounts(result.amounts)
     if result.deviation is not None:
         _print_deviation(result.deviation)
+    if result.consumption is not None:
+        _print_consumption(result.consumption)
     counts = {s: sum(1 for i in result.issues if i.severity == s) for s in Severity}
     print(
         f"\nEstimate issues: {counts[Severity.ERROR]} error(s), "
@@ -759,6 +762,19 @@ def _print_deviation(dev: EstimateDeviation) -> None:
             else ""
         )
         print(f"  Revised vs Agreement    {money(dev.revised_vs_agreement):>16}{pct}")
+
+
+def _print_consumption(cons: EstimateConsumption) -> None:
+    """Material totals as the engine gives them."""
+    print(f"\nMaterials Consumption (status: {cons.status.value})")
+    for mt in cons.materials:
+        val = "-" if mt.total is None else str(mt.total)
+        extra = (
+            f"  ({mt.display_total} {mt.display_unit})"
+            if mt.display_total is not None and mt.display_unit
+            else ""
+        )
+        print(f"  {mt.name:<22} {val:>14} {mt.unit:<10}{extra}  {mt.status.value}")
 
 
 if __name__ == "__main__":

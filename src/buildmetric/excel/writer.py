@@ -17,6 +17,11 @@ from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet
 
 from buildmetric.excel.changes import CHANGES, Cells, changes_width, write_changes
+from buildmetric.excel.consumption import (
+    CONSUMPTION,
+    consumption_sheet_width,
+    write_consumption_sheet,
+)
 from buildmetric.excel.deviation import (
     COMPARATIVE,
     REVISED_ABSTRACT,
@@ -90,6 +95,7 @@ ESTIMATE_SHEETS = (
     REVISED_ABSTRACT,
     "Abstract",
     EXTRA_ITEMS,
+    CONSUMPTION,
     CHANGES,
     "Review",
     "Trace",
@@ -100,15 +106,16 @@ def estimate_sheet_names(result: EstimateResult, *, changes: bool = False) -> tu
     """The estimate workbook's sheets, in order: the Summary, the Comparative Statement and
     Revised Abstract (when progress, original T.S. or adjustments are given), the Abstract of
     all blocks (priced, when the estimate has an agreement or extra items), the Extra Items when
-    it has them, each block's sheets (a project's, their names begun by the block's prefix: "A
-    Measurement"), the Changes against a baseline, then the Review and the Trace of all
-    blocks."""
+    it has them, Materials Consumption when tracked, each block's sheets (a project's, their
+    names begun by the block's prefix: "A Measurement"), the Changes against a baseline, then the
+    Review and the Trace of all blocks."""
     blocks = (name for block in result.blocks for name in _block_sheets(result)[block.id][1])
     amounts = result.amounts
     extra = (EXTRA_ITEMS,) if amounts is not None and amounts.extra is not None else ()
+    cons = (CONSUMPTION,) if result.consumption is not None else ()
     since = (CHANGES,) if changes else ()
     dev = (COMPARATIVE, REVISED_ABSTRACT) if result.deviation is not None else ()
-    return ("Summary", *dev, "Abstract", *extra, *blocks, *since, "Review", "Trace")
+    return ("Summary", *dev, "Abstract", *extra, *cons, *blocks, *since, "Review", "Trace")
 
 
 def estimate_block_prefixes(block_ids: list[str]) -> dict[str, str]:
@@ -289,6 +296,21 @@ def write_estimate_workbook(
                 result,
                 rev_refs,
             )
+        mat_summary: list[tuple[str, str, Decimal | None, Status]] = []
+        if result.consumption is not None:
+            mat_summary = write_consumption_sheet(
+                sheets[CONSUMPTION],
+                styles,
+                _estimate_heading(
+                    sheets[CONSUMPTION],
+                    styles,
+                    result,
+                    "Materials Consumption Statement - all blocks",
+                    consumption_sheet_width(result),
+                ),
+                result,
+                totals,
+            )
         review = sheets["Review"]
         subtitle = "Review & Assumptions - all blocks"
         _review(
@@ -303,7 +325,7 @@ def write_estimate_workbook(
         subtitle = f"{TRACE_TITLE} - all blocks"
         width = len(TRACE_COLUMNS) + 1
         _trace(trace, styles, _estimate_heading(trace, styles, result, subtitle, width), parts)
-        _estimate_summary(sheets["Summary"], styles, result, parts, when, grand)
+        _estimate_summary(sheets["Summary"], styles, result, parts, when, grand, mat_summary)
         sheets["Summary"].activate()
     finally:
         workbook.close()
@@ -972,6 +994,7 @@ def _estimate_summary(
     parts: list[_Part],
     when: datetime,
     grand: list[tuple[str, str | None, Decimal | None, Status | None]],
+    mat_summary: list[tuple[str, str, Decimal | None, Status]] = (),
 ) -> None:
     info = result.estimate.info
     row = _estimate_heading(ws, styles, result, "Estimate Summary", 4)
@@ -1018,6 +1041,8 @@ def _estimate_summary(
             ("Latest progress bill", dev.latest_bill or "(none)"),
             ("Adjustments", str(len(dev.adjustments))),
         ]
+    if result.consumption is not None:
+        facts += [("Materials tracked", str(len(result.consumption.materials)))]
     for key, value in facts:
         ws.write_string(row, 0, key, styles.get("key"))
         ws.write_string(row, 1, value, styles.get("value"))
@@ -1034,6 +1059,19 @@ def _estimate_summary(
             ws.write_formula(row, 1, f"={cell}", styles.money(places, fill=fill), float(total))
         ws.write_string(row, 2, status.value if status else "", styles.get("text", fill))
         row += 1
+    if mat_summary:
+        row += 1
+        ws.write_string(row, 0, "Materials consumption", styles.get("section"))
+        row += 1
+        for key, cell, total, status in mat_summary:
+            ws.write_string(row, 0, key, styles.get("key"))
+            fill = FILL_FOR_STATUS.get(status)
+            if total is None:
+                ws.write_string(row, 1, "-", styles.get("center", fill))
+            else:
+                ws.write_formula(row, 1, f"={cell}", styles.get("qty", fill), float(total))
+            ws.write_string(row, 2, status.value, styles.get("text", fill))
+            row += 1
 
     row += 1
     ws.write_string(row, 0, "Blocks", styles.get("section"))

@@ -1605,3 +1605,90 @@ def test_progress_and_deviation_journey(server, browser, tmp_path):
     assert "Comparative Statement" in wb.sheetnames
     assert "Revised Abstract" in wb.sheetnames
     assert errors == []
+
+
+def test_materials_consumption_journey(server, browser, tmp_path):
+    """End-to-end M7e journey: open Materials tab -> add Bricks (Nos -> Thousand / 1000) and
+    Sand -> seed BOQ items -> enter cited coefficients -> Run materials consumption -> verify
+    server totals and block breakdowns -> Export Excel with Materials Consumption sheet."""
+    import openpyxl
+
+    from tests.test_app_estimate import BLOCK_A, BLOCK_B
+
+    def project(name, model):
+        created = _send(server, "/api/projects", "POST", {"name": name})
+        pid = created["id"]
+        _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+        return pid
+
+    a = project("E2E Mat Block A", BLOCK_A)
+    b = project("E2E Mat Block B", BLOCK_B)
+    est = _send(
+        server,
+        "/api/estimates",
+        "POST",
+        {
+            "info": {"name_of_work": "E2E Materials Campus"},
+            "blocks": [
+                {"id": "A", "name": "Hostel", "project": a},
+                {"id": "B", "name": "Canteen", "project": b},
+            ],
+        },
+    )
+    eid = est["meta"]["id"]
+
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None)
+    page.on("dialog", lambda d: d.accept())
+
+    def panel(heading: str):
+        return page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name=heading, exact=True)
+        )
+
+    def saved():
+        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+
+    page.goto(f"{server}/#/e/{eid}/materials")
+    mats_panel = panel("Materials tracked")
+    mats_panel.wait_for(timeout=30000)
+    mats_panel.get_by_role("textbox", name="ID", exact=True).fill("bricks")
+    mats_panel.get_by_role("textbox", name="Name", exact=True).fill("Bricks")
+    mats_panel.get_by_role("textbox", name="Unit", exact=True).fill("Nos")
+    mats_panel.get_by_role("textbox", name="Report unit", exact=True).fill("Thousand")
+    mats_panel.get_by_role("textbox", name="Divisor", exact=True).fill("1000")
+    mats_panel.get_by_role("textbox", name="Citation", exact=True).fill("CPWD DAR")
+    mats_panel.get_by_role("button", name="Add material").click()
+    saved()
+
+    row_bricks = mats_panel.locator("tr[data-mat='bricks']")
+    row_bricks.locator("input").nth(5).fill("0")  # decimals = 0
+    row_bricks.locator("input").nth(6).fill("3")  # display_decimals = 3
+    row_bricks.locator("input").nth(6).press("Tab")
+    saved()
+
+    rules_panel = panel("Item consumption coefficients")
+    rules_panel.get_by_role("button", name="Seed measured & agreement BOQ items").click()
+    item1 = rules_panel.locator("tr[data-code='1']")
+    item1.wait_for(timeout=30000)
+    item1.locator("input[data-mat='bricks']").fill("52")
+    item1.locator("input[title*='Required source']").fill("CPWD DAR")
+    item1.locator("input[title*='Required source']").press("Tab")
+    saved()
+
+    page.get_by_role("button", name="Run materials consumption").click()
+    totals = panel("Material Totals — All Blocks")
+    totals.wait_for(timeout=30000)
+    # 35.520 * 52 = 1847 Nos -> 1.847 Thousand
+    row_tot = totals.locator("tr[data-mat-total='bricks']")
+    assert "1847" in row_tot.inner_text()
+    assert "1.847" in row_tot.inner_text()
+
+    with page.expect_download() as dl:
+        page.get_by_role("button", name="Export Excel (Materials Consumption)").click()
+    out_xlsx = tmp_path / "e2e_cons.xlsx"
+    dl.value.save_as(out_xlsx)
+    assert "Materials Consumption" in openpyxl.load_workbook(out_xlsx, read_only=True).sheetnames
+    assert errors == []

@@ -834,6 +834,12 @@ charge and total is the server's.
   work done, balance to be done, section charges and `%` deviations). **Export Excel** adds the
   **Comparative Statement** and **Revised Abstract** sheets alongside **Abstract** and
   **Extra Items**.
+- **Materials.** Optional materials tracked (`Bricks`, `Sand`, `Aggregate`, `Cement`, etc.,
+  omitting cement when covered separately by an extra-cement item) with units, optional reporting-unit
+  divisor (e.g. `Nos` → `Thousand ÷ 1000`), and cited per-item coefficients. **Run materials
+  consumption** computes combined and per-block quantities on the server (uncited coefficients
+  are flagged `NEEDS_REVIEW`; zero default coefficients are assumed). **Export Excel** adds the
+  **Materials Consumption** sheet linked directly to each block's measurement sheet.
 - **Abstract.** With an agreement or extra items, the **Abstract of cost** comes first: each
   agreement item under its heading with its agreement quantity, rate and amount and its measured
   quantity and amount, the totals, each charge and the totals with the charges; the extra items
@@ -921,5 +927,4 @@ committed.
   stepped roof) comes from what you enter.
 - Raw drawing-to-drawing overlay comparisons are not drawn yet: upload a revision (keeping
   your settings and edits) and compare the takeoff with a frozen baseline on the **Changes** tab
-  (section 7). Materials consumption (coefficient tables) and department template profiles are not
-  built yet.
+  (section 7). Department template profiles are not built yet.

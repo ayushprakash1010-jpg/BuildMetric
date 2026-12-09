@@ -63,6 +63,8 @@ class Styles:
             "section": {"bold": True, "font_size": 11, "bottom": 1},
             #: A rate in rupees: 2 decimals, up to 4 when it has them.
             "rate": {**cell, "num_format": "#,##0.00##"},
+            #: A material consumption coefficient (up to 6 significant decimals).
+            "coeff": {**cell, "num_format": "0.######"},
             #: A charge's percentage.
             "percent": {**cell, "num_format": '0.00##"%"'},
             #: A bar diameter heading the BBS sheet's column of that diameter (a number).

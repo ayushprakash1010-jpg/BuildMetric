@@ -605,6 +605,7 @@ def write_comparative_statement(
     dev = result.deviation
     assert dev is not None
     rules = dev.rules
+    measured_codes = {item.code for item in result.items}
     money = rules.item_decimals if rules else 2
     charge_places = rules.charge_decimals if rules else 2
     total_places = rules.total_decimals if rules else 0
@@ -756,8 +757,9 @@ def write_comparative_statement(
 
         # Revised (S/T)
         if line.revised_qty is None:
+            why = "UNITS DIFFER" if line.code in measured_codes else "not measured"
             ws.write_string(
-                row, c_rq, "not given", styles.get("text", FILL_FOR_STATUS[Status.MISSING_INFO])
+                row, c_rq, why, styles.get("text", FILL_FOR_STATUS[Status.MISSING_INFO])
             )
         else:
             ws.write_formula(

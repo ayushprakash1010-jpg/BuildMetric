@@ -1027,6 +1027,11 @@ compared, and a record of each (its name, size and SHA-256) is written into the 
 Then `uv run --extra hosted buildmetric serve --store hosted` (and `user ... --store hosted`)
 use the stores; the AI settings stay in the data folder on the computer the app runs on.
 
+For a containerized zero-cost demo (Docker, Neon PostgreSQL, Cloudflare R2, and Cloudflare Tunnel
+or Render/Koyeb), see `deploy/demo/README.md` (`BUILDMETRIC_BOOTSTRAP_OWNER`,
+`BUILDMETRIC_DEMO_BANNER`, `BUILDMETRIC_MAX_UPLOAD_MB`, `BUILDMETRIC_AI`, `BUILDMETRIC_SOURCE_URL`,
+`/healthz`, `/readyz`).
+
 ## What BuildMetric does not do yet
 
 - Scanned drawings: they would need OCR of the whole sheet. Only text drawn as lines on a

@@ -782,6 +782,7 @@ async function viewAbout() {
     "About BuildMetric",
     h("p", {}, `Version ${r.version}. ${r.notice}`),
     h("p", { class: "hint" }, r.licensing),
+    r.source_url ? h("p", {}, "Source: ", h("a", { href: r.source_url, target: "_blank", rel: "noopener noreferrer" }, r.source_url)) : null,
     h("h3", {}, "Packages BuildMetric runs on"),
     h("div", { class: "table-wrap" }, h("table", { class: "edit about" }, h("thead", {}, h("tr", {}, ["Package", "Version", "Licence", "Built in", "Notes", ""].map((t) => h("th", {}, t)))), h("tbody", {}, rows))),
     h("h3", {}, "Programs BuildMetric can start but does not include"),

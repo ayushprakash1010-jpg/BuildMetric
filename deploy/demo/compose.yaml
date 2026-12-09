@@ -1,0 +1,85 @@
+# BuildMetric hosted demo stack (M10f-2):
+#   - Hardened BuildMetric container (`app`, no published host port, read-only rootfs, non-root)
+#   - Pinned `cloudflared` tunnel (`quick` by default for INR 0 TryCloudflare URL, or `named` later)
+#
+# Usage:
+#   cp deploy/demo/.env.example deploy/demo/.env   # fill in your Neon, R2 and bootstrap settings
+#   docker compose -f deploy/demo/compose.yaml up -d --build
+#   docker compose -f deploy/demo/compose.yaml logs -f tunnel-quick
+
+name: buildmetric-demo
+
+services:
+  app:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      args:
+        INSTALL_OCR: ${BUILDMETRIC_INSTALL_OCR:-0}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      BUILDMETRIC_STORE: hosted
+      BUILDMETRIC_AUTH: required
+      BUILDMETRIC_TRUSTED_PROXIES: ${BUILDMETRIC_TRUSTED_PROXIES:-172.28.0.0/24}
+      BUILDMETRIC_MAX_UPLOAD_MB: ${BUILDMETRIC_MAX_UPLOAD_MB:-90}
+      BUILDMETRIC_AI: ${BUILDMETRIC_AI:-off}
+    expose:
+      - "8765"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1024m
+    networks:
+      - demo_net
+    restart: unless-stopped
+
+  tunnel-quick:
+    image: cloudflare/cloudflared:2026.3.0
+    profiles:
+      - quick
+    command: ["tunnel", "--url", "http://app:8765"]
+    depends_on:
+      app:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    networks:
+      - demo_net
+    restart: unless-stopped
+
+  tunnel-named:
+    image: cloudflare/cloudflared:2026.3.0
+    profiles:
+      - named
+    command: ["tunnel", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      app:
+        condition: service_healthy
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    networks:
+      - demo_net
+    restart: unless-stopped
+
+networks:
+  demo_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

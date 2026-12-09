@@ -421,3 +421,17 @@ def test_pooled_database_url_detection_and_warning(monkeypatch):
     monkeypatch.setattr(hosted.Bucket, "from_config", staticmethod(lambda _c: DummyBucket()))
     found, _ = hosted.check_stores(cfg)
     assert any("connection pooler (-pooler)" in line for line in found)
+
+
+def test_optional_source_url_for_agpl_about_page(tmp_path, monkeypatch):
+    monkeypatch.delenv("BUILDMETRIC_SOURCE_URL", raising=False)
+    plain = TestClient(create_app(tmp_path / "d1"))
+    assert "source_url" not in plain.get("/api/about").json()
+
+    monkeypatch.setenv("BUILDMETRIC_SOURCE_URL", "https://example.org/buildmetric-src")
+    with_src = TestClient(create_app(tmp_path / "d2"))
+    assert with_src.get("/api/about").json()["source_url"] == "https://example.org/buildmetric-src"
+
+    monkeypatch.setenv("BUILDMETRIC_SOURCE_URL", "javascript:alert(1)")
+    with pytest.raises(ValueError, match="BUILDMETRIC_SOURCE_URL"):
+        create_app(tmp_path / "d3")

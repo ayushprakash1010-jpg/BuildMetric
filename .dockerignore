@@ -1,0 +1,13 @@
+# Allow-list only: keeps client data, private benchmarks, secrets and dev files out of images.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!LICENSING.md
+!THIRD_PARTY_LICENSES.md
+!src
+!src/**
+
+**/__pycache__
+**/*.py[cod]

@@ -25,7 +25,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import yaml
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -96,6 +96,7 @@ _MULTIPART_HEADROOM_BYTES = 64 * 1024
 ENV_MAX_UPLOAD_MB = "BUILDMETRIC_MAX_UPLOAD_MB"
 ENV_DEMO_BANNER = "BUILDMETRIC_DEMO_BANNER"
 ENV_AI = "BUILDMETRIC_AI"
+ENV_SOURCE_URL = "BUILDMETRIC_SOURCE_URL"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MAX_PAGES_PER_UPLOAD = 60
 #: Edits kept with one drawing (each may name up to 500 shapes).
@@ -122,6 +123,16 @@ _MANAGED_SECURITY_HEADER_NAMES = frozenset(
     {*(k for k, _ in _BASE_SECURITY_HEADERS), b"strict-transport-security"}
 )
 _LOG_LOCK = threading.Lock()
+
+
+def _source_url(env: Mapping[str, str] = os.environ) -> str | None:
+    raw = (env.get(ENV_SOURCE_URL) or "").strip()
+    if not raw:
+        return None
+    parts = urlsplit(raw)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError(f"{ENV_SOURCE_URL} must be an http:// or https:// URL")
+    return raw
 
 
 def runtime_options(env: Mapping[str, str] = os.environ) -> tuple[int, str | None, bool]:
@@ -455,6 +466,7 @@ def create_app(
     data_dir = Path(data_dir)
     store = store or Store(data_dir)
     env_upload_mb, env_banner, env_ai = runtime_options()
+    src_url = _source_url()
     upload_mb = env_upload_mb if max_upload_mb is None else max_upload_mb
     if upload_mb < 1:
         raise ValueError(f"max_upload_mb must be at least 1 (got {upload_mb})")
@@ -583,7 +595,10 @@ def create_app(
     def about() -> dict[str, Any]:
         """BuildMetric's own notice and the licences of the packages it runs on (LICENSING.md,
         THIRD_PARTY_LICENSES.md), as installed in the copy that runs."""
-        return {"version": __version__, **licences.about()}
+        out: dict[str, Any] = {"version": __version__, **licences.about()}
+        if src_url is not None:
+            out["source_url"] = src_url
+        return out
 
     @app.get("/api/about/licences/{name}", dependencies=[need(PUBLIC)])
     def about_licence(name: str) -> PlainTextResponse:

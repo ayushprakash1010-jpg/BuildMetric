@@ -1,0 +1,18 @@
+BuildMetric
+
+Copyright (c) 2026 ayushprakash1010-jpg. All rights reserved.
+
+No licence is granted to copy, modify, distribute, sell or host this software, in whole or in
+part, except as the copyright holder agrees in writing. Apart from what the terms of a hosting
+service grant its own users (for example, viewing and forking a public GitHub repository), being
+able to read this code gives no right to use it.
+
+The holder named above is the author's GitHub user name. When a full legal name is chosen,
+replace it here and in OWN_NOTICE in src/buildmetric/licences/__init__.py (a test keeps the two
+the same).
+
+BuildMetric runs on third-party software under its own licences, listed with their texts in
+THIRD_PARTY_LICENSES.md. One of them, PyMuPDF, is licensed under the GNU Affero General Public
+License v3 (or a commercial licence from Artifex). What that means for running BuildMetric on your
+own computer, for letting others use it over a network, and for giving anyone a copy is set out
+in LICENSING.md.

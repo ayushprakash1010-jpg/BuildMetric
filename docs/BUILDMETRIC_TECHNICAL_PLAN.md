@@ -1483,6 +1483,17 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
 
 Hosting (VPS), authentication, backups, PostgreSQL, installers, licence decisions (PyMuPDF, ODA), DWG robustness, assisted raster measuring, OCR, monitoring.
 
+The aim is a demo that costs nothing to run: on the author's computer (H1), or hosted on free tiers (Docker, Neon Postgres, Cloudflare R2, Cloudflare Tunnel) behind a login (H3). It is not yet aimed at selling; licensing is revisited before that. Order: M10a, M10c, M10e, M10d, M10f, M10g, M10h, M10i. M10b (replacing PyMuPDF with permissively licensed libraries) is skipped: the PDF code works and stays.
+
+- **M10a (built): licences and notices.**
+  - `LICENSE`: BuildMetric's own code, "Copyright (c) 2026 ayushprakash1010-jpg. All rights reserved." (the holder is the author's GitHub user name until a legal name replaces it there and in `licences.OWN_NOTICE`).
+  - `LICENSING.md`: what the licences ask in three cases. **A**, on the author's computer or shown in person: nothing more. **B**, others use it over a network: PyMuPDF's GNU AGPL v3 (read as cautiously as Artifex reads it) asks for BuildMetric's complete source under the AGPL, or an Artifex commercial licence, or replacing PyMuPDF (M10b). **C**, a copy given away: the same. Also: client drawings stay local, and hosted demos use synthetic or public drawings unless a client agrees in writing.
+  - `src/buildmetric/licences/`: the reviewed licence of every package in `uv.lock`'s runtime closure (`RUNTIME`, every platform's packages) and development group (`DEV`), each with what its metadata declares and the libraries built into it (`Part`); a licence outside `PERMISSIVE` needs a recorded reason (PyMuPDF AGPL-3.0; Shapely's GEOS LGPL-2.1 and the Windows MSVC runtime; NumPy's GCC runtime with its exception; fontTools' test fonts under OFL-1.1). `AGPL-3.0.txt` is the FSF's text (checksum pinned), since PyMuPDF's wheel carries a one-line COPYING. `python -m buildmetric.licences --write | --check`.
+  - `THIRD_PARTY_LICENSES.md` (generated): the tables, then the licence texts of the installed packages, naming the platform they were copied from (the tables are the same on every platform; a build for another platform regenerates the texts).
+  - `pyproject.toml`: `license = "LicenseRef-BuildMetric-All-Rights-Reserved"`, `license-files`, the classifier `Private :: Do Not Upload`, `hatchling>=1.27` (PEP 639; checked: the sdist and wheel build without warnings on Python 3.12 and 3.14, Metadata-Version 2.5 with `License-Expression` and three `License-File` entries).
+  - App: `GET /api/about` (version, notice, the installed runtime packages and their licences) and `GET /api/about/licences/{name}` (a runtime package's licence texts as plain text, `nosniff`; any other name 404); the **About** link in the top bar (`#/about`).
+  - Tests: `tests/test_licences.py` (the table against `uv.lock`, the installed versions and the declared licences; the generated file up to date; exactly the reviewed non-permissive licences; a reason required; the lock closure over platforms; the AGPL checksum; the notice everywhere; `pyproject.toml`; the routes), `test_about_page_lists_the_licences` in `tests/test_e2e.py`.
+
 ### 18.4 Explicitly postponed
 
 - Automatic takeoff from scans.

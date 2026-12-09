@@ -134,7 +134,7 @@ def test_amounts_charges_and_grand_totals_by_hand():
     assert result.issues == []
     a = result.amounts
     assert (a.rules.item_decimals, a.rules.charge_decimals, a.rules.total_decimals) == (2, 2, 0)
-    assert a.ruleset_ref == "india_pwd_default@0.7.0"
+    assert a.ruleset_ref == "india_pwd_default@0.8.0"
     found = lines(result)
     # Item 1: agreement 12 x 450.55 = 5406.60; measured A 6.000 + B 5.000 = 11.000,
     # 11.000 x 450.55 = 4956.05.
@@ -408,7 +408,7 @@ def test_blocks_rounding_money_differently_are_not_priced():
 
 def test_the_preset_states_its_amount_rules_with_citations():
     preset = load_ruleset("india_pwd_default")
-    assert preset.version == "0.7.0"
+    assert preset.version == "0.8.0"
     assert preset.amounts.model_dump() == {
         "item_decimals": 2,
         "charge_decimals": 2,
@@ -643,7 +643,7 @@ def test_the_summary_and_review_state_the_amounts(book):
     summary, values = wf["Summary"], wv["Summary"]
     facts = {summary.cell(r, 1).value: r for r in range(1, summary.max_row + 1)}
     assert summary.cell(facts["Amount rules"], 2).value == (
-        "amounts to 2 decimals, charges to 2, the grand totals to 0 (india_pwd_default@0.7.0)"
+        "amounts to 2 decimals, charges to 2, the grand totals to 0 (india_pwd_default@0.8.0)"
     )
     assert summary.cell(facts["Agreement items"], 2).value == "3"
     assert summary.cell(facts["Extra items"], 2).value == "1"
@@ -777,7 +777,7 @@ def test_the_command_line_prints_the_amounts(tmp_path, capsys):
     code = main(["estimate", str(EXAMPLE), "-o", str(tmp_path / "e.xlsx")])
     assert code == 0
     printed = capsys.readouterr().out
-    assert "Amounts (india_pwd_default@0.7.0: items to 2 decimals" in printed
+    assert "Amounts (india_pwd_default@0.8.0: items to 2 decimals" in printed
     assert "Agreement items: 29" in printed
     assert "Value of the agreement" in printed
 

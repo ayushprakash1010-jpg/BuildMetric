@@ -364,13 +364,13 @@ def test_blocks_measured_by_other_rules_or_units_need_review(client):
     codes = [i["code"] for i in result["issues"] if i["block"] is None]
     assert codes == ["BLOCK_RULESETS_DIFFER", "BLOCK_ITEM_UNIT_DIFFERS"]
     rules = {blk["id"]: blk["ruleset"] for blk in result["blocks"]}
-    assert (rules["A"]["status"], rules["B"]["ref"]) == ("CONFIRMED", "two_decimals@0.7.0")
+    assert (rules["A"]["status"], rules["B"]["ref"]) == ("CONFIRMED", "two_decimals@0.8.0")
     assert result["rules_confirmed"] is False
     book = openpyxl.load_workbook(
         io.BytesIO(client.get(f"/api/estimates/{eid}/export.xlsx").content)
     )
     assert book["Summary"]["A3"].value.startswith(
-        "Not confirmed: rule set two_decimals@0.7.0 is DRAFT_UNCONFIRMED in block(s) B."
+        "Not confirmed: rule set two_decimals@0.8.0 is DRAFT_UNCONFIRMED in block(s) B."
     )
 
 

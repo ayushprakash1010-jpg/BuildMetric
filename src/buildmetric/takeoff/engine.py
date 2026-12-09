@@ -16,7 +16,7 @@ from buildmetric.takeoff.brickwork import brickwork
 from buildmetric.takeoff.ceiling import ceiling_plaster
 from buildmetric.takeoff.checks import check_bbs, check_model, check_steel
 from buildmetric.takeoff.context import Context
-from buildmetric.takeoff.external import external_plaster
+from buildmetric.takeoff.external import external_paint, external_plaster
 from buildmetric.takeoff.factory import LineFactory
 from buildmetric.takeoff.flooring import flooring
 from buildmetric.takeoff.footings import (
@@ -60,6 +60,7 @@ CALCULATORS: dict[str, Calculator] = {
     "wall_paint": wall_finish,
     "ceiling_plaster": ceiling_plaster,
     "external_plaster": external_plaster,
+    "external_paint": external_paint,
     "brickwork": brickwork,
     "openings": openings,
     "excavation": excavation,

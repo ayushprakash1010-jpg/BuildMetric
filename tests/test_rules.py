@@ -13,7 +13,7 @@ from tests.helpers import PRESET
 def test_default_preset_is_an_unconfirmed_draft():
     rules = load_ruleset(PRESET)
     assert PRESET in list_presets()
-    assert rules.ref == "india_pwd_default@0.7.0"
+    assert rules.ref == "india_pwd_default@0.8.0"
     assert rules.status == "DRAFT_UNCONFIRMED"
     assert rules.rounding.quantity_decimals == 3
 
@@ -49,6 +49,7 @@ def test_every_convention_in_the_preset_has_a_citation():
     rules = load_ruleset(PRESET)
     refs = rules.rule_refs()
     assert "wall_paint.sill_surface_kinds" in refs and "skirting.rmt_max_sill_mm" in refs
+    assert "external_paint.surface_factor" in refs
     assert "status" not in refs and "citations" not in refs
     assert rules.citation_problems() == []
 
@@ -184,15 +185,30 @@ def test_external_plaster_and_ceiling_rules_are_cited_and_checked():
         "external_plaster.one_face_factor",
         "external_plaster.reveal_depth_share",
         "external_plaster.sill_surface_kinds",
+        "external_paint.bands",
+        "external_paint.one_face_factor",
+        "external_paint.reveal_depth_share",
+        "external_paint.sill_surface_kinds",
+        "external_paint.surface_factor",
     } <= set(refs)
-    assert all("IS 1200 (Part 12)" in rules.citations[r] for r in refs if "external" in r)
+    assert all(
+        "IS 1200 (Part 12)" in rules.citations[r] for r in refs if r.startswith("external_plaster.")
+    )
+    assert all(
+        "IS 1200 (Part 15)" in rules.citations[r] for r in refs if r.startswith("external_paint.")
+    )
     assert rules.describe("external_plaster.one_face_factor") == "0.5"
+    assert rules.describe("external_paint.surface_factor") == "1.0"
     data = rules.model_dump(mode="json")
     for share in ("0", "1.5"):
         data["external_plaster"]["reveal_depth_share"] = share
         with pytest.raises(ValidationError, match="reveal_depth_share"):
             RuleSet.model_validate(data)
     data["external_plaster"]["reveal_depth_share"] = "0.5"
+    data["external_paint"]["surface_factor"] = "0"
+    with pytest.raises(ValidationError, match="surface_factor"):
+        RuleSet.model_validate(data)
+    data["external_paint"]["surface_factor"] = "1.0"
     data["external_plaster"]["bands"] = [{"max_area_m2": "3", "mode": "none"}]
     with pytest.raises(ValidationError, match="last opening band"):
         RuleSet.model_validate(data)
@@ -200,12 +216,12 @@ def test_external_plaster_and_ceiling_rules_are_cited_and_checked():
 
 def test_a_rule_set_written_before_ceiling_and_external_rules_still_loads():
     data = load_ruleset(PRESET).model_dump(mode="json")
-    del data["ceiling"], data["external_plaster"]
+    del data["ceiling"], data["external_plaster"], data["external_paint"]
     data["citations"] = {
         ref: text
         for ref, text in data["citations"].items()
-        if not ref.startswith(("ceiling.", "external_plaster."))
+        if not ref.startswith(("ceiling.", "external_plaster.", "external_paint."))
     }
     old = RuleSet.model_validate(data)
-    assert (old.ceiling, old.external_plaster) == (None, None)
+    assert (old.ceiling, old.external_plaster, old.external_paint) == (None, None, None)
     assert old.citation_problems() == []

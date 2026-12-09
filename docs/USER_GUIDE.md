@@ -313,10 +313,13 @@ The banner at the top lists what is still missing.
   example 2100 for toilet partitions, or floor to beam bottom under a deeper beam) or their
   material; an empty height goes back to the level's brick height.
 - **External faces** (Walls tab): check each outline's length and openings against the
-  drawing (◎), and give it the finish key of an external plaster item. **Finish of every face**
-  sets them all at once. A face's own **Height** overrides the level's external height, and
-  **Count** stands for identical outlines (three ducts alike). An outline no item measures is
-  reported.
+  drawing (◎), and give it **Finish** (of an `external_plaster` item) and/or **Paint finish**
+  (of an `external_paint` item). Bulk setters apply plaster or paint finish across all faces.
+  A face's own **Height** overrides the level's external height, and **Count** stands for
+  identical outlines (three ducts alike). Use **External face steps & gables** below the table
+  to replace uniform height with stepped horizontal bays (each with its own height and optional
+  openings) and/or add triangular **gable** peaks (`0.5 × base × rise`), or mark a face
+  **Gable only**. An outline or finish no item measures is reported.
 - **BOQ items**: import them from the tender's Excel or CSV file. A preview is shown first, and
   you tick the rows to add.
   - Every sheet is read. An item that appears again on another sheet (in the abstract or a
@@ -346,12 +349,14 @@ The banner at the top lists what is still missing.
 
     Which kinds of frame have a sill member is a rule of the rule set. An opening whose type
     is not in the schedule gives a MISSING INFO line, because its size is unknown.
-  - **External plaster** (calculator `external_plaster`) measures the external faces whose
-    finish is the item's key: Nos × length × height, less the openings listed with each face.
-    How each opening is deducted depends on its area, by the rule set's bands. In the supplied
-    rule set: none up to 0.5 m²; half of it up to 3 m² (the inside face has its own plaster);
-    over 3 m², all of it, with the reveals (jambs, soffit and sill) added at half the wall
-    thickness. A contract that deducts half of every opening over 0.5 m², with no reveals,
+  - **External plaster & external paint** (`external_plaster` selecting `Finish`, and
+    `external_paint` selecting `Paint finish`) measure the external faces — rectangular height,
+    horizontal steps, plus any triangular gable peaks — less the openings listed with each face
+    or step, according to the rule set's opening bands and (for painting) `surface_factor` (1.0
+    for flat surfaces unless a textured/corrugated multiplier is confirmed in the rule set). In
+    the supplied rule set: none up to 0.5 m²; half of it up to 3 m² (the inside face has its own
+    finish); over 3 m², all of it, with the reveals (jambs, soffit and sill) added at half the
+    wall thickness. A contract with different deduction bands or a painting surface coefficient
     needs an edited rule set (see Measurement rules).
   - **Footings** are read from a structural drawing (sections 2 and 3), or entered in the
     **Structure** tab or the model file (`examples/sample_frame.yaml` is a worked example): a
@@ -915,9 +920,10 @@ committed.
 - Scanned drawings: they would need OCR of the whole sheet. Only text drawn as lines on a
   vector PDF is read with OCR, and only by Tesseract on this computer.
 - Sloping or curved walls, and rooms that are not built from rectangles.
-- Sections and elevations: heights come from what you enter.
+- Automatic reading of sections and elevations: wall face heights, steps, and gable triangles
+  are entered by hand (`M7g-2` will read elevation drawings).
 - Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster (with
-  beam sides), external plaster, brickwork, door and window shutters, frames and fittings, and
+  beam sides), external plaster & external paint, brickwork, door and window shutters, frames and fittings, and
   footings (excavation, PCC bed, concrete, formwork), the frame (columns, beams, slabs and
   lintels, concrete and formwork), and reinforcement (bar bending schedule and steel items).
   Footings, columns, frame beams and slabs, and the reinforcement written in their schedules,
@@ -933,4 +939,4 @@ committed.
   stepped roof) comes from what you enter.
 - Raw drawing-to-drawing overlay comparisons are not drawn yet: upload a revision (keeping
   your settings and edits) and compare the takeoff with a frozen baseline on the **Changes** tab
-  (section 7). External faces and painting from elevations (`M7g`) are not built yet.
+  (section 7). Automatic reading of elevation drawings (`M7g-2`) is not built yet.

@@ -58,7 +58,15 @@ _KEPT_FIELDS = {
     ),
     "walls": ("height_mm", "material", "count"),
     "openings": ("sill_finish",),
-    "external_faces": ("finish", "height_mm", "description"),
+    "external_faces": (
+        "finish",
+        "paint_finish",
+        "height_mm",
+        "description",
+        "steps",
+        "gables",
+        "gable_only",
+    ),
 }
 #: Fields the drawing may leave empty, filled from the earlier entry when it had them.
 _FILLED_FIELDS = {"rooms": ("name",), "openings": ("type", "wall_thickness_mm")}
@@ -736,7 +744,7 @@ def _carry_over(
                 renamed[old["id"]] = entry["id"]
             carried = False
             for name in _KEPT_FIELDS[key]:
-                if old.get(name) not in (None, {}, []) and old.get(name) != entry.get(name):
+                if old.get(name) not in (None, False, {}, []) and old.get(name) != entry.get(name):
                     entry[name] = copy.deepcopy(old[name])
                     carried = True
             for name in _FILLED_FIELDS.get(key, ()):
@@ -752,6 +760,8 @@ def _carry_over(
             op["wall"] = renamed.get(op["wall"], op["wall"])
     for face in model.get("external_faces", []):
         face["openings"] = [renamed.get(o, o) for o in face.get("openings", [])]
+        for step in face.get("steps", []):
+            step["openings"] = [renamed.get(o, o) for o in step.get("openings", [])]
     notes = []
     if kept:
         notes.append(

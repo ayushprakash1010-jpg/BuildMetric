@@ -227,7 +227,7 @@ def test_another_unit_or_rule_set_is_reported_not_compared(tmp_path):
         (Severity.WARNING, "BASELINE_RULESET_DIFFERS"),
         (Severity.WARNING, "BASELINE_UNIT_DIFFERS"),
     ]
-    assert "india_pwd_default@0.7.0 then, india_pwd_default@9.9.9 now" in changes.issues[0].message
+    assert "india_pwd_default@0.8.0 then, india_pwd_default@9.9.9 now" in changes.issues[0].message
     out = write_workbook(now, tmp_path / "unit_diff.xlsx", generated_at=WHEN, changes=changes)
     ws = openpyxl.load_workbook(out)["Changes"]
     pit_row = next(r for r in range(1, ws.max_row + 1) if ws.cell(r, 1).value == "P")
@@ -243,7 +243,7 @@ def test_a_baseline_is_frozen_strict_and_read_back_as_written():
         "project",
         "Tender",
         "as let",
-        {"": "india_pwd_default@0.7.0"},
+        {"": "india_pwd_default@0.8.0"},
     )
     assert [(ln.ref, ln.quantity) for ln in again.lines] == [
         ("ML-00001", D("11.520")),

@@ -166,7 +166,7 @@ def test_summary_records_provenance(result, cached):
     texts = _texts(cached["Summary"])
     assert result.input_sha256 in texts
     assert "2026-12-06 09:30:00" in texts
-    assert "india_pwd_default@0.7.0 (DRAFT_UNCONFIRMED)" in texts
+    assert "india_pwd_default@0.8.0 (DRAFT_UNCONFIRMED)" in texts
 
 
 def test_summary_names_who_confirmed_the_rules(tmp_path):
@@ -180,14 +180,14 @@ def test_summary_names_who_confirmed_the_rules(tmp_path):
     confirmed = rules().confirmed("A. Engineer, EE", date(2026, 12, 6))
     out = write_workbook(takeoff(model, confirmed), tmp_path / "confirmed.xlsx")
     texts = _texts(openpyxl.load_workbook(out, data_only=True)["Summary"])
-    assert "india_pwd_default@0.7.0 (CONFIRMED by A. Engineer, EE on 2026-12-06)" in texts
+    assert "india_pwd_default@0.8.0 (CONFIRMED by A. Engineer, EE on 2026-12-06)" in texts
 
-    edited = confirmed.model_copy(update={"id": "block_c", "based_on": "india_pwd_default@0.7.0"})
+    edited = confirmed.model_copy(update={"id": "block_c", "based_on": "india_pwd_default@0.8.0"})
     out = write_workbook(takeoff(model, edited), tmp_path / "edited.xlsx")
     texts = _texts(openpyxl.load_workbook(out, data_only=True)["Summary"])
     assert (
-        "block_c@0.7.0 (CONFIRMED by A. Engineer, EE on 2026-12-06), "
-        "edited from india_pwd_default@0.7.0"
+        "block_c@0.8.0 (CONFIRMED by A. Engineer, EE on 2026-12-06), "
+        "edited from india_pwd_default@0.8.0"
     ) in texts
 
 

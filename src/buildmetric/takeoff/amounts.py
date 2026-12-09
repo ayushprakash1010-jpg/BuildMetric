@@ -27,7 +27,7 @@ from buildmetric.model.results import (
     EstimateItem,
     Issue,
 )
-from buildmetric.rules.ruleset import AmountRules
+from buildmetric.rules.ruleset import AmountRules, RuleSet
 from buildmetric.units import round_half_up
 
 _HUNDRED = Decimal(100)
@@ -111,13 +111,20 @@ def price_estimate(
 def _amount_rules(
     blocks: list[BlockResult], issues: list[Issue]
 ) -> tuple[AmountRules | None, dict[str, str]]:
-    """The amount rules every block's rule set states (with the first one's citations of them),
-    or None, with an issue, when a block's has none or the blocks' differ."""
-    first = blocks[0].result.ruleset
+    return amount_rules_of([(b.id, b.result.ruleset) for b in blocks], issues)
+
+
+def amount_rules_of(
+    rule_sets: list[tuple[str, RuleSet]], issues: list[Issue]
+) -> tuple[AmountRules | None, dict[str, str]]:
+    """The amount rules every block's rule set (block id, rule set) states, with the first
+    one's citations of them; or None, with an issue, when a block's has none or the blocks'
+    differ."""
+    first = rule_sets[0][1]
     citations = {ref: text for ref, text in first.citations.items() if ref.startswith("amounts.")}
-    missing = [b for b in blocks if b.result.ruleset.amounts is None]
+    missing = [(bid, rules) for bid, rules in rule_sets if rules.amounts is None]
     if missing:
-        named = ", ".join(f"{b.id} ({b.result.ruleset.ref})" for b in missing)
+        named = ", ".join(f"{bid} ({rules.ref})" for bid, rules in missing)
         issues.append(
             Issue(
                 severity=Severity.ERROR,
@@ -127,23 +134,22 @@ def _amount_rules(
                 "india_pwd_default 0.7.0 have none. No amount is worked out until every block's "
                 "rule set states them: measure the blocks by the packaged preset (0.7.0 or "
                 "later), or add an 'amounts' block with its citations to the rule set.",
-                entities=[b.id for b in missing],
+                entities=[bid for bid, _ in missing],
             )
         )
         return None, citations
     groups: list[tuple[tuple[AmountRules | None, dict[str, str]], list[str]]] = []
-    for block in blocks:
-        rules = block.result.ruleset
+    for bid, rules in rule_sets:
         key = (
             rules.amounts,
             {ref: text for ref, text in rules.citations.items() if ref.startswith("amounts.")},
         )
         for found, ids in groups:
             if found == key:
-                ids.append(block.id)
+                ids.append(bid)
                 break
         else:
-            groups.append((key, [block.id]))
+            groups.append((key, [bid]))
     if len(groups) > 1:
         described = "; ".join(
             f"{', '.join(ids)}: {_describe(rules)}" for (rules, _), ids in groups if rules
@@ -155,11 +161,19 @@ def _amount_rules(
                 message=f"The blocks' rule sets round amounts differently ({described}), or cite "
                 "them differently. One estimate has one way of rounding its money: give every "
                 "block the same amount rules. No amount is worked out until they do.",
-                entities=[b.id for b in blocks],
+                entities=[bid for bid, _ in rule_sets],
             )
         )
         return None, citations
     return first.amounts, citations
+
+
+def imported_amount(qty: Decimal, rate: Decimal, rules: AmountRules) -> Decimal:
+    """The amount the estimate gives an agreement row of this quantity and rate,
+    ROUND(qty x rate, item_decimals): what an amount a BOQ file states is checked against."""
+    amount = _amount(qty, rate, rules)
+    assert amount is not None
+    return amount
 
 
 def _describe(rules: AmountRules) -> str:
@@ -199,6 +213,17 @@ def _agreement_line(
     )
     if row.rate is None or rules is None:
         measured_status = worst_status([measured_status, Status.MISSING_INFO])
+    if row.review_note:
+        issues.append(
+            Issue(
+                severity=Severity.WARNING,
+                code="AGREEMENT_REVIEW_NOTE",
+                message=f"Agreement item {code}: {row.review_note} Clear the note once checked.",
+                entities=[code],
+            )
+        )
+        agreement_status = worst_status([agreement_status, Status.NEEDS_REVIEW])
+        measured_status = worst_status([measured_status, Status.NEEDS_REVIEW])
     return AmountLine(
         kind="agreement",
         code=code,
@@ -212,6 +237,7 @@ def _agreement_line(
         measured=item is not None,
         measured_amount=_amount(measured_qty, row.rate, rules),
         remark=row.remark,
+        review_note=row.review_note,
         agreement_status=agreement_status,
         measured_status=measured_status,
         status=worst_status([agreement_status, measured_status]),

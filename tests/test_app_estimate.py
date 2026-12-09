@@ -427,3 +427,245 @@ def test_a_priced_estimate_in_the_app(client):
     book = openpyxl.load_workbook(io.BytesIO(exported.content), data_only=True)
     assert book.sheetnames[:3] == ["Summary", "Abstract", "Extra Items"]
     assert book["Abstract"]["A2"].value == "Abstract of Cost - all blocks"
+
+
+# ------------------------------------------------------------------------------------------
+# The agreement: a BOQ file's items with their quantities and rates, and the blocks' items
+
+
+def _boq_file() -> bytes:
+    """A synthetic agreement BOQ: item 1 whose amount agrees, item 2 whose amount does not,
+    item 3 whose quantity is words, a row without a number, one in a unit the estimate does not
+    know, and items 9 and 7 that the estimate already has."""
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "BOQ"
+    for row in [
+        ["Item No.", "Description", "Unit", "Agreement Qty", "Rate", "Amount"],
+        [None, "Flooring"],
+        ["1", "Vitrified tile flooring", "Sqm", 40, "512.50", 20500],
+        ["2", "Kota stone flooring", "Sqm", "5.5", 400, 2250],
+        [None, "Skirting:"],
+        ["3", "Tile skirting", "Rmt", "as per actual", 120, None],
+        [None, "An item without a number", "Sqm", 1, 1, 1],
+        ["4", "Cement", "Bags", 10, 300, 3000],
+        ["9", "Already in the agreement", "Sqm", 1, 2, 2],
+        ["7", "An extra item of the estimate", "Nos", 1, 2, 2],
+    ]:
+        sheet.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def _with_contract(client, eid):
+    shown = client.get(f"/api/estimates/{eid}").json()["estimate"]
+    shown["agreement"] = [
+        {"code": "9", "description": "Synthetic item 9", "unit": "Sqm", "qty": "1", "rate": "2"}
+    ]
+    shown["extra_items"] = [
+        {
+            "code": "7",
+            "description": "Synthetic item 7",
+            "unit": "Nos",
+            "rate": "15.75",
+            "rate_source": "Synthetic rate analysis 7",
+        }
+    ]
+    saved = client.put(f"/api/estimates/{eid}", json=shown)
+    assert saved.status_code == 200, saved.json()
+
+
+def _import(client, eid, **form):
+    files = {"file": ("agreement.xlsx", io.BytesIO(_boq_file()))}
+    return client.post(f"/api/estimates/{eid}/boq/import", files=files, data=form)
+
+
+def test_a_boq_file_is_previewed_for_the_agreement_without_storing_anything(client):
+    a = _project(client, "Block A project", BLOCK_A)
+    b = _project(client, "Block B project", BLOCK_B)
+    eid = _estimate(client, ("A", a), ("B", b))
+    _with_contract(client, eid)
+    before = client.app.state.store.estimate_bytes(eid)
+    response = _import(client, eid)
+    assert response.status_code == 200, response.json()
+    out = response.json()
+    assert client.app.state.store.estimate_bytes(eid) == before
+    assert out["item_decimals"] == 2
+    assert "Read quantities from 'Agreement Qty', rates from 'Rate', amounts from 'Amount'" in (
+        " ".join(out["notes"])
+    )
+    rows = {row["description"]: row for row in out["rows"]}
+    one = rows["Vitrified tile flooring"]
+    # The figures as the file writes them, exact: 40, 512.50, 20500.
+    assert (one["qty"], one["rate"], one["amount"]) == ("40", "512.50", "20500")
+    # 40 x 512.50 = 20500.00, ROUND to 2 decimals: the file's 20500 agrees.
+    assert (one["computed_amount"], one["amount_differs"], one["review_note"]) == (
+        "20500.00",
+        False,
+        None,
+    )
+    assert (one["key"], one["state"], one["addable"], one["heading"]) == (
+        "BOQ!3",
+        "new",
+        True,
+        "Flooring",
+    )
+    two = rows["Kota stone flooring"]
+    # 5.5 x 400 = 2200.00, not the file's 2250: a note to check, no figure changed.
+    assert (two["qty"], two["rate"], two["amount"]) == ("5.5", "400", "2250")
+    assert (two["computed_amount"], two["amount_differs"]) == ("2200.00", True)
+    assert two["review_note"] == (
+        "Imported from sheet BOQ, row 4: the file's amount 2250 is not ROUND(5.5 x 400, 2) = "
+        "2200.00, as the estimate prices it: check the quantity and the rate."
+    )
+    three = rows["Tile skirting"]
+    assert (three["qty"], three["qty_text"], three["computed_amount"]) == (
+        None,
+        "as per actual",
+        None,
+    )
+    assert three["review_note"] == (
+        "Imported from sheet BOQ, row 6: the file's quantity 'as per actual' is not a number."
+    )
+    assert (three["heading"], three["state"], three["addable"]) == ("Skirting:", "new", True)
+    states = {row["description"]: (row["state"], row["addable"]) for row in out["rows"]}
+    assert states["An item without a number"] == ("no_code", False)
+    assert states["Cement"] == ("unit_unknown", False)
+    assert states["Already in the agreement"] == ("in_agreement", False)
+    assert states["An extra item of the estimate"] == ("extra_item", False)
+
+
+def test_the_rows_chosen_are_added_to_the_agreement_with_their_headings_and_notes(client):
+    a = _project(client, "Block A project", BLOCK_A)
+    b = _project(client, "Block B project", BLOCK_B)
+    eid = _estimate(client, ("A", a), ("B", b))
+    _with_contract(client, eid)
+    response = _import(client, eid, apply="true")
+    assert response.status_code == 200, response.json()
+    out = response.json()
+    assert out["imported"] == {"items": 3, "headings": 2, "review_notes": 2}
+    agreement = out["estimate"]["estimate"]["agreement"]
+    assert [row.get("heading") or row["code"] for row in agreement] == [
+        "9",
+        "Flooring",
+        "1",
+        "2",
+        "Skirting:",
+        "3",
+    ]
+    one, two, three = agreement[2], agreement[3], agreement[5]
+    # Exact decimal strings, stored, shown and read back alike: no float drift.
+    assert one == {
+        "code": "1",
+        "description": "Vitrified tile flooring",
+        "unit": "Sqm",
+        "qty": "40",
+        "rate": "512.50",
+    }
+    assert two["review_note"].startswith("Imported from sheet BOQ, row 4: the file's amount 2250")
+    assert "qty" not in three and three["rate"] == "120" and "review_note" in three
+    stored = yaml.safe_load(client.app.state.store.estimate_bytes(eid))
+    assert stored["agreement"][2]["rate"] == "512.50"
+    assert client.get(f"/api/estimates/{eid}").json()["estimate"]["agreement"] == agreement
+    [entry] = [e for e in client.get(f"/api/estimates/{eid}/audit").json() if "BOQ" in e["action"]]
+    assert entry["detail"] == [
+        "agreement.xlsx: 3 item(s), 2 heading(s)",
+        "2 item(s) with a review note on the file's figures",
+    ]
+
+    result = client.post(f"/api/estimates/{eid}/takeoff").json()
+    found = {line["code"]: line for line in result["amounts"]["agreement"]["lines"]}
+    # Item 1: 40 x 512.50 = 20500.00; measured A 3.6 x 3.2 = 11.520 + B 2 x 4.0 x 3.0 =
+    # 24.000, 35.520 x 512.50 = 18204.00.
+    assert (found["1"]["agreement_amount"], found["1"]["measured_amount"]) == (
+        "20500.00",
+        "18204.00",
+    )
+    assert found["1"]["status"] == "CALCULATED"
+    # Item 2, noted: 5.5 x 400 = 2200.00; measured 2.5 x 2.0 = 5.000 x 400 = 2000.00. Priced,
+    # but to review until the note is cleared.
+    assert (found["2"]["agreement_amount"], found["2"]["measured_amount"]) == (
+        "2200.00",
+        "2000.00",
+    )
+    assert found["2"]["status"] == "NEEDS_REVIEW"
+    notes = [i["entities"] for i in result["issues"] if i["code"] == "AGREEMENT_REVIEW_NOTE"]
+    assert notes == [["2"], ["3"]]
+    # Item 3 has no quantity: no agreement amount, never 0.
+    assert (found["3"]["agreement_amount"], found["3"]["agreement_status"]) == (
+        None,
+        "MISSING_INFO",
+    )
+
+    # The note cleared by a person: item 2 is priced without review.
+    shown = client.get(f"/api/estimates/{eid}").json()["estimate"]
+    shown["agreement"][3].pop("review_note")
+    assert client.put(f"/api/estimates/{eid}", json=shown).status_code == 200
+    result = client.post(f"/api/estimates/{eid}/takeoff").json()
+    found = {line["code"]: line for line in result["amounts"]["agreement"]["lines"]}
+    assert found["2"]["status"] == "CALCULATED"
+
+
+def test_rows_that_cannot_be_added_are_refused_and_nothing_is_stored(client):
+    a = _project(client, "Block A project", BLOCK_A)
+    eid = _estimate(client, ("A", a))
+    _with_contract(client, eid)
+    before = client.app.state.store.estimate_bytes(eid)
+    response = _import(client, eid, apply="true", rows=["BOQ!3", "BOQ!8", "BOQ!9", "BOQ!99"])
+    assert response.status_code == 422
+    assert response.json()["detail"]["problems"] == [
+        "row BOQ!99: not in the file as read",
+        "row BOQ!8 (4): unit 'Bags' is not one the estimate knows",
+        "row BOQ!9 (9): already in the agreement",
+    ]
+    assert client.app.state.store.estimate_bytes(eid) == before
+    # Only the rows named, without headings when asked so.
+    response = _import(client, eid, apply="true", rows=["BOQ!4"], headings="false")
+    agreement = response.json()["estimate"]["estimate"]["agreement"]
+    assert [row["code"] for row in agreement] == ["9", "2"]
+
+
+def test_the_file_amounts_are_not_checked_without_amount_rules(client):
+    a = _project(client, "Block A project", BLOCK_A)
+    url = f"/api/projects/{a}/ruleset"
+    data = yaml.safe_load(client.get(f"{url}.yaml").content)
+    data["id"], data["version"] = "without_amounts", "0.6.0"
+    data.pop("amounts")
+    data["citations"] = {k: v for k, v in data["citations"].items() if not k.startswith("amounts.")}
+    uploaded = client.post(f"{url}.yaml", files={"file": ("r.yaml", yaml.safe_dump(data))})
+    assert uploaded.status_code == 200, uploaded.json()
+    eid = _estimate(client, ("A", a))
+    out = _import(client, eid).json()
+    assert out["item_decimals"] is None
+    assert out["notes"][-1].startswith("The file's amounts were not checked: ")
+    two = next(row for row in out["rows"] if row["code"] == "2")
+    # No rounding to check against: nothing computed, nothing claimed to differ.
+    assert (two["computed_amount"], two["amount_differs"], two["review_note"]) == (
+        None,
+        False,
+        None,
+    )
+
+
+def test_the_agreement_is_started_from_the_blocks_items_without_figures(client):
+    a = _project(client, "Block A project", BLOCK_A)
+    b = _project(client, "Block B project", BLOCK_B)
+    c = _project(client, "Block C project", make_model(items=[pit("2", "Cum", 2000, 1000, 500)]))
+    eid = _estimate(client, ("A", a), ("B", b))
+    out = client.post(f"/api/estimates/{eid}/agreement/seed").json()
+    assert (out["added"], out["skipped"]) == (["1", "2"], [])
+    # Code, description and unit only: quantity and rate missing, never 0.
+    assert out["estimate"]["estimate"]["agreement"] == [
+        {"code": "1", "description": "Synthetic item 1", "unit": "Sqm"},
+        {"code": "2", "description": "Synthetic item 2", "unit": "Sqm"},
+    ]
+    again = client.post(f"/api/estimates/{eid}/agreement/seed").json()
+    assert again["added"] == []
+    actions = [e["action"] for e in client.get(f"/api/estimates/{eid}/audit").json()]
+    assert actions.count("agreement started from the blocks' BOQ items") == 1
+
+    other = _estimate(client, ("A", a), ("B", b), ("C", c), name="Other campus")
+    out = client.post(f"/api/estimates/{other}/agreement/seed").json()
+    assert out["added"] == ["1"]
+    assert out["skipped"] == ["2: the blocks measure it in different units"]

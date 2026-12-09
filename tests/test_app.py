@@ -713,6 +713,15 @@ def test_boq_import_preview(client):
         "row": 2,
         "sheet": None,
         "clash": False,
+        # The figures are read as written (an estimate's agreement uses them); a project's
+        # BOQ items take only the number, description and unit.
+        "qty": "120",
+        "rate": None,
+        "amount": None,
+        "qty_text": None,
+        "rate_text": None,
+        "amount_text": None,
+        "heading": None,
     }
     assert response.json()["sheets"] == []  # a CSV has no sheets
     model = client.get(f"/api/projects/{pid}").json()["model"]

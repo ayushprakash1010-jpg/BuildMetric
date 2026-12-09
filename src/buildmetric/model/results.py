@@ -317,6 +317,8 @@ class AmountLine(BaseModel):
     rate_source: str | None = None
     approval: str | None = None
     remark: str | None = None
+    #: The agreement row's review note, until a person clears it.
+    review_note: str | None = None
     #: Of the agreement amount (None: not an agreement item).
     agreement_status: Status | None = None
     #: Of the measured quantity and amount.

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import re
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -25,7 +26,7 @@ from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from buildmetric import __version__
 from buildmetric.app.review import apply_block_reviews, apply_review, fingerprint, record
 from buildmetric.app.store import NotFound, Store
-from buildmetric.boq import read_boq
+from buildmetric.boq import BoqImport, BoqRow, read_boq
 from buildmetric.drawing import DraftConflict, apply_extraction, extract_drawing, render_png
 from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.dxf import DxfError, convert_dxf
@@ -35,11 +36,13 @@ from buildmetric.excel import estimate_block_prefixes, write_estimate_workbook, 
 from buildmetric.geometry.edits import describe as describe_edit
 from buildmetric.geometry.models import DrawingEdit
 from buildmetric.inputs import describe_errors, validate_model_data
-from buildmetric.model.enums import Severity, Status
+from buildmetric.model.enums import Severity, Status, Unit
 from buildmetric.model.estimate import Estimate
-from buildmetric.model.results import BlockResult, EstimateResult, TakeoffResult
+from buildmetric.model.results import BlockResult, EstimateResult, Issue, TakeoffResult
 from buildmetric.rules import RuleSet, list_presets, load_ruleset
+from buildmetric.rules.ruleset import AmountRules
 from buildmetric.takeoff import combine_blocks, run_takeoff
+from buildmetric.takeoff.amounts import amount_rules_of, imported_amount
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -833,6 +836,139 @@ def create_app(data_dir: str | Path) -> FastAPI:
             filename=path.name,
         )
 
+    # -- an estimate's agreement ---------------------------------------------------------------
+
+    @app.post("/api/estimates/{eid}/boq/import")
+    def import_agreement(
+        eid: str,
+        file: Annotated[UploadFile, File()],
+        sheets: Annotated[list[str] | None, Form()] = None,
+        rows: Annotated[list[str] | None, Form()] = None,
+        headings: Annotated[bool, Form()] = True,
+        apply: Annotated[bool, Form()] = False,
+    ) -> dict[str, Any]:
+        """Reads a BOQ workbook or CSV for the estimate's agreement: each item with its
+        quantity, rate and amount as the file states them, whether it can be added (an item
+        without a number or a known unit, or already in the agreement or the extra items,
+        cannot), and, where the file states an amount, the engine's ROUND(qty x rate) to check
+        it against. Nothing is stored unless ``apply``: then the ``rows`` chosen by key (every
+        row that can be added, when none are named) are added to the agreement in the file's
+        order, under their headings (``headings``), each with a review note where the file's
+        figures need checking."""
+        store.estimate_meta(eid)
+        estimate = _stored_estimate(store, eid)
+        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+        filename = file.filename or "boq.xlsx"
+        try:
+            found = read_boq(data, filename, sheets)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        rules, rules_note = _estimate_amount_rules(store, estimate)
+        preview = _agreement_preview(estimate, found, rules)
+        out: dict[str, Any] = {
+            **found.model_dump(mode="json", exclude={"rows", "notes"}),
+            "rows": preview,
+            "notes": found.notes + ([rules_note] if rules_note else []),
+            "item_decimals": rules.item_decimals if rules else None,
+        }
+        if not apply:
+            return out
+        keys = {row["key"] for row in preview}
+        if rows:
+            chosen = set(rows)
+        else:
+            chosen = {row["key"] for row in preview if row["addable"] and row["state"] == "new"}
+        problems = [f"row {key}: not in the file as read" for key in sorted(chosen - keys)]
+        problems += [
+            f"row {row['key']} ({row['code'] or 'no number'}): {row['why']}"
+            for row in preview
+            if row["key"] in chosen and not row["addable"]
+        ]
+        if not chosen:
+            problems.append("no row to add")
+        if problems:
+            raise HTTPException(
+                422, {"message": "these rows cannot be added", "problems": problems}
+            )
+        added: list[dict[str, Any]] = []
+        heading: str | None = None
+        count = noted = 0
+        for row in preview:
+            if row["key"] not in chosen:
+                continue
+            if headings and row["heading"] and row["heading"] != heading:
+                added.append({"heading": row["heading"]})
+            heading = row["heading"]
+            item = {k: row[k] for k in ("code", "description", "unit", "qty", "rate")}
+            if row["review_note"]:
+                item["review_note"] = row["review_note"]
+                noted += 1
+            added.append({k: v for k, v in item.items() if v is not None})
+            count += 1
+        raw = estimate.model_dump(mode="json", exclude_none=True)
+        raw["agreement"] = raw.get("agreement", []) + added
+        new = _valid_estimate(store, raw)
+        store.save_estimate(eid, new)
+        details = [f"{filename}: {count} item(s), {len(added) - count} heading(s)"]
+        if noted:
+            details.append(f"{noted} item(s) with a review note on the file's figures")
+        store.estimate_audit(eid, "agreement imported from a BOQ file", details)
+        out["imported"] = {"items": count, "headings": len(added) - count, "review_notes": noted}
+        out["estimate"] = estimate_view(eid)
+        return out
+
+    @app.post("/api/estimates/{eid}/agreement/seed")
+    def seed_agreement(eid: str) -> dict[str, Any]:
+        """Starts the agreement from the blocks: each BOQ item of the blocks' projects that
+        neither the agreement nor the extra items has is added with its code, description and
+        unit as the first block that has it gives them, and no quantity or rate (missing, never
+        0, until a person enters the agreement's figures)."""
+        store.estimate_meta(eid)
+        estimate = _stored_estimate(store, eid)
+        have = {row.code for row in estimate.agreement if row.code is not None}
+        have |= {item.code for item in estimate.extra_items}
+        found: dict[str, dict[str, Any]] = {}
+        skipped: list[str] = []
+        for block in estimate.blocks:
+            try:
+                model = store.model(block.project or "")
+            except NotFound:
+                skipped.append(f"block {block.id}: project not found")
+                continue
+            for item in model.get("boq_items") or []:
+                code = item.get("code")
+                code = str(code).strip() if code is not None else ""
+                if not code or code in have:
+                    continue
+                description = " ".join(str(item.get("description") or "").split())
+                unit = item.get("unit")
+                if not description or unit not in {u.value for u in Unit}:
+                    skipped.append(f"{code} in block {block.id}: no description or unit")
+                    continue
+                first = found.setdefault(code, {"description": description, "unit": unit})
+                if first["unit"] != unit:
+                    first["unit_differs"] = True
+        added = []
+        for code, item in found.items():
+            if item.get("unit_differs"):
+                skipped.append(f"{code}: the blocks measure it in different units")
+                continue
+            added.append({"code": code, "description": item["description"], "unit": item["unit"]})
+        if added:
+            raw = estimate.model_dump(mode="json", exclude_none=True)
+            raw["agreement"] = raw.get("agreement", []) + added
+            store.save_estimate(eid, _valid_estimate(store, raw))
+            store.estimate_audit(
+                eid,
+                "agreement started from the blocks' BOQ items",
+                [f"{len(added)} item(s) without quantity or rate", *skipped][:30],
+            )
+        return {
+            "added": [row["code"] for row in added],
+            "skipped": skipped,
+            "estimate": estimate_view(eid),
+        }
+
     @app.get("/api/estimates/{eid}/audit")
     def estimate_audit(
         eid: str, limit: Annotated[int, Query(ge=1, le=2000)] = 300
@@ -1155,6 +1291,91 @@ def _block_state(store: Store, block_id: str, pid: str | None) -> dict[str, Any]
     else:
         found["ruleset"] = {"ref": rules.ref, "status": rules.status}
     return found
+
+
+def _estimate_amount_rules(
+    store: Store, estimate: Estimate
+) -> tuple[AmountRules | None, str | None]:
+    """The amount rules of the estimate's blocks (their projects' rule sets), to check an
+    imported amount as the engine will price it; None, with a note saying why, when they cannot
+    be read or the blocks have none or differ."""
+    rule_sets = []
+    for block in estimate.blocks:
+        try:
+            rules, _ = store.ruleset(block.project or "", _preset(store, block.project or ""))
+        except (NotFound, HTTPException):
+            return None, (
+                f"The file's amounts were not checked: the rule set of block {block.id} cannot "
+                "be read."
+            )
+        rule_sets.append((block.id, rules))
+    issues: list[Issue] = []
+    rules, _ = amount_rules_of(rule_sets, issues)
+    if rules is None:
+        return None, f"The file's amounts were not checked: {issues[0].message}"
+    return rules, None
+
+
+def _agreement_preview(
+    estimate: Estimate, found: BoqImport, rules: AmountRules | None
+) -> list[dict[str, Any]]:
+    """Each BOQ row read, as it would be added to the agreement: whether it can be, why not,
+    the engine's amount for its quantity and rate, and its review note."""
+    agreement = {row.code for row in estimate.agreement if row.code is not None}
+    extra = {item.code for item in estimate.extra_items}
+    out = []
+    for row in found.rows:
+        state, why = "new", None
+        if not row.code:
+            state, why = "no_code", "no item number: add the item by hand"
+        elif row.unit is None:
+            state, why = "unit_unknown", f"unit '{row.unit_text}' is not one the estimate knows"
+        elif row.code in agreement:
+            state, why = "in_agreement", "already in the agreement"
+        elif row.code in extra:
+            state, why = "extra_item", "an extra item of the estimate"
+        elif row.clash:
+            state = "clash"  # can be added, but not with the other row of this number
+        computed = None
+        if rules is not None and row.qty is not None and row.rate is not None:
+            computed = imported_amount(row.qty, row.rate, rules)
+        out.append(
+            {
+                "key": f"{row.sheet}!{row.row}" if row.sheet else str(row.row),
+                **row.model_dump(mode="json"),
+                "state": state,
+                "addable": why is None,
+                "why": why,
+                "computed_amount": None if computed is None else str(computed),
+                "amount_differs": computed is not None
+                and row.amount is not None
+                and computed != row.amount,
+                "review_note": _import_note(row, computed, rules),
+            }
+        )
+    return out
+
+
+def _import_note(row: BoqRow, computed: Decimal | None, rules: AmountRules | None) -> str | None:
+    """What a person should check in an imported row's figures; None when nothing."""
+    parts = []
+    differs = computed is not None and row.amount is not None and computed != row.amount
+    if rules is not None and differs:
+        parts.append(
+            f"the file's amount {row.amount} is not ROUND({row.qty} x {row.rate}, "
+            f"{rules.item_decimals}) = {computed}, as the estimate prices it: check the quantity "
+            "and the rate"
+        )
+    for key, name in (("qty", "quantity"), ("rate", "rate"), ("amount", "amount")):
+        text = getattr(row, f"{key}_text")
+        if text:
+            parts.append(f"the file's {name} '{text}' is not a number")
+    if row.amount is not None and (row.qty is None or row.rate is None):
+        parts.append(f"the file's amount {row.amount} could not be checked")
+    if not parts:
+        return None
+    where = f"sheet {row.sheet}, row {row.row}" if row.sheet else f"row {row.row}"
+    return f"Imported from {where}: {'; '.join(parts)}."
 
 
 def _describe_block(block: Any) -> str:

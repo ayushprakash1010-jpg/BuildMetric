@@ -131,8 +131,7 @@ Built:
     **New estimate** panel and an **Estimates** list on the home page; a block's total opens
     that block's takeoff. The app has no project delete: a project folder removed by hand
     shows as a missing block.
-- priced estimates (M7b-1, engine, command line and workbook; the app stores and exports
-  them):
+- priced estimates (M7b-1, engine, command line and workbook; the app edits them, M7b-2):
   - `Estimate.agreement` (headings and items: code, description, unit, `qty`, `rate`),
     `extra_items` (`rate`, `rate_source`, `approval`, `reference`) and `charges` (ordered lists
     `agreement` and `extra`: `name`, `percent`, `base: total | running`, `citation`; never a
@@ -156,12 +155,24 @@ Built:
     `examples/sample_estimate_priced.yaml`;
   - `Unit.QUINTAL` (BOQ import reads qtl, qntl, quintal); steel items stay MT or Kg
     (`STEEL_UNITS`, `by_steel_unit` raises on any other unit).
+- the agreement in the app (M7b-2):
+  - BOQ import reads `qty`, `rate`, `amount` as written (Decimal; `*_text` when not a number,
+    never guessed), preferring agreement columns and never executed or revised ones, and each
+    row's `heading`; a project's import still takes numbers, descriptions and units only;
+  - `AgreementItem.review_note`: `AGREEMENT_REVIEW_NOTE` (WARNING), the item NEEDS_REVIEW
+    until a person clears it; `takeoff/amounts.py:imported_amount` is what a file's amount is
+    checked against;
+  - `POST /api/estimates/{eid}/boq/import` (preview, then `apply` with row keys; a note where
+    the file's amount is not ROUND(qty x rate) or a figure is not a number) and
+    `POST .../agreement/seed` (the blocks' items, no qty or rate);
+  - the **Agreement**, **Extra items** and **Charges** tabs and the Abstract's **Abstract of
+    cost**. Figures stay strings in JS (the API sends Decimals as strings); the JS does no
+    arithmetic on them, and every amount shown is the server's.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, sections and
 elevations (face heights are entered); reinforcement read from sections or plans (only
-schedules are read); contract data: rates read from a BOQ workbook and an agreement editor in
-the app (M7b-2), progress, deviation statements, materials consumption (M7c-M7e); department
-template profiles (M7f).
+schedules are read); contract data: baselines and revisions (M7c), progress and deviation
+statements (M7d), materials consumption (M7e); department template profiles (M7f).
 
 ## Non-negotiable engineering rules
 

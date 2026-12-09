@@ -66,9 +66,10 @@ copy, open it through a tunnel, or reach it on an office network), choose one of
 they do:
 
 1. **Release BuildMetric's source under the GNU AGPL v3** for that copy, and offer every user the
-   complete source of the exact version running, at no charge, from inside the app (M10f adds a
-   "Source" link setting for this). This is free, but it is a licensing decision for BuildMetric
-   itself: the released version stays AGPL for anyone who receives it.
+   complete source of the exact version running, at no charge, from inside the app
+   (`BUILDMETRIC_SOURCE_URL` shows a link on the About page for this). This is free, but it is a
+   licensing decision for BuildMetric itself: the released version stays AGPL for anyone who
+   receives it.
 2. **Buy a commercial licence for PyMuPDF from Artifex.** BuildMetric's own code can then stay
    "all rights reserved".
 3. **Replace PyMuPDF** with permissively licensed libraries (planned as M10b, not built).

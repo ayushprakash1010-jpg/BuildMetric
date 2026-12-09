@@ -323,10 +323,24 @@ Built:
       and SHA-256, a manifest in `migrations/`; migrate copies nothing without `--yes`);
     - `deploy/hosted-test/` (Compose: PostgreSQL 17, SeaweedFS; synthetic `test.env`);
       `BUILDMETRIC_TEST_STORE=hosted` runs the tests on it (`tests/hosted_env.py`).
+  - Hosting & deployment kit (M10f):
+    - app hardening: `BUILDMETRIC_BOOTSTRAP_OWNER` (`_PASSWORD`, `_PASSWORD_FILE`, active-owner
+      idempotency & non-owner refusal, audit `"(bootstrap)"`), `BUILDMETRIC_DEMO_BANNER`
+      (plain text across sign-in & drawing upload), `BUILDMETRIC_AI=off`,
+      `BUILDMETRIC_SOURCE_URL`, `BUILDMETRIC_MAX_UPLOAD_MB` pre-parse ASGI limit (`BodyLimitMiddleware`),
+      `SecurityAndLogMiddleware` (CSP `script-src 'self'` + `style-src-attr 'unsafe-inline'` +
+      `img-src 'self' data:`, `nosniff`, `DENY`, `no-referrer`, HTTPS-only HSTS; clean JSON
+      request logs), `/healthz` (process-only) and `/readyz` (bare 503 on store failure), `PORT`
+      env fallback, `.trycloudflare.com` DNS-label suffix hosts, `-pooler` DB URL warning;
+    - container kit: two-stage `Dockerfile` (pinned `python:3.12-slim-bookworm` + `uv:0.11.16`,
+      regenerates Linux `THIRD_PARTY_LICENSES.md`, `ARG INSTALL_OCR=0`, non-root UID 10001,
+      `/healthz` healthcheck), allow-list `.dockerignore`, and `deploy/demo/` (`compose.yaml` with
+      read-only rootfs, `/tmp` tmpfs, dropped caps, no published app port, pinned
+      `cloudflared:2026.3.0` quick & named tunnel profiles; placeholder `.env.example`; `README.md`
+      for Neon + R2 + Render/Koyeb).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
-from sections or plans (only schedules are read), and the hosted deployment itself (M10f: a
-container, Neon, R2, a tunnel) and what follows it (Phase 10).
+from sections or plans (only schedules are read), and what follows M10f in Phase 10 (M10g backups/migrations, M10h external DWG converters, M10i assisted raster).
 
 ## Non-negotiable engineering rules
 

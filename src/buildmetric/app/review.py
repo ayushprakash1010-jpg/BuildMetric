@@ -78,9 +78,15 @@ def apply_block_reviews(
 
 
 def record(
-    review: dict[str, Any], lines: list[MeasurementLine], *, verified: bool, note: str = ""
+    review: dict[str, Any],
+    lines: list[MeasurementLine],
+    *,
+    verified: bool,
+    note: str = "",
+    by: str | None = None,
 ) -> list[str]:
-    """Adds or removes human verifications. Returns what was done, for the audit log."""
+    """Adds or removes human verifications (``by``: the login of the person, when signed in;
+    the fingerprint does not include it). Returns what was done, for the audit log."""
     store = review.setdefault("verified", {})
     done = []
     for line in lines:
@@ -95,6 +101,8 @@ def record(
                 "quantity": str(line.quantity),
                 "note": note,
             }
+            if by is not None:
+                store[mark]["by"] = by
             done.append(f"verified {label} = {line.quantity}")
         elif store.pop(mark, None) is not None:
             done.append(f"unverified {label}")

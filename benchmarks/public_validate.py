@@ -437,7 +437,10 @@ def validate_one(plan: dict[str, Any]) -> dict[str, Any]:
         )
 
     with tempfile.TemporaryDirectory() as tmp:
-        client = TestClient(create_app(tmp))
+        # As a browser on this computer: the app answers only this computer's names (M10e).
+        client = TestClient(
+            create_app(tmp), base_url="http://localhost", client=("127.0.0.1", 50000)
+        )
         proj = client.post("/api/projects", json={"name": f"M4-{plan['id']}"})
         proj.raise_for_status()
         pid = proj.json()["id"]

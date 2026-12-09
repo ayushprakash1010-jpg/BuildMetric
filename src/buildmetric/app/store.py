@@ -23,6 +23,8 @@
         baselines/<id>.json    frozen takeoffs of all its blocks (written once)
         exports/               generated workbooks
 
+    auth/                  accounts, sessions and access when sign-in is used (``auth.py``)
+
 ``Store(data)`` keeps them as files under the data folder, as always. ``Store(docs=..., blobs=...)``
 takes two object stores: the drawings, what is made from them and the exported workbooks go to
 ``blobs`` (files), the rest to ``docs`` (records); ``_BLOB_KEY`` is the one place that says so.
@@ -41,6 +43,7 @@ import re
 import secrets
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -68,6 +71,11 @@ MAX_SNAPSHOTS = 200
 SNAPSHOT_INTERVAL_S = 600
 #: Audit entries for edits within this many seconds of each other are merged.
 AUDIT_MERGE_S = 120
+
+
+#: The login of the signed-in person a request acts for (set by the app's sign-in guard,
+#: ``auth.Guard``); audit lines record it as ``by``. None with sign-in off: lines stay as before.
+ACTOR: ContextVar[str | None] = ContextVar("buildmetric_actor", default=None)
 
 
 class NotFound(LookupError):
@@ -226,7 +234,7 @@ class Store:
     ) -> None:
         key = f"{self._project(pid)}/audit.jsonl"
         details = [detail] if isinstance(detail, str) else list(detail or [])
-        entry = {"time": _now(), "action": action, "detail": details}
+        entry = _entry(action, details)
         raw = self._get(key) if merge else None
         if raw is not None:
             lines = raw.decode("utf-8").splitlines()
@@ -234,6 +242,7 @@ class Store:
             if (
                 last
                 and last["action"] == action
+                and last.get("by") == entry.get("by")
                 and _seconds_between(last["time"], entry["time"]) <= AUDIT_MERGE_S
             ):
                 last["detail"] = list(dict.fromkeys(last["detail"] + details))[-30:]
@@ -533,8 +542,7 @@ class Store:
 
     def estimate_audit(self, eid: str, action: str, detail: list[str] | str | None = None) -> None:
         details = [detail] if isinstance(detail, str) else list(detail or [])
-        entry = {"time": _now(), "action": action, "detail": details}
-        self._append_line(f"{self._estimate(eid)}/audit.jsonl", entry)
+        self._append_line(f"{self._estimate(eid)}/audit.jsonl", _entry(action, details))
 
     def estimate_audit_log(self, eid: str, limit: int = 300) -> list[dict[str, Any]]:
         return _log(self._get(f"{self._estimate(eid)}/audit.jsonl"), limit)
@@ -672,6 +680,7 @@ def _baseline_entry(bid: str, baseline: Baseline) -> dict[str, Any]:
         "label": baseline.label,
         "note": baseline.note,
         "created_at": baseline.created_at.isoformat(),
+        "created_by": baseline.created_by,
         "kind": baseline.kind,
         "engine_version": baseline.engine_version,
         "rulesets": baseline.rulesets,
@@ -684,6 +693,15 @@ def _baseline_entry(bid: str, baseline: Baseline) -> dict[str, Any]:
 
 def _now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat()
+
+
+def _entry(action: str, details: list[str]) -> dict[str, Any]:
+    """An audit line, with who did it when someone is signed in (``ACTOR``)."""
+    entry: dict[str, Any] = {"time": _now(), "action": action, "detail": details}
+    by = ACTOR.get()
+    if by is not None:
+        entry["by"] = by
+    return entry
 
 
 def _seconds_between(a: str, b: str) -> float:

@@ -14,12 +14,18 @@ buildmetric extract DRAWING.pdf|DRAWING.dxf [--page N] [--json OUT.json] [--draf
                     [--no-bars]
 buildmetric compare MODEL.yaml|RESULT.json REFERENCE.xlsx|.csv [--sheet NAME] [--tolerance 0.5]
                     [--csv OUT.csv] [--report OUT.md] [--rules RULES] [--floor GF [--level ID]]
-buildmetric serve [--data DIR] [--port 8765]
+buildmetric serve [--data DIR] [--host 127.0.0.1] [--port 8765] [--auth]
+                  [--allowed-host NAME ...] [--no-browser]
+buildmetric user add LOGIN --role owner|estimator|reviewer [--name NAME] [--password-stdin]
+buildmetric user list | passwd LOGIN | role LOGIN ROLE | disable LOGIN | enable LOGIN
+buildmetric user grant|revoke LOGIN (--project ID | --estimate ID)
+                  (every user command takes --data DIR)
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -190,6 +196,53 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--no-browser", action="store_true", help="do not open a browser")
+    serve.add_argument(
+        "--auth",
+        action="store_true",
+        help="require sign-in (also BUILDMETRIC_AUTH=required); accounts: 'buildmetric user'",
+    )
+    serve.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="a name people open the app at (also BUILDMETRIC_ALLOWED_HOSTS=a,b); needed with "
+        "--host 0.0.0.0",
+    )
+
+    user = sub.add_parser("user", help="accounts for signing in to the web app")
+    user_sub = user.add_subparsers(dest="user_command", required=True)
+
+    def user_parser(name: str, text: str, *, login: bool = True) -> argparse.ArgumentParser:
+        cmd = user_sub.add_parser(name, help=text)
+        if login:
+            cmd.add_argument("login")
+        cmd.add_argument("--data", type=Path, default=Path("data"), help="project folder (./data)")
+        return cmd
+
+    add = user_parser("add", "add a user (asks for the password)")
+    add.add_argument("--role", required=True, choices=["owner", "estimator", "reviewer"])
+    add.add_argument("--name", help="the name shown in the app (default: the login)")
+    add.add_argument(
+        "--password-stdin", action="store_true", help="read the password from standard input"
+    )
+    user_parser("list", "list the users", login=False)
+    passwd = user_parser("passwd", "set a user's password (signs them out everywhere)")
+    passwd.add_argument(
+        "--password-stdin", action="store_true", help="read the password from standard input"
+    )
+    role = user_parser("role", "change a user's role")
+    role.add_argument("role", choices=["owner", "estimator", "reviewer"])
+    user_parser("disable", "stop a user signing in (signs them out everywhere)")
+    user_parser("enable", "let a disabled user sign in again")
+    for name, text in (
+        ("grant", "let a user open a project or an estimate"),
+        ("revoke", "stop a user opening a project or an estimate"),
+    ):
+        access = user_parser(name, text)
+        which = access.add_mutually_exclusive_group(required=True)
+        which.add_argument("--project", metavar="ID")
+        which.add_argument("--estimate", metavar="ID")
 
     args = parser.parse_args(argv)
     if args.command == "rules":
@@ -204,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
         return _extract(args)
     if args.command == "serve":
         return _serve(args)
+    if args.command == "user":
+        return _user(args)
     if args.command == "compare":
         return _compare(args)
     if args.command == "estimate":
@@ -666,22 +721,146 @@ def _serve(args: argparse.Namespace) -> int:
 
     import uvicorn
 
-    from buildmetric.app import create_app
+    from buildmetric.app import auth, create_app
+    from buildmetric.app.store import Store
 
-    if args.host not in ("127.0.0.1", "localhost", "::1"):
+    mode = os.environ.get("BUILDMETRIC_AUTH", "").strip().lower()
+    if mode not in ("", "off", "required"):
+        print("error: BUILDMETRIC_AUTH is 'required' or 'off'", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    required = args.auth or mode == "required"
+    given = os.environ.get("BUILDMETRIC_ALLOWED_HOSTS", "")
+    allowed = frozenset(n.strip() for n in [*args.allowed_host, *given.split(",")] if n.strip())
+    store = Store(args.data)
+    accounts = auth.Accounts(store.docs)
+    problems = auth.serve_problems(
+        args.host, required=required, accounts=accounts, allowed_hosts=allowed
+    )
+    for problem in problems:
+        print(f"error: {problem}", file=sys.stderr)
+    if problems:
+        return EXIT_INPUT_ERROR
+    if not auth.is_loopback_host(args.host):
         print(
-            "warning: the app has no login; anyone who can reach this address can open the "
-            "drawings and models in the project folder. Others using BuildMetric over a network "
-            "also brings in PyMuPDF's GNU AGPL v3: read LICENSING.md first.",
+            "warning: others using BuildMetric over a network brings in PyMuPDF's GNU AGPL v3: "
+            "read LICENSING.md first. Serve it over HTTPS (a proxy in front): passwords and "
+            "session cookies are sent in the clear otherwise.",
             file=sys.stderr,
         )
-    url = f"http://{'localhost' if args.host in ('127.0.0.1', '::1') else args.host}:{args.port}/"
+    elif not required and accounts.users():
+        print("note: sign-in is off (this computer only); start with --auth to require it")
+    bare = args.host.strip("[]")
+    local = auth.is_loopback_host(args.host) or bare in auth.WILDCARD_HOSTS
+    shown = "localhost" if local else (f"[{bare}]" if ":" in bare else bare)
+    url = f"http://{shown}:{args.port}/"
     print(f"BuildMetric {__version__}: projects in {args.data.resolve()}")
-    print(f"Open {url}  (Ctrl+C to stop)")
+    print(f"Sign-in {'required' if required else 'off'}. Open {url}  (Ctrl+C to stop)")
     if not args.no_browser:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
-    uvicorn.run(create_app(args.data), host=args.host, port=args.port, log_level="warning")
+    app = create_app(
+        args.data, store=store, auth=required, hosts=auth.served_hosts(args.host, allowed)
+    )
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=args.port,
+        log_level="warning",
+        proxy_headers=True,
+        # A proxy in front (HTTPS) is trusted to say the client's address and the scheme.
+        forwarded_allow_ips=os.environ.get("BUILDMETRIC_TRUSTED_PROXIES", "127.0.0.1"),
+    )
     return EXIT_OK
+
+
+def _user(args: argparse.Namespace) -> int:
+    """``buildmetric user``: accounts of the web app, kept in the data folder (auth/)."""
+    from buildmetric.app import auth
+    from buildmetric.app.store import NotFound, Store
+
+    store = Store(args.data)
+    accounts = auth.Accounts(store.docs)
+    by = "(command line)"
+    command = args.user_command
+    try:
+        if command == "list":
+            users = accounts.users()
+            if not users:
+                print(f"No users in {args.data.resolve()}.")
+            for u in users:
+                state = "active" if u["active"] else "disabled"
+                last = u["last_sign_in"] or "never signed in"
+                print(f"{u['login']:<20} {u['role']:<10} {state:<9} {u['name']}  ({last})")
+            return EXIT_OK
+        if command == "add":
+            login = auth.normal_login(args.login)
+            password = _new_password(args, login)
+            if password is None:
+                return EXIT_INPUT_ERROR
+            accounts.add_user(
+                login, name=args.name or login, role=args.role, password=password, by=by
+            )
+            print(f"Added {login} ({args.role}).")
+            if args.role != "owner":
+                print(
+                    "note: people other than you using BuildMetric over a network brings in "
+                    "PyMuPDF's GNU AGPL v3: read LICENSING.md first."
+                )
+            return EXIT_OK
+        login = args.login.strip().lower()
+        if accounts.user(login) is None:
+            raise NotFound(f"user {args.login}")
+        if command == "passwd":
+            password = _new_password(args, login)
+            if password is None:
+                return EXIT_INPUT_ERROR
+            accounts.update_user(login, by=by, password=password)
+            print(f"Password of {login} set; their sessions were signed out.")
+        elif command == "role":
+            accounts.update_user(login, by=by, role=args.role)
+            print(f"{login} is now {args.role}.")
+        elif command in ("disable", "enable"):
+            accounts.update_user(login, by=by, active=command == "enable")
+            print(f"{login} {command}d.")
+        else:
+            kind, rid = ("projects", args.project) if args.project else ("estimates", args.estimate)
+            if kind == "projects":
+                store.meta(rid)
+            else:
+                store.estimate_meta(rid)
+            if command == "grant":
+                accounts.grant(kind, rid, login, by=by)
+                print(f"{login} may open {kind.removesuffix('s')} {rid}.")
+            else:
+                accounts.revoke(kind, rid, login, by=by)
+                print(f"{login} may no longer open {kind.removesuffix('s')} {rid}.")
+        return EXIT_OK
+    except auth.AuthError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    except NotFound as exc:
+        print(f"error: not found: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+
+
+def _new_password(args: argparse.Namespace, login: str) -> str | None:
+    """A new password, from standard input (one line) or typed twice without echo; never an
+    argument, which other users of the computer could see."""
+    from buildmetric.app import auth
+
+    if args.password_stdin:
+        password = sys.stdin.readline().rstrip("\r\n")
+    else:
+        import getpass
+
+        password = getpass.getpass(f"New password for {login}: ")
+        if getpass.getpass("Again: ") != password:
+            print("error: the two passwords differ", file=sys.stderr)
+            return None
+    problem = auth.password_problem(login, password)
+    if problem:
+        print(f"error: {problem}", file=sys.stderr)
+        return None
+    return password
 
 
 def _tolerant_console() -> None:

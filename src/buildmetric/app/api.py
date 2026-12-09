@@ -1,7 +1,8 @@
 """Local web app: projects, drawings, model editing, review, takeoff and Excel export, and
 estimates of several blocks (each block one of the app's projects).
 
-Runs on the user's own machine (``buildmetric serve``); drawings never leave it. The optional AI
+Runs on the user's own machine (``buildmetric serve``); drawings never leave it. Sign-in, roles
+and who may open what (``auth.py``) are off unless asked for (``--auth``). The optional AI
 helper sends short texts only (BOQ descriptions, room names, layer names), and only when the user
 asks for a suggestion. All quantities come from the takeoff engine; this module only moves data
 between the store, the drawing reader, the AI helper and the engine.
@@ -11,8 +12,10 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import math
 import re
 import tempfile
+from collections.abc import Callable, Iterable
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -27,6 +30,20 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from buildmetric import __version__, licences
+from buildmetric.app import auth as signin
+from buildmetric.app.auth import (
+    COOKIE,
+    LIFETIME,
+    PUBLIC,
+    Accounts,
+    AuthError,
+    Gate,
+    Guard,
+    Throttle,
+    need,
+    session_view,
+    user_of,
+)
 from buildmetric.app.review import apply_block_reviews, apply_review, fingerprint, record
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import BoqImport, BoqRow, read_boq
@@ -191,15 +208,103 @@ class AiItems(BaseModel):
     items: list[dict[str, Any]] | None = None
 
 
-def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
+Role = Literal["owner", "estimator", "reviewer"]
+
+
+class SignIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    login: str = Field(min_length=1, max_length=60)
+    password: str = Field(min_length=1, max_length=signin.PASSWORD_MAX)
+
+
+class NewPassword(BaseModel):
+    model_config = {"extra": "forbid"}
+    current: str = Field(min_length=1, max_length=signin.PASSWORD_MAX)
+    new: str = Field(min_length=1, max_length=signin.PASSWORD_MAX)
+
+
+class NewUser(BaseModel):
+    model_config = {"extra": "forbid"}
+    login: str = Field(min_length=1, max_length=60)
+    name: str = Field(min_length=1, max_length=signin.NAME_MAX)
+    role: Role
+    password: str = Field(min_length=1, max_length=signin.PASSWORD_MAX)
+
+
+class UserChange(BaseModel):
+    """What an owner changes of an account; what is left out stays as it is."""
+
+    model_config = {"extra": "forbid"}
+    name: str | None = Field(None, min_length=1, max_length=signin.NAME_MAX)
+    role: Role | None = None
+    active: bool | None = None
+    password: str | None = Field(None, min_length=1, max_length=signin.PASSWORD_MAX)
+
+
+class UserAccess(BaseModel):
+    """The projects and estimates a user may open: exactly these, replacing what was given."""
+
+    model_config = {"extra": "forbid"}
+    projects: list[str] = Field(max_length=5000)
+    estimates: list[str] = Field(max_length=5000)
+
+
+def create_app(
+    data_dir: str | Path,
+    *,
+    store: Store | None = None,
+    auth: bool = False,
+    hosts: Iterable[str] | None = None,
+) -> FastAPI:
     """The app over the projects in ``data_dir``; ``store`` keeps them elsewhere (the AI
-    settings, ``settings.json``, stay in ``data_dir`` on this computer either way)."""
+    settings, ``settings.json``, stay in ``data_dir`` on this computer either way).
+
+    ``auth``: sign-in required (``auth.py``); otherwise the app is one person's and answers only
+    this computer. ``hosts``: the Host names it answers to (``auth.LOCAL_HOSTS`` when None)."""
     data_dir = Path(data_dir)
     store = store or Store(data_dir)
-    app = FastAPI(title="BuildMetric", version=__version__, docs_url="/api/docs")
+    app = FastAPI(
+        title="BuildMetric",
+        version=__version__,
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+    )
     app.state.store = store
     #: Replaced in tests with a fake; built from the saved settings otherwise.
     app.state.ai_model = None
+    accounts = Accounts(store.docs)
+    gate = Gate(
+        accounts, required=auth, estimate_projects=lambda eid: _estimate_projects(store, eid)
+    )
+    throttle = Throttle()
+    app.state.accounts, app.state.gate, app.state.throttle = accounts, gate, throttle
+    allowed = signin.LOCAL_HOSTS if hosts is None else frozenset(map(signin.host_name, hosts))
+    app.add_middleware(Guard, gate=gate, hosts=allowed, local_clients=signin.LOCAL_CLIENTS)
+
+    def by(request: Request) -> str | None:
+        user = user_of(request)
+        return None if user is None else user["login"]
+
+    def give(request: Request, kind: str, rid: str) -> None:
+        """The person who created a project or an estimate may open it."""
+        login = by(request)
+        if login is not None:
+            accounts.grant(kind, rid, login, by=login)
+
+    def signin_on() -> None:
+        if not gate.required:
+            raise HTTPException(404, signin.SIGN_IN_OFF)
+
+    def set_session_cookie(request: Request, response: Response, token: str) -> None:
+        response.set_cookie(
+            COOKIE,
+            token,
+            max_age=int(LIFETIME.total_seconds()),
+            path="/",
+            httponly=True,
+            samesite="lax",
+            secure=request.url.scheme == "https",
+        )
 
     @app.exception_handler(NotFound)
     def _not_found(_: Request, exc: NotFound) -> JSONResponse:
@@ -213,7 +318,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
 
     # -- projects ------------------------------------------------------------------------------
 
-    @app.get("/api/info")
+    @app.get("/api/info", dependencies=[need("signed_in")])
     def info() -> dict[str, Any]:
         return {
             "version": __version__,
@@ -222,13 +327,13 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             "layer_roles": list(ROLES),
         }
 
-    @app.get("/api/about")
+    @app.get("/api/about", dependencies=[need(PUBLIC)])
     def about() -> dict[str, Any]:
         """BuildMetric's own notice and the licences of the packages it runs on (LICENSING.md,
         THIRD_PARTY_LICENSES.md), as installed in the copy that runs."""
         return {"version": __version__, **licences.about()}
 
-    @app.get("/api/about/licences/{name}")
+    @app.get("/api/about/licences/{name}", dependencies=[need(PUBLIC)])
     def about_licence(name: str) -> PlainTextResponse:
         """The licence texts an installed package ships (plain text, never HTML)."""
         text = licences.licence_text(name)
@@ -236,7 +341,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             raise NotFound(f"package {name}")
         return PlainTextResponse(text, headers={"X-Content-Type-Options": "nosniff"})
 
-    @app.get("/api/profiles")
+    @app.get("/api/profiles", dependencies=[need("signed_in")])
     def profiles() -> list[dict[str, Any]]:
         """Packaged workbook template profiles with their confirmation status."""
         out: list[dict[str, Any]] = []
@@ -253,20 +358,21 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             )
         return out
 
-    @app.get("/api/projects")
-    def projects() -> list[dict[str, Any]]:
-        return store.list_projects()
+    @app.get("/api/projects", dependencies=[need("signed_in")])
+    def projects(request: Request) -> list[dict[str, Any]]:
+        return gate.visible(request, "projects", store.list_projects())
 
-    @app.post("/api/projects", status_code=201)
-    def create_project(body: NewProject) -> dict[str, Any]:
+    @app.post("/api/projects", status_code=201, dependencies=[need("project.create")])
+    def create_project(body: NewProject, request: Request) -> dict[str, Any]:
         try:
             meta = store.create_project(body.name, body.building)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        give(request, "projects", meta["id"])
         store.audit(meta["id"], "project created", meta["name"])
         return meta
 
-    @app.get("/api/projects/{pid}")
+    @app.get("/api/projects/{pid}", dependencies=[need("project.read")])
     def project(pid: str) -> dict[str, Any]:
         model = store.model(pid)
         _, problems = validate_model_data(model)
@@ -274,7 +380,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
 
     # -- model ---------------------------------------------------------------------------------
 
-    @app.put("/api/projects/{pid}/model")
+    @app.put("/api/projects/{pid}/model", dependencies=[need("project.edit")])
     def save_model(
         pid: str,
         model: Annotated[dict[str, Any], Body()],
@@ -285,7 +391,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         _, problems = validate_model_data(model)
         return {"saved": True, "problems": problems}
 
-    @app.get("/api/projects/{pid}/model.yaml")
+    @app.get("/api/projects/{pid}/model.yaml", dependencies=[need("project.read")])
     def download_model(pid: str) -> Response:
         name = _safe_name(store.meta(pid)["name"])
         return Response(
@@ -294,7 +400,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             headers={"Content-Disposition": f'attachment; filename="{name}-model.yaml"'},
         )
 
-    @app.post("/api/projects/{pid}/model.yaml")
+    @app.post("/api/projects/{pid}/model.yaml", dependencies=[need("project.edit")])
     def upload_model(pid: str, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
         store.meta(pid)
         try:
@@ -309,7 +415,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
 
     # -- rule set ------------------------------------------------------------------------------
 
-    @app.get("/api/projects/{pid}/ruleset")
+    @app.get("/api/projects/{pid}/ruleset", dependencies=[need("project.read")])
     def ruleset(pid: str) -> dict[str, Any]:
         rules, own = store.ruleset(pid, _preset(store, pid))
         return {
@@ -327,7 +433,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             "problems": rules.citation_problems(),
         }
 
-    @app.post("/api/projects/{pid}/ruleset/confirm")
+    @app.post("/api/projects/{pid}/ruleset/confirm", dependencies=[need("project.confirm")])
     def confirm_ruleset(pid: str, body: ConfirmRules) -> dict[str, Any]:
         if not body.checked:
             raise HTTPException(400, "confirm that every rule was checked against the contract")
@@ -342,7 +448,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         )
         return ruleset(pid)
 
-    @app.post("/api/projects/{pid}/ruleset/withdraw")
+    @app.post("/api/projects/{pid}/ruleset/withdraw", dependencies=[need("project.confirm")])
     def withdraw_ruleset(pid: str) -> dict[str, Any]:
         """Withdraws a confirmation; the project's copy (and any edits) is kept."""
         rules, own = store.ruleset(pid, _preset(store, pid))
@@ -351,7 +457,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             store.audit(pid, "rule set confirmation withdrawn", rules.ref)
         return ruleset(pid)
 
-    @app.delete("/api/projects/{pid}/ruleset")
+    @app.delete("/api/projects/{pid}/ruleset", dependencies=[need("project.edit")])
     def reset_ruleset(pid: str) -> dict[str, Any]:
         """Back to the packaged preset: the project's copy and its confirmation are dropped."""
         rules, own = store.ruleset(pid, _preset(store, pid))
@@ -360,7 +466,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             store.audit(pid, "rule set reset to the packaged preset", rules.ref)
         return ruleset(pid)
 
-    @app.get("/api/projects/{pid}/ruleset.yaml")
+    @app.get("/api/projects/{pid}/ruleset.yaml", dependencies=[need("project.read")])
     def download_ruleset(pid: str) -> Response:
         rules, _ = store.ruleset(pid, _preset(store, pid))
         text = yaml.safe_dump(rules.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
@@ -370,7 +476,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             headers={"Content-Disposition": f'attachment; filename="{rules.id}.yaml"'},
         )
 
-    @app.post("/api/projects/{pid}/ruleset.yaml")
+    @app.post("/api/projects/{pid}/ruleset.yaml", dependencies=[need("project.edit")])
     def upload_ruleset(pid: str, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
         """An edited rule set for this project. It is kept unconfirmed whatever the file says:
         confirmation is given here, by name and date, after the rules are checked."""
@@ -411,28 +517,28 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
 
     # -- history and audit ---------------------------------------------------------------------
 
-    @app.get("/api/projects/{pid}/history")
+    @app.get("/api/projects/{pid}/history", dependencies=[need("project.read")])
     def history(pid: str) -> list[dict[str, Any]]:
         return store.history(pid)
 
-    @app.get("/api/projects/{pid}/history/{hid}")
+    @app.get("/api/projects/{pid}/history/{hid}", dependencies=[need("project.read")])
     def history_version(pid: str, hid: str) -> dict[str, Any]:
         return store.history_model(pid, hid)
 
-    @app.post("/api/projects/{pid}/history/{hid}/restore")
+    @app.post("/api/projects/{pid}/history/{hid}/restore", dependencies=[need("project.edit")])
     def restore(pid: str, hid: str) -> dict[str, Any]:
         model = store.history_model(pid, hid)
         store.save_model(pid, model, reason=f"restored version {hid[:15]}")
         _, problems = validate_model_data(model)
         return {"model": model, "problems": problems}
 
-    @app.get("/api/projects/{pid}/audit")
+    @app.get("/api/projects/{pid}/audit", dependencies=[need("project.read")])
     def audit(pid: str, limit: Annotated[int, Query(ge=1, le=2000)] = 300) -> list[dict]:
         return store.audit_log(pid, limit)
 
     # -- drawings ------------------------------------------------------------------------------
 
-    @app.post("/api/projects/{pid}/drawings", status_code=201)
+    @app.post("/api/projects/{pid}/drawings", status_code=201, dependencies=[need("project.edit")])
     def upload_drawing(
         pid: str,
         file: Annotated[UploadFile, File()],
@@ -473,7 +579,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         store.audit(pid, "drawing uploaded", f"{filename}: {len(added)} page(s)")
         return {**first, "added": added, "failed": failed}
 
-    @app.post("/api/projects/{pid}/drawings/{did}/read")
+    @app.post("/api/projects/{pid}/drawings/{did}/read", dependencies=[need("project.edit")])
     def reread_drawing(
         pid: str,
         did: str,
@@ -534,7 +640,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
-    @app.post("/api/projects/{pid}/drawings/{did}/copy")
+    @app.post("/api/projects/{pid}/drawings/{did}/copy", dependencies=[need("project.edit")])
     def copy_drawing(pid: str, did: str) -> dict[str, Any]:
         """Another reading of the same page, for another plan on a sheet of several: it shares
         the file, the page, the layer roles and the scale, and starts with the whole page (crop
@@ -555,7 +661,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         )
         return result
 
-    @app.post("/api/projects/{pid}/drawings/{did}/edits")
+    @app.post("/api/projects/{pid}/drawings/{did}/edits", dependencies=[need("project.edit")])
     def add_edit(pid: str, did: str, edit: Annotated[DrawingEdit, Body()]) -> dict[str, Any]:
         """Stores an edit made on the drawing (a space named, an opening tagged, a wall drawn)
         and reads the drawing again with it. Edits are kept with the drawing, at page points,
@@ -574,7 +680,9 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
-    @app.delete("/api/projects/{pid}/drawings/{did}/edits/{eid}")
+    @app.delete(
+        "/api/projects/{pid}/drawings/{did}/edits/{eid}", dependencies=[need("project.edit")]
+    )
     def remove_edit(pid: str, did: str, eid: str) -> dict[str, Any]:
         entry = store.drawing_entry(pid, did)
         edits = list(entry.get("edits") or [])
@@ -588,7 +696,9 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
-    @app.delete("/api/projects/{pid}/drawings/{did}", status_code=204)
+    @app.delete(
+        "/api/projects/{pid}/drawings/{did}", status_code=204, dependencies=[need("project.edit")]
+    )
     def delete_drawing(pid: str, did: str) -> Response:
         entry = store.drawing_entry(pid, did)
         store.delete_drawing(pid, did)
@@ -597,14 +707,14 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         store.audit(pid, "drawing deleted", entry["filename"])
         return Response(status_code=204)
 
-    @app.get("/api/projects/{pid}/drawings/{did}")
+    @app.get("/api/projects/{pid}/drawings/{did}", dependencies=[need("project.read")])
     def drawing(pid: str, did: str) -> dict[str, Any]:
         return {
             "entry": store.drawing_entry(pid, did),
             "extraction": store.extraction(pid, did).model_dump(mode="json"),
         }
 
-    @app.post("/api/projects/{pid}/drawings/{did}/revision")
+    @app.post("/api/projects/{pid}/drawings/{did}/revision", dependencies=[need("project.edit")])
     def upload_drawing_revision(
         pid: str,
         did: str,
@@ -762,7 +872,9 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             "carried": carried,
         }
 
-    @app.get("/api/projects/{pid}/drawings/{did}/revisions/{rev}")
+    @app.get(
+        "/api/projects/{pid}/drawings/{did}/revisions/{rev}", dependencies=[need("project.read")]
+    )
     def drawing_revision(pid: str, did: str, rev: int) -> dict[str, Any]:
         entry = store.drawing_entry(pid, did)
         archived = next((r for r in entry.get("revisions") or [] if r.get("revision") == rev), None)
@@ -773,7 +885,10 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             "extraction": store.revision_extraction(pid, did, rev).model_dump(mode="json"),
         }
 
-    @app.get("/api/projects/{pid}/drawings/{did}/revisions/{rev}/file")
+    @app.get(
+        "/api/projects/{pid}/drawings/{did}/revisions/{rev}/file",
+        dependencies=[need("project.read")],
+    )
     def drawing_revision_file(pid: str, did: str, rev: int) -> Response:
         entry = store.drawing_entry(pid, did)
         archived = next((r for r in entry.get("revisions") or [] if r.get("revision") == rev), None)
@@ -782,7 +897,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         data = store.revision_bytes(pid, did, rev, ".pdf")
         return _download(data, "application/pdf", archived["filename"])
 
-    @app.get("/api/projects/{pid}/drawings/{did}/page.png")
+    @app.get("/api/projects/{pid}/drawings/{did}/page.png", dependencies=[need("project.read")])
     def drawing_image(pid: str, did: str) -> Response:
         png = store.render(pid, did)
         if png is None:
@@ -792,7 +907,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             store.save_render(pid, did, png)
         return Response(png, media_type="image/png")
 
-    @app.post("/api/projects/{pid}/drawings/{did}/apply")
+    @app.post("/api/projects/{pid}/drawings/{did}/apply", dependencies=[need("project.edit")])
     def apply_drawing(pid: str, did: str, body: ApplyDrawing) -> dict[str, Any]:
         entry = store.drawing_entry(pid, did)
         extraction = store.extraction(pid, did)
@@ -839,7 +954,9 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         _, problems = validate_model_data(draft.model)
         return {"model": draft.model, "notes": draft.notes, "problems": problems}
 
-    @app.post("/api/projects/{pid}/drawings/{did}/elevation/apply")
+    @app.post(
+        "/api/projects/{pid}/drawings/{did}/elevation/apply", dependencies=[need("project.edit")]
+    )
     def apply_elevation_proposal(
         pid: str, did: str, body: ApplyElevationProposal
     ) -> dict[str, Any]:
@@ -959,14 +1076,14 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         _, problems = validate_model_data(model)
         return {"model": model, "notes": notes, "problems": problems}
 
-    @app.get("/api/projects/{pid}/evidence")
+    @app.get("/api/projects/{pid}/evidence", dependencies=[need("project.read")])
     def evidence(pid: str) -> dict[str, Any]:
         ids = _entity_ids(store.model(pid))
         return {k: v for k, v in store.evidence(pid).items() if k in ids}
 
     # -- BOQ import ----------------------------------------------------------------------------
 
-    @app.post("/api/projects/{pid}/boq/import")
+    @app.post("/api/projects/{pid}/boq/import", dependencies=[need("project.edit")])
     def import_boq(
         pid: str,
         file: Annotated[UploadFile, File()],
@@ -984,30 +1101,31 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
 
     # -- review --------------------------------------------------------------------------------
 
-    @app.post("/api/projects/{pid}/review")
-    def verify(pid: str, body: VerifyLines) -> dict[str, Any]:
+    @app.post("/api/projects/{pid}/review", dependencies=[need("project.verify")])
+    def verify(pid: str, body: VerifyLines, request: Request) -> dict[str, Any]:
         result = _run(store, pid)
         wanted = set(body.fingerprints)
         lines = [ln for ln in result.all_lines() if fingerprint(ln) in wanted]
         review = store.review(pid)
-        done = record(review, lines, verified=body.verified, note=body.note[:200])
+        done = record(review, lines, verified=body.verified, note=body.note[:200], by=by(request))
         store.save_review(pid, review)
         if done:
             store.audit(pid, "lines verified" if body.verified else "verification removed", done)
         return {"changed": len(done), "verified": len(review["verified"])}
 
-    @app.get("/api/projects/{pid}/preflight")
+    @app.get("/api/projects/{pid}/preflight", dependencies=[need("project.read")])
     def preflight(pid: str) -> dict[str, Any]:
         return _preflight(store, pid)
 
     # -- takeoff -------------------------------------------------------------------------------
 
-    @app.post("/api/projects/{pid}/takeoff")
+    @app.post("/api/projects/{pid}/takeoff", dependencies=[need("project.read")])
     def takeoff(pid: str) -> dict[str, Any]:
-        result, lapsed = apply_review(_run(store, pid), store.review(pid))
-        return _summary(result, lapsed)
+        review = store.review(pid)
+        result, lapsed = apply_review(_run(store, pid), review)
+        return _summary(result, lapsed, review)
 
-    @app.post("/api/projects/{pid}/bbs")
+    @app.post("/api/projects/{pid}/bbs", dependencies=[need("project.read")])
     def bbs(pid: str) -> dict[str, Any]:
         """The bar bending schedule and steel abstract of the saved model, computed by the
         engine. The Reinforcement tab asks after every save, so a model not complete yet is
@@ -1026,7 +1144,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             }
         return {**_bbs_summary(result), "message": None, "problems": []}
 
-    @app.get("/api/projects/{pid}/export.xlsx")
+    @app.get("/api/projects/{pid}/export.xlsx", dependencies=[need("project.read")])
     def export(pid: str, baseline: str | None = None, profile: str | None = None) -> Response:
         """The workbook; with ``baseline``, a Changes sheet against that baseline too."""
         prof = _packaged_profile(profile)
@@ -1051,27 +1169,35 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
 
     # -- baselines: the takeoff frozen, and what changed since -----------------------------
 
-    @app.get("/api/projects/{pid}/baselines")
+    @app.get("/api/projects/{pid}/baselines", dependencies=[need("project.read")])
     def project_baselines(pid: str) -> list[dict[str, Any]]:
         return store.list_baselines("project", pid)
 
-    @app.post("/api/projects/{pid}/baselines", status_code=201)
-    def freeze_project(pid: str, body: NewBaseline) -> dict[str, Any]:
+    @app.post(
+        "/api/projects/{pid}/baselines", status_code=201, dependencies=[need("project.baseline")]
+    )
+    def freeze_project(pid: str, body: NewBaseline, request: Request) -> dict[str, Any]:
         """Freezes the takeoff as it is now, with the lines its reviewers verified."""
         result, _ = apply_review(_run(store, pid), store.review(pid))
-        frozen = freeze(result, label=body.label.strip(), created_at=_now(), note=body.note)
+        frozen = freeze(
+            result,
+            label=body.label.strip(),
+            created_at=_now(),
+            note=body.note,
+            created_by=by(request),
+        )
         entry = store.save_baseline("project", pid, frozen)
         store.audit(pid, "baseline frozen", _baseline_detail(entry))
         return entry
 
-    @app.get("/api/projects/{pid}/baselines/{bid}/changes")
+    @app.get("/api/projects/{pid}/baselines/{bid}/changes", dependencies=[need("project.read")])
     def project_changes(pid: str, bid: str) -> dict[str, Any]:
         """The takeoff now (reviewed) against the baseline, computed by the engine."""
         baseline = _stored_baseline(store, "project", pid, bid)
         result, _ = apply_review(_run(store, pid), store.review(pid))
         return {"baseline": bid, **compare(baseline, result).model_dump(mode="json")}
 
-    @app.get("/api/projects/{pid}/markup.pdf")
+    @app.get("/api/projects/{pid}/markup.pdf", dependencies=[need("project.read")])
     def markup(pid: str) -> Response:
         """The drawings with every entity read from them outlined and labelled with the Refs
         of the measurement lines that use it."""
@@ -1119,13 +1245,13 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
 
     # -- AI helper -----------------------------------------------------------------------------
 
-    @app.get("/api/settings")
+    @app.get("/api/settings", dependencies=[need("settings")])
     def settings() -> dict[str, Any]:
         from buildmetric.ai import load_settings
 
         return {"ai": load_settings(data_dir).public(), "data_dir": str(data_dir.resolve())}
 
-    @app.put("/api/settings")
+    @app.put("/api/settings", dependencies=[need("settings")])
     def update_settings(body: SettingsUpdate) -> dict[str, Any]:
         from buildmetric.ai import load_settings, save_settings
 
@@ -1145,7 +1271,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         app.state.ai_model = None
         return {"ai": current.public()}
 
-    @app.post("/api/settings/test")
+    @app.post("/api/settings/test", dependencies=[need("settings")])
     def test_settings() -> dict[str, Any]:
         model = _ai(app, data_dir)
         from buildmetric.ai import AIError
@@ -1160,7 +1286,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             raise HTTPException(502, str(exc)) from exc
         return {"ok": bool(isinstance(answer, dict) and answer.get("ok"))}
 
-    @app.post("/api/projects/{pid}/ai/boq")
+    @app.post("/api/projects/{pid}/ai/boq", dependencies=[need("project.ai")])
     def ai_boq(pid: str, body: AiItems | None = None) -> dict[str, Any]:
         from buildmetric.ai import AIError, suggest_boq_mapping
 
@@ -1177,7 +1303,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         asked = sum(1 for i in items if i.get("code") and i.get("description"))
         return {"suggestions": [s.model_dump() for s in found], "asked": asked}
 
-    @app.post("/api/projects/{pid}/ai/finishes")
+    @app.post("/api/projects/{pid}/ai/finishes", dependencies=[need("project.ai")])
     def ai_finishes(pid: str) -> dict[str, Any]:
         from buildmetric.ai import AIError, suggest_room_finishes
 
@@ -1192,7 +1318,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         store.audit(pid, "AI suggestions asked", f"finishes for {len(set(names))} room name(s)")
         return {"suggestions": [s.model_dump() for s in found]}
 
-    @app.post("/api/projects/{pid}/drawings/{did}/ai/layers")
+    @app.post("/api/projects/{pid}/drawings/{did}/ai/layers", dependencies=[need("project.ai")])
     def ai_layers(pid: str, did: str) -> dict[str, Any]:
         from buildmetric.ai import AIError, suggest_layer_roles
 
@@ -1207,17 +1333,18 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
 
     # -- estimates of several blocks -----------------------------------------------------------
 
-    @app.get("/api/estimates")
-    def estimates() -> list[dict[str, Any]]:
-        return store.list_estimates()
+    @app.get("/api/estimates", dependencies=[need("signed_in")])
+    def estimates(request: Request) -> list[dict[str, Any]]:
+        return gate.visible(request, "estimates", store.list_estimates())
 
-    @app.post("/api/estimates", status_code=201)
-    def create_estimate(raw: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
-        estimate = _valid_estimate(store, raw)
+    @app.post("/api/estimates", status_code=201, dependencies=[need("estimate.create")])
+    def create_estimate(raw: Annotated[dict[str, Any], Body()], request: Request) -> dict[str, Any]:
+        estimate = _valid_estimate(store, raw, _opener(gate, request))
         try:
             meta = store.create_estimate(estimate)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
+        give(request, "estimates", meta["id"])
         store.estimate_audit(
             meta["id"],
             "estimate created",
@@ -1225,7 +1352,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         )
         return estimate_view(meta["id"])
 
-    @app.get("/api/estimates/{eid}")
+    @app.get("/api/estimates/{eid}", dependencies=[need("estimate.read")])
     def estimate_view(eid: str) -> dict[str, Any]:
         """The estimate, and for each block what stands between it and a takeoff: its project
         missing, its model not complete, its rule set. Nothing is measured here."""
@@ -1237,12 +1364,14 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             "sheets": estimate_block_prefixes([block.id for block in estimate.blocks]),
         }
 
-    @app.put("/api/estimates/{eid}")
-    def save_estimate(eid: str, raw: Annotated[dict[str, Any], Body()]) -> dict[str, Any]:
+    @app.put("/api/estimates/{eid}", dependencies=[need("estimate.edit")])
+    def save_estimate(
+        eid: str, raw: Annotated[dict[str, Any], Body()], request: Request
+    ) -> dict[str, Any]:
         """Replaces the estimate (its information and its blocks). It is checked first, strictly:
         an estimate that is not valid is not stored, and the answer says why (422)."""
         store.estimate_meta(eid)
-        estimate = _valid_estimate(store, raw)
+        estimate = _valid_estimate(store, raw, _opener(gate, request))
         try:
             old: Estimate | None = store.estimate(eid)
         except (ValidationError, yaml.YAMLError):
@@ -1253,13 +1382,13 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             store.estimate_audit(eid, "estimate changed", changes)
         return estimate_view(eid)
 
-    @app.post("/api/estimates/{eid}/takeoff")
+    @app.post("/api/estimates/{eid}/takeoff", dependencies=[need("estimate.read")])
     def estimate_takeoff(eid: str) -> dict[str, Any]:
         """Each block measured from its project, with the project's human review applied, then
         the blocks' item totals added up by the engine (``combine_blocks``)."""
         return _estimate_result_view(_run_estimate(store, eid))
 
-    @app.get("/api/estimates/{eid}/export.xlsx")
+    @app.get("/api/estimates/{eid}/export.xlsx", dependencies=[need("estimate.read")])
     def export_estimate(
         eid: str, baseline: str | None = None, profile: str | None = None
     ) -> Response:
@@ -1287,7 +1416,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
 
     # -- an estimate's agreement ---------------------------------------------------------------
 
-    @app.post("/api/estimates/{eid}/boq/import")
+    @app.post("/api/estimates/{eid}/boq/import", dependencies=[need("estimate.edit")])
     def import_agreement(
         eid: str,
         file: Annotated[UploadFile, File()],
@@ -1394,7 +1523,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         out["estimate"] = estimate_view(eid)
         return out
 
-    @app.post("/api/estimates/{eid}/agreement/seed")
+    @app.post("/api/estimates/{eid}/agreement/seed", dependencies=[need("estimate.edit")])
     def seed_agreement(eid: str) -> dict[str, Any]:
         """Starts the agreement from the blocks: each BOQ item of the blocks' projects that
         neither the agreement nor the extra items has is added with its code, description and
@@ -1446,7 +1575,7 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
             "estimate": estimate_view(eid),
         }
 
-    @app.post("/api/estimates/{eid}/original/import")
+    @app.post("/api/estimates/{eid}/original/import", dependencies=[need("estimate.edit")])
     def import_original(
         eid: str,
         file: Annotated[UploadFile, File()],
@@ -1526,30 +1655,174 @@ def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
         out["estimate"] = estimate_view(eid)
         return out
 
-    @app.get("/api/estimates/{eid}/baselines")
+    @app.get("/api/estimates/{eid}/baselines", dependencies=[need("estimate.read")])
     def estimate_baselines(eid: str) -> list[dict[str, Any]]:
         return store.list_baselines("estimate", eid)
 
-    @app.post("/api/estimates/{eid}/baselines", status_code=201)
-    def freeze_estimate(eid: str, body: NewBaseline) -> dict[str, Any]:
+    @app.post(
+        "/api/estimates/{eid}/baselines", status_code=201, dependencies=[need("estimate.baseline")]
+    )
+    def freeze_estimate(eid: str, body: NewBaseline, request: Request) -> dict[str, Any]:
         """Freezes every block's takeoff as it is now, each with its project's verified lines."""
         result = _run_estimate(store, eid)
-        frozen = freeze(result, label=body.label.strip(), created_at=_now(), note=body.note)
+        frozen = freeze(
+            result,
+            label=body.label.strip(),
+            created_at=_now(),
+            note=body.note,
+            created_by=by(request),
+        )
         entry = store.save_baseline("estimate", eid, frozen)
         store.estimate_audit(eid, "baseline frozen", _baseline_detail(entry))
         return entry
 
-    @app.get("/api/estimates/{eid}/baselines/{bid}/changes")
+    @app.get("/api/estimates/{eid}/baselines/{bid}/changes", dependencies=[need("estimate.read")])
     def estimate_changes(eid: str, bid: str) -> dict[str, Any]:
         baseline = _stored_baseline(store, "estimate", eid, bid)
         changes = compare(baseline, _run_estimate(store, eid))
         return {"baseline": bid, **changes.model_dump(mode="json")}
 
-    @app.get("/api/estimates/{eid}/audit")
+    @app.get("/api/estimates/{eid}/audit", dependencies=[need("estimate.read")])
     def estimate_audit(
         eid: str, limit: Annotated[int, Query(ge=1, le=2000)] = 300
     ) -> list[dict[str, Any]]:
         return store.estimate_audit_log(eid, limit)
+
+    # -- sign-in, sessions and users (M10e) -----------------------------------------------------
+
+    @app.get("/api/auth/session", dependencies=[need(PUBLIC)])
+    def session(request: Request) -> dict[str, Any]:
+        """Whether sign-in is on and who is signed in: the app asks this first."""
+        return session_view(gate, user_of(request))
+
+    @app.post("/api/auth/login", dependencies=[need(PUBLIC)])
+    def sign_in(body: SignIn, request: Request, response: Response) -> dict[str, Any]:
+        signin_on()
+        login = body.login.strip().lower()
+        address = request.client.host if request.client else ""
+        wait = throttle.wait(login, address)
+        if wait:
+            minutes = math.ceil(wait / 60)
+            raise HTTPException(429, f"Too many failed sign-ins: try again in {minutes} minute(s).")
+        user = accounts.sign_in(login, body.password)
+        if user is None:
+            throttle.failed(login, address)
+            tried = login if signin.LOGIN_RE.fullmatch(login) else None
+            accounts.log("sign-in failed", tried, address=address)
+            raise HTTPException(401, "The login or the password is wrong.")
+        throttle.succeeded(login)
+        # Always a new session: a token the browser had before is never carried on.
+        accounts.end_session(request.cookies.get(COOKIE))
+        set_session_cookie(request, response, accounts.start_session(user["login"]))
+        accounts.log("signed in", user["login"], address=address)
+        return session_view(gate, signin.public(user))
+
+    @app.post("/api/auth/logout", dependencies=[need(PUBLIC)])
+    def sign_out(request: Request, response: Response) -> dict[str, Any]:
+        if gate.required:
+            login = accounts.end_session(request.cookies.get(COOKIE))
+            if login is not None:
+                accounts.log("signed out", login)
+        response.delete_cookie(
+            COOKIE, path="/", httponly=True, samesite="lax", secure=request.url.scheme == "https"
+        )
+        return session_view(gate, None)
+
+    @app.post("/api/auth/password", dependencies=[need("signed_in")])
+    def change_password(body: NewPassword, request: Request, response: Response) -> dict:
+        """A user's own new password; every other session of theirs is signed out."""
+        signin_on()
+        login = user_of(request)["login"]
+        address = request.client.host if request.client else ""
+        if throttle.wait(login, address):
+            raise HTTPException(429, "Too many failed tries: try again later.")
+        if accounts.check_password(login, body.current) is None:
+            throttle.failed(login, address)
+            raise HTTPException(400, "The current password is wrong.")
+        try:
+            accounts.update_user(login, by=login, password=body.new)
+        except AuthError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        set_session_cookie(request, response, accounts.start_session(login))
+        return {"changed": True}
+
+    @app.get("/api/users", dependencies=[need("users")])
+    def users() -> dict[str, Any]:
+        """Every account (no password hashes), with the projects and estimates it may open, and
+        the estimates it may not open after all because a block's project is not given."""
+        signin_on()
+        projects = {m["id"]: m["name"] for m in store.list_projects()}
+        estimates = {m["id"]: m["name"] for m in store.list_estimates()}
+        project_access, estimate_access = accounts.access("projects"), accounts.access("estimates")
+        out = []
+        for user in accounts.users():
+            login = user["login"]
+            given = {pid for pid, logins in project_access.items() if login in logins}
+            mine = sorted(eid for eid, logins in estimate_access.items() if login in logins)
+            mine = [eid for eid in mine if eid in estimates]
+            incomplete = []
+            if user["role"] != "owner":
+                for eid in mine:
+                    blocks = _estimate_projects(store, eid)
+                    if blocks is None or not set(blocks) <= given:
+                        incomplete.append(eid)
+            out.append(
+                {
+                    **user,
+                    "projects": sorted(pid for pid in given if pid in projects),
+                    "estimates": mine,
+                    "incomplete": incomplete,
+                }
+            )
+        return {
+            "users": out,
+            "projects": [{"id": k, "name": v} for k, v in projects.items()],
+            "estimates": [{"id": k, "name": v} for k, v in estimates.items()],
+        }
+
+    @app.post("/api/users", status_code=201, dependencies=[need("users")])
+    def add_user(body: NewUser, request: Request) -> dict[str, Any]:
+        signin_on()
+        try:
+            return accounts.add_user(
+                body.login, name=body.name, role=body.role, password=body.password, by=by(request)
+            )
+        except AuthError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.patch("/api/users/{login}", dependencies=[need("users")])
+    def change_user(login: str, body: UserChange, request: Request) -> dict[str, Any]:
+        signin_on()
+        try:
+            return accounts.update_user(login, by=by(request), **body.model_dump(exclude_none=True))
+        except AuthError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.put("/api/users/{login}/access", dependencies=[need("users")])
+    def set_access(login: str, body: UserAccess, request: Request) -> dict[str, Any]:
+        """The projects and estimates a user may open, exactly (an owner opens all)."""
+        signin_on()
+        if accounts.user(login) is None:
+            raise NotFound(f"user {login}")
+        known_projects = {m["id"] for m in store.list_projects()}
+        known_estimates = {m["id"] for m in store.list_estimates()}
+        unknown = [f"project {pid} not found" for pid in body.projects if pid not in known_projects]
+        unknown += [
+            f"estimate {eid} not found" for eid in body.estimates if eid not in known_estimates
+        ]
+        if unknown:
+            raise HTTPException(422, {"message": "access not changed", "problems": unknown})
+        accounts.set_access(login, "projects", body.projects, by=by(request))
+        accounts.set_access(login, "estimates", body.estimates, by=by(request))
+        return users()
+
+    @app.get("/api/users/activity", dependencies=[need("users")])
+    def users_activity(
+        limit: Annotated[int, Query(ge=1, le=2000)] = 300,
+    ) -> list[dict[str, Any]]:
+        """Sign-ins, failed sign-ins and changes to users and access, newest first."""
+        signin_on()
+        return accounts.audit_log(limit)
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app
@@ -1836,9 +2109,31 @@ _NOT_A_PROJECT = (
 )
 
 
-def _valid_estimate(store: Store, raw: dict[str, Any]) -> Estimate:
+def _opener(gate: Gate, request: Request) -> Callable[[str], bool]:
+    """Whether the signed-in user may open a project (always, with sign-in off)."""
+    user = user_of(request)
+    return lambda pid: gate.can_open_project(user, pid)
+
+
+def _estimate_projects(store: Store, eid: str) -> list[str] | None:
+    """The projects an estimate's blocks name, read from its file without validating it (for
+    who may open it); None when the file cannot be read."""
+    try:
+        raw = yaml.safe_load(store.estimate_bytes(eid))
+    except yaml.YAMLError:
+        return None
+    blocks = raw.get("blocks") if isinstance(raw, dict) else None
+    if not isinstance(blocks, list) or not all(isinstance(b, dict) for b in blocks):
+        return None
+    return [str(b["project"]) for b in blocks if b.get("project") is not None]
+
+
+def _valid_estimate(
+    store: Store, raw: dict[str, Any], can_open: Callable[[str], bool] = lambda _: True
+) -> Estimate:
     """The estimate checked strictly (``Estimate``), with every block one of this app's
-    projects: a path to a model file on this machine is never followed here."""
+    projects: a path to a model file on this machine is never followed here. A project the
+    signed-in user may not open (``can_open``) is reported as one that does not exist."""
     try:
         estimate = Estimate.model_validate(raw)
     except ValidationError as exc:
@@ -1851,6 +2146,8 @@ def _valid_estimate(store: Store, raw: dict[str, Any]) -> Estimate:
             problems.append(f"block {block.id}: {_NOT_A_PROJECT}")
             continue
         try:
+            if not can_open(block.project):
+                raise NotFound(block.project)
             store.meta(block.project)
         except NotFound:
             problems.append(f"block {block.id}: project {block.project} not found")
@@ -2329,8 +2626,13 @@ def _preflight(store: Store, pid: str) -> dict[str, Any]:
     }
 
 
-def _summary(result: TakeoffResult, lapsed: int = 0) -> dict[str, Any]:
+def _summary(
+    result: TakeoffResult, lapsed: int = 0, review: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The takeoff for the app; ``review``: the project's verifications, to say who verified a
+    line (when it was verified with sign-in)."""
     dumped = result.model_dump(mode="json")
+    verified = (review or {}).get("verified", {})
     return {
         "engine_version": result.engine_version,
         "ruleset": {
@@ -2348,7 +2650,7 @@ def _summary(result: TakeoffResult, lapsed: int = 0) -> dict[str, Any]:
                 "level_totals": item["level_totals"],
                 "status": item["status"],
                 "lines": [
-                    {**line, "fingerprint": fingerprint(original)}
+                    _line_view(line, fingerprint(original), verified)
                     for line, original in zip(item["lines"], source.lines, strict=True)
                 ],
             }
@@ -2365,6 +2667,14 @@ def _summary(result: TakeoffResult, lapsed: int = 0) -> dict[str, Any]:
 
 #: The issues the bar bending schedule and the steel abstract raise (takeoff/checks.py).
 _BBS_ISSUE_PREFIXES = ("BAR_", "MAT_", "STEEL_", "BBS_")
+
+
+def _line_view(line: dict[str, Any], mark: str, verified: dict[str, Any]) -> dict[str, Any]:
+    view = {**line, "fingerprint": mark}
+    by = verified.get(mark, {}).get("by") if line["status"] == Status.VERIFIED.value else None
+    if by is not None:
+        view["verified_by"] = by
+    return view
 
 
 def _bbs_summary(result: TakeoffResult) -> dict[str, Any]:

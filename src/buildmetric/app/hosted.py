@@ -237,6 +237,16 @@ def _is_loopback(host: str) -> bool:
     return host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")
 
 
+def is_pooled_database_url(url: str) -> bool:
+    """Whether a database URL appears to name a connection pooler (such as Neon's ``-pooler``
+    endpoint) rather than a direct PostgreSQL host."""
+    host = (urllib.parse.urlsplit(url).hostname or "").strip().lower()
+    if not host:
+        return False
+    first = host.split(".", 1)[0]
+    return "-pooler." in host or first.endswith("-pooler") or "pgbouncer" in host.split(".")
+
+
 # -- PostgreSQL ---------------------------------------------------------------------------------
 
 
@@ -665,6 +675,10 @@ class PostgresObjects:
             raise FileNotFoundError(key)
         return temporary_copy(key, data)
 
+    def ready(self) -> bool:
+        rows = self.db.run(f'SELECT version FROM "{self.schema}".bm_schema WHERE one')
+        return bool(rows and int(rows[0][0]) == SCHEMA_VERSION)
+
     def digest(self, key: str) -> tuple[int, str] | None:
         """(size, SHA-256) of the object as the database computes them, or None when missing:
         checks a copy without trusting the bytes read back."""
@@ -921,6 +935,9 @@ class S3Objects:
             raise FileNotFoundError(key)
         return temporary_copy(key, data)
 
+    def ready(self) -> bool:
+        return self.bucket.exists()
+
 
 def anonymous_read_refused(bucket: Bucket, key: str) -> bool:
     """Whether the bucket refuses to give an object to a request that is not signed."""
@@ -985,6 +1002,13 @@ def check_stores(config: HostedConfig) -> tuple[list[str], list[str]]:
     probe object, deleted after). Returns (what is in order, problems)."""
     found: list[str] = []
     problems: list[str] = []
+    if is_pooled_database_url(config.database_url) or bool(
+        config.admin_url and is_pooled_database_url(config.admin_url)
+    ):
+        found.append(
+            "note: the database host looks like a connection pooler (-pooler): use a direct "
+            "connection URL instead so advisory locks and session settings work reliably"
+        )
     db = Database(config.database_url, size=1)
     try:
         status = schema_status(db, config.schema)

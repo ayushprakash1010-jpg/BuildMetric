@@ -717,8 +717,9 @@ function newEstimatePanel(projects) {
 async function viewSettings() {
   const r = await api("GET", "/api/settings");
   const ai = r.ai;
-  const model = h("input", { value: ai.model, style: "width:220px" });
-  const key = h("input", { type: "password", placeholder: ai.has_key ? "replace the stored key" : "paste the key", autocomplete: "off", style: "width:320px" });
+  const aiOff = ai.enabled === false;
+  const model = h("input", { value: ai.model, style: "width:220px", disabled: aiOff });
+  const key = h("input", { type: "password", placeholder: ai.has_key ? "replace the stored key" : "paste the key", autocomplete: "off", style: "width:320px", disabled: aiOff });
   const status = h("span", { class: "muted" });
   const save = async () => {
     const body = { model: model.value.trim() };
@@ -747,6 +748,7 @@ async function viewSettings() {
   return panel(
     "Settings",
     h("h3", {}, "AI helper (optional)"),
+    aiOff ? h("p", { class: "demo-note" }, "The AI helper is turned off on this server.") : null,
     h("p", { class: "hint" }, "The AI helper suggests which calculator measures each BOQ item, which finishes each room type gets, and what each drawing layer holds. You accept or reject every suggestion; quantities are never computed by AI."),
     h("p", { class: "hint" }, "What is sent, and only when you click a Suggest button: BOQ item numbers, units and descriptions; room names; layer names. Drawings, quantities, client and project names are never sent. Use a key from Google AI Studio; on the free tier Google may use the text to improve its models."),
     h(
@@ -755,8 +757,8 @@ async function viewSettings() {
       "Key: ",
       ai.has_key ? h("strong", {}, `set (${ai.key_hint}, from ${ai.key_source})`) : h("span", { class: "err" }, "not set"),
     ),
-    h("div", { class: "row" }, field("Gemini API key", key), field("Model", model), h("button", { class: "primary", onclick: save }, "Save")),
-    h("div", { class: "row", style: "margin-top:10px" }, h("button", { onclick: test, disabled: !ai.has_key }, "Test connection"), ai.key_source === "settings" ? h("button", { class: "danger", onclick: clear }, "Remove key") : null, status),
+    h("div", { class: "row" }, field("Gemini API key", key), field("Model", model), h("button", { class: "primary", onclick: save, disabled: aiOff }, "Save")),
+    h("div", { class: "row", style: "margin-top:10px" }, h("button", { onclick: test, disabled: aiOff || !ai.has_key }, "Test connection"), ai.key_source === "settings" ? h("button", { class: "danger", onclick: clear, disabled: aiOff }, "Remove key") : null, status),
     h("p", { class: "notes" }, `The key is stored in ${r.data_dir}\\settings.json on this computer (never in the project files you share). The GEMINI_API_KEY environment variable is used when no key is stored.`),
   );
 }
@@ -790,7 +792,16 @@ async function viewAbout() {
 // ---------------------------------------------------------------------------------------------
 // Sign-in, account and users (M10e)
 
+function renderDemoBanner() {
+  const el = document.getElementById("demo-banner");
+  if (!el) return;
+  const text = state.session?.demo_banner || "";
+  el.hidden = !text;
+  el.textContent = text;
+}
+
 function renderAccount() {
+  renderDemoBanner();
   const user = state.session?.user;
   const badge = document.getElementById("user-badge");
   badge.hidden = !user;
@@ -1123,9 +1134,12 @@ async function viewDrawings() {
       alert(e.message);
     }
   };
+  const maxMb = state.info?.max_upload_mb;
+  const demoText = state.session?.demo_banner || "";
   const list = panel(
     "Drawings",
-    h("p", { class: "hint" }, "Upload a vector PDF exported from CAD (not a scan), or a DXF. Each page is read on its own: the door/window schedule, tags, room labels, walls and room shapes, grid lines, title block and scale."),
+    demoText ? h("p", { class: "demo-note" }, demoText) : null,
+    h("p", { class: "hint" }, `Upload a vector PDF exported from CAD (not a scan), or a DXF.${maxMb ? ` Max upload size: ${maxMb} MB.` : ""} Each page is read on its own: the door/window schedule, tags, room labels, walls and room shapes, grid lines, title block and scale.`),
     h("div", { class: "row" }, field("PDF or DXF", file), field("Pages (1, 1-3, all)", pages), h("button", { class: "primary", onclick: upload }, "Upload and read"), status),
     drawings.length
       ? h("div", { class: "table-wrap", style: "margin-top:12px;max-height:30vh" }, table(
@@ -2173,7 +2187,7 @@ function layerPanel(entry, ex) {
     Object.keys(chosen).length
       ? h("table", {}, h("thead", {}, h("tr", {}, h("th", {}, "Layer"), h("th", {}, "Role"), h("th"))), rows)
       : h("p", { class: "muted" }, ex.unlayered ? "The PDF has no layers. Set the scale: the reader then sorts its lines by pen, dash pattern and shape into groups that can be given roles here. Or export it from CAD with layers." : "The PDF has no layers: export it from CAD with layers (PDF/A off, layers on)."),
-    h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: reread }, "Read again with these roles"), h("button", { onclick: suggest }, "Suggest roles (AI)")),
+    h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: reread }, "Read again with these roles"), h("button", { onclick: suggest, disabled: state.info?.ai_enabled === false, title: state.info?.ai_enabled === false ? "The AI helper is turned off on this server." : null }, "Suggest roles (AI)")),
   );
 }
 
@@ -2643,10 +2657,12 @@ function aiFinishes() {
       e.target.disabled = false;
     }
   };
+  const aiOff = state.info?.ai_enabled === false;
   return panel(
     "Suggest finishes (AI)",
     h("p", { class: "hint" }, "Suggests a finish of each kind for each room name, from the BOQ items that have finish keys. Sends the room names and those item descriptions only. Nothing changes until you accept."),
-    h("button", { onclick: ask }, "Suggest finishes"),
+    h("button", { onclick: ask, disabled: aiOff }, "Suggest finishes"),
+    aiOff ? h("p", { class: "muted" }, "The AI helper is turned off on this server.") : null,
     out,
   );
 }
@@ -4280,10 +4296,12 @@ function aiBoq() {
       e.target.disabled = false;
     }
   };
+  const aiOff = state.info?.ai_enabled === false;
   return panel(
     "Suggest calculators (AI)",
     h("p", { class: "hint" }, "Suggests the calculator, finish key, material and thickness of each BOQ item from its description. Sends item numbers, units and descriptions only. Nothing changes until you accept."),
-    h("button", { onclick: ask }, "Suggest for all items"),
+    h("button", { onclick: ask, disabled: aiOff }, "Suggest for all items"),
+    aiOff ? h("p", { class: "muted" }, "The AI helper is turned off on this server.") : null,
     out,
   );
 }

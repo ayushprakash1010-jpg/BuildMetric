@@ -210,7 +210,9 @@ def main(argv: list[str] | None = None) -> int:
     serve.add_argument("--data", type=Path, default=Path("data"), help="project folder (./data)")
     store_option(serve)
     serve.add_argument("--host", default="127.0.0.1")
-    serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument(
+        "--port", type=int, default=None, help="port to listen on (default: PORT env, else 8765)"
+    )
     serve.add_argument("--no-browser", action="store_true", help="do not open a browser")
     serve.add_argument(
         "--auth",
@@ -778,12 +780,33 @@ def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from buildmetric.app import auth, create_app
+    from buildmetric.app.api import runtime_options
 
     mode = os.environ.get("BUILDMETRIC_AUTH", "").strip().lower()
     if mode not in ("", "off", "required"):
         print("error: BUILDMETRIC_AUTH is 'required' or 'off'", file=sys.stderr)
         return EXIT_INPUT_ERROR
     required = args.auth or mode == "required"
+    if args.port is not None:
+        port = args.port
+    else:
+        raw_port = os.environ.get("PORT", "").strip()
+        if raw_port:
+            try:
+                port = int(raw_port)
+            except ValueError:
+                print(f"error: PORT must be a port number, not {raw_port!r}", file=sys.stderr)
+                return EXIT_INPUT_ERROR
+        else:
+            port = 8765
+    if not 1 <= port <= 65535:
+        print(f"error: port must be between 1 and 65535 (got {port})", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    try:
+        max_upload_mb, demo_banner, ai_enabled = runtime_options()
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
     given = os.environ.get("BUILDMETRIC_ALLOWED_HOSTS", "")
     allowed = frozenset(n.strip() for n in [*args.allowed_host, *given.split(",")] if n.strip())
     opened = _open_store(args)
@@ -791,6 +814,17 @@ def _serve(args: argparse.Namespace) -> int:
         return opened
     store, where = opened
     accounts = auth.Accounts(store.docs)
+    if required:
+        try:
+            bootstrapped = auth.bootstrap_owner_from_env(accounts)
+        except auth.AuthError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_INPUT_ERROR
+        if bootstrapped is not None:
+            print(
+                f"Initial owner {bootstrapped} created (bootstrap): remove "
+                f"{auth.ENV_BOOTSTRAP_OWNER}* once signed in."
+            )
     problems = auth.serve_problems(
         args.host, required=required, accounts=accounts, allowed_hosts=allowed
     )
@@ -810,18 +844,25 @@ def _serve(args: argparse.Namespace) -> int:
     bare = args.host.strip("[]")
     local = auth.is_loopback_host(args.host) or bare in auth.WILDCARD_HOSTS
     shown = "localhost" if local else (f"[{bare}]" if ":" in bare else bare)
-    url = f"http://{shown}:{args.port}/"
+    url = f"http://{shown}:{port}/"
     print(f"BuildMetric {__version__}: {where}")
     print(f"Sign-in {'required' if required else 'off'}. Open {url}  (Ctrl+C to stop)")
     if not args.no_browser:
         threading.Timer(1.0, webbrowser.open, args=(url,)).start()
     app = create_app(
-        args.data, store=store, auth=required, hosts=auth.served_hosts(args.host, allowed)
+        args.data,
+        store=store,
+        auth=required,
+        hosts=auth.served_hosts(args.host, allowed),
+        max_upload_mb=max_upload_mb,
+        demo_banner=demo_banner,
+        ai_enabled=ai_enabled,
+        request_log=True,
     )
     uvicorn.run(
         app,
         host=args.host,
-        port=args.port,
+        port=port,
         log_level="warning",
         proxy_headers=True,
         # A proxy in front (HTTPS) is trusted to say the client's address and the scheme.

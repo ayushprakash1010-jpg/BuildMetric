@@ -26,12 +26,14 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import re
 import secrets
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -128,10 +130,17 @@ _WHAT = {
     "users": "manage users",
     "settings": "change the settings",
 }
-#: Routes anyone may call before signing in: the sign-in itself, and BuildMetric's notices.
+#: Routes anyone may call before signing in: sign-in, notices, and health probes.
 PUBLIC = "public"
-PUBLIC_PATHS = frozenset({"/api/auth/session", "/api/auth/login", "/api/auth/logout", "/api/about"})
+HEALTH_PATHS = frozenset({"/healthz", "/readyz"})
+PUBLIC_PATHS = frozenset(
+    {"/api/auth/session", "/api/auth/login", "/api/auth/logout", "/api/about", *HEALTH_PATHS}
+)
 PUBLIC_PREFIXES = ("/api/about/licences/",)
+
+ENV_BOOTSTRAP_OWNER = "BUILDMETRIC_BOOTSTRAP_OWNER"
+ENV_BOOTSTRAP_PASSWORD = "BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD"
+ENV_BOOTSTRAP_PASSWORD_FILE = "BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD_FILE"
 
 
 def is_public(path: str) -> bool:
@@ -715,7 +724,12 @@ class Guard:
             ACTOR.reset(mark)
 
     def _refusal(self, scope: Scope, headers: Headers) -> JSONResponse | None:
-        if self.hosts is not None and host_name(headers.get("host", "")) not in self.hosts:
+        is_health = scope["path"] in HEALTH_PATHS and scope["method"] in ("GET", "HEAD")
+        if (
+            not is_health
+            and self.hosts is not None
+            and not host_allowed(headers.get("host", ""), self.hosts)
+        ):
             return JSONResponse(
                 {"detail": "BuildMetric was not started for this address (see --allowed-host)."},
                 400,
@@ -735,6 +749,12 @@ class Guard:
         return None
 
 
+_DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_DNS_NAME_RE = re.compile(
+    r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*"
+)
+
+
 def host_name(value: str) -> str:
     """The host of a Host header, lower case, without the port: "[::1]:8765" -> "::1"."""
     value = value.strip().lower()
@@ -744,6 +764,124 @@ def host_name(value: str) -> str:
     if value.count(":") == 1:
         value = value.split(":", 1)[0]
     return value.rstrip(".")
+
+
+def normalize_allowed_host(value: str) -> str:
+    """Normalizes an allowed host entry or suffix (``*.example.com`` -> ``.example.com``)."""
+    text = value.strip().lower()
+    if text.startswith("*."):
+        return "." + host_name(text[2:])
+    if text.startswith("."):
+        return "." + host_name(text[1:])
+    return host_name(text)
+
+
+def host_pattern_problem(value: str) -> str | None:
+    """Why an ``--allowed-host`` entry cannot be used; None when valid."""
+    text = value.strip().lower()
+    if not text:
+        return "an empty --allowed-host entry is not allowed"
+    norm = normalize_allowed_host(text)
+    if "*" in norm or not norm:
+        return (
+            f"invalid --allowed-host {value!r}: wildcards are allowed only as a leading domain "
+            "suffix such as .trycloudflare.com or *.trycloudflare.com"
+        )
+    if norm.startswith("."):
+        labels = norm[1:].split(".")
+        if len(labels) < 2 or any(not _DNS_LABEL_RE.fullmatch(lbl) for lbl in labels):
+            return (
+                f"invalid --allowed-host suffix {value!r}: name at least two domain labels, e.g. "
+                ".trycloudflare.com"
+            )
+    return None
+
+
+def host_allowed(host_header: str, allowed: frozenset[str]) -> bool:
+    """Whether ``host_header`` matches an exact name or ``.suffix`` pattern in ``allowed``."""
+    name = host_name(host_header)
+    if not name:
+        return False
+    if name in allowed:
+        return True
+    for entry in allowed:
+        if entry.startswith(".") and len(entry) > 1 and name.endswith(entry):
+            sub = name[: -len(entry)]
+            if sub and _DNS_NAME_RE.fullmatch(sub):
+                return True
+    return False
+
+
+def bootstrap_owner(accounts: Accounts, *, login: str, password: str | None = None) -> str | None:
+    """Creates an initial active owner only when no active owner exists yet. Never alters an
+    existing user; raises ``AuthError`` if ``login`` already exists and is not an active owner or
+    if bootstrap is needed without a valid password. Returns the created login, or None when an
+    active owner already exists."""
+    clean = normal_login(login)
+    with accounts._lock:
+        existing = accounts.user(clean)
+        if existing is not None:
+            if existing["role"] == "owner" and existing["active"]:
+                return None
+            state = "active" if existing["active"] else "disabled"
+            raise AuthError(
+                f"{ENV_BOOTSTRAP_OWNER} {clean!r} already exists as {state} {existing['role']}"
+            )
+        if accounts.active_owners():
+            return None
+        if not password:
+            raise AuthError(
+                f"{ENV_BOOTSTRAP_OWNER} needs {ENV_BOOTSTRAP_PASSWORD} or "
+                f"{ENV_BOOTSTRAP_PASSWORD_FILE} when no active owner exists"
+            )
+        try:
+            accounts.add_user(clean, name=clean, role="owner", password=password, by="(bootstrap)")
+        except AuthError:
+            other = accounts.user(clean)
+            if other is not None and other["role"] == "owner" and other["active"]:
+                return None
+            raise
+        return clean
+
+
+def bootstrap_owner_from_env(accounts: Accounts, env: Mapping[str, str] = os.environ) -> str | None:
+    """Reads ``BUILDMETRIC_BOOTSTRAP_OWNER`` and its password env var / file, and bootstraps the
+    initial owner when needed. Never logs or echoes passwords."""
+    raw_login = (env.get(ENV_BOOTSTRAP_OWNER) or "").strip()
+    raw_pw = env.get(ENV_BOOTSTRAP_PASSWORD)
+    raw_file = (env.get(ENV_BOOTSTRAP_PASSWORD_FILE) or "").strip()
+    if raw_pw is not None and raw_pw == "":
+        raw_pw = None
+    if not raw_login:
+        if raw_pw is not None or raw_file:
+            raise AuthError(
+                f"{ENV_BOOTSTRAP_OWNER} must be set with {ENV_BOOTSTRAP_PASSWORD} or "
+                f"{ENV_BOOTSTRAP_PASSWORD_FILE}"
+            )
+        return None
+    if raw_pw is not None and raw_file:
+        raise AuthError(f"set {ENV_BOOTSTRAP_PASSWORD} or {ENV_BOOTSTRAP_PASSWORD_FILE}, not both")
+    clean = normal_login(raw_login)
+    with accounts._lock:
+        existing = accounts.user(clean)
+        if existing is not None:
+            if existing["role"] == "owner" and existing["active"]:
+                return None
+            state = "active" if existing["active"] else "disabled"
+            raise AuthError(
+                f"{ENV_BOOTSTRAP_OWNER} {clean!r} already exists as {state} {existing['role']}"
+            )
+        if accounts.active_owners():
+            return None
+        password = raw_pw
+        if raw_file:
+            try:
+                password = Path(raw_file).read_text(encoding="utf-8").rstrip("\r\n")
+            except OSError as exc:
+                raise AuthError(
+                    f"cannot read {ENV_BOOTSTRAP_PASSWORD_FILE}: {exc.strerror or exc}"
+                ) from exc
+        return bootstrap_owner(accounts, login=clean, password=password)
 
 
 def is_local_client(host: str, extra: frozenset[str] = frozenset()) -> bool:
@@ -789,9 +927,13 @@ def serve_problems(
     host: str, *, required: bool, accounts: Accounts, allowed_hosts: frozenset[str]
 ) -> list[str]:
     """Why ``buildmetric serve`` refuses to start: sign-in required with no owner to sign in, an
-    address other computers reach without sign-in, or every network without the names people
-    open BuildMetric at."""
+    address other computers reach without sign-in, every network without the names people open
+    BuildMetric at, or an invalid allowed-host pattern."""
     problems = []
+    for entry in sorted(allowed_hosts):
+        bad = host_pattern_problem(entry)
+        if bad:
+            problems.append(bad)
     if required and not accounts.active_owners():
         problems.append(
             "sign-in is required but there is no active owner: create one first with "
@@ -814,7 +956,7 @@ def serve_problems(
 def served_hosts(host: str, allowed_hosts: frozenset[str]) -> frozenset[str]:
     """The Host names the app answers to: this computer's, the names given, and the address it
     listens on (unless that is every network)."""
-    names = LOCAL_HOSTS | {host_name(name) for name in allowed_hosts}
+    names = LOCAL_HOSTS | {normalize_allowed_host(name) for name in allowed_hosts}
     bare = host.strip().strip("[]").lower()
     if bare not in WILDCARD_HOSTS:
         names |= {bare}

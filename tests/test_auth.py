@@ -469,7 +469,7 @@ def test_every_route_declares_what_it_does(tmp_path):
     actions = _actions(create_app(tmp_path / "data", auth=True))
     assert len(actions) > 70
     for (method, path), action in actions.items():
-        assert path.startswith("/api/"), path
+        assert path.startswith("/api/") or path in auth.HEALTH_PATHS, path
         assert action == auth.PUBLIC or action in auth.PERMISSIONS, (path, action)
         if action.startswith("project.") and action != "project.create":
             assert path.startswith("/api/projects/{pid}"), (method, path)
@@ -478,6 +478,8 @@ def test_every_route_declares_what_it_does(tmp_path):
         # The guard lets through exactly the routes that say they are public.
         assert auth.is_public(path) == (action == auth.PUBLIC), (method, path)
     assert {p for (_, p), a in actions.items() if a == auth.PUBLIC} == {
+        "/healthz",
+        "/readyz",
         "/api/auth/session",
         "/api/auth/login",
         "/api/auth/logout",

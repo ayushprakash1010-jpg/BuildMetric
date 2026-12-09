@@ -218,6 +218,9 @@ class LocalObjects:
             raise FileNotFoundError(key)
         yield path
 
+    def ready(self) -> bool:
+        return self.root.is_dir()
+
 
 class MemoryObjects:
     """Objects in memory, for tests. ``local_file`` writes a temporary copy and removes it
@@ -302,6 +305,9 @@ class MemoryObjects:
         if data is None:
             raise FileNotFoundError(key)
         return temporary_copy(key, data)
+
+    def ready(self) -> bool:
+        return True
 
 
 def keys_under(objects: ObjectStore, prefix: str) -> list[str]:

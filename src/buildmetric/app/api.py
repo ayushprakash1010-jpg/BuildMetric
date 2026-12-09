@@ -12,11 +12,16 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import json
 import math
+import os
 import re
+import sys
 import tempfile
-from collections.abc import Callable, Iterable
-from datetime import date, datetime
+import threading
+import time
+from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -28,6 +33,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from buildmetric import __version__, licences
 from buildmetric.app import auth as signin
@@ -82,12 +89,192 @@ from buildmetric.takeoff.amounts import amount_rules_of, imported_amount
 from buildmetric.takeoff.changes import compare, freeze
 
 STATIC = Path(__file__).parent / "static"
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+DEFAULT_MAX_UPLOAD_MB = 200
+MAX_UPLOAD_BYTES = DEFAULT_MAX_UPLOAD_MB * 1024 * 1024
+#: Multipart boundary/form overhead allowed past the raw file limit before pre-parse refusal.
+_MULTIPART_HEADROOM_BYTES = 64 * 1024
+ENV_MAX_UPLOAD_MB = "BUILDMETRIC_MAX_UPLOAD_MB"
+ENV_DEMO_BANNER = "BUILDMETRIC_DEMO_BANNER"
+ENV_AI = "BUILDMETRIC_AI"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MAX_PAGES_PER_UPLOAD = 60
 #: Edits kept with one drawing (each may name up to 500 shapes).
 MAX_EDITS = 1000
 _RULESET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,59}")
+
+_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self'; "
+    "style-src-attr 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+_BASE_SECURITY_HEADERS: tuple[tuple[bytes, bytes], ...] = (
+    (b"content-security-policy", _CSP.encode("ascii")),
+    (b"x-content-type-options", b"nosniff"),
+    (b"x-frame-options", b"DENY"),
+    (b"referrer-policy", b"no-referrer"),
+)
+_MANAGED_SECURITY_HEADER_NAMES = frozenset(
+    {*(k for k, _ in _BASE_SECURITY_HEADERS), b"strict-transport-security"}
+)
+_LOG_LOCK = threading.Lock()
+
+
+def runtime_options(env: Mapping[str, str] = os.environ) -> tuple[int, str | None, bool]:
+    """Reads ``BUILDMETRIC_MAX_UPLOAD_MB``, ``BUILDMETRIC_DEMO_BANNER`` and ``BUILDMETRIC_AI``
+    from ``env``, validating values cleanly."""
+    raw_mb = (env.get(ENV_MAX_UPLOAD_MB) or "").strip()
+    if not raw_mb:
+        max_upload_mb = DEFAULT_MAX_UPLOAD_MB
+    else:
+        try:
+            max_upload_mb = int(raw_mb)
+        except ValueError as exc:
+            raise ValueError(
+                f"{ENV_MAX_UPLOAD_MB} must be an integer MB count, not {raw_mb!r}"
+            ) from exc
+        if max_upload_mb < 1:
+            raise ValueError(f"{ENV_MAX_UPLOAD_MB} must be at least 1 MB (got {max_upload_mb})")
+    banner = (env.get(ENV_DEMO_BANNER) or "").strip() or None
+    raw_ai = (env.get(ENV_AI) or "").strip().lower()
+    if raw_ai not in ("", "on", "off"):
+        raise ValueError(f"{ENV_AI} is 'on' or 'off', not {raw_ai!r}")
+    ai_enabled = raw_ai != "off"
+    return max_upload_mb, banner, ai_enabled
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
+class BodyLimitMiddleware:
+    """Refuses requests larger than ``max_upload_mb`` with HTTP 413 from Content-Length or streamed
+    chunks before FastAPI parses multipart form data or writes temporary spool files."""
+
+    def __init__(self, app: ASGIApp, *, max_upload_mb: int) -> None:
+        self.app = app
+        self.max_upload_mb = max_upload_mb
+        self.max_body_bytes = max_upload_mb * 1024 * 1024 + _MULTIPART_HEADROOM_BYTES
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+        headers = Headers(scope=scope)
+        raw_len = headers.get("content-length")
+        if raw_len is not None:
+            try:
+                content_len = int(raw_len)
+            except ValueError:
+                await JSONResponse({"detail": "Invalid Content-Length."}, 400)(scope, receive, send)
+                return
+            if content_len < 0:
+                await JSONResponse({"detail": "Invalid Content-Length."}, 400)(scope, receive, send)
+                return
+            if content_len > self.max_body_bytes:
+                await JSONResponse({"detail": f"File larger than {self.max_upload_mb} MB."}, 413)(
+                    scope, receive, send
+                )
+                return
+        seen = 0
+        response_started = False
+
+        async def guarded_receive() -> Message:
+            nonlocal seen
+            message = await receive()
+            if message["type"] == "http.request":
+                seen += len(message.get("body", b""))
+                if seen > self.max_body_bytes:
+                    raise _BodyTooLarge
+            return message
+
+        async def tracked_send(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, guarded_receive, tracked_send)
+        except _BodyTooLarge:
+            if not response_started:
+                await JSONResponse({"detail": f"File larger than {self.max_upload_mb} MB."}, 413)(
+                    scope, receive, send
+                )
+
+
+class SecurityAndLogMiddleware:
+    """Adds security headers (including HSTS over HTTPS) to every HTTP response and emits one
+    structured JSON request log line without cookies, bodies or query strings."""
+
+    def __init__(
+        self, app: ASGIApp, *, on_request: Callable[[dict[str, Any]], None] | None = None
+    ) -> None:
+        self.app = app
+        self.on_request = on_request
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = time.monotonic()
+        status_code: int | None = None
+        is_https = scope.get("scheme") == "https"
+
+        async def wrap_send(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+                raw = [
+                    (k, v)
+                    for k, v in message.get("headers", [])
+                    if k.lower() not in _MANAGED_SECURITY_HEADER_NAMES
+                ]
+                raw.extend(_BASE_SECURITY_HEADERS)
+                if is_https:
+                    raw.append(
+                        (
+                            b"strict-transport-security",
+                            b"max-age=31536000; includeSubDomains",
+                        )
+                    )
+                message = {**message, "headers": raw}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, wrap_send)
+        except BaseException:
+            if status_code is None:
+                status_code = 500
+            raise
+        finally:
+            if self.on_request is not None:
+                user = scope.get("state", {}).get("user")
+                client = scope.get("client")
+                self.on_request(
+                    {
+                        "time": datetime.now(UTC).replace(microsecond=0).isoformat(),
+                        "method": scope.get("method", "-"),
+                        "path": scope.get("path", "-"),
+                        "status": 500 if status_code is None else status_code,
+                        "ms": round((time.monotonic() - started) * 1000, 1),
+                        "user": (
+                            user["login"] if isinstance(user, dict) and user.get("login") else "-"
+                        ),
+                        "client": client[0] if client else "-",
+                    }
+                )
+
+
+def _stdout_request_log(entry: dict[str, Any]) -> None:
+    line = json.dumps(entry, separators=(",", ":"), ensure_ascii=False)
+    with _LOG_LOCK:
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
 
 
 class NewProject(BaseModel):
@@ -255,6 +442,10 @@ def create_app(
     store: Store | None = None,
     auth: bool = False,
     hosts: Iterable[str] | None = None,
+    max_upload_mb: int | None = None,
+    demo_banner: str | None = None,
+    ai_enabled: bool | None = None,
+    request_log: bool | Callable[[dict[str, Any]], None] | None = None,
 ) -> FastAPI:
     """The app over the projects in ``data_dir``; ``store`` keeps them elsewhere (the AI
     settings, ``settings.json``, stay in ``data_dir`` on this computer either way).
@@ -263,6 +454,21 @@ def create_app(
     this computer. ``hosts``: the Host names it answers to (``auth.LOCAL_HOSTS`` when None)."""
     data_dir = Path(data_dir)
     store = store or Store(data_dir)
+    env_upload_mb, env_banner, env_ai = runtime_options()
+    upload_mb = env_upload_mb if max_upload_mb is None else max_upload_mb
+    if upload_mb < 1:
+        raise ValueError(f"max_upload_mb must be at least 1 (got {upload_mb})")
+    upload_bytes = upload_mb * 1024 * 1024
+    banner = (demo_banner.strip() or None) if demo_banner is not None else env_banner
+    ai_on = env_ai if ai_enabled is None else ai_enabled
+    log_cb: Callable[[dict[str, Any]], None] | None
+    if request_log is True:
+        log_cb = _stdout_request_log
+    elif callable(request_log):
+        log_cb = request_log
+    else:
+        log_cb = None
+
     app = FastAPI(
         title="BuildMetric",
         version=__version__,
@@ -272,14 +478,42 @@ def create_app(
     app.state.store = store
     #: Replaced in tests with a fake; built from the saved settings otherwise.
     app.state.ai_model = None
+    app.state.max_upload_mb = upload_mb
+    app.state.demo_banner = banner
+    app.state.ai_enabled = ai_on
     accounts = Accounts(store.docs)
     gate = Gate(
         accounts, required=auth, estimate_projects=lambda eid: _estimate_projects(store, eid)
     )
     throttle = Throttle()
     app.state.accounts, app.state.gate, app.state.throttle = accounts, gate, throttle
-    allowed = signin.LOCAL_HOSTS if hosts is None else frozenset(map(signin.host_name, hosts))
+    if hosts is None:
+        allowed = signin.LOCAL_HOSTS
+    else:
+        for entry in hosts:
+            bad = signin.host_pattern_problem(entry)
+            if bad:
+                raise ValueError(bad)
+        allowed = frozenset(map(signin.normalize_allowed_host, hosts))
+    app.add_middleware(BodyLimitMiddleware, max_upload_mb=upload_mb)
     app.add_middleware(Guard, gate=gate, hosts=allowed, local_clients=signin.LOCAL_CLIENTS)
+    app.add_middleware(SecurityAndLogMiddleware, on_request=log_cb)
+
+    def _session_payload(user: dict[str, Any] | None) -> dict[str, Any]:
+        payload = session_view(gate, user)
+        if banner is not None:
+            payload["demo_banner"] = banner
+        return payload
+
+    def _read_upload(file: UploadFile) -> bytes:
+        data = file.file.read(upload_bytes + 1)
+        if len(data) > upload_bytes:
+            raise HTTPException(413, f"File larger than {upload_mb} MB.")
+        return data
+
+    def _require_ai() -> None:
+        if not ai_on:
+            raise HTTPException(403, "The AI helper is turned off on this server.")
 
     def by(request: Request) -> str | None:
         user = user_of(request)
@@ -316,7 +550,23 @@ def create_app(
         detail = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
         return JSONResponse({"detail": detail}, status_code=422)
 
-    # -- projects ------------------------------------------------------------------------------
+    # -- health & info -------------------------------------------------------------------------
+
+    @app.get("/healthz", dependencies=[need(PUBLIC)])
+    def healthz() -> dict[str, bool]:
+        """Process is alive; never touches PostgreSQL or the bucket."""
+        return {"ok": True}
+
+    @app.get("/readyz", dependencies=[need(PUBLIC)])
+    def readyz() -> Response:
+        """Database and bucket reachable; returns bare 503 with no detail otherwise."""
+        try:
+            ok = store.ready()
+        except Exception:
+            ok = False
+        if not ok:
+            return Response(status_code=503)
+        return JSONResponse({"ok": True})
 
     @app.get("/api/info", dependencies=[need("signed_in")])
     def info() -> dict[str, Any]:
@@ -325,6 +575,8 @@ def create_app(
             "rulesets": list_presets(),
             "profiles": list_profiles(),
             "layer_roles": list(ROLES),
+            "max_upload_mb": upload_mb,
+            "ai_enabled": ai_on,
         }
 
     @app.get("/api/about", dependencies=[need(PUBLIC)])
@@ -547,9 +799,7 @@ def create_app(
     ) -> dict[str, Any]:
         """Uploads a PDF (one page, a list such as "1,3-5", or "all") or a DXF."""
         store.meta(pid)
-        data = file.file.read(MAX_UPLOAD_BYTES + 1)
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "file larger than 200 MB")
+        data = _read_upload(file)
         filename = file.filename or "drawing"
         if _is_dxf(filename, data):
             return _upload_dxf(store, pid, filename, data)
@@ -727,9 +977,7 @@ def create_app(
         edits, reads the new file before changing anything stored (so an invalid file never drops
         the current drawing), and reports which edits no longer match."""
         entry = store.drawing_entry(pid, did)
-        data = file.file.read(MAX_UPLOAD_BYTES + 1)
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "file larger than 200 MB")
+        data = _read_upload(file)
         filename = file.filename or "drawing"
         is_dxf = _is_dxf(filename, data)
         if not is_dxf and not data.startswith(b"%PDF"):
@@ -1092,7 +1340,7 @@ def create_app(
         """Reads a BOQ workbook or CSV and returns its rows (from the ``sheets`` chosen, else
         every sheet); nothing is saved until the user adds the rows they want."""
         store.meta(pid)
-        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+        data = _read_upload(file)
         try:
             found = read_boq(data, file.filename or "boq.xlsx", sheets)
         except ValueError as exc:
@@ -1249,12 +1497,16 @@ def create_app(
     def settings() -> dict[str, Any]:
         from buildmetric.ai import load_settings
 
-        return {"ai": load_settings(data_dir).public(), "data_dir": str(data_dir.resolve())}
+        return {
+            "ai": {**load_settings(data_dir).public(), "enabled": ai_on},
+            "data_dir": str(data_dir.resolve()),
+        }
 
     @app.put("/api/settings", dependencies=[need("settings")])
     def update_settings(body: SettingsUpdate) -> dict[str, Any]:
         from buildmetric.ai import load_settings, save_settings
 
+        _require_ai()
         current = load_settings(data_dir)
         if body.model is not None:
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", body.model):
@@ -1269,10 +1521,11 @@ def create_app(
             current.api_key = key
         save_settings(data_dir, current)
         app.state.ai_model = None
-        return {"ai": current.public()}
+        return {"ai": {**current.public(), "enabled": ai_on}}
 
     @app.post("/api/settings/test", dependencies=[need("settings")])
     def test_settings() -> dict[str, Any]:
+        _require_ai()
         model = _ai(app, data_dir)
         from buildmetric.ai import AIError
 
@@ -1289,6 +1542,8 @@ def create_app(
     @app.post("/api/projects/{pid}/ai/boq", dependencies=[need("project.ai")])
     def ai_boq(pid: str, body: AiItems | None = None) -> dict[str, Any]:
         from buildmetric.ai import AIError, suggest_boq_mapping
+
+        _require_ai()
 
         items = (body.items if body and body.items is not None else None) or [
             {"code": i.get("code"), "unit": i.get("unit"), "description": i.get("description")}
@@ -1307,6 +1562,8 @@ def create_app(
     def ai_finishes(pid: str) -> dict[str, Any]:
         from buildmetric.ai import AIError, suggest_room_finishes
 
+        _require_ai()
+
         current = store.model(pid)
         names = [r.get("name") for r in current.get("rooms", []) if r.get("name")]
         items = current.get("boq_items", [])
@@ -1321,6 +1578,8 @@ def create_app(
     @app.post("/api/projects/{pid}/drawings/{did}/ai/layers", dependencies=[need("project.ai")])
     def ai_layers(pid: str, did: str) -> dict[str, Any]:
         from buildmetric.ai import AIError, suggest_layer_roles
+
+        _require_ai()
 
         layers = sorted(store.extraction(pid, did).layer_profile)
         model = _ai(app, data_dir)
@@ -1438,7 +1697,7 @@ def create_app(
         description, heading and place are kept."""
         store.estimate_meta(eid)
         estimate = _stored_estimate(store, eid)
-        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+        data = _read_upload(file)
         filename = file.filename or "boq.xlsx"
         try:
             found = read_boq(data, filename, sheets)
@@ -1588,7 +1847,7 @@ def create_app(
         entries in place on apply."""
         store.estimate_meta(eid)
         estimate = _stored_estimate(store, eid)
-        data = file.file.read(MAX_UPLOAD_BYTES + 1)
+        data = _read_upload(file)
         filename = file.filename or "original_ts.xlsx"
         try:
             found = read_boq(data, filename, sheets, mode="original")
@@ -1693,7 +1952,7 @@ def create_app(
     @app.get("/api/auth/session", dependencies=[need(PUBLIC)])
     def session(request: Request) -> dict[str, Any]:
         """Whether sign-in is on and who is signed in: the app asks this first."""
-        return session_view(gate, user_of(request))
+        return _session_payload(user_of(request))
 
     @app.post("/api/auth/login", dependencies=[need(PUBLIC)])
     def sign_in(body: SignIn, request: Request, response: Response) -> dict[str, Any]:
@@ -1715,7 +1974,7 @@ def create_app(
         accounts.end_session(request.cookies.get(COOKIE))
         set_session_cookie(request, response, accounts.start_session(user["login"]))
         accounts.log("signed in", user["login"], address=address)
-        return session_view(gate, signin.public(user))
+        return _session_payload(signin.public(user))
 
     @app.post("/api/auth/logout", dependencies=[need(PUBLIC)])
     def sign_out(request: Request, response: Response) -> dict[str, Any]:
@@ -1726,7 +1985,7 @@ def create_app(
         response.delete_cookie(
             COOKIE, path="/", httponly=True, samesite="lax", secure=request.url.scheme == "https"
         )
-        return session_view(gate, None)
+        return _session_payload(None)
 
     @app.post("/api/auth/password", dependencies=[need("signed_in")])
     def change_password(body: NewPassword, request: Request, response: Response) -> dict:

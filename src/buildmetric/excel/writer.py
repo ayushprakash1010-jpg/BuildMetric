@@ -385,11 +385,14 @@ def _money(
     total: bool = False,
     fill: str | None = None,
 ) -> None:
-    """An amount: its formula with the engine's value, or NO_AMOUNT where the engine has none."""
+    """An amount: its formula with the engine's value, or NO_AMOUNT where the engine has none,
+    filled as the status of its figure says."""
     if value is None:
         ws.write_string(row, col, NO_AMOUNT, styles.get("center", fill))
     else:
-        ws.write_formula(row, col, formula, styles.money(places, total=total), float(value))
+        ws.write_formula(
+            row, col, formula, styles.money(places, total=total, fill=fill), float(value)
+        )
 
 
 def _number_or_missing(
@@ -434,7 +437,7 @@ def _charge_rows(
         r = row + 1
         ws.write_string(row, label_col, _charge_text(section, index), styles.get("text"))
         ws.write_number(row, cols["pct"], float(charge.charge.percent), styles.get("percent"))
-        for kind, value, status in (
+        for kind, value, col_status in (
             ("agreement", charge.agreement, section.agreement_status),
             ("measured", charge.measured, section.measured_status),
         ):
@@ -455,7 +458,7 @@ def _charge_rows(
                 formula,
                 value,
                 places,
-                fill=FILL_FOR_STATUS.get(status),
+                fill=FILL_FOR_STATUS.get(col_status) if col_status else None,
             )
         ws.write_string(row, status_col, status.value, styles.get("text", fill))
         ws.write_string(row, remark_col, charge.charge.citation, styles.get("text"))
@@ -463,9 +466,9 @@ def _charge_rows(
     last = row
     ws.write_string(row, label_col, "Total with the charges", styles.get("total_label"))
     ws.write_string(row, status_col, status.value, styles.get("text", fill))
-    for kind, value in (
-        ("agreement", section.agreement_with_charges),
-        ("measured", section.measured_with_charges),
+    for kind, value, col_status in (
+        ("agreement", section.agreement_with_charges, section.agreement_status),
+        ("measured", section.measured_with_charges, section.measured_status),
     ):
         if kind in cols:
             c = xl_col_to_name(cols[kind])
@@ -478,6 +481,7 @@ def _charge_rows(
                 value,
                 places,
                 total=True,
+                fill=FILL_FOR_STATUS.get(col_status) if col_status else None,
             )
     return row + 1, row + 1
 
@@ -573,6 +577,7 @@ def _extra_items(
         section.measured_total,
         money,
         total=True,
+        fill=FILL_FOR_STATUS.get(section.measured_status),
     )
     status_fill = FILL_FOR_STATUS.get(section.measured_status)
     ws.write_string(row, status_col, section.measured_status.value, styles.get("text", status_fill))
@@ -715,6 +720,7 @@ def _priced_abstract(
             section.agreement_total,
             money,
             total=True,
+            fill=FILL_FOR_STATUS.get(section.agreement_status or Status.MISSING_INFO),
         )
         _money(
             ws,
@@ -725,6 +731,7 @@ def _priced_abstract(
             section.measured_total,
             money,
             total=True,
+            fill=FILL_FOR_STATUS.get(section.measured_status),
         )
         status_cell(
             row,
@@ -756,7 +763,8 @@ def _priced_abstract(
             row, 2, f"The extra items with their charges (sheet {EXTRA_ITEMS})", styles.get("text")
         )
         cell, value = extra
-        _money(ws, styles, row, ma_col, f"={cell}", value, money, total=True)
+        extra_fill = FILL_FOR_STATUS.get(amounts.extra.measured_status)
+        _money(ws, styles, row, ma_col, f"={cell}", value, money, total=True, fill=extra_fill)
         status_cell(row, amounts.extra.measured_status)
         extra_row = row + 1
         row += 1
@@ -806,6 +814,9 @@ def _priced_abstract(
             amounts.agreement_grand_total,
             total_places,
             total=True,
+            fill=FILL_FOR_STATUS.get(amounts.agreement_grand_status)
+            if amounts.agreement_grand_status
+            else None,
         )
         status_cell(row, amounts.agreement_grand_status)
         grand.append(
@@ -833,6 +844,7 @@ def _priced_abstract(
         amounts.measured_grand_total,
         total_places,
         total=True,
+        fill=FILL_FOR_STATUS.get(amounts.measured_grand_status),
     )
     status_cell(row, amounts.measured_grand_status)
     grand.append(

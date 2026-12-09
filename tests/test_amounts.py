@@ -711,6 +711,36 @@ def test_a_missing_rate_and_an_unpriced_item_in_the_workbook(tmp_path):
     assert ws[f"L{total}"].value == "MISSING_INFO"
 
 
+def test_charge_rows_state_the_worse_of_the_agreement_and_measured_status(tmp_path):
+    """Regression: the charge rows and the total with the charges said the measured status
+    (CALCULATED) over the fill of the worse agreement status (MISSING_INFO)."""
+    agreement = [dict(row) for row in AGREEMENT]
+    del agreement[1]["qty"]  # item 1: AGREEMENT_QTY_MISSING; every block measures it fully
+    result = run(priced(agreement=agreement))
+    section = result.amounts.agreement
+    assert (section.agreement_status, section.measured_status) == (
+        Status.MISSING_INFO,
+        Status.CALCULATED,
+    )
+    out = write_estimate_workbook(result, tmp_path / "qty.xlsx", generated_at=GENERATED_AT)
+    ws = openpyxl.load_workbook(out)["Abstract"]
+    total = _row(ws, 3, "Total of the agreement items")
+    with_charges = _row(ws, 3, "Total with the charges")
+    rows = [total + 1, total + 2, with_charges]  # premium, cess, total with the charges
+    assert [ws[f"L{r}"].value for r in rows] == ["MISSING_INFO"] * 3
+    missing_fill = "F8CBAD"
+    assert all(ws[f"L{r}"].fill.fgColor.rgb.endswith(missing_fill) for r in rows)
+    # Each amount keeps its own column's fill: the agreement's missing, the measured's not.
+    for r in (total, total + 1, total + 2, with_charges):
+        assert ws[f"G{r}"].fill.fgColor.rgb.endswith(missing_fill), r
+        assert not ws[f"K{r}"].fill.fgColor.rgb.endswith(missing_fill), r
+    # The value of the agreement is missing information too; the measured work priced is not.
+    value = _row(ws, 3, "Value of the agreement (grand total, to 0 decimals)")
+    measured = _row(ws, 3, "Measured work priced (grand total, to 0 decimals)")
+    assert (ws[f"L{value}"].value, ws[f"L{measured}"].value) == ("MISSING_INFO", "CALCULATED")
+    assert ws[f"G{value}"].fill.fgColor.rgb.endswith(missing_fill)
+
+
 def test_an_unpriced_estimate_keeps_its_abstract_of_quantities(tmp_path):
     result = run(priced(agreement=[], extra=[], charges={}))
     out = write_estimate_workbook(result, tmp_path / "plain.xlsx", generated_at=GENERATED_AT)

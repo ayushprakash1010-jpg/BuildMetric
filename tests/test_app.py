@@ -362,8 +362,8 @@ def test_all_pages_share_one_file(client, tmp_path):
     first, second = response.json()["added"]
     assert (first["page"], second["page"], second["file"]) == (0, 1, first["id"])
     assert (first["suggested_level"], second["suggested_level"]) == ("GF", "FF")
-    folder = tmp_path / "data" / "projects" / pid / "drawings"
-    assert len(list(folder.glob("*.pdf"))) == 1
+    files = client.app.state.store.blobs.files(f"projects/{pid}/drawings")
+    assert [f.name for f in files if f.name.endswith(".pdf")] == [f"{first['id']}.pdf"]
     # Deleting the page that owns the file hands it to the other page.
     client.delete(f"/api/projects/{pid}/drawings/{first['id']}")
     assert client.get(f"/api/projects/{pid}/drawings/{second['id']}/page.png").status_code == 200

@@ -297,9 +297,7 @@ def test_elevation_proposals_only_and_explicit_apply_endpoint(tmp_path):
 
     # A face with evidence from the plan keeps it when an elevation is applied onto it (so a
     # revision of the plan still finds the face); a face created here gets the elevation's.
-    from buildmetric.app.store import Store
-
-    store = Store(tmp_path / "data")
+    store = client.app.state.store
     plan_boxes = {"drawing": "plan", "page": 0, "boxes": [[10.0, 10.0, 200.0, 16.0]]}
     store.save_evidence(pid, {**store.evidence(pid), "GF-X1": plan_boxes})
     onto = client.post(

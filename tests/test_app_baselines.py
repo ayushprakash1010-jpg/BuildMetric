@@ -38,7 +38,7 @@ def _put(client, pid, model):
     assert client.put(f"/api/projects/{pid}/model", json=body).json()["problems"] == []
 
 
-def test_a_projects_baseline_is_frozen_once_and_compared_with_the_takeoff_now(client, data_dir):
+def test_a_projects_baseline_is_frozen_once_and_compared_with_the_takeoff_now(client):
     pid = _project(client, "Synthetic hall", BEFORE)
     _verify_all(client, pid)
     made = client.post(f"/api/projects/{pid}/baselines", json={"label": "Tender", "note": "as let"})
@@ -49,8 +49,9 @@ def test_a_projects_baseline_is_frozen_once_and_compared_with_the_takeoff_now(cl
     bid = entry["id"]
     assert bid.endswith("-tender")
     assert client.get(f"/api/projects/{pid}/baselines").json() == [entry]
-    stored = data_dir / "projects" / pid / "baselines" / f"{bid}.json"
-    frozen = stored.read_bytes()
+    docs, key = client.app.state.store.docs, f"projects/{pid}/baselines/{bid}.json"
+    frozen = docs.get(key)
+    assert frozen
 
     _put(client, pid, AFTER)
     changes = client.get(f"/api/projects/{pid}/baselines/{bid}/changes").json()
@@ -75,13 +76,13 @@ def test_a_projects_baseline_is_frozen_once_and_compared_with_the_takeoff_now(cl
     assert codes == ["VERIFICATION_LAPSED_SINCE_BASELINE"]
 
     # The baseline file is never touched by comparing, and has no route to change it.
-    assert stored.read_bytes() == frozen
+    assert docs.get(key) == frozen
     for method in ("PUT", "DELETE"):
         assert client.request(method, f"/api/projects/{pid}/baselines/{bid}").status_code == 405
 
     # A second baseline of the same name gets its own id; the first stays.
     again = client.post(f"/api/projects/{pid}/baselines", json={"label": "Tender"}).json()
-    assert again["id"] != bid and stored.read_bytes() == frozen
+    assert again["id"] != bid and docs.get(key) == frozen
     listed = [b["id"] for b in client.get(f"/api/projects/{pid}/baselines").json()]
     assert set(listed) == {bid, again["id"]}
 
@@ -98,7 +99,7 @@ def test_a_projects_baseline_is_frozen_once_and_compared_with_the_takeoff_now(cl
     assert any("with the changes since baseline 'Tender'" in str(d) for _, d in actions)
 
 
-def test_baselines_refuse_what_they_cannot_be(client, data_dir):
+def test_baselines_refuse_what_they_cannot_be(client):
     pid = _project(client, "Synthetic hall", BEFORE)
     assert client.post(f"/api/projects/{pid}/baselines", json={"label": " "}).status_code == 422
     assert (
@@ -108,8 +109,8 @@ def test_baselines_refuse_what_they_cannot_be(client, data_dir):
     assert client.get(f"/api/projects/{pid}/baselines/nope/changes").status_code == 404
     bid = client.post(f"/api/projects/{pid}/baselines", json={"label": "T"}).json()["id"]
     # A file broken by hand is reported, never read as a baseline.
-    path = data_dir / "projects" / pid / "baselines" / f"{bid}.json"
-    path.write_text('{"kind": "project"}', encoding="utf-8")
+    key = f"projects/{pid}/baselines/{bid}.json"
+    client.app.state.store.docs.put(key, b'{"kind": "project"}')
     broken = client.get(f"/api/projects/{pid}/baselines/{bid}/changes")
     assert broken.status_code == 422
     assert "is not readable" in broken.json()["detail"]["message"]

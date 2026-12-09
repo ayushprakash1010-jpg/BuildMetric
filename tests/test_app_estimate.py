@@ -5,7 +5,6 @@ with its problems, and the workbook of all blocks. Synthetic data."""
 from __future__ import annotations
 
 import io
-import shutil
 from decimal import Decimal as D
 
 import openpyxl
@@ -206,11 +205,14 @@ def test_a_block_that_cannot_be_measured_is_named_with_its_problems(client):
         assert any(p.startswith("B: boq_items") for p in detail["problems"])
 
 
-def test_a_project_removed_by_hand_is_reported_by_its_block(client, data_dir):
+def test_a_project_removed_by_hand_is_reported_by_its_block(client):
     a = _project(client, "Kept", BLOCK_A)
     gone = _project(client, "Removed later", BLOCK_B)
     eid = _estimate(client, ("A", a), ("B", gone))
-    shutil.rmtree(data_dir / "projects" / gone)  # the app has no delete: a folder removed
+    # The app has no delete: a project folder removed by hand.
+    store = client.app.state.store
+    for objects in (store.docs, store.blobs):
+        objects.delete_prefix(f"projects/{gone}")
 
     states = {s["id"]: s for s in client.get(f"/api/estimates/{eid}").json()["blocks"]}
     assert states["B"]["missing"] is True
@@ -313,13 +315,12 @@ def test_unknown_or_unsafe_estimate_ids_are_not_found(client):
     assert client.get("/api/estimates/nope/export.xlsx").status_code == 404
 
 
-def test_an_estimate_file_broken_by_hand_is_reported(client, data_dir):
+def test_an_estimate_file_broken_by_hand_is_reported(client):
     a = _project(client, "One", BLOCK_A)
     eid = _estimate(client, ("A", a))
-    (data_dir / "estimates" / eid / "estimate.yaml").write_text(
-        "info: {name_of_work: x}\nblocks: [{id: 'A?', name: A, project: " + a + "}]\n",
-        encoding="utf-8",
-    )
+    docs, key = client.app.state.store.docs, f"estimates/{eid}/estimate.yaml"
+    text = "info: {name_of_work: x}\nblocks: [{id: 'A?', name: A, project: " + a + "}]\n"
+    docs.put(key, text.encode("utf-8"))
     response = client.get(f"/api/estimates/{eid}")
     assert response.status_code == 422
     detail = response.json()["detail"]
@@ -332,7 +333,7 @@ def test_an_estimate_file_broken_by_hand_is_reported(client, data_dir):
     log = client.get(f"/api/estimates/{eid}/audit").json()
     assert log[0]["detail"] == ["the stored estimate was not valid: replaced"]
     # Not even YAML: said so, and mended the same way.
-    (data_dir / "estimates" / eid / "estimate.yaml").write_text("info: [", encoding="utf-8")
+    docs.put(key, b"info: [")
     broken = client.get(f"/api/estimates/{eid}").json()["detail"]
     assert broken["problems"][0].startswith("not valid YAML")
     assert client.put(f"/api/estimates/{eid}", json=fixed).status_code == 200

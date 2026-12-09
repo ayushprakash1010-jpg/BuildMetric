@@ -871,6 +871,16 @@ def _show(value: object) -> str:
     return "" if value is None else str(value)
 
 
+#: What ``serve`` and ``doctor`` say when BUILDMETRIC_AUTH holds anything else.
+AUTH_MODE_ERROR = "BUILDMETRIC_AUTH is 'required' or 'off'"
+
+
+def _auth_mode() -> str | None:
+    """BUILDMETRIC_AUTH as ``serve`` reads it: "" (unset), "off" or "required"; None otherwise."""
+    mode = os.environ.get("BUILDMETRIC_AUTH", "").strip().lower()
+    return mode if mode in ("", "off", "required") else None
+
+
 def _serve(args: argparse.Namespace) -> int:
     import threading
     import webbrowser
@@ -878,11 +888,11 @@ def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from buildmetric.app import auth, create_app
-    from buildmetric.app.api import runtime_options
+    from buildmetric.app.api import runtime_options, source_url_option
 
-    mode = os.environ.get("BUILDMETRIC_AUTH", "").strip().lower()
-    if mode not in ("", "off", "required"):
-        print("error: BUILDMETRIC_AUTH is 'required' or 'off'", file=sys.stderr)
+    mode = _auth_mode()
+    if mode is None:
+        print(f"error: {AUTH_MODE_ERROR}", file=sys.stderr)
         return EXIT_INPUT_ERROR
     required = args.auth or mode == "required"
     if args.port is not None:
@@ -902,6 +912,7 @@ def _serve(args: argparse.Namespace) -> int:
         return EXIT_INPUT_ERROR
     try:
         max_upload_mb, demo_banner, ai_enabled = runtime_options()
+        source_url_option()  # read again by create_app; refused here before anything starts
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_INPUT_ERROR
@@ -1212,6 +1223,7 @@ def _doctor(args: argparse.Namespace) -> int:
     import shutil
 
     from buildmetric.app import auth, hosted
+    from buildmetric.app.api import runtime_options, source_url_option
     from buildmetric.drawing import dwg, ocr
 
     problems: list[str] = []
@@ -1296,7 +1308,16 @@ def _doctor(args: argparse.Namespace) -> int:
                 "run `buildmetric storage upgrade-schemas`"
             )
 
-    if os.environ.get("BUILDMETRIC_AUTH", "").strip().lower() in ("1", "true", "required"):
+    for check in (runtime_options, source_url_option):
+        try:
+            check()
+        except ValueError as exc:
+            problems.append(str(exc))
+
+    auth_mode = _auth_mode()
+    if auth_mode is None:
+        problems.append(AUTH_MODE_ERROR)
+    elif auth_mode == "required":
         opened = _open_store(args)
         if not isinstance(opened, int):
             store, _ = opened

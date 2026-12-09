@@ -1,9 +1,13 @@
 """Explicit stored-schema versioning and migrations for projects and estimates (M10g).
 
-Models and estimates carry ``schema_version`` (currently ``"0.1"``). Missing or ``"0.0"``
-entries are deterministically upgraded in memory on load and can be upgraded in place on disk
-after taking a snapshot; future or unrecognized versions fail loudly instead of silently
-dropping fields.
+Models and estimates carry ``schema_version`` (currently ``"0.1"``). A missing one (called
+``"0.0"`` here) or an explicit ``"0.0"`` is stamped ``"0.1"`` in memory on load, and can be
+stamped in place on disk after taking a snapshot; future or unrecognized versions fail loudly
+instead of silently dropping fields.
+
+An upgrade changes the version only, never the content: no format older than 0.1 exists, so
+there is nothing to translate. In particular a ``null`` list stays ``null``, and validation
+refuses it as before (CLAUDE.md rules 4 and 8: no silent defaults, a typo fails loudly).
 """
 
 from __future__ import annotations
@@ -17,38 +21,6 @@ CURRENT_ESTIMATE_SCHEMA = "0.1"
 
 SUPPORTED_MODEL_SCHEMAS = frozenset({"0.0", "0.1"})
 SUPPORTED_ESTIMATE_SCHEMAS = frozenset({"0.0", "0.1"})
-
-_MODEL_LIST_FIELDS = (
-    "levels",
-    "opening_types",
-    "rooms",
-    "openings",
-    "walls",
-    "beams",
-    "external_faces",
-    "footing_types",
-    "footings",
-    "column_types",
-    "columns",
-    "frame_beams",
-    "slabs",
-    "lintels",
-    "staircases",
-    "extra_height_areas",
-    "bar_groups",
-    "boq_items",
-)
-
-_ESTIMATE_LIST_FIELDS = (
-    "blocks",
-    "agreement",
-    "extra_items",
-    "original",
-    "progress",
-    "adjustments",
-    "materials",
-    "consumption",
-)
 
 
 class SchemaVersionError(ValueError):
@@ -102,10 +74,6 @@ def upgrade_model_data(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[str
     else:
         notes.append(f"upgraded schema_version {ver} -> {CURRENT_MODEL_SCHEMA}")
     data["schema_version"] = CURRENT_MODEL_SCHEMA
-    for key in _MODEL_LIST_FIELDS:
-        if key in data and data[key] is None:
-            data[key] = []
-            notes.append(f"normalized null {key} -> []")
     return data, notes
 
 
@@ -132,11 +100,4 @@ def upgrade_estimate_data(raw: Mapping[str, Any]) -> tuple[dict[str, Any], list[
     else:
         notes.append(f"upgraded schema_version {ver} -> {CURRENT_ESTIMATE_SCHEMA}")
     data["schema_version"] = CURRENT_ESTIMATE_SCHEMA
-    for key in _ESTIMATE_LIST_FIELDS:
-        if key in data and data[key] is None:
-            data[key] = []
-            notes.append(f"normalized null {key} -> []")
-    if "charges" in data and data["charges"] is None:
-        data["charges"] = {}
-        notes.append("normalized null charges -> {}")
     return data, notes

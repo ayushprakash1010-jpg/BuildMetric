@@ -10,7 +10,9 @@ the workbook.
 
 1. Install [uv](https://docs.astral.sh/uv/) once.
 2. On Windows, double-click `BuildMetric.bat`. Otherwise run `uv run buildmetric serve` in the
-   BuildMetric folder.
+   BuildMetric folder. `BuildMetric.bat` runs `uv run` (which first updates the environment) and,
+   only without uv, the `.venv` an earlier `uv sync` made; `BuildMetric.bat doctor` checks the
+   setup instead.
 3. The app opens at http://localhost:8765. Projects are kept in the `data` folder on this
    computer, and nothing is uploaded anywhere. The one exception is the optional AI helper:
    see the AI helper section below.
@@ -39,7 +41,10 @@ On the **Drawings** tab, upload either of these:
   the scale from two points of a known dimension, use the **Draw** tools (`draw room`,
   `draw wall`, `draw opening`, or structural draw tools) to trace spaces directly over the scan,
   and optionally tick **ocr** to read one cropped text/schedule box locally with Tesseract as an
-  unconfirmed proposal.
+  unconfirmed proposal. An image may have up to 80 million pixels (about A1 at 300 DPI), counted
+  from the image itself, whatever DPI it declares; scan larger sheets in parts or at a lower
+  resolution. The draw tools appear on a scan once its scale is set; on a vector drawing they
+  appear once walls (or structural members) are read, after the layer roles are set.
 
 For a PDF with several sheets, enter the pages to read: `1`, `1,3-5` or `all`. Each page is
 read on its own.
@@ -1038,7 +1043,9 @@ use the stores; the AI settings stay in the data folder on the computer the app 
 For a containerized zero-cost demo (Docker, Neon PostgreSQL, Cloudflare R2, and Cloudflare Tunnel
 or Render/Koyeb), see `deploy/demo/README.md` (`BUILDMETRIC_BOOTSTRAP_OWNER`,
 `BUILDMETRIC_DEMO_BANNER`, `BUILDMETRIC_MAX_UPLOAD_MB`, `BUILDMETRIC_AI`, `BUILDMETRIC_SOURCE_URL`,
-`/healthz`, `/readyz`).
+`/healthz`, `/readyz`). The first owner's password (`BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD`) is
+blank in `deploy/demo/.env.example`: choose your own; the app refuses to start without one, and
+refuses one containing `REPLACE`, the placeholders of that public file.
 
 ### Backups, schema upgrades and `doctor`
 
@@ -1056,12 +1063,18 @@ To back up one project or one estimate (with its block projects, excluding user 
     uv run buildmetric storage restore backup.zip --data restored-data
     uv run --extra hosted buildmetric storage restore backup.zip --store hosted
 
-Every file's path, size and SHA-256 is verified when writing and reading back. Check your setup,
+Every file's path, size and SHA-256 is verified when writing and reading back. A full backup
+holds the user accounts with their password hashes, and the audit logs: keep it as private as the
+data itself (a `--project` or `--estimate` backup has no accounts). Check your setup,
 stored schema versions, optional local tools and auth configuration at any time with:
 
     uv run buildmetric doctor --data data
     uv run buildmetric storage upgrade-schemas --data data --dry-run
     uv run buildmetric storage upgrade-schemas --data data
+
+An upgrade only stamps the current `schema_version` on models and estimates saved without one: it
+changes nothing else. A `null` list (for example `openings:` with nothing after it) is still an
+error to fix, not an empty list.
 
 ## What BuildMetric does not do yet
 

@@ -2509,7 +2509,10 @@ function viewer(ex, opts = {}) {
   const whole = ex.region ? h("button", { class: "small", onclick: () => { vb = { x: 0, y: 0, w: W, h: H }; setVb(); } }, "Whole page") : null;
 
   let onLines = () => {};
-  const canDraw = onPick && (g || st || (ex.scale.mm_per_pt && ex.kind !== "elevation"));
+  // Draw tools: on what was read (walls and rooms, or structure), or on a calibrated scan, where
+  // everything is traced by hand. A vector page that read nothing would keep the shapes drawn
+  // but never apply them (its wall layers need roles first).
+  const canDraw = onPick && (g || st || (ex.is_raster && ex.scale.mm_per_pt && ex.kind !== "elevation"));
   const el = h(
     "div",
     { class: "viewer" },

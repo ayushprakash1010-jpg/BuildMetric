@@ -152,6 +152,33 @@ def test_bootstrap_owner_refuses_conflicts_and_bad_settings(
     assert code == cli.EXIT_INPUT_ERROR
     assert "BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD" in capsys.readouterr().err
 
+    # A password still holding the published example's placeholder is refused (audit
+    # 2026-12-10: deploy/demo/.env.example is public, so that would be a known owner password),
+    # from the variable or from a file, without echoing it; nobody is created.
+    for placeholder in ("REPLACE_WITH_LONG_PASSPHRASE", "my REPLACE_ME passphrase"):
+        clean_env(
+            {
+                "BUILDMETRIC_BOOTSTRAP_OWNER": "olive",
+                "BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD": placeholder,
+            }
+        )
+        code = cli.main(["serve", "--auth", "--no-browser", "--data", str(data2)])
+        err = capsys.readouterr().err
+        assert code == cli.EXIT_INPUT_ERROR and "placeholder" in err and placeholder not in err
+    os.environ.pop("BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD", None)
+    pw_file = tmp_path / "placeholder.txt"
+    pw_file.write_text("REPLACE_WITH_LONG_PASSPHRASE\n", encoding="utf-8")
+    clean_env(
+        {
+            "BUILDMETRIC_BOOTSTRAP_OWNER": "olive",
+            "BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD_FILE": str(pw_file),
+        }
+    )
+    with pytest.raises(auth.AuthError, match="placeholder"):
+        auth.bootstrap_owner_from_env(auth.Accounts(Store(data2).docs))
+    os.environ.pop("BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD_FILE", None)
+    assert auth.Accounts(Store(data2).docs).user("olive") is None and not started
+
     # Valid bootstrap succeeds through `serve --auth` without printing the secret.
     clean_env(
         {
@@ -435,3 +462,51 @@ def test_optional_source_url_for_agpl_about_page(tmp_path, monkeypatch):
     monkeypatch.setenv("BUILDMETRIC_SOURCE_URL", "javascript:alert(1)")
     with pytest.raises(ValueError, match="BUILDMETRIC_SOURCE_URL"):
         create_app(tmp_path / "d3")
+
+
+def test_serve_refuses_a_bad_source_url_cleanly(tmp_path, clean_env, capsys, monkeypatch):
+    """Audit 2026-12-10: create_app raised the ValueError after `serve` had checked its other
+    settings, so a bad BUILDMETRIC_SOURCE_URL ended in a traceback. Now a one-line error."""
+    import uvicorn
+
+    started = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: started.append(app))
+    clean_env({"BUILDMETRIC_SOURCE_URL": "ftp://example.org/src"})
+    code = cli.main(["serve", "--no-browser", "--data", str(tmp_path / "data")])
+    err = capsys.readouterr().err
+    assert code == cli.EXIT_INPUT_ERROR and not started
+    assert err.strip() == "error: BUILDMETRIC_SOURCE_URL must be an http:// or https:// URL"
+    assert not (tmp_path / "data").exists()  # refused before the store is opened
+
+
+def test_a_streamed_body_over_the_limit_gets_413_through_the_whole_app(tmp_path):
+    """Audit 2026-12-10: a body without Content-Length (chunked) that passed the limit was cut
+    off, but FastAPI turned the middleware's error into a 400 "There was an error parsing the
+    body". Through the real app (middleware, FastAPI form parsing, route) it is now the 413
+    that a Content-Length over the limit gets."""
+    client = TestClient(create_app(tmp_path / "data", max_upload_mb=1))
+    pid = client.post("/api/projects", json={"name": "Chunked"}).json()["id"]
+    boundary = "bmchunkedtest"
+    head = (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="big.pdf"\r\n'
+        "Content-Type: application/pdf\r\n\r\n%PDF"
+    ).encode()
+
+    def body(chunks: int):
+        yield head
+        for _ in range(chunks):  # 100 KiB each
+            yield b"0" * (100 * 1024)
+        yield f"\r\n--{boundary}--\r\n".encode()
+
+    headers = {"content-type": f"multipart/form-data; boundary={boundary}"}
+    # 1.2 MB > 1 MB + 64 KiB of headroom.
+    resp = client.post(f"/api/projects/{pid}/drawings", content=body(12), headers=headers)
+    assert "content-length" not in {k.lower() for k in resp.request.headers}
+    assert resp.status_code == 413
+    assert resp.json() == {"detail": "File larger than 1 MB."}
+    assert client.get(f"/api/projects/{pid}").json()["meta"].get("drawings", []) == []
+
+    # Under the limit, the same streamed form reaches the route (which then reads the file:
+    # not a real PDF, so a 400 from the reader, not from the body limit).
+    resp = client.post(f"/api/projects/{pid}/drawings", content=body(2), headers=headers)
+    assert resp.status_code == 400 and "larger than" not in resp.text

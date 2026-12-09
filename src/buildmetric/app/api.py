@@ -129,7 +129,9 @@ _MANAGED_SECURITY_HEADER_NAMES = frozenset(
 _LOG_LOCK = threading.Lock()
 
 
-def _source_url(env: Mapping[str, str] = os.environ) -> str | None:
+def source_url_option(env: Mapping[str, str] = os.environ) -> str | None:
+    """``BUILDMETRIC_SOURCE_URL``, the About page's source link: None when unset; ValueError when
+    it is not an http(s) URL (``buildmetric serve`` and ``doctor`` report that cleanly)."""
     raw = (env.get(ENV_SOURCE_URL) or "").strip()
     if not raw:
         return None
@@ -162,8 +164,13 @@ def runtime_options(env: Mapping[str, str] = os.environ) -> tuple[int, str | Non
     return max_upload_mb, banner, ai_enabled
 
 
-class _BodyTooLarge(Exception):
-    pass
+class _BodyTooLarge(HTTPException):
+    """A body past the limit, found while it streams in (no Content-Length). An HTTPException so
+    that FastAPI, which turns any other error raised while it parses a form into a 400 "error
+    parsing the body", passes it on and the client gets the 413 it should."""
+
+    def __init__(self, max_upload_mb: int) -> None:
+        super().__init__(413, f"File larger than {max_upload_mb} MB.")
 
 
 class BodyLimitMiddleware:
@@ -204,7 +211,7 @@ class BodyLimitMiddleware:
             if message["type"] == "http.request":
                 seen += len(message.get("body", b""))
                 if seen > self.max_body_bytes:
-                    raise _BodyTooLarge
+                    raise _BodyTooLarge(self.max_upload_mb)
             return message
 
         async def tracked_send(message: Message) -> None:
@@ -477,7 +484,7 @@ def create_app(
     data_dir = Path(data_dir)
     store = store or Store(data_dir)
     env_upload_mb, env_banner, env_ai = runtime_options()
-    src_url = _source_url()
+    src_url = source_url_option()
     upload_mb = env_upload_mb if max_upload_mb is None else max_upload_mb
     if upload_mb < 1:
         raise ValueError(f"max_upload_mb must be at least 1 (got {upload_mb})")

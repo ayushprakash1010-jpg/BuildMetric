@@ -5,12 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
 import pytest
 import yaml
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from buildmetric.app import backup, create_app, transfer
 from buildmetric.app.objects import LocalObjects, MemoryObjects
@@ -52,13 +56,11 @@ def test_schema_upgrade_from_legacy_and_refusal_of_future_versions(tmp_path):
         items=[item("24", "brickwork", "Sqm")],
     ).model_dump(mode="json")
     legacy.pop("schema_version", None)
-    legacy["beams"] = None
     snapshot_input = dict(legacy)
     upgraded, notes = upgrade_model_data(legacy)
     assert legacy == snapshot_input  # pure: never mutates caller dict
-    assert upgraded["schema_version"] == CURRENT_MODEL_SCHEMA
-    assert upgraded["beams"] == []
-    assert any("schema_version" in n for n in notes)
+    assert upgraded == {**legacy, "schema_version": CURRENT_MODEL_SCHEMA}  # the version only
+    assert notes == [f"added schema_version {CURRENT_MODEL_SCHEMA}"]
 
     explicit_old = {**legacy, "schema_version": "0.0"}
     upgraded2, notes2 = upgrade_model_data(explicit_old)
@@ -81,14 +83,10 @@ def test_schema_upgrade_from_legacy_and_refusal_of_future_versions(tmp_path):
         "schema_version": "0.0",
         "info": {"name_of_work": "Legacy Block"},
         "blocks": [{"id": "B1", "name": "Block 1", "model": "future.yaml"}],
-        "agreement": None,
-        "charges": None,
     }
     est_up, est_notes = upgrade_estimate_data(est_legacy)
-    assert est_up["schema_version"] == CURRENT_ESTIMATE_SCHEMA
-    assert est_up["agreement"] == []
-    assert est_up["charges"] == {}
-    assert any("0.0 -> 0.1" in n for n in est_notes)
+    assert est_up == {**est_legacy, "schema_version": CURRENT_ESTIMATE_SCHEMA}
+    assert est_notes == [f"upgraded schema_version 0.0 -> {CURRENT_ESTIMATE_SCHEMA}"]
     est_obj = Estimate.model_validate(est_up)
     assert est_obj.schema_version == CURRENT_ESTIMATE_SCHEMA
 
@@ -99,6 +97,52 @@ def test_schema_upgrade_from_legacy_and_refusal_of_future_versions(tmp_path):
     )
     with pytest.raises(SchemaVersionError, match=r"9\.0"):
         load_estimate(est_future_yaml)
+
+
+def test_a_null_list_is_refused_with_or_without_a_schema_version(tmp_path):
+    """Audit 2026-12-10: the 0.0 -> 0.1 upgrade once turned null lists into [], so a model
+    without schema_version and ``openings: null`` measured with no openings (plaster and paint
+    lost every deduction, with warnings only) where it had been a validation error. The upgrade
+    now stamps the version only, so every path refuses a null list as strict validation does
+    (CLAUDE.md rules 4 and 8)."""
+    base = make_model(
+        walls=[wall("W1", 3000, 115)],
+        items=[item("24", "brickwork", "Sqm")],
+    ).model_dump(mode="json")
+    for version in (None, "0.0", "0.1"):
+        raw = {k: v for k, v in base.items() if k != "schema_version"}
+        if version is not None:
+            raw["schema_version"] = version
+        for key in ("openings", "walls", "rooms"):
+            broken = {**raw, key: None}
+            model, problems = validate_model_data(broken)
+            assert model is None, (version, key)
+            assert problems == [f"{key}: Input should be a valid list"], (version, key, problems)
+            path = tmp_path / f"{key}_{version}.yaml"
+            path.write_text(yaml.safe_dump(broken, sort_keys=False), encoding="utf-8")
+            with pytest.raises(ValidationError, match=key):
+                load_model(path)
+
+    estimate = {
+        "info": {"name_of_work": "Legacy Block"},
+        "blocks": [{"id": "B1", "name": "Block 1", "model": "m.yaml"}],
+    }
+    for key in ("agreement", "extra_items", "progress"):
+        with pytest.raises(ValidationError, match=key):
+            Estimate.model_validate(upgrade_estimate_data({**estimate, key: None})[0])
+
+    # In the app: a stored model without schema_version and with a null list is reported as an
+    # incomplete model (422), never measured.
+    data = tmp_path / "data"
+    store = Store(data)
+    pid = store.create_project("Null openings")["id"]
+    raw = {k: v for k, v in base.items() if k != "schema_version"}
+    store.docs.put(
+        f"projects/{pid}/model.yaml", yaml.safe_dump({**raw, "openings": None}).encode("utf-8")
+    )
+    resp = TestClient(create_app(data, store=store)).post(f"/api/projects/{pid}/takeoff")
+    assert resp.status_code == 422
+    assert "openings: Input should be a valid list" in resp.json()["detail"]["problems"]
 
 
 def test_store_upgrade_schemas_snapshots_audits_and_refuses_atomically(tmp_path, capsys):
@@ -120,10 +164,11 @@ def test_store_upgrade_schemas_snapshots_audits_and_refuses_atomically(tmp_path,
     }
     store.docs.put(f"projects/{p1}/model.yaml", yaml.safe_dump(old_model).encode("utf-8"))
 
-    # Reading in memory upgrades safely without touching disk.
+    # Reading in memory upgrades safely without touching disk: the version is stamped, and the
+    # null list stays null (nothing is invented; validation still refuses it).
     loaded = store.model(p1)
     assert loaded["schema_version"] == "0.1"
-    assert loaded["beams"] == []
+    assert loaded["beams"] is None
     assert store.history(p1) == []
 
     # Upgrade on disk via CLI snapshots the prior YAML first and writes an audit line.
@@ -137,8 +182,7 @@ def test_store_upgrade_schemas_snapshots_audits_and_refuses_atomically(tmp_path,
     assert len(store.history(p1)) == 1
     assert any("schema upgrade" in entry["action"] for entry in store.audit_log(p1))
     disk = yaml.safe_load(store.model_bytes(p1))
-    assert disk["schema_version"] == "0.1"
-    assert disk["beams"] == []
+    assert disk == {**old_model, "schema_version": "0.1"}
 
     # A future schema_version anywhere in the store refuses upgrade-schemas before writes,
     # and the web app returns HTTP 400 rather than crashing with 500.
@@ -359,6 +403,27 @@ def test_doctor_reports_health_and_detects_problems(clean_env, capsys, tmp_path)
     assert main(["doctor", "--data", str(data)]) == 1
     assert "no active owner" in capsys.readouterr().err
 
+    # BUILDMETRIC_AUTH is read as `serve` reads it: "1" or "true" is not a setting serve accepts,
+    # so doctor reports it instead of treating it as sign-in required.
+    for value in ("1", "true", "yes"):
+        clean_env({"BUILDMETRIC_AUTH": value})
+        assert main(["doctor", "--data", str(data)]) == 1
+        err = capsys.readouterr().err
+        assert "BUILDMETRIC_AUTH is 'required' or 'off'" in err and "no active owner" not in err
+    clean_env({"BUILDMETRIC_AUTH": "off"})
+    assert main(["doctor", "--data", str(data)]) == 0
+    capsys.readouterr()
+
+    # Runtime settings serve would refuse are problems for doctor too.
+    os.environ.pop("BUILDMETRIC_AUTH", None)
+    clean_env({"BUILDMETRIC_SOURCE_URL": "javascript:alert(1)", "BUILDMETRIC_AI": "maybe"})
+    assert main(["doctor", "--data", str(data)]) == 1
+    err = capsys.readouterr().err
+    assert "BUILDMETRIC_SOURCE_URL must be an http:// or https:// URL" in err
+    assert "BUILDMETRIC_AI is 'on' or 'off'" in err
+    os.environ.pop("BUILDMETRIC_SOURCE_URL", None)
+    os.environ.pop("BUILDMETRIC_AI", None)
+
     # Future stored schema fails doctor.
     clean_env({})
     store = Store(data)
@@ -377,3 +442,55 @@ def test_windows_batch_launcher_present_and_well_formed():
     assert "BUILDMETRIC_DATA" in text
     assert ".venv\\Scripts\\buildmetric.exe" in text
     assert "doctor" in text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="runs BuildMetric.bat with cmd.exe")
+def test_windows_batch_launcher_runs_from_any_folder_and_keeps_exit_codes(tmp_path):
+    """Audit 2026-12-10: the launcher lost doctor's exit code (%ERRORLEVEL% read inside a ( )
+    block before the command ran), broke on a folder with spaces or parentheses, and ran .venv
+    before uv (skipping uv's sync). Runs the real file from "Build Metric (x86) & Co": uv first
+    (a fake uv.cmd exiting 7), the .venv when uv is missing (a stand-in exe), else a message."""
+    bat = Path(__file__).resolve().parents[1] / "BuildMetric.bat"
+    raw = bat.read_bytes()
+    assert raw.count(b"\r\n") == raw.count(b"\n"), "cmd.exe labels need CRLF line ends"
+    base = tmp_path / "launch"
+    root = base / "Build Metric (x86) & Co"
+    (root / ".venv" / "Scripts").mkdir(parents=True)
+    shutil.copy(bat, root / "BuildMetric.bat")
+    fake_bin = base / "fake bin"
+    fake_bin.mkdir()
+    (fake_bin / "uv.cmd").write_bytes(b'@echo off\r\necho %*> "%~dp0args.txt"\r\nexit /b 7\r\n')
+    system32 = Path(os.environ["SYSTEMROOT"]) / "System32"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BUILDMETRIC_")}
+
+    def launch(path: str, *args: str) -> tuple[int, str]:
+        env["PATH"] = path
+        # cmd /c strips the outer quotes: the inner ones keep the path in one piece.
+        line = f'cmd /d /c ""{root / "BuildMetric.bat"}" {" ".join(args)}"'
+        done = subprocess.run(
+            line, cwd=base, env=env, input=b"\r\n", capture_output=True, timeout=120
+        )
+        return done.returncode, done.stdout.decode("mbcs", "replace")
+
+    def uv_args() -> str:
+        return (fake_bin / "args.txt").read_text(encoding="mbcs").strip()
+
+    data_arg = f'--data "{root / "data"}"'
+    code, _ = launch(f"{fake_bin};{system32}", "doctor")
+    assert code == 7  # uv's exit code, kept
+    assert uv_args() == f"run buildmetric doctor {data_arg}"
+    assert (root / "data").is_dir()
+
+    code, out = launch(f"{fake_bin};{system32}", "--port", "9999")
+    assert code == 7 and "BuildMetric exited with code 7" in out
+    assert uv_args() == f"run buildmetric serve {data_arg} --port 9999"
+
+    # Without uv the .venv's buildmetric.exe runs as it is; choice.exe stands in for it (it
+    # exits 255 on arguments it does not know), so the exit code shows that it ran.
+    shutil.copy(system32 / "choice.exe", root / ".venv" / "Scripts" / "buildmetric.exe")
+    code, out = launch(str(system32), "doctor")
+    assert code == 255 and "uv was not found" in out
+
+    (root / ".venv" / "Scripts" / "buildmetric.exe").unlink()
+    code, out = launch(str(system32))
+    assert code == 1 and "could not find" in out

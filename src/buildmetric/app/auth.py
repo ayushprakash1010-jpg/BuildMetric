@@ -141,6 +141,9 @@ PUBLIC_PREFIXES = ("/api/about/licences/",)
 ENV_BOOTSTRAP_OWNER = "BUILDMETRIC_BOOTSTRAP_OWNER"
 ENV_BOOTSTRAP_PASSWORD = "BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD"
 ENV_BOOTSTRAP_PASSWORD_FILE = "BUILDMETRIC_BOOTSTRAP_OWNER_PASSWORD_FILE"
+#: Placeholders in the published example settings (deploy/demo/.env.example) start with this; a
+#: bootstrap password containing it is refused.
+BOOTSTRAP_PLACEHOLDER = "REPLACE"
 
 
 def is_public(path: str) -> bool:
@@ -833,6 +836,14 @@ def bootstrap_owner(accounts: Accounts, *, login: str, password: str | None = No
             raise AuthError(
                 f"{ENV_BOOTSTRAP_OWNER} needs {ENV_BOOTSTRAP_PASSWORD} or "
                 f"{ENV_BOOTSTRAP_PASSWORD_FILE} when no active owner exists"
+            )
+        if BOOTSTRAP_PLACEHOLDER in password:
+            # The example settings are public: a placeholder left in place would be a known
+            # password on a server others can reach.
+            raise AuthError(
+                f"the bootstrap owner's password still holds an example placeholder (it contains "
+                f"{BOOTSTRAP_PLACEHOLDER!r}): set a passphrase of your own in "
+                f"{ENV_BOOTSTRAP_PASSWORD} or {ENV_BOOTSTRAP_PASSWORD_FILE}"
             )
         try:
             accounts.add_user(clean, name=clean, role="owner", password=password, by="(bootstrap)")

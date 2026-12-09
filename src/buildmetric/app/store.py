@@ -112,6 +112,15 @@ class Store:
         self.docs: ObjectStore = docs
         self.blobs: ObjectStore = blobs
 
+    def ready(self) -> bool:
+        """Whether every underlying object store answers."""
+        stores = (self.docs, self.blobs) if self.blobs is not self.docs else (self.docs,)
+        for backend in stores:
+            check = getattr(backend, "ready", None)
+            if check is not None and not check():
+                return False
+        return True
+
     # -- projects ------------------------------------------------------------------------------
 
     def list_projects(self) -> list[dict[str, Any]]:

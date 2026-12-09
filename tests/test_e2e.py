@@ -123,7 +123,9 @@ def test_journey(server, browser, tmp_path):
         )
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     # -- project and drawing ---------------------------------------------------------------
     page.goto(server + "/")
@@ -212,7 +214,7 @@ def test_journey(server, browser, tmp_path):
     rows = page.locator("table tr", has_text="floor.pdf")
     assert rows.count() == 2
     page.locator("tr.sub").get_by_role("button", name="Delete").click()  # confirm accepted
-    page.wait_for_function("document.querySelectorAll('tr.sub').length === 0")
+    page.wait_for_function("() => document.querySelectorAll('tr.sub').length === 0")
     page.locator("table tr", has_text="floor.pdf").first.locator("a").click()
     region.get_by_text("Reading a region of the page").wait_for(timeout=60000)
 
@@ -419,7 +421,9 @@ def test_structural_journey(server, browser, tmp_path):
         )
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     page.goto(server + "/")
     page.locator("input[placeholder^='e.g.']").fill("E2E structural frame")
@@ -559,7 +563,9 @@ def test_framing_journey(server, browser, tmp_path):
         )
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     page.goto(server + "/")
     page.locator("input[placeholder^='e.g.']").fill("E2E framing")
@@ -677,7 +683,9 @@ def test_reinforcement_journey(server, browser, tmp_path):
         )
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     def labelled(scope, text):
         return scope.locator("label.field", has_text=text)
@@ -859,7 +867,7 @@ def test_reinforcement_journey(server, browser, tmp_path):
 
     # Reinforcement -> Takeoff: the line that weighs these bars (12 mm at FDN) ...
     r1.get_by_role("button", name="Lines").click()
-    page.wait_for_function("state.tab === 'takeoff'", timeout=60000)
+    page.wait_for_function("() => state.tab === 'takeoff'", timeout=60000)
     panel("Bar bending schedule").wait_for(timeout=60000)
     focused = page.locator("#main tr.focus")
     assert focused.count() == 1
@@ -867,14 +875,14 @@ def test_reinforcement_journey(server, browser, tmp_path):
     assert "FDN" in cells(focused)[1] and "0.099456" in cells(focused)[7]
     # ... and back: the bars of that line, every 12 mm group at FDN.
     focused.get_by_role("button", name="Bars", exact=True).click()
-    page.wait_for_function("state.tab === 'reinforcement'")
+    page.wait_for_function("() => state.tab === 'reinforcement'")
     page.locator("tr[data-group='FDN-F1-R1']").wait_for()
     shown = page.locator("tr[data-group]").evaluate_all("rows => rows.map((r) => r.dataset.group)")
     assert sorted(shown) == ["FDN-C1-R2", "FDN-F1-R1", "FDN-F1-R2"]
 
     # Reinforcement -> Structure: the member's row.
     bars.locator("tr[data-group='FDN-C1-R2']").locator("td").nth(3).locator("a").click()
-    page.wait_for_function("state.tab === 'structure'")
+    page.wait_for_function("() => state.tab === 'structure'")
     panel("Columns").locator("tr.focus").wait_for()
     assert errors == []
 
@@ -935,7 +943,9 @@ def test_estimate_journey(server, browser, tmp_path):
         return scope.locator("label.field", has_text=text)
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     def cells(row):
         return [t.strip() for t in row.locator("td").all_inner_texts()]
@@ -952,7 +962,7 @@ def test_estimate_journey(server, browser, tmp_path):
     labelled(new, "Block name").locator("input").fill("Hostel")
     labelled(new, "Block id").locator("input").fill("A")
     new.get_by_role("button", name="Start the estimate").click()
-    page.wait_for_function("state.tab === 'blocks'")
+    page.wait_for_function("() => state.tab === 'blocks'")
     eid = page.evaluate("state.eid")
     assert page.locator("#tabs").is_hidden() and page.locator("#estimate-tabs").is_visible()
     blocks = panel("Blocks")
@@ -966,7 +976,7 @@ def test_estimate_journey(server, browser, tmp_path):
     labelled(blocks, "Block id").locator("input").fill("a")
     blocks.get_by_role("button", name="Add block").click()
     page.wait_for_function(
-        "document.getElementById('save-state').textContent.startsWith('Not saved')"
+        "() => document.getElementById('save-state').textContent.startsWith('Not saved')"
     )
     blocks.get_by_text("block ids 'A' and 'a' are the same").wait_for()
     new_row = blocks.locator("tbody tr").nth(1)
@@ -1015,7 +1025,7 @@ def test_estimate_journey(server, browser, tmp_path):
 
     # -- block A's total opens its takeoff; a reviewer verifies the line there --------------
     one.locator("td[data-block='A'] a").click()
-    page.wait_for_function(f"state.pid === '{a}' && state.tab === 'takeoff'", timeout=60000)
+    page.wait_for_function(f"() => state.pid === '{a}' && state.tab === 'takeoff'", timeout=60000)
     takeoff_rows = page.locator("tr.sub tbody tr")
     takeoff_rows.first.wait_for(timeout=60000)
     takeoff_rows.first.locator("input[type=checkbox]").check()
@@ -1025,7 +1035,7 @@ def test_estimate_journey(server, browser, tmp_path):
     # -- back to the estimate: A's line is verified there too -------------------------------
     page.locator("a.brand").click()
     panel("Estimates").locator(".card", has_text="E2E synthetic campus").click()
-    page.wait_for_function(f"state.eid === '{eid}'")
+    page.wait_for_function(f"() => state.eid === '{eid}'")
     page.locator("#estimate-tabs a[data-tab=abstract]").click()
     one = panel("Abstract of all blocks").locator("tr[data-item='1']")
     one.locator("td[data-block='A']").get_by_text("VERIFIED").wait_for(timeout=60000)
@@ -1106,7 +1116,9 @@ def test_priced_estimate_journey(server, browser, tmp_path):
         return scope.locator("label.field", has_text=text)
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     def bad(locator) -> bool:
         return locator.evaluate("el => el.classList.contains('bad')")
@@ -1371,7 +1383,7 @@ def test_baselines_journey(server, browser, tmp_path):
 
     # -- a lapsed line opens in the takeoff, focused ----------------------------------------
     lapsed.nth(0).get_by_role("button", name="Check again").click()
-    page.wait_for_function("state.tab === 'takeoff'")
+    page.wait_for_function("() => state.tab === 'takeoff'")
     focused = page.locator("#main tr.focus")
     focused.wait_for()
     assert focused.count() == 1 and "Hall" in focused.inner_text()
@@ -1403,7 +1415,7 @@ def test_baselines_journey(server, browser, tmp_path):
     line = changes.locator("table.change-lines tbody tr")
     assert line.count() == 1
     line.get_by_role("link", name=re.compile(r"^ML-")).click()
-    page.wait_for_function(f"state.pid === {json.dumps(b)} && state.tab === 'takeoff'")
+    page.wait_for_function(f"() => state.pid === {json.dumps(b)} && state.tab === 'takeoff'")
     page.locator("#main tr.focus").wait_for()
     assert errors == []
 
@@ -1495,7 +1507,7 @@ def test_drawing_revisions_journey(server, browser, tmp_path):
     use.get_by_role("button", name="Apply to model").click()
     use.get_by_role("button", name="Compare on Changes tab").wait_for(timeout=30000)
     use.get_by_role("button", name="Compare on Changes tab").click()
-    page.wait_for_function("state.tab === 'changes'")
+    page.wait_for_function("() => state.tab === 'changes'")
     panel("Changes since 'Rev 1'").get_by_text("Verifications lapsed: 2.").wait_for(timeout=30000)
 
     # Confirm the widened/shifted HALL kept its vitrified finish via overlap matching.
@@ -1566,7 +1578,9 @@ def test_progress_and_deviation_journey(server, browser, tmp_path):
         )
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     # 1. Open Progress tab, add RA-1, then RA-2 copying from RA-1 and over-executing item 1.
     page.goto(f"{server}/#/e/{eid}/progress")
@@ -1667,7 +1681,9 @@ def test_materials_consumption_journey(server, browser, tmp_path):
         )
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     page.goto(f"{server}/#/e/{eid}/materials")
     mats_panel = panel("Materials tracked")
@@ -1792,7 +1808,9 @@ def test_external_gables_steps_and_paint_journey(server, browser, tmp_path):
         )
 
     def saved():
-        page.wait_for_function("document.getElementById('save-state').textContent === 'Saved'")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
 
     page.goto(f"{server}/#/p/{pid}/walls")
     faces = panel("External faces")
@@ -2075,3 +2093,61 @@ def test_sign_in_roles_and_users(signin_server, browser):
     assert errors == []
     statuses = [re.search(r"status of (\d+)", r).group(1) for r in refused]
     assert statuses == ["401", "404", "403", "403"]  # Users asks for its users and activity
+
+
+def test_demo_banner_csp_and_disabled_ai(tmp_path_factory, tmp_path, browser):
+    """Demo banner (M10f-1): rendered as plain text (script tags never run) on sign-in and on the
+    drawings upload panel, strict CSP reports zero violations, and AI controls stay disabled."""
+    data = tmp_path_factory.mktemp("demo-e2e")
+    banner = "Demo server — <script>window.__xss=1</script> upload synthetic drawings only"
+    app = create_app(data, auth=True, max_upload_mb=5, demo_banner=banner, ai_enabled=False)
+    app.state.accounts.add_user(
+        "olive", name="Olive Demo", role="owner", password=E2E_PASSWORD, by="(bootstrap)"
+    )
+    gen = _serving(app)
+    base = next(gen)
+    context = browser.new_context(viewport={"width": 1400, "height": 900})
+    page = context.new_page()
+    try:
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+        page.on(
+            "console", lambda m: errors.append(f"console: {m.text}") if m.type == "error" else None
+        )
+
+        page.goto(f"{base}/#/")
+        bar = page.locator("#demo-banner")
+        bar.wait_for(timeout=30000)
+        assert banner in bar.inner_text()
+        assert page.evaluate("() => window.__xss || null") is None
+
+        page.locator("form.signin input[name=login]").fill("olive")
+        page.locator("form.signin input[name=password]").fill(E2E_PASSWORD)
+        page.locator("form.signin button[type=submit]").click()
+        page.locator("#user-badge", has_text="Olive Demo · owner").wait_for(timeout=30000)
+
+        new_proj = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="New project", exact=True)
+        )
+        new_proj.locator("input").first.fill("Demo Banner Block")
+        new_proj.get_by_role("button", name="Create", exact=True).click()
+        page.locator("#tabs a[data-tab=drawings]").wait_for(timeout=30000)
+        page.locator("#tabs a[data-tab=drawings]").click()
+
+        drawings = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Drawings", exact=True)
+        )
+        drawings.wait_for(timeout=30000)
+        assert banner in drawings.locator(".demo-note").inner_text()
+        assert "Max upload size: 5 MB" in drawings.inner_text()
+
+        page.goto(f"{base}/#/settings")
+        settings_panel = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Settings", exact=True)
+        )
+        settings_panel.get_by_text("The AI helper is turned off on this server.").wait_for()
+        assert settings_panel.get_by_role("button", name="Save").is_disabled()
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()

@@ -56,6 +56,13 @@ from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.model.changes import Baseline
 from buildmetric.model.enums import Status
 from buildmetric.model.estimate import Estimate
+from buildmetric.model.migrations import (
+    CURRENT_ESTIMATE_SCHEMA,
+    CURRENT_MODEL_SCHEMA,
+    check_schema_version,
+    upgrade_estimate_data,
+    upgrade_model_data,
+)
 from buildmetric.rules import RuleSet, load_ruleset
 
 _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
@@ -150,7 +157,10 @@ class Store:
 
     def model(self, pid: str) -> dict[str, Any]:
         raw = yaml.safe_load(self.model_bytes(pid))
-        return raw if isinstance(raw, dict) else {}
+        if not isinstance(raw, dict):
+            return {}
+        upgraded, _ = upgrade_model_data(raw)
+        return upgraded
 
     def model_bytes(self, pid: str) -> bytes:
         return self._need(f"{self._project(pid)}/model.yaml")
@@ -158,12 +168,13 @@ class Store:
     def save_model(self, pid: str, model: dict[str, Any], *, reason: str | None = None) -> None:
         """Saves the model. With a ``reason`` (an import, a drawing applied, a restore) the
         previous version is always kept; plain edits keep one at most every 10 minutes."""
+        normalized, _ = upgrade_model_data(model)
         old = self.model(pid)
-        if old != model:
+        if old != normalized:
             if reason or self._snapshot_age(pid) > SNAPSHOT_INTERVAL_S:
                 self.snapshot(pid, reason or "edits")
-            self.audit(pid, reason or "edit", _changes(old, model), merge=reason is None)
-        self._write_model(pid, model)
+            self.audit(pid, reason or "edit", _changes(old, normalized), merge=reason is None)
+        self._write_model(pid, normalized)
         self._save_meta(pid, self.meta(pid))
 
     def _write_model(self, pid: str, model: dict[str, Any]) -> None:
@@ -227,7 +238,10 @@ class Store:
         if raw is None:
             raise NotFound(f"version {hid}")
         loaded = yaml.safe_load(raw)
-        return loaded if isinstance(loaded, dict) else {}
+        if not isinstance(loaded, dict):
+            return {}
+        upgraded, _ = upgrade_model_data(loaded)
+        return upgraded
 
     def _snapshots(self, prefix: str) -> list[ObjectInfo]:
         return [info for info in self._files(prefix) if info.name.endswith(".yaml")]
@@ -523,7 +537,11 @@ class Store:
     def estimate(self, eid: str) -> Estimate:
         """The stored estimate, validated again (the file may have been edited by hand:
         ``yaml.YAMLError`` or ``pydantic.ValidationError`` then)."""
-        return Estimate.model_validate(yaml.safe_load(self.estimate_bytes(eid)))
+        raw = yaml.safe_load(self.estimate_bytes(eid))
+        if not isinstance(raw, dict):
+            raise ValueError(f"estimate {eid}: expected a YAML mapping")
+        upgraded, _ = upgrade_estimate_data(raw)
+        return Estimate.model_validate(upgraded)
 
     def save_estimate(self, eid: str, estimate: Estimate) -> None:
         self._estimate(eid)
@@ -592,6 +610,151 @@ class Store:
             raise ValueError(
                 f"baseline {bid} is not readable: {exc.error_count()} problem(s)"
             ) from exc
+
+    # -- stored schema checks and upgrades (M10g) ----------------------------------------------
+
+    def check_schemas(self) -> list[dict[str, Any]]:
+        """Reports stored schema versions for every project model and estimate in the store."""
+        rows: list[dict[str, Any]] = []
+        for meta in self.list_projects():
+            pid = meta["id"]
+            raw = yaml.safe_load(self.model_bytes(pid))
+            if not isinstance(raw, dict):
+                rows.append(
+                    {
+                        "kind": "project",
+                        "id": pid,
+                        "name": meta.get("name", pid),
+                        "version": None,
+                        "target": CURRENT_MODEL_SCHEMA,
+                        "status": "error",
+                        "notes": ["expected a YAML mapping at top level"],
+                    }
+                )
+                continue
+            try:
+                from buildmetric.model.migrations import SUPPORTED_MODEL_SCHEMAS
+
+                ver = check_schema_version(
+                    raw,
+                    kind="building model",
+                    current=CURRENT_MODEL_SCHEMA,
+                    supported=SUPPORTED_MODEL_SCHEMAS,
+                )
+                _, notes = upgrade_model_data(raw)
+                rows.append(
+                    {
+                        "kind": "project",
+                        "id": pid,
+                        "name": meta.get("name", pid),
+                        "version": ver,
+                        "target": CURRENT_MODEL_SCHEMA,
+                        "status": "needs_upgrade" if notes else "ok",
+                        "notes": notes,
+                    }
+                )
+            except ValueError as exc:
+                rows.append(
+                    {
+                        "kind": "project",
+                        "id": pid,
+                        "name": meta.get("name", pid),
+                        "version": str(raw.get("schema_version")),
+                        "target": CURRENT_MODEL_SCHEMA,
+                        "status": "error",
+                        "notes": [str(exc)],
+                    }
+                )
+        for meta in self.list_estimates():
+            eid = meta["id"]
+            raw = yaml.safe_load(self.estimate_bytes(eid))
+            if not isinstance(raw, dict):
+                rows.append(
+                    {
+                        "kind": "estimate",
+                        "id": eid,
+                        "name": meta.get("name", eid),
+                        "version": None,
+                        "target": CURRENT_ESTIMATE_SCHEMA,
+                        "status": "error",
+                        "notes": ["expected a YAML mapping at top level"],
+                    }
+                )
+                continue
+            try:
+                from buildmetric.model.migrations import SUPPORTED_ESTIMATE_SCHEMAS
+
+                ver = check_schema_version(
+                    raw,
+                    kind="estimate",
+                    current=CURRENT_ESTIMATE_SCHEMA,
+                    supported=SUPPORTED_ESTIMATE_SCHEMAS,
+                )
+                upgraded, notes = upgrade_estimate_data(raw)
+                Estimate.model_validate(upgraded)
+                rows.append(
+                    {
+                        "kind": "estimate",
+                        "id": eid,
+                        "name": meta.get("name", eid),
+                        "version": ver,
+                        "target": CURRENT_ESTIMATE_SCHEMA,
+                        "status": "needs_upgrade" if notes else "ok",
+                        "notes": notes,
+                    }
+                )
+            except ValueError as exc:
+                rows.append(
+                    {
+                        "kind": "estimate",
+                        "id": eid,
+                        "name": meta.get("name", eid),
+                        "version": str(raw.get("schema_version")),
+                        "target": CURRENT_ESTIMATE_SCHEMA,
+                        "status": "error",
+                        "notes": [str(exc)],
+                    }
+                )
+        return rows
+
+    def upgrade_schemas(self, *, dry_run: bool = False) -> list[dict[str, Any]]:
+        """Checks every project and estimate first; if valid and outdated, snapshots each
+        project (via ``save_model``) and writes the upgraded YAML cleanly."""
+        report = self.check_schemas()
+        errors = [
+            f"{r['kind']} {r['id']}: {'; '.join(r['notes'])}"
+            for r in report
+            if r["status"] == "error"
+        ]
+        if errors:
+            raise ValueError("; ".join(errors))
+        if dry_run:
+            return report
+        out: list[dict[str, Any]] = []
+        for row in report:
+            item = dict(row)
+            if row["status"] == "needs_upgrade":
+                if row["kind"] == "project":
+                    pid = row["id"]
+                    raw = yaml.safe_load(self.model_bytes(pid))
+                    upgraded, notes = upgrade_model_data(raw)
+                    self.snapshot(pid, f"schema upgrade to {CURRENT_MODEL_SCHEMA}")
+                    self.audit(pid, "schema upgrade", notes)
+                    self._write_model(pid, upgraded)
+                    self._save_meta(pid, self.meta(pid))
+                    item["status"] = "upgraded"
+                    item["notes"] = notes
+                else:
+                    eid = row["id"]
+                    raw = yaml.safe_load(self.estimate_bytes(eid))
+                    upgraded, notes = upgrade_estimate_data(raw)
+                    est = Estimate.model_validate(upgraded)
+                    self._write_estimate(eid, est)
+                    self.estimate_audit(eid, "schema upgrade", notes)
+                    item["status"] = "upgraded"
+                    item["notes"] = notes
+            out.append(item)
+        return out
 
     # -- helpers -------------------------------------------------------------------------------
 

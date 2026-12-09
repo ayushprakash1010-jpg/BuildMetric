@@ -81,6 +81,7 @@ from buildmetric.model.building import ExternalFace
 from buildmetric.model.changes import Baseline
 from buildmetric.model.enums import Provenance, Severity, Status, Unit
 from buildmetric.model.estimate import Estimate
+from buildmetric.model.migrations import SchemaVersionError
 from buildmetric.model.results import BlockResult, EstimateResult, Issue, TakeoffResult
 from buildmetric.rules import RuleSet, list_presets, load_ruleset
 from buildmetric.rules.ruleset import AmountRules
@@ -555,6 +556,10 @@ def create_app(
     @app.exception_handler(NotFound)
     def _not_found(_: Request, exc: NotFound) -> JSONResponse:
         return JSONResponse({"detail": f"not found: {exc}"}, status_code=404)
+
+    @app.exception_handler(SchemaVersionError)
+    def _unsupported_schema(_: Request, exc: SchemaVersionError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=400)
 
     @app.exception_handler(RequestValidationError)
     def _invalid(_: Request, exc: RequestValidationError) -> JSONResponse:

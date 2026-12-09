@@ -1032,6 +1032,29 @@ or Render/Koyeb), see `deploy/demo/README.md` (`BUILDMETRIC_BOOTSTRAP_OWNER`,
 `BUILDMETRIC_DEMO_BANNER`, `BUILDMETRIC_MAX_UPLOAD_MB`, `BUILDMETRIC_AI`, `BUILDMETRIC_SOURCE_URL`,
 `/healthz`, `/readyz`).
 
+### Backups, schema upgrades and `doctor`
+
+Create a single verified `.zip` backup of your projects, estimates, drawings, workbooks, baselines
+and user accounts (excluding active sign-in sessions and your local `settings.json` API key) from
+either a data folder or PostgreSQL + S3:
+
+    uv run buildmetric storage backup -o backup.zip --data data
+    uv run --extra hosted buildmetric storage backup -o backup.zip --store hosted
+
+To back up one project or one estimate (with its block projects, excluding user accounts), add
+`--project ID` or `--estimate ID`. Restore into an empty target folder or hosted store with
+`--resume` if continuing an interrupted restore:
+
+    uv run buildmetric storage restore backup.zip --data restored-data
+    uv run --extra hosted buildmetric storage restore backup.zip --store hosted
+
+Every file's path, size and SHA-256 is verified when writing and reading back. Check your setup,
+stored schema versions, optional local tools and auth configuration at any time with:
+
+    uv run buildmetric doctor --data data
+    uv run buildmetric storage upgrade-schemas --data data --dry-run
+    uv run buildmetric storage upgrade-schemas --data data
+
 ## What BuildMetric does not do yet
 
 - Scanned drawings: they would need OCR of the whole sheet. Only text drawn as lines on a

@@ -34,11 +34,15 @@ On the **Drawings** tab, upload either of these:
   **ODA File Converter** or **GNU LibreDWG** (`dwg2dxf`) and then read like a DXF. BuildMetric
   includes neither program; set `BUILDMETRIC_DWG_CONVERTER` to the program's path (`off` disables
   it, `oda` or `libredwg` chooses which) if not found automatically.
+- **A scanned PDF or image (PNG, JPEG, TIFF — assisted mode)**: scanned sheets have no vector
+  lines or CAD text, so BuildMetric never guesses dimensions from them automatically. Calibrate
+  the scale from two points of a known dimension, use the **Draw** tools (`draw room`,
+  `draw wall`, `draw opening`, or structural draw tools) to trace spaces directly over the scan,
+  and optionally tick **ocr** to read one cropped text/schedule box locally with Tesseract as an
+  unconfirmed proposal.
 
 For a PDF with several sheets, enter the pages to read: `1`, `1,3-5` or `all`. Each page is
 read on its own.
-
-Scanned drawings and photos cannot be read. The app tells you when a page looks like one.
 
 **A PDF without layers** is read in *unlayered mode*, once the scale is known. The lines are
 sorted by how they are drawn: wall faces are the heaviest pen, in parallel pairs 60-460 mm
@@ -1061,8 +1065,10 @@ stored schema versions, optional local tools and auth configuration at any time 
 
 ## What BuildMetric does not do yet
 
-- Scanned drawings: they would need OCR of the whole sheet. Only text drawn as lines on a
-  vector PDF is read with OCR, and only by Tesseract on this computer.
+- Automatic whole-sheet takeoff from scanned drawings: scans and images work in **assisted mode**
+  (calibrate scale from two known points, trace rooms/walls/openings or structural members with
+  the Draw tools, and run local Tesseract OCR on cropped boxes for unconfirmed text/schedule
+  proposals).
 - Sloping or curved walls, and rooms that are not built from rectangles.
 - Automatic wall/opening takeoff from section drawings (elevation drawings propose exterior wall
   heights, stepped bays, gable peaks, and level datums for explicit confirmation before

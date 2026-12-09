@@ -2151,3 +2151,80 @@ def test_demo_banner_csp_and_disabled_ai(tmp_path_factory, tmp_path, browser):
     finally:
         context.close()
         gen.close()
+
+
+def test_assisted_raster_upload_calibrate_and_trace_journey(server, browser, tmp_path):
+    """M10i: upload a raster PNG scan, calibrate scale, trace a room visually, apply and run
+    takeoff through the browser with zero automatic scan guessing."""
+    import pymupdf
+
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 500, 380), False)
+    pix.clear_with(245)
+    scan_png = tmp_path / "raster_plan.png"
+    scan_png.write_bytes(pix.tobytes("png"))
+
+    context = browser.new_context(viewport={"width": 1400, "height": 900})
+    page = context.new_page()
+    try:
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+        page.goto(f"{server}/#/")
+        new_proj = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="New project", exact=True)
+        )
+        new_proj.locator("input").first.fill("E2E Raster Scan")
+        new_proj.get_by_role("button", name="Create", exact=True).click()
+        page.locator("#tabs a[data-tab=drawings]").wait_for(timeout=30000)
+        page.locator("#tabs a[data-tab=drawings]").click()
+
+        drawings_panel = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Drawings", exact=True)
+        )
+        drawings_panel.locator("input[type=file]").set_input_files(str(scan_png))
+        drawings_panel.get_by_role("button", name="Upload and read", exact=True).click()
+        page.locator(".viewer svg").wait_for(timeout=30000)
+
+        # Uncalibrated scan hides draw tools and shows no automatic spaces.
+        assert page.locator(".toolbar label", has_text="draw room").count() == 0
+        page.get_by_text("Raster drawing", exact=False)
+
+        # Calibrate 1:100 via Scale panel -> draw tools enable on the scan immediately.
+        scale_panel = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Scale", exact=True)
+        )
+        scale_panel.locator("label", has_text="Scale 1 :").locator("input").fill("100")
+        scale_panel.get_by_role("button", name="Use this scale", exact=True).click()
+        draw_room_toggle = page.locator(".toolbar label", has_text="draw room")
+        draw_room_toggle.wait_for(timeout=30000)
+        draw_room_toggle.locator("input").check()
+
+        # Click two opposite corners on the scan SVG to trace a room rectangle.
+        svg = page.locator(".viewer svg")
+        box = svg.bounding_box()
+        assert box is not None
+        page.mouse.click(box["x"] + box["width"] * 0.2, box["y"] + box["height"] * 0.25)
+        page.mouse.click(box["x"] + box["width"] * 0.6, box["y"] + box["height"] * 0.65)
+        pending = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Add the room drawn", exact=True)
+        )
+        pending.wait_for(timeout=30000)
+        pending.locator("label", has_text="Room name").locator("input").fill("VERANDAH")
+        pending.get_by_role("button", name="Add this room", exact=True).click()
+
+        page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Rooms found (1)", exact=True)
+        ).wait_for(timeout=30000)
+
+        # Apply the traced room to GF and confirm it lands in the project's Rooms list.
+        use_panel = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Use in the model", exact=True)
+        )
+        use_panel.locator("label", has_text="Level").locator("input").fill("GF")
+        use_panel.get_by_role("button", name="Apply to model", exact=True).click()
+        use_panel.get_by_text("room group(s) from", exact=False).wait_for(timeout=30000)
+
+        page.locator("#tabs a[data-tab=rooms]").click()
+        page.locator("table input[value='VERANDAH']").wait_for(timeout=30000)
+        assert errors == []
+    finally:
+        context.close()

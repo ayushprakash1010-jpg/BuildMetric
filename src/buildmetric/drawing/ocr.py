@@ -17,13 +17,26 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Literal, Protocol
 
 import pymupdf
+from pydantic import BaseModel, Field
 
-from buildmetric.drawing.patterns import plain_text
+from buildmetric.drawing.labels import find_room_labels
+from buildmetric.drawing.models import Box
+from buildmetric.drawing.patterns import (
+    SIZE_RE,
+    is_tag,
+    kind_for_tag,
+    parse_size,
+    plain_text,
+)
 from buildmetric.drawing.pdf import Span, open_page
+from buildmetric.drawing.schedule import find_schedules
 from buildmetric.drawing.strokes import StrokeText
+
+#: Lines below this confidence (0-100) are flagged low-confidence for human verification.
+MIN_CROP_CONFIDENCE = 80.0
 
 #: Rendered text height (pixels) aimed at: OCR engines read best at 20-40 pixel letters.
 TEXT_PX = 36
@@ -183,9 +196,9 @@ class TesseractReader:
             readings += parse_tsv(self._run(png), slots)
         return readings
 
-    def _run(self, png: bytes) -> str:
+    def _run(self, png: bytes, *, psm: int = 4) -> str:
         done = subprocess.run(
-            [self.exe, "stdin", "stdout", "--psm", "4", "--dpi", "300", "-l", "eng", "tsv"],
+            [self.exe, "stdin", "stdout", "--psm", str(psm), "--dpi", "300", "-l", "eng", "tsv"],
             input=png,
             capture_output=True,
             timeout=self.timeout,
@@ -195,6 +208,12 @@ class TesseractReader:
             message = done.stderr.decode("utf-8", "replace").strip().splitlines()
             raise OcrError(message[-1] if message else f"exit code {done.returncode}")
         return done.stdout.decode("utf-8", "replace")
+
+    def read_region(
+        self, png: bytes, *, psm: int = 6
+    ) -> list[tuple[tuple[int, int, int, int], str, float]]:
+        """Reads a free-form crop PNG and returns (pixel_bbox, line_text, min_confidence)."""
+        return parse_tsv_lines(self._run(png, psm=psm))
 
 
 def strip(crops: list[Crop]) -> tuple[bytes, list[tuple[int, int]]]:
@@ -250,3 +269,216 @@ def _version(exe: str) -> str:
         return "(version unknown)"
     text = (done.stdout or done.stderr).decode("utf-8", "replace").split()
     return text[1] if len(text) > 1 else "(version unknown)"
+
+
+def parse_tsv_lines(tsv: str) -> list[tuple[tuple[int, int, int, int], str, float]]:
+    """Groups Tesseract TSV words into reading-order lines with pixel bbox and min confidence."""
+    groups: dict[tuple[Any, ...], list[tuple[int, int, int, int, str, float]]] = {}
+    for row in csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE):
+        if row.get("level") != "5":
+            continue
+        text = (row.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            left = int(row["left"])
+            top = int(row["top"])
+            width = int(row["width"])
+            height = int(row["height"])
+            conf = float(row["conf"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        key: tuple[Any, ...]
+        if all(row.get(k) not in (None, "") for k in ("block_num", "par_num", "line_num")):
+            key = (row["block_num"], row["par_num"], row["line_num"])
+        else:
+            key = ("row", top // 16)
+        groups.setdefault(key, []).append((left, top, left + width, top + height, text, conf))
+
+    lines: list[tuple[tuple[int, int, int, int], str, float]] = []
+    for words in groups.values():
+        words.sort(key=lambda w: w[0])
+        bbox = (
+            min(w[0] for w in words),
+            min(w[1] for w in words),
+            max(w[2] for w in words),
+            max(w[3] for w in words),
+        )
+        conf = min(w[5] for w in words)
+        lines.append((bbox, " ".join(w[4] for w in words), conf))
+    lines.sort(key=lambda item: (item[0][1], item[0][0]))
+    return lines
+
+
+class CropOcrLine(BaseModel):
+    text: str
+    bbox: Box
+    confidence: float
+    low_confidence: bool = False
+
+
+class CropOcrResult(BaseModel):
+    """On-demand local crop OCR result: strictly unconfirmed proposals for human review."""
+
+    engine: str
+    box: Box
+    mode: Literal["text", "room", "schedule"] = "text"
+    lines: list[CropOcrLine] = Field(default_factory=list)
+    raw_text: str = ""
+    min_confidence: float | None = None
+    mean_confidence: float | None = None
+    low_confidence: bool = False
+    proposals: dict[str, Any] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+
+
+def _crop_schedule_fallback(spans: list[Span]) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for span in spans:
+        tokens = span.text.split()
+        tag = next((tok for tok in tokens if is_tag(tok)), None)
+        size = parse_size(span.text)
+        if size is None:
+            matched = SIZE_RE.search(span.text)
+            if matched:
+                size = parse_size(matched.group(0))
+        if tag and size and tag not in seen:
+            seen.add(tag)
+            kind = kind_for_tag(tag)
+            rows.append(
+                {
+                    "tag": tag,
+                    "kind": kind.value if kind else None,
+                    "width_mm": size[0],
+                    "height_mm": size[1],
+                    "bbox": span.bbox,
+                }
+            )
+    return rows
+
+
+def read_crop(
+    path: str | Path,
+    page_index: int,
+    box: Box,
+    reader: TextReader | None = None,
+    *,
+    mode: Literal["text", "room", "schedule"] = "text",
+    psm: int = 6,
+) -> CropOcrResult:
+    """Renders a page region locally at ~300 DPI equivalent and extracts text proposals only."""
+    active = reader if reader is not None else find_reader()
+    if active is None:
+        raise OcrError(
+            "no local Tesseract OCR program is installed on this computer "
+            f"(set {ENV} to its path; drawings are never sent online)"
+        )
+    doc, page = open_page(path, page_index)
+    try:
+        x0, x1 = sorted((float(box[0]), float(box[2])))
+        y0, y1 = sorted((float(box[1]), float(box[3])))
+        clip = pymupdf.Rect(x0, y0, x1, y1) & page.rect
+        if clip.is_empty or clip.width < 4.0 or clip.height < 4.0:
+            raise ValueError("OCR crop box must be at least 4 x 4 page points inside the page")
+        clamped: Box = (
+            round(float(clip.x0), 2),
+            round(float(clip.y0), 2),
+            round(float(clip.x1), 2),
+            round(float(clip.y1), 2),
+        )
+        zoom = min(
+            4.2,
+            max(2.0, 900.0 / max(clip.height, 20.0)),
+            2400.0 / max(clip.width, clip.height, 1.0),
+        )
+        pix = page.get_pixmap(
+            matrix=pymupdf.Matrix(zoom, zoom), clip=clip, colorspace=pymupdf.csGRAY, alpha=False
+        )
+        png = pix.tobytes("png")
+    finally:
+        doc.close()
+
+    try:
+        if hasattr(active, "read_region"):
+            raw_lines = active.read_region(png, psm=psm)
+        else:
+            readings = active.read([Crop(box=clamped, png=png)])
+            raw_lines = []
+            for reading in readings:
+                if reading is not None and reading.text.strip():
+                    raw_lines.append(
+                        ((0, 0, pix.width, pix.height), reading.text.strip(), reading.confidence)
+                    )
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        raise OcrError(f"{active.name} failed on crop: {exc}") from exc
+
+    lines: list[CropOcrLine] = []
+    spans: list[Span] = []
+    for (px0, py0, px1, py1), raw_text, conf in raw_lines:
+        clean = plain_text(raw_text)
+        if not clean:
+            continue
+        pbox: Box = (
+            round(clip.x0 + px0 / zoom, 2),
+            round(clip.y0 + py0 / zoom, 2),
+            round(clip.x0 + px1 / zoom, 2),
+            round(clip.y0 + py1 / zoom, 2),
+        )
+        height = max(1.0, pbox[3] - pbox[1])
+        lines.append(
+            CropOcrLine(
+                text=clean,
+                bbox=pbox,
+                confidence=round(float(conf), 1),
+                low_confidence=float(conf) < MIN_CROP_CONFIDENCE,
+            )
+        )
+        spans.append(
+            Span(
+                text=clean,
+                x0=pbox[0],
+                y0=pbox[1],
+                x1=pbox[2],
+                y1=pbox[3],
+                layer="(ocr crop)",
+                size=height,
+                horizontal=True,
+            )
+        )
+
+    proposals: dict[str, Any] = {}
+    if mode in ("text", "room"):
+        found_rooms = [r.model_dump() for r in find_room_labels(spans, [])]
+        proposals["rooms"] = found_rooms
+    if mode in ("text", "schedule"):
+        found_scheds = find_schedules(spans)
+        sched_rows = [row.model_dump(mode="json") for sch in found_scheds for row in sch.rows]
+        if not sched_rows:
+            sched_rows = _crop_schedule_fallback(spans)
+        proposals["schedule_rows"] = sched_rows
+
+    confs = [ln.confidence for ln in lines]
+    low = (not lines) or any(ln.low_confidence for ln in lines)
+    warnings = [
+        "Crop OCR results are unconfirmed proposals: verify text and numbers against the scan."
+    ]
+    if not lines:
+        warnings.append("No text was recognized inside this crop box.")
+    elif any(ln.low_confidence for ln in lines):
+        warnings.append(
+            f"Some words have confidence below {MIN_CROP_CONFIDENCE:.0f}% — check carefully."
+        )
+
+    return CropOcrResult(
+        engine=active.name,
+        box=clamped,
+        mode=mode,
+        lines=lines,
+        raw_text="\n".join(ln.text for ln in lines),
+        min_confidence=min(confs) if confs else None,
+        mean_confidence=round(sum(confs) / len(confs), 1) if confs else None,
+        low_confidence=low,
+        proposals=proposals,
+        warnings=warnings,
+    )

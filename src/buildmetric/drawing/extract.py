@@ -31,7 +31,14 @@ from buildmetric.geometry.edits import apply_edits, apply_structure_edits
 from buildmetric.geometry.elevation import read_elevation
 from buildmetric.geometry.exterior import external_faces
 from buildmetric.geometry.floor import read_floor
-from buildmetric.geometry.models import AddWall, DrawingEdit, RemoveOpening, RemoveWall
+from buildmetric.geometry.models import (
+    AddOpening,
+    AddRoom,
+    AddWall,
+    DrawingEdit,
+    RemoveOpening,
+    RemoveWall,
+)
 from buildmetric.geometry.structure import read_structure
 
 #: Margin (points) around a schedule table whose text is not part of the plan.
@@ -173,8 +180,14 @@ def extract_drawing(
     elif known_ratio:
         scale = _given_scale(known_ratio, "from the drawing units (exact)", scale, "units")
 
+    is_raster = (
+        content.images > 0
+        and len(content.spans) == 0
+        and len(content.segments) == 0
+        and not content.slopes
+    )
     # A page without CAD layers: its lines are sorted by how they are drawn.
-    unlayered = is_unlayered(content.segments, content.marks)
+    unlayered = False if is_raster else is_unlayered(content.segments, content.marks)
     sorted_lines = None
     if unlayered and scale.mm_per_pt:
         keep_out = exclude + [row.bbox for row in stroke_rows]
@@ -219,6 +232,7 @@ def extract_drawing(
         ],
         ocr_engine=ocr_engine,
         unlayered=unlayered,
+        is_raster=is_raster,
     )
     if kind == "structural":
         if scale.mm_per_pt:
@@ -251,7 +265,10 @@ def extract_drawing(
             )
         if edits:
             extraction.edits = list(edits)
-    elif scale.mm_per_pt and layers_with(roles, "wall"):
+    elif scale.mm_per_pt and (
+        layers_with(roles, "wall")
+        or (is_raster and any(isinstance(e, AddWall | AddRoom | AddOpening) for e in (edits or ())))
+    ):
         widths = {row.tag: row.width_mm for row in schedule_rows}
         extraction.geometry = read_floor(
             segments=segments,
@@ -271,6 +288,12 @@ def extract_drawing(
         extraction.edits = list(edits)
         extraction.edit_results = apply_edits(extraction.geometry, extraction.edits)
         extraction.geometry.external = external_faces(extraction.geometry)
+        if is_raster and not layers_with(roles, "wall"):
+            extraction.geometry.issues = [
+                msg
+                for msg in extraction.geometry.issues
+                if not msg.startswith("No lines found on the wall layers")
+            ]
     elif edits:
         extraction.edits = list(edits)
     extraction.issues = _issues(extraction)
@@ -427,6 +450,28 @@ def _elevation_issues(ex: DrawingExtraction) -> list[str]:
 
 def _structural_issues(ex: DrawingExtraction) -> list[str]:
     issues: list[str] = []
+    if ex.is_raster:
+        if ex.scale.ratio is None:
+            issues.append(
+                "This page has no text and no lines: it looks like a scan or an image (assisted "
+                "structural mode). Calibrate the scale from two known points, then draw footings, "
+                "columns or beams (or run Crop OCR on schedules)."
+            )
+            return issues
+        st = ex.structure
+        has_traced = st is not None and bool(st.footings or st.columns or st.beams or st.slabs)
+        if not has_traced:
+            issues.append(
+                f"Raster structural drawing calibrated at 1:{ex.scale.ratio:g} (no vector layers). "
+                "Draw footings, columns or beams in the viewer, or run Crop OCR on a schedule box."
+            )
+        else:
+            issues.append(
+                "Raster assisted mode: structural members come only from your calibrated edits."
+            )
+            if st is not None:
+                issues += [f"Structure: {issue}" for issue in st.issues]
+        return issues
     footing_rows = [r for s in ex.structural_schedules for r in s.footings]
     column_rows = [r for s in ex.structural_schedules for r in s.columns]
     beam_rows = [r for s in ex.structural_schedules for r in s.beams]
@@ -480,6 +525,28 @@ def _issues(ex: DrawingExtraction) -> list[str]:
     if ex.kind == "elevation":
         return _elevation_issues(ex)
     issues: list[str] = []
+    if ex.is_raster:
+        if ex.scale.ratio is None:
+            issues.append(
+                "This page has no text and no lines: it looks like a scan or an image (assisted "
+                "mode). Calibrate the scale using two points of a known dimension, then use Draw "
+                "tools or Crop OCR to measure interactively. Automatic raster takeoff is never "
+                "performed."
+            )
+            return issues
+        if ex.geometry is None:
+            issues.append(
+                f"Raster drawing calibrated at 1:{ex.scale.ratio:g} (no CAD wall layers). Use "
+                "the Draw tools (draw room, draw wall, draw opening) to trace spaces on the "
+                "scan, or use Crop OCR on labels/schedules to propose entries."
+            )
+            return issues
+        issues.append(
+            "Raster assisted mode: rooms, walls and openings come only from your calibrated "
+            "edits on the scan."
+        )
+        issues += [f"Geometry: {issue}" for issue in ex.geometry.issues]
+        return issues
     if ex.text_spans == 0 and ex.vector_lines == 0:
         what = "like a scan or an image" if ex.images else "empty"
         issues.append(

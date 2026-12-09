@@ -9,7 +9,7 @@ buildmetric baseline MODEL.yaml|ESTIMATE.yaml -o BASELINE.json --label LABEL [--
                     [--rules RULES]
 buildmetric rules
 buildmetric profiles
-buildmetric extract DRAWING.pdf|.dxf|.dwg [--page N] [--json OUT.json] [--draft OUT.yaml]
+buildmetric extract DRAWING.pdf|.dxf|.dwg|.png|.jpg [--page N] [--json OUT.json] [--draft OUT.yaml]
                     [--level GF] [--scale 1:100] [--dimension-scale] [--structural | --elevation]
                     [--no-bars]
 buildmetric compare MODEL.yaml|RESULT.json REFERENCE.xlsx|.csv [--sheet NAME] [--tolerance 0.5]
@@ -142,7 +142,11 @@ def main(argv: list[str] | None = None) -> int:
     extract = sub.add_parser(
         "extract", help="read a drawing (PDF or DXF): schedule, tags, rooms, walls and scale"
     )
-    extract.add_argument("drawing", type=Path, help="vector PDF exported from CAD, a DXF, or a DWG")
+    extract.add_argument(
+        "drawing",
+        type=Path,
+        help="vector/scanned PDF, DXF, DWG (with external converter), or PNG/JPEG/TIFF scan",
+    )
     extract.add_argument("--page", type=int, default=1, help="page number (default 1)")
     extract.add_argument("--json", type=Path, help="write everything found as JSON")
     extract.add_argument("--draft", type=Path, help="write a draft building model (YAML)")
@@ -572,6 +576,23 @@ def _extract(args: argparse.Namespace) -> int:
                 0,
                 source=args.drawing.name,
                 known_ratio=info.ratio if info.exact and not args.dimension_scale else None,
+                manual_ratio=manual,
+                manual_note=how,
+                kind=kind,
+            )
+        elif args.drawing.suffix.lower() in {".png", ".jpg", ".jpeg", ".tif", ".tiff"}:
+            from buildmetric.drawing.raster import image_to_pdf
+
+            pdf, img_fmt = image_to_pdf(args.drawing.read_bytes(), args.drawing.name)
+            converted = args.drawing.with_suffix(".scan.pdf")
+            converted.write_bytes(pdf)
+            print(
+                f"{args.drawing.name}: {img_fmt.upper()} scan wrapped as PDF (assisted raster mode)"
+            )
+            ex = extract_drawing(
+                converted,
+                0,
+                source=args.drawing.name,
                 manual_ratio=manual,
                 manual_note=how,
                 kind=kind,

@@ -1116,11 +1116,11 @@ function rulesetPanel() {
 async function viewDrawings() {
   const drawings = state.meta.drawings;
   await evidence();
-  const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf,.dwg" });
+  const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf,.dwg,image/png,image/jpeg,image/tiff,.png,.jpg,.jpeg,.tif,.tiff" });
   const pages = h("input", { value: "1", style: "width:90px", title: "A page number, a list such as 1,3-5, or all" });
   const status = h("span", { class: "muted" });
   const upload = async () => {
-    if (!file.files.length) return alert("Choose a PDF, DXF or DWG first.");
+    if (!file.files.length) return alert("Choose a PDF, DXF, DWG or image first.");
     const form = new FormData();
     form.append("file", file.files[0]);
     form.append("pages", pages.value.trim() || "1");
@@ -1140,15 +1140,15 @@ async function viewDrawings() {
   const list = panel(
     "Drawings",
     demoText ? h("p", { class: "demo-note" }, demoText) : null,
-    h("p", { class: "hint" }, `Upload a vector PDF exported from CAD, a DXF, or a DWG (when ODA File Converter or LibreDWG is installed on this computer).${maxMb ? ` Max upload size: ${maxMb} MB.` : ""} Each page is read on its own: the door/window schedule, tags, room labels, walls and room shapes, grid lines, title block and scale.`),
-    h("div", { class: "row" }, field("PDF, DXF or DWG", file), field("Pages (1, 1-3, all)", pages), h("button", { class: "primary", onclick: upload }, "Upload and read"), status),
+    h("p", { class: "hint" }, `Upload a vector PDF exported from CAD, a DXF, a DWG (when ODA File Converter or LibreDWG is installed), or a scanned PDF / PNG / JPEG / TIFF image for assisted measuring.${maxMb ? ` Max upload size: ${maxMb} MB.` : ""}`),
+    h("div", { class: "row" }, field("PDF, DXF, DWG or image", file), field("Pages (1, 1-3, all)", pages), h("button", { class: "primary", onclick: upload }, "Upload and read"), status),
     drawings.length
       ? h("div", { class: "table-wrap", style: "margin-top:12px;max-height:30vh" }, table(
           ["File", "Page", "Title", "Schedule", "Tags", "Labels", "Rooms", "Walls", "Findings", "Applied to", ""],
           drawings.map((d) => h(
             "tr",
             { class: d.id === state.drawingId ? "sub" : null },
-            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.revision > 1 ? h("span", { class: "prov", title: `Revision ${d.revision}` }, ` rev ${d.revision}`) : null, d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : d.format === "dwg" ? h("span", { class: "prov", title: d.converter || "DWG converted locally" }, " DWG") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : d.kind === "elevation" ? h("span", { class: "prov" }, " elevation") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
+            h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.revision > 1 ? h("span", { class: "prov", title: `Revision ${d.revision}` }, ` rev ${d.revision}`) : null, d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : d.format === "dwg" ? h("span", { class: "prov", title: d.converter || "DWG converted locally" }, " DWG") : (d.format === "raster" || d.raster) ? h("span", { class: "prov", title: "Scanned PDF or image (assisted mode)" }, " scan") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : d.kind === "elevation" ? h("span", { class: "prov" }, " elevation") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
             h("td", { class: "nowrap" }, d.page === undefined ? "" : `${d.page + 1} of ${d.pages}`),
             h("td", {}, fmt(d.title)),
             h("td", { class: "num" }, fmt(d.schedule_rows)),
@@ -1221,6 +1221,30 @@ function drawingReview(entry, ex) {
   let picked = [];
   const selection = h("div");
   const pending = h("div");
+  const ocrPanel = h("div");
+  const runOcr = async (box, mode = "text") => {
+    ocrPanel.replaceChildren(panel("Crop OCR proposals", h("p", { class: "muted" }, "Reading the selected crop locally with Tesseract…")));
+    try {
+      const r = await api("POST", projectUrl(`/drawings/${entry.id}/ocr`), { box, mode });
+      const modeSel = h("select", {}, [["text", "General text"], ["room", "Room label + size"], ["schedule", "Door/window rows"]].map(([v, lbl]) => h("option", { value: v, selected: v === mode }, lbl)));
+      modeSel.value = mode;
+      const rooms = r.proposals?.rooms || [];
+      const schedRows = r.proposals?.schedule_rows || [];
+      ocrPanel.replaceChildren(panel(
+        "Crop OCR proposals",
+        h("p", { class: r.low_confidence ? "warn-text" : "notes" }, `${r.engine}${r.min_confidence !== null ? ` · min conf ${r.min_confidence}%` : ""}${r.low_confidence ? " (verify carefully)" : ""}`),
+        r.warnings?.length ? h("ul", { class: "issues" }, r.warnings.map((w) => h("li", {}, w))) : null,
+        r.lines?.length
+          ? h("div", { class: "table-wrap", style: "max-height:160px" }, table(["Recognized text", "Conf"], r.lines.map((ln) => h("tr", {}, h("td", {}, ln.text), h("td", { class: ln.low_confidence ? "err num" : "num" }, `${ln.confidence}%`)))))
+          : h("p", { class: "muted" }, "No text recognized in this crop."),
+        rooms.length ? h("div", { style: "margin-top:8px" }, h("strong", {}, "Proposed room labels:"), ...rooms.map((rm) => h("div", { class: "row", style: "margin-top:4px" }, h("span", {}, `${rm.name || "(unnamed)"} · ${rm.length_mm} × ${rm.breadth_mm} mm`), ex.scale.mm_per_pt ? h("button", { class: "small", onclick: () => drawPending("room", box, rm.name || "") }, "Draft room at crop box") : null))) : null,
+        schedRows.length ? h("div", { style: "margin-top:8px" }, h("strong", {}, "Proposed schedule rows:"), h("ul", { class: "issues" }, schedRows.map((sr) => h("li", {}, `${sr.tag} (${sr.kind || "?"}) ${sr.width_mm} × ${sr.height_mm} mm`)))) : null,
+        h("div", { class: "row", style: "margin-top:8px" }, field("Mode", modeSel), h("button", { class: "small", onclick: () => runOcr(box, modeSel.value) }, "Read crop again"), h("button", { class: "small", onclick: () => ocrPanel.replaceChildren() }, "Dismiss")),
+      ));
+    } catch (e) {
+      ocrPanel.replaceChildren(panel("Crop OCR proposals", h("p", { class: "err" }, e.message), h("button", { class: "small", onclick: () => ocrPanel.replaceChildren() }, "Dismiss")));
+    }
+  };
   const view = viewer(ex, {
     lines,
     onPick: (hit, add) => {
@@ -1230,6 +1254,7 @@ function drawingReview(entry, ex) {
       drawSelection();
     },
     onDrawn: (tool, shape) => drawPending(tool, shape),
+    onOcr: (box) => runOcr(box),
   });
   const pick = (hit) => {
     picked = [hit];
@@ -1336,15 +1361,19 @@ function drawingReview(entry, ex) {
 
   const drawSelection = () => {
     if (!picked.length) {
-      const hintText = st
-        ? "Click a footing, column, beam or slab on the drawing (shift-click to add more) to see its model entries and measurement lines, or set its mark or remove a false positive. Draw missing elements with the structural draw tools."
-        : g
-          ? "Click a room, wall or opening on the drawing (shift-click to add more) to see its model entries and the measurement lines that use it, and to fix it: name a room, mark a duct open to the sky, give one opening another tag (a D4 that is a D4P), or remove what is not there. Draw what the reader missed with the draw tools under the drawing."
-          : isStruct
-            ? "No structural members were read yet. Set the scale and layer roles first."
-            : isElev
-              ? (el ? "Click a bay or gable on the elevation to inspect its dimensions, or review and apply proposals below." : "No elevation outline was read yet. Set the scale and layer roles first.")
-              : "No walls were read, so there is nothing to select. Set the scale and the layer roles first.";
+      const hintText = ex.is_raster
+        ? (ex.scale.ratio
+            ? "Scanned sheet calibrated: use Draw tools below (draw room, draw wall, draw opening / structural members) or Crop OCR on labels and schedules. Automatic scan takeoff is never performed."
+            : "Scanned sheet: calibrate scale first using the measure tool + Scale panel, or enter 1:scale directly; then draw rooms/walls or use Crop OCR.")
+        : st
+          ? "Click a footing, column, beam or slab on the drawing (shift-click to add more) to see its model entries and measurement lines, or set its mark or remove a false positive. Draw missing elements with the structural draw tools."
+          : g
+            ? "Click a room, wall or opening on the drawing (shift-click to add more) to see its model entries and the measurement lines that use it, and to fix it: name a room, mark a duct open to the sky, give one opening another tag (a D4 that is a D4P), or remove what is not there. Draw what the reader missed with the draw tools under the drawing."
+            : isStruct
+              ? "No structural members were read yet. Set the scale and layer roles first."
+              : isElev
+                ? (el ? "Click a bay or gable on the elevation to inspect its dimensions, or review and apply proposals below." : "No elevation outline was read yet. Set the scale and layer roles first.")
+                : "No walls were read, so there is nothing to select. Set the scale and the layer roles first.";
       selection.replaceChildren(panel("Select on the drawing", h("p", { class: "hint" }, hintText)));
       return;
     }
@@ -1360,7 +1389,7 @@ function drawingReview(entry, ex) {
     ));
   };
 
-  const drawPending = (tool, shape) => {
+  const drawPending = (tool, shape, presetName = "") => {
     if (!tool || !shape) return pending.replaceChildren();
     const k = ex.scale.mm_per_pt;
     const size = (a, b) => (k ? `≈ ${Math.round(a * k)}${b === undefined ? "" : ` × ${Math.round(b * k)}`} mm` : "");
@@ -1399,7 +1428,7 @@ function drawingReview(entry, ex) {
       };
       pending.replaceChildren(panel("Add the beam drawn", h("p", { class: "hint" }, `Span ${size(Math.abs(shape[2] - shape[0]) + Math.abs(shape[3] - shape[1]))}. Leave width blank for a single-line beam.`), datalist("dl-new-bm", structMarks), h("div", { class: "row" }, field("Mark", tag), field("Width (mm)", w), h("button", { class: "primary", onclick: add }, "Add this beam"), cancel)));
     } else {
-      const name = h("input", { placeholder: "e.g. STORE", style: "width:150px" });
+      const name = h("input", { value: presetName, placeholder: "e.g. STORE", style: "width:150px" });
       const add = () => (name.value.trim() ? addEdits([{ action: "add_room", box: shape, name: name.value.trim() }]) : alert("Enter the room's name."));
       pending.replaceChildren(panel("Add the room drawn", h("p", { class: "hint" }, `A rectangle ${size(shape[2] - shape[0], shape[3] - shape[1])}. Use it where no closed space was found; where a wall is missing, draw the wall instead.`), h("div", { class: "row" }, field("Room name", name), h("button", { class: "primary", onclick: add }, "Add this room"), cancel)));
     }
@@ -1476,6 +1505,7 @@ function drawingReview(entry, ex) {
     "div",
     { class: "side" },
     pending,
+    ocrPanel,
     selection,
     kindPanel(entry, ex),
     isElev ? elevationProposalsPanel(entry, ex, view) : panel(
@@ -1768,11 +1798,11 @@ function elevationProposalsPanel(entry, ex, view) {
 }
 
 function revisionPanel(entry) {
-  const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf,.dwg" });
+  const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf,.dwg,image/png,image/jpeg,image/tiff,.png,.jpg,.jpeg,.tif,.tiff" });
   const note = h("input", { placeholder: "e.g. Rev 2, shifted corridor wall", style: "width:220px" });
   const status = h("span", { class: "muted" });
   const upload = async () => {
-    if (!file.files.length) return alert("Choose a revised PDF, DXF or DWG first.");
+    if (!file.files.length) return alert("Choose a revised PDF, DXF, DWG or image first.");
     const form = new FormData();
     form.append("file", file.files[0]);
     if (note.value.trim()) form.append("note", note.value.trim());
@@ -1812,7 +1842,7 @@ function revisionPanel(entry) {
             : null,
         )
       : null,
-    h("div", { class: "row" }, field("Revised PDF or DXF", file), field("Revision note", note), h("button", { onclick: upload }, "Upload revision"), status),
+    h("div", { class: "row" }, field("Revised PDF, DXF, DWG or image", file), field("Revision note", note), h("button", { onclick: upload }, "Upload revision"), status),
     past.length
       ? h(
           "details",
@@ -2206,10 +2236,12 @@ function viewer(ex, opts = {}) {
   const lines = opts.lines ?? null;
   const onPick = opts.onPick || null;
   const onDrawn = opts.onDrawn || (() => {});
+  const onOcr = opts.onOcr || null;
   const W = ex.width_pt;
   const H = ex.height_pt;
   const g = ex.geometry;
   const st = ex.structure;
+  const isStruct = ex.kind === "structural";
   const rect = (b, cls, pad = 1.5, tip = null) => s("rect", { x: b[0] - pad, y: b[1] - pad, width: b[2] - b[0] + 2 * pad, height: b[3] - b[1] + 2 * pad, class: cls }, tip ? s("title", {}, tip) : null);
   const points = (ps) => ps.map((p) => p.join(",")).join(" ");
   const layers = {};
@@ -2355,17 +2387,17 @@ function viewer(ex, opts = {}) {
   const readout = h("div", { class: "readout" }, onPick && (g || st) ? "Scroll to zoom, drag to pan, click a shape to select it (shift-click for more)." : "Scroll to zoom, drag to pan; hover a shape for its size.");
   const mm = (d) => (ex.scale.mm_per_pt ? `≈ ${Math.round(d * ex.scale.mm_per_pt)} mm` : "scale not set");
   const round = (v) => Math.round(v * 100) / 100;
-  const drawTools = st
+  const drawTools = isStruct
     ? { "draw footing": "footing", "draw column": "column", "draw beam": "beam" }
     : { "draw wall": "wall", "draw opening": "opening", "draw room": "room" };
   svg.addEventListener("pointerdown", (e) => {
-    if (tool === "crop" || tool === "draw room" || tool === "draw footing" || tool === "draw column") {
+    if (tool === "crop" || tool === "ocr" || tool === "draw room" || tool === "draw footing" || tool === "draw column") {
       const p = toSvg(e);
-      const cls = tool === "crop" ? "ov-crop" : "ov-drawn";
+      const cls = tool === "crop" || tool === "ocr" ? "ov-crop" : "ov-drawn";
       if (!start) {
         start = p;
         measure.replaceChildren(s("circle", { cx: p.x, cy: p.y, r: 2, class: cls }));
-        readout.textContent = tool === "crop" ? "Now click the opposite corner of the plan." : "Now click the opposite corner.";
+        readout.textContent = tool === "crop" ? "Now click the opposite corner of the plan." : tool === "ocr" ? "Now click the opposite corner of the text region." : "Now click the opposite corner.";
       } else {
         const box = [Math.min(start.x, p.x), Math.min(start.y, p.y), Math.max(start.x, p.x), Math.max(start.y, p.y)].map(round);
         measure.replaceChildren();
@@ -2375,6 +2407,10 @@ function viewer(ex, opts = {}) {
           measure.replaceChildren(rect(box, "ov-crop", 0));
           readout.textContent = "Region drawn. Read it under Plan region.";
           onCrop();
+        } else if (tool === "ocr") {
+          measure.replaceChildren(rect(box, "ov-crop", 0));
+          readout.textContent = "Reading crop locally with OCR…";
+          if (onOcr) onOcr(box);
         } else {
           drawn.replaceChildren(rect(box, "ov-drawn", 0));
           readout.textContent = `${drawTools[tool]} drawn (${mm(box[2] - box[0])} × ${mm(box[3] - box[1])}). Add it in the panel.`;
@@ -2449,6 +2485,7 @@ function viewer(ex, opts = {}) {
     measure: "Click two points to measure.",
     boundary: "Click the two ends of an open side (a line clicked a little short of a wall is taken to it).",
     crop: "Click two opposite corners around one plan.",
+    ocr: "Click two opposite corners around text, a room label, or a schedule crop to run local OCR.",
     "draw wall": "Click the two ends of the wall's centre line (an end a little short of a wall is taken to it).",
     "draw opening": "Click the two jambs of the opening, along its wall.",
     "draw room": "Click two opposite corners of the room.",
@@ -2472,11 +2509,12 @@ function viewer(ex, opts = {}) {
   const whole = ex.region ? h("button", { class: "small", onclick: () => { vb = { x: 0, y: 0, w: W, h: H }; setVb(); } }, "Whole page") : null;
 
   let onLines = () => {};
+  const canDraw = onPick && (g || st || (ex.scale.mm_per_pt && ex.kind !== "elevation"));
   const el = h(
     "div",
     { class: "viewer" },
     svg,
-    h("div", { class: "toolbar" }, toggles, toolToggle("measure"), lines && g ? toolToggle("boundary") : null, toolToggle("crop"), (g || st) && onPick ? Object.keys(drawTools).map(toolToggle) : null, reset, whole),
+    h("div", { class: "toolbar" }, toggles, toolToggle("measure"), lines && g ? toolToggle("boundary") : null, toolToggle("crop"), onOcr ? toolToggle("ocr") : null, canDraw ? Object.keys(drawTools).map(toolToggle) : null, reset, whole),
     readout,
   );
   return {

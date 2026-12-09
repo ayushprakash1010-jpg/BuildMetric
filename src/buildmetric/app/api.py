@@ -65,7 +65,9 @@ from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.dwg import DwgError, dwg_to_pdf, is_dwg
 from buildmetric.drawing.dxf import DxfError, convert_dxf
 from buildmetric.drawing.layers import ROLES
+from buildmetric.drawing.ocr import OcrError, read_crop
 from buildmetric.drawing.pdf import open_page
+from buildmetric.drawing.raster import RasterError, image_to_pdf, is_image
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, check_ratio, ratio_from_points
 from buildmetric.excel import (
     TemplateProfile,
@@ -340,6 +342,13 @@ class ReadOptions(BaseModel):
     #: How to read the drawing (architectural, structural, or elevation);
     #: None keeps the stored kind.
     kind: Literal["architectural", "structural", "elevation"] | None = None
+
+
+class OcrCropRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    box: tuple[_Finite, _Finite, _Finite, _Finite]
+    mode: Literal["text", "room", "schedule"] = "text"
 
 
 class ElevationStepInput(BaseModel):
@@ -826,9 +835,12 @@ def create_app(
             return _upload_dxf(store, pid, filename, data)
         if is_dwg(filename, data):
             return _upload_dwg(store, pid, filename, data)
+        if not data.startswith(b"%PDF") and is_image(filename, data) is not None:
+            return _upload_raster(store, pid, filename, data)
         if not data.startswith(b"%PDF"):
             raise HTTPException(
-                400, "upload a vector PDF exported from CAD, a DXF file, or a DWG file"
+                400,
+                "upload a PDF exported from CAD, a DXF, a DWG, or a scanned PNG/JPEG/TIFF image",
             )
         did = store.add_drawing(pid, filename, data)
         wanted = (pages or str(page)).strip().lower()
@@ -971,6 +983,28 @@ def create_app(
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
+    @app.post("/api/projects/{pid}/drawings/{did}/ocr", dependencies=[need("project.edit")])
+    def ocr_crop(pid: str, did: str, body: Annotated[OcrCropRequest, Body()]) -> dict[str, Any]:
+        """Runs local Tesseract OCR on one user-selected crop box and returns proposals only."""
+        entry = store.drawing_entry(pid, did)
+        box = (
+            float(body.box[0]),
+            float(body.box[1]),
+            float(body.box[2]),
+            float(body.box[3]),
+        )
+        with store.drawing_file(pid, did) as path:
+            try:
+                result = read_crop(path, int(entry.get("page", 0)), box, mode=body.mode)
+            except (OcrError, ValueError, RuntimeError) as exc:
+                raise HTTPException(400, str(exc)) from exc
+        store.audit(
+            pid,
+            "crop ocr",
+            f"{entry['filename']}: {body.mode}: {len(result.lines)} line(s) proposed",
+        )
+        return result.model_dump(mode="json")
+
     @app.delete(
         "/api/projects/{pid}/drawings/{did}", status_code=204, dependencies=[need("project.edit")]
     )
@@ -1006,9 +1040,16 @@ def create_app(
         filename = file.filename or "drawing"
         is_dxf = _is_dxf(filename, data)
         dwg_file = (not is_dxf) and is_dwg(filename, data)
-        if not is_dxf and not dwg_file and not data.startswith(b"%PDF"):
+        img_file = (
+            (not is_dxf)
+            and (not dwg_file)
+            and (not data.startswith(b"%PDF"))
+            and is_image(filename, data) is not None
+        )
+        if not is_dxf and not dwg_file and not img_file and not data.startswith(b"%PDF"):
             raise HTTPException(
-                400, "upload a vector PDF exported from CAD, a DXF file, or a DWG file"
+                400,
+                "upload a PDF exported from CAD, a DXF, a DWG, or a scanned PNG/JPEG/TIFF image",
             )
 
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1042,6 +1083,15 @@ def create_app(
                     "known_ratio": known_ratio,
                     "dxf": info.model_dump(),
                 }
+                target_page = 0
+            elif img_file:
+                if page is not None and page != 1:
+                    raise HTTPException(400, "a scanned image converts to 1 page")
+                try:
+                    pdf_bytes, img_fmt = image_to_pdf(data, filename)
+                except RasterError as exc:
+                    raise HTTPException(400, str(exc)) from exc
+                extra_meta = {"format": "raster", "image_format": img_fmt}
                 target_page = 0
             else:
                 pdf_bytes = data
@@ -2205,8 +2255,39 @@ def _upload_dwg(store: Store, pid: str, filename: str, data: bytes) -> dict[str,
     return {**first, "added": [first["entry"]], "failed": []}
 
 
+def _upload_raster(store: Store, pid: str, filename: str, data: bytes) -> dict[str, Any]:
+    try:
+        pdf, img_fmt = image_to_pdf(data, filename)
+    except RasterError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    did = store.add_drawing(
+        pid,
+        filename,
+        pdf,
+        format="raster",
+        image_format=img_fmt,
+    )
+    try:
+        first = _read_drawing(store, pid, did, 0)
+    except (ValueError, RuntimeError) as exc:
+        store.delete_drawing(pid, did)
+        raise HTTPException(400, f"could not read the image: {exc}") from exc
+    store.audit(pid, "drawing uploaded", f"{filename} (raster {img_fmt.upper()}, assisted mode)")
+    return {**first, "added": [first["entry"]], "failed": []}
+
+
 #: What a copy of a drawing keeps: how to read the file, not what was drawn on it.
-_COPIED_FIELDS = ("page", "pages", "format", "converter", "known_ratio", "dxf", "profile", "scale")
+_COPIED_FIELDS = (
+    "page",
+    "pages",
+    "format",
+    "converter",
+    "image_format",
+    "known_ratio",
+    "dxf",
+    "profile",
+    "scale",
+)
 #: The smallest plan region (page points a side, about 7 mm).
 MIN_REGION_PT = 20.0
 
@@ -2341,6 +2422,7 @@ def _entry_reading_fields(page: int, extraction: DrawingExtraction) -> dict[str,
         "suggested_level": extraction.title_block.level,
         "kind": extraction.kind,
         "suggested_kind": extraction.suggested_kind,
+        "raster": extraction.is_raster,
         "footings": len(extraction.structure.footings) if extraction.structure else None,
         "columns": len(extraction.structure.columns) if extraction.structure else None,
         "beams": len(extraction.structure.beams) if extraction.structure else None,

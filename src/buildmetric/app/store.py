@@ -438,7 +438,7 @@ class Store:
         if entry.get("rev_note"):
             archived["note"] = entry["rev_note"]
 
-        for stale in ("format", "dxf", "known_ratio", "converter"):
+        for stale in ("format", "dxf", "known_ratio", "converter", "image_format"):
             entry.pop(stale, None)
         entry["filename"] = Path(filename).name or "drawing.pdf"
         entry["uploaded"] = _now()

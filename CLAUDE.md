@@ -358,9 +358,20 @@ Built:
     - wired into CLI `extract`, `doctor`, API drawing upload/revision/copy, `app.js`
       (`accept=".pdf,.dxf,.dwg"` + `DWG` badge), and `licences.EXTERNAL` (`Tesseract OCR` first,
       followed by ODA File Converter and GNU LibreDWG).
+  - Assisted raster / scanned drawings & on-demand local crop OCR (M10i):
+    - `drawing/raster.py`: validates PNG/JPEG/TIFF magic bytes (blocks decompression bombs) and
+      wraps images losslessly into 1-page PDFs via PyMuPDF; `DrawingExtraction.is_raster` detects
+      image-only scanned pages cleanly (`images > 0`, `spans == 0`, `vector_lines == 0`);
+    - `drawing/extract.py`: allows calibrated `AddRoom`/`AddWall`/`AddOpening` and structural
+      draw edits on raster scans without CAD wall layers; never auto-measures from scans;
+    - `drawing/ocr.py`: `read_crop` & `TesseractReader.read_region` run local Tesseract OCR on
+      user-cropped page boxes (~300 DPI grayscale), flag `< 80%` confidence, and return room/schedule
+      **proposals only** via `POST /api/projects/{pid}/drawings/{did}/ocr` (`need("project.edit")`);
+    - UI (`app.js`): accepts scanned images, shows `scan` pill, enables draw tools on calibrated
+      non-elevation scans, adds `ocr` crop tool + `Crop OCR proposals` review panel.
 
-Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
-from sections or plans (only schedules are read), and what follows M10h in Phase 10 (M10i assisted raster).
+Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
+read from sections or plans (only schedules are read). All Phase 10 milestones (M10a–M10i) are now built.
 
 ## Non-negotiable engineering rules
 
@@ -466,6 +477,7 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
   - `dxf.py`: DXF converted to a layered PDF, with an exact scale when the units are stated;
   - `dwg.py`: optional local external DWG -> DXF converters (ODA File Converter / LibreDWG
     `dwg2dxf`, never bundled, zero network calls);
+  - `raster.py`: PNG/JPEG/TIFF scans wrapped as 1-page PDFs for assisted measuring (M10i);
   - `markup.py`: the marked-up drawing PDF (draws only);
   - `unlayered.py`: lines of a PDF without layers sorted into "(no layer) ..." groups;
   - `strokes.py` and `ocr.py`: text drawn as lines, and reading it with Tesseract run locally

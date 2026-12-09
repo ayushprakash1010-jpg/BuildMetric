@@ -235,6 +235,8 @@ class DrawingExtraction(BaseModel):
     #: The page has no CAD layers: its lines were sorted by pen, pattern and shape into
     #: "(no layer) ..." groups (see ``drawing/unlayered.py``).
     unlayered: bool = False
+    #: The page has raster image(s) with no vector lines or CAD text (assisted scan mode).
+    is_raster: bool = False
     #: Walls, spaces and openings read from the drawing lines (None if not possible).
     geometry: FloorGeometry | None = None
     #: Footings, columns, beams and slabs read from a structural drawing (None for architectural).

@@ -4415,6 +4415,8 @@ async function viewAgreement() {
 function agreementImport() {
   const file = h("input", { type: "file", accept: ".xlsx,.xlsm,.csv" });
   const out = h("div");
+  // Off by default: rows whose number the agreement has are then left as they are.
+  let updating = false;
   const read = async (sheets) => {
     if (!file.files.length) return;
     if (!(await savedEstimate())) return;
@@ -4422,10 +4424,16 @@ function agreementImport() {
     const form = new FormData();
     form.append("file", chosen);
     for (const s of sheets || []) form.append("sheets", s);
+    form.append("update", updating ? "true" : "false");
     out.replaceChildren(h("p", { class: "muted" }, "Reading…"));
     try {
       const r = await api("POST", estimateUrl("/boq/import"), form, true);
-      out.replaceChildren(agreementPreview(r, chosen, sheets, read));
+      const update = h("input", { type: "checkbox", checked: updating });
+      update.addEventListener("change", () => {
+        updating = update.checked;
+        read(sheets);
+      });
+      out.replaceChildren(agreementPreview(r, chosen, sheets, read, update));
     } catch (e) {
       out.replaceChildren(h("p", { class: "err" }, e.message), sheets ? h("button", { onclick: () => read(null) }, "Read every sheet") : null);
     }
@@ -4439,8 +4447,8 @@ function agreementImport() {
   );
 }
 
-function agreementPreview(r, file, sheets, reread) {
-  const ticked = new Set(r.rows.filter((row) => row.addable && row.state === "new").map((row) => row.key));
+function agreementPreview(r, file, sheets, reread, update) {
+  const ticked = new Set(r.rows.filter((row) => row.addable && (row.state === "new" || row.state === "update")).map((row) => row.key));
   const withHeadings = h("input", { type: "checkbox", checked: true });
   const failed = h("div");
   const many = r.sheets.length > 1;
@@ -4452,20 +4460,31 @@ function agreementPreview(r, file, sheets, reread) {
     for (const s of sheets || []) form.append("sheets", s);
     for (const row of r.rows) if (ticked.has(row.key)) form.append("rows", row.key);
     form.append("headings", withHeadings.checked ? "true" : "false");
+    form.append("update", update.checked ? "true" : "false");
     form.append("apply", "true");
     try {
       const done = await api("POST", estimateUrl("/boq/import"), form, true);
       const n = done.imported;
-      replaceEstimate(done.estimate, `Added ${n.items} item(s) and ${n.headings} heading(s) from ${file.name}${n.review_notes ? `; ${n.review_notes} item(s) have a note to check` : ""}.`);
+      replaceEstimate(done.estimate, `Added ${n.items} item(s) and ${n.headings} heading(s) from ${file.name}${n.updated ? `; updated ${n.updated} item(s) already in the agreement` : ""}${n.review_notes ? `; ${n.review_notes} item(s) have a note to check` : ""}.`);
     } catch (e) {
       failed.replaceChildren(h("p", { class: "err" }, e.message), h("ul", { class: "issues err" }, (e.detail?.problems || []).map((p) => h("li", {}, p))));
     }
   };
-  const figure = (value, text) => (value !== null ? value : text ? h("span", { class: "err", title: "not a number: not read" }, `${text} ?`) : "");
-  const state_ = {
-    in_agreement: h("span", { class: "prov" }, " already in the agreement"),
-    extra_item: h("span", { class: "prov" }, " an extra item"),
+  // A figure as the file gives it; for an item the agreement has, what it says now beside it.
+  const figure = (value, text, current) => h(
+    "span",
+    {},
+    value !== null ? value : text ? h("span", { class: "err", title: "not a number: not read" }, `${text} ?`) : "",
+    current !== null && current !== undefined && current !== value ? h("span", { class: "prov" }, ` was ${current}`) : null,
+  );
+  // What a row is beside the estimate, as a label of its own (a DOM node belongs to one row).
+  const LABELS = {
+    in_agreement: ["prov", " already in the agreement"],
+    extra_item: ["prov", " an extra item"],
+    update: ["warn", " updates the agreement's item"],
+    clash: ["warn", " number used twice"],
   };
+  const stateLabel = (state) => (LABELS[state] ? h("span", { class: LABELS[state][0] }, LABELS[state][1]) : null);
   const body = [];
   let heading = null;
   for (const row of r.rows) {
@@ -4475,11 +4494,11 @@ function agreementPreview(r, file, sheets, reread) {
       "tr",
       { "data-key": row.key },
       h("td", {}, h("input", { type: "checkbox", checked: ticked.has(row.key), disabled: !row.addable, title: row.why, onchange: (e) => (e.target.checked ? ticked.add(row.key) : ticked.delete(row.key)) })),
-      h("td", {}, row.code || h("span", { class: "err" }, "—"), state_[row.state] || null, row.state === "clash" ? h("span", { class: "warn" }, " number used twice") : null),
+      h("td", {}, row.code || h("span", { class: "err" }, "—"), stateLabel(row.state)),
       h("td", {}, row.description),
       h("td", {}, row.unit ?? h("span", { class: "err" }, `${row.unit_text} ?`)),
-      h("td", { class: "num" }, figure(row.qty, row.qty_text)),
-      h("td", { class: "num" }, figure(row.rate, row.rate_text)),
+      h("td", { class: "num" }, figure(row.qty, row.qty_text, row.state === "update" ? row.current_qty : null)),
+      h("td", { class: "num" }, figure(row.rate, row.rate_text, row.state === "update" ? row.current_rate : null)),
       h("td", { class: "num" }, figure(row.amount, row.amount_text)),
       h("td", { class: row.amount_differs ? "num err" : "num", "data-computed": row.computed_amount ?? "" }, row.computed_amount ?? ""),
       h("td", { class: "notes" }, row.addable ? row.review_note || "" : h("span", { class: "err" }, row.why)),
@@ -4494,7 +4513,13 @@ function agreementPreview(r, file, sheets, reread) {
     h("p", { class: "notes" }, `${r.rows.length} item(s) found${where}; ${r.skipped_headings} heading line(s). `, r.notes.join(" ")),
     r.figures ? null : h("p", { class: "warn" }, "The file has no quantity, rate or amount column: its items are added without figures."),
     h("div", { class: "table-wrap", style: "max-height:50vh" }, table(["", "Item no.", "Description", "Unit", "Qty", "Rate", "Amount in the file", r.item_decimals === null ? "Amount (not checked)" : `ROUND(qty × rate, ${r.item_decimals})`, "To check", ...(many ? ["Sheet, row"] : [])], body, { class: "agreement-preview", num: ["Qty", "Rate", "Amount in the file"] })),
-    h("div", { class: "row", style: "margin-top:8px" }, h("label", {}, withHeadings, " Add the file's headings"), h("button", { class: "primary", onclick: add }, "Add ticked items")),
+    h(
+      "div",
+      { class: "row", style: "margin-top:8px" },
+      h("label", {}, withHeadings, " Add the file's headings"),
+      h("label", { title: "A row whose number the agreement has, in the same unit, sets that item's quantity and rate; its description, heading and place are kept" }, update, " Update qty and rate of matching items already in the agreement"),
+      h("button", { class: "primary", onclick: add }, "Add ticked items"),
+    ),
     failed,
   );
 }
@@ -4626,6 +4651,14 @@ function amountCell(v, status, attrs = {}) {
   return h("td", { class: "num", "data-value": v ?? "", ...attrs }, shown, status && status !== "CALCULATED" ? [" ", badge(status)] : null);
 }
 
+// The quantity the blocks measure of a priced item: "missing" when it is measured but the server
+// gives no quantity (in another unit, or units that do not add up), never a blank.
+function measuredQty(line) {
+  if (!line.measured) return h("td", { class: "num", "data-col": "measured-qty" }, h("span", { class: "muted" }, "not measured"));
+  const missingQty = line.measured_qty === null || line.measured_qty === undefined;
+  return h("td", { class: "num", "data-col": "measured-qty", "data-value": line.measured_qty ?? "" }, missingQty ? h("span", { class: "err", title: "missing: see the issues" }, "missing") : line.measured_qty);
+}
+
 function amountsPanel(a) {
   const parts = [];
   parts.push(
@@ -4651,7 +4684,7 @@ function amountsPanel(a) {
         h("td", { class: "num" }, line.agreement_qty ?? h("span", { class: "err" }, "missing")),
         amountCell(line.rate, null, { "data-col": "rate" }),
         amountCell(line.agreement_amount, line.agreement_status, { "data-col": "agreement" }),
-        h("td", { class: "num" }, line.measured ? line.measured_qty : h("span", { class: "muted" }, "not measured")),
+        measuredQty(line),
         line.measured ? amountCell(line.measured_amount, line.measured_status, { "data-col": "measured" }) : h("td", { class: "num muted" }, "—"),
         h("td", {}, badge(line.status)),
         remark(line),
@@ -4674,7 +4707,7 @@ function amountsPanel(a) {
       h("td", {}, line.unit),
       amountCell(line.rate, null, { "data-col": "rate" }),
       h("td", { class: line.rate_source ? "notes" : "notes err" }, line.rate_source || "no rate source"),
-      h("td", { class: "num" }, line.measured ? line.measured_qty : h("span", { class: "muted" }, "not measured")),
+      measuredQty(line),
       line.measured ? amountCell(line.measured_amount, line.measured_status, { "data-col": "measured" }) : h("td", { class: "num muted" }, "—"),
       h("td", {}, badge(line.status)),
       h("td", { class: "notes" }, [line.reference && `Ref. ${line.reference}`, line.approval && `Approval ${line.approval}`, line.remark].filter(Boolean).join("; ")),

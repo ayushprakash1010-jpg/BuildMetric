@@ -1233,4 +1233,37 @@ def test_priced_estimate_journey(server, browser, tmp_path):
     measured = grand.locator("tr[data-total='measured-grand'] td[data-value]")
     assert (measured.get_attribute("data-value"), measured.inner_text()) == ("22477", "22,477")
     assert cost.locator("table.unpriced").count() == 0
+
+    # -- the file again, with item 1 at another rate: updated only when asked ------------------
+    sheet["E3"] = "520"
+    book.save(boq)
+    page.locator("#estimate-tabs a[data-tab=agreement]").click()
+    importer = panel("Import the agreement from a BOQ file")
+    labelled(importer, "BOQ file").locator("input").set_input_files(str(boq))
+    row = importer.locator("table.agreement-preview tr[data-key='BOQ!3']")
+    row.wait_for(timeout=30000)
+    assert row.locator("input[type=checkbox]").is_disabled()  # in the agreement: left alone
+    importer.get_by_text("Update qty and rate of matching items already in the agreement").click()
+    row.get_by_text("updates the agreement's item").wait_for(timeout=30000)
+    assert "was 512.50" in row.inner_text()
+    assert row.locator("input[type=checkbox]").is_checked()
+    # Item 2's figures are as the agreement has them: left alone.
+    importer.locator("tr[data-key='BOQ!4'] input[type=checkbox]").uncheck()
+    importer.get_by_role("button", name="Add ticked items").click()
+    page.get_by_text("updated 1 item(s) already in the agreement").wait_for()
+    one_now = next(r for r in stored()["agreement"] if r.get("code") == "1")
+    assert (one_now["qty"], one_now["rate"], one_now["description"]) == (
+        "40",
+        "520",
+        "Synthetic item 1",
+    )
+
+    # -- item 2 in another unit than the blocks measure: its measured quantity is missing -----
+    agreement = panel("Agreement")
+    unit = agreement.locator("table.agreement tr[data-code='2'] td").nth(2).locator("select")
+    unit.select_option("Rmt")
+    saved()
+    page.locator("#estimate-tabs a[data-tab=abstract]").click()
+    two = panel("Abstract of cost").locator("table.agreement-amounts tr[data-item='2']")
+    two.locator("td[data-col='measured-qty']").get_by_text("missing").wait_for(timeout=60000)
     assert errors == []

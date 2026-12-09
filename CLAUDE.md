@@ -287,9 +287,27 @@ Built:
     Routes take bytes from the store (`drawing_bytes`, `revision_bytes`, `render`,
     `save_export`) or a file for a `with` block (`drawing_file`), never a path; the data folder's
     layout is unchanged. `BUILDMETRIC_TEST_STORE=memory` runs the tests on memory stores.
+  - Sign-in, sessions and roles (M10e), off unless `serve --auth` / `BUILDMETRIC_AUTH=required`
+    (`app/auth.py`, standard library only):
+    - scrypt hashes (N=2^15, r=8, p=3; salt and setting stored); a random session token in an
+      `HttpOnly`, `SameSite=Lax` cookie whose SHA-256 alone is stored; 12 h idle, 7 days at most;
+      failed sign-ins throttled. Kept in `docs` under `auth/` (users, sessions, access, audit);
+    - `Guard` in both modes: Host allowlist, cross-site requests that change something refused
+      (Origin / Sec-Fetch-Site / Referer), this computer only with sign-in off, a session for
+      every `/api` route but the public ones (`auth.PUBLIC_PATHS`);
+    - roles owner, estimator, reviewer (`auth.PERMISSIONS`); every route declares `need(action)`
+      (a test fails otherwise). Others see only projects and estimates given (`auth/access/`),
+      one not given answers 404 as a missing one, an estimate needs every block's project
+      (else a 403 naming none);
+    - attribution: `by` on audit lines (`store.ACTOR`), verifications (`review.record(by=)`, not
+      in the fingerprint) and `Baseline.created_by`; the typed rule-set "confirmed by" stays;
+    - `serve` refuses sign-in without an owner, another computer's address without sign-in, and
+      `0.0.0.0` without `--allowed-host`; `buildmetric user add|list|passwd|role|disable|enable|
+      grant|revoke`; the app's sign-in screen, Account, Sign out and **Users** (owners).
+    The tests take Starlette's test client as this computer and hash cheaply (`conftest.py`).
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
-from sections or plans (only schedules are read), and production hosting/auth/DB migration
+from sections or plans (only schedules are read), and production hosting/DB migration
 (Phase 10).
 
 ## Non-negotiable engineering rules
@@ -359,6 +377,8 @@ uv run buildmetric compare gf.yaml reference.xlsx --sheet NAME --floor GF  # one
 uv run buildmetric compare gf.yaml reference.xlsx --sheet NAME --floor GF --report out/gf.md
 uv run pytest tests/test_e2e.py           # browser test only; Edge/Chrome if no Playwright Chromium
 uv run buildmetric serve --data data       # local web app, http://localhost:8765
+uv run buildmetric user add NAME --role owner --data data   # an account (asks the password)
+uv run buildmetric serve --auth --data data                  # sign-in required
 ```
 
 ## Layout
@@ -399,6 +419,8 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
 - `src/buildmetric/ai/`: the Gemini provider, settings (key in `data/`) and suggestion tasks.
 - `src/buildmetric/app/`:
   - `api.py`: the FastAPI app (projects, and estimates of several projects);
+  - `auth.py`: sign-in, sessions, roles and access (M10e); every `/api` route declares
+    `need(action)`;
   - `store.py`: the project store (model history, audit log, evidence and review records,
     drawings, baselines, estimates) over `objects.py`: the files under `data/` (git-ignored), or
     any other object store; never hand out a path into it;

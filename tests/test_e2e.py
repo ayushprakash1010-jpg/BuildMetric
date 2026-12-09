@@ -45,9 +45,27 @@ class _NoNetworkModel:
 
 @pytest.fixture(scope="module")
 def server(tmp_path_factory):
+    app = create_app(tmp_path_factory.mktemp("data"))
+    yield from _serving(app)
+
+
+E2E_PASSWORD = "synthetic e2e password"
+
+
+@pytest.fixture(scope="module")
+def signin_server(tmp_path_factory):
+    """The app with sign-in required (M10e): an owner, an estimator and a reviewer."""
+    app = create_app(tmp_path_factory.mktemp("signin"), auth=True)
+    for login, role in (("olive", "owner"), ("esha", "estimator"), ("ravi", "reviewer")):
+        app.state.accounts.add_user(
+            login, name=f"{login.title()} Synthetic", role=role, password=E2E_PASSWORD, by="test"
+        )
+    yield from _serving(app)
+
+
+def _serving(app):
     import uvicorn
 
-    app = create_app(tmp_path_factory.mktemp("data"))
     app.state.ai_model = _NoNetworkModel()
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -1921,3 +1939,138 @@ def test_about_page_lists_the_licences(server, browser):
     assert page.locator("#about-link").get_attribute("class") == "settings-link active"
     page.close()
     assert errors == []
+
+
+def test_sign_in_roles_and_users(signin_server, browser):
+    """Sign-in required (M10e): the sign-in screen (About open before it), an owner who gives
+    two people one project of two, an estimator who sees only it and cannot verify, and a
+    reviewer who verifies a line, recorded under their login."""
+    base = signin_server
+    context = browser.new_context(viewport={"width": 1500, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    # The answers this journey asks for: 401 (a wrong password), 404 (a project not given, as one
+    # that does not exist) and 403 (a page the role may not open).
+    refused: list[str] = []
+
+    def console(m):
+        if m.type != "error":
+            return
+        if "Failed to load resource" in m.text and any(n in m.text for n in ("401", "403", "404")):
+            refused.append(m.text)
+        else:
+            errors.append(f"console: {m.text}")
+
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", console)
+    page.on("dialog", lambda d: errors.append(f"dialog: {d.message}") or d.accept())
+
+    def heading(name):
+        return page.get_by_role("heading", name=name, exact=True)
+
+    def sign_in(login, password=E2E_PASSWORD):
+        page.locator("input[name=login]").fill(login)
+        page.locator("input[name=password]").fill(password)
+        page.locator("form.signin button[type=submit]").click()
+
+    def sign_out():
+        page.locator("#signout-link").click()
+        heading("Sign in").wait_for()
+
+    page.goto(f"{base}/")
+    heading("Sign in").wait_for(timeout=30000)
+    for hidden in ("#user-badge", "#users-link", "#settings-link", "#account-link", "#tabs"):
+        assert not page.locator(hidden).is_visible(), hidden
+    page.locator("#about-link").click()  # the notices open before signing in
+    heading("About BuildMetric").wait_for()
+    page.get_by_role("link", name="About BuildMetric and its licences").count()
+    page.goto(f"{base}/#/")
+    heading("Sign in").wait_for()
+    sign_in("olive", "not the password at all")
+    page.get_by_text("The login or the password is wrong.").wait_for()
+
+    # -- the owner: two projects, a new user, one project given to two people -------------------
+    sign_in("olive")
+    page.locator("#user-badge", has_text="Olive Synthetic · owner").wait_for()
+    assert page.locator("#users-link").is_visible() and page.locator("#settings-link").is_visible()
+    page.locator("input[placeholder^='e.g.']").fill("Synthetic open block")
+    page.get_by_role("button", name="Create").click()
+    page.get_by_text("Upload a vector PDF").wait_for()
+    pid = re.search(r"#/p/([^/]+)/", page.url).group(1)
+    api = context.request  # the browser's cookies: signed in as the owner
+    model = api.get(f"{base}/api/projects/{pid}").json()["model"]
+    model.update(
+        levels=[{"id": "GF", "name": "Ground"}],
+        boq_items=[
+            {
+                "code": "1",
+                "description": "Synthetic item",
+                "unit": "Nos",
+                "calculator": "manual",
+                "extra_lines": [{"description": "Synthetic line", "nos": 2, "level": "GF"}],
+            }
+        ],
+    )
+    assert api.put(f"{base}/api/projects/{pid}/model", data=model).ok
+    hidden = api.post(f"{base}/api/projects", data={"name": "Synthetic hidden block"}).json()
+
+    page.locator("#users-link").click()
+    users = page.locator("section.panel").filter(has=heading("Users"))
+    users.wait_for()
+    add = page.locator("section.panel").filter(has=heading("Add a user"))
+    add.locator("input[name=new-login]").fill("kiran")
+    add.locator("input[name=new-name]").fill("Kiran Synthetic")
+    add.locator("select[name=new-role]").select_option("reviewer")
+    add.locator("input[name=new-password]").fill(E2E_PASSWORD)
+    add.get_by_role("button", name="Add user").click()
+    page.locator("tr[data-login=kiran]").wait_for()
+    for login in ("esha", "ravi"):
+        row = page.locator(f"tr[data-login={login}]")
+        row.locator("summary").click()
+        row.locator(f"input[data-id='{pid}']").check()
+        row.get_by_role("button", name="Save access").click()
+        page.locator(f"tr[data-login={login}] summary", has_text="1 project(s)").wait_for()
+    activity = page.locator("section.panel").filter(has=heading("Sign-ins and changes"))
+    assert "access given" in activity.inner_text() and "sign-in failed" in activity.inner_text()
+    sign_out()
+
+    # -- the estimator: only the project given, no Verify buttons ------------------------------
+    sign_in("esha")
+    page.locator("#user-badge", has_text="Esha Synthetic · estimator").wait_for()
+    assert not page.locator("#users-link").is_visible()
+    assert not page.locator("#settings-link").is_visible()
+    projects = page.locator("section.panel").filter(has=heading("Projects"))
+    projects.get_by_text("Synthetic open block").wait_for()
+    assert "Synthetic hidden block" not in projects.inner_text()
+    assert heading("New project").is_visible()
+    page.goto(f"{base}/#/p/{pid}/takeoff")
+    page.locator("tr.clickable", has_text="Synthetic item").click()
+    page.get_by_text("Synthetic line").wait_for()
+    assert page.get_by_role("button", name="Verify ticked").count() == 0
+    page.goto(f"{base}/#/p/{hidden['id']}/project")
+    page.get_by_text(f"not found: project {hidden['id']}").wait_for()
+    page.goto(f"{base}/#/")
+    sign_out()
+
+    # -- the reviewer: no New project; verifies the line --------------------------------------
+    sign_in("ravi")
+    page.locator("#user-badge", has_text="Ravi Synthetic · reviewer").wait_for()
+    page.locator("section.panel").filter(has=heading("Projects")).wait_for()
+    assert heading("New project").count() == 0 and heading("New estimate").count() == 0
+    page.goto(f"{base}/#/p/{pid}/takeoff")
+    page.locator("tr.clickable", has_text="Synthetic item").click()
+    line = page.locator("tr:not(.sub)", has_text="Synthetic line")
+    line.locator("input[type=checkbox]").check()
+    page.get_by_role("button", name="Verify ticked").click()
+    line.get_by_text("ravi").wait_for()
+    assert "VERIFIED" in line.inner_text()
+    page.goto(f"{base}/#/users")
+    page.get_by_text("Your role (reviewer) cannot manage users.").wait_for()
+    page.goto(f"{base}/#/p/{pid}/history")
+    page.get_by_role("cell", name="lines verified").wait_for()
+    history = page.locator("section.panel").filter(has=heading("Activity"))
+    assert "ravi" in history.inner_text() and "olive" in history.inner_text()
+    context.close()
+    assert errors == []
+    statuses = [re.search(r"status of (\d+)", r).group(1) for r in refused]
+    assert statuses == ["401", "404", "403", "403"]  # Users asks for its users and activity

@@ -69,8 +69,9 @@ they do:
    "all rights reserved".
 3. **Replace PyMuPDF** with permissively licensed libraries (planned as M10b, not built).
 
-Until one of these is chosen, a hosted copy is for you alone (the login of M10e keeps others
-out), and demos to others are given as in case A.
+Until one of these is chosen, a hosted copy is for you alone (the sign-in of M10e keeps others
+out), and demos to others are given as in case A. Giving someone else an account
+(`buildmetric user add`, or **Users** in the app) is the moment case B begins.
 
 ### C. Giving someone a copy
 

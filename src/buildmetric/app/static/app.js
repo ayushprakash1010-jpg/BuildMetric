@@ -12,6 +12,8 @@ const ESTIMATE_TABS = ["blocks", "agreement", "extra", "charges", "progress", "d
 const ESTIMATE_TAB_LABELS = { blocks: "Blocks", agreement: "Agreement", extra: "Extra items", charges: "Charges", progress: "Progress", deviation: "Deviation", materials: "Materials", abstract: "Abstract", changes: "Changes" };
 
 const state = {
+  session: null, // {auth: "off"}, or {auth: "required", user, can} (GET /api/auth/session)
+  lastLogin: null, // who was signed in, to keep the open project when the same person signs in again
   info: null,
   pid: null,
   tab: "home",
@@ -150,6 +152,11 @@ async function api(method, url, body, isForm = false) {
     data = text;
   }
   if (!res.ok) {
+    if (res.status === 401 && state.session?.user && !url.startsWith("/api/auth/")) {
+      // The session ended (signed out elsewhere, or idle too long): sign in again, then carry on.
+      state.session = { auth: "required", user: null };
+      setTimeout(route, 0);
+    }
     const detail = data && typeof data === "object" ? data.detail ?? data : data;
     const message = typeof detail === "string" ? detail : detail?.message || (Array.isArray(detail) ? detail.map((d) => d.msg).join("; ") : res.statusText);
     const err = new Error(message);
@@ -162,10 +169,21 @@ async function api(method, url, body, isForm = false) {
 
 const projectUrl = (path = "") => `/api/projects/${encodeURIComponent(state.pid)}${path}`;
 
+// Sign-in (M10e). With sign-in off the app is one person's and everything is allowed. With it
+// on, the server says what the signed-in user's role may do (`can`) and the app shows only that;
+// the server checks every request either way.
+const signInRequired = () => state.session?.auth === "required";
+const needsSignIn = () => signInRequired() && !state.session.user;
+const allowed = (action) => !signInRequired() || Boolean(state.session.user && state.session.can.includes(action));
+
 // ---------------------------------------------------------------------------------------------
 // Saving: edits change state.model in place, then an autosave PUTs the whole model.
 
 function changed() {
+  if (!allowed("project.edit")) {
+    setSaveState("Read-only: your role cannot change projects");
+    return;
+  }
   state.dirty = true;
   setSaveState("Unsaved changes");
   clearTimeout(state.timer);
@@ -220,6 +238,10 @@ window.addEventListener("beforeunload", (e) => {
 const estimateUrl = (path = "") => `/api/estimates/${encodeURIComponent(state.eid)}${path}`;
 
 function estimateChanged() {
+  if (!allowed("estimate.edit")) {
+    setSaveState("Read-only: your role cannot change estimates");
+    return;
+  }
   state.estimateDirty = true;
   setSaveState("Unsaved changes");
   clearTimeout(state.estimateTimer);
@@ -248,11 +270,22 @@ function saveEstimate() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Routing: #/  |  #/settings  |  #/about  |  #/p/<project>/<tab>[/<drawing>]  |  #/e/<estimate>/<tab>
+// Routing: #/  |  #/settings  |  #/about  |  #/users  |  #/account  |  #/p/<project>/<tab>[/<drawing>]
+// |  #/e/<estimate>/<tab>. Signed out (sign-in on), only the sign-in and About.
 
 async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   try {
+    if (!state.session) {
+      state.session = await api("GET", "/api/auth/session");
+      state.lastLogin = state.session.user?.login ?? null;
+    }
+    renderAccount();
+    if (needsSignIn()) {
+      state.tab = parts[0] === "about" ? "about" : "login";
+      render();
+      return;
+    }
     if (!state.info) state.info = await api("GET", "/api/info");
     if (!state.profiles) {
       try {
@@ -284,7 +317,7 @@ async function route() {
     } else {
       await flush();
       await leaveEstimate();
-      Object.assign(state, { pid: null, meta: null, model: null, problems: [], tab: ["settings", "about"].includes(parts[0]) ? parts[0] : "home" });
+      Object.assign(state, { pid: null, meta: null, model: null, problems: [], tab: ["settings", "about", "users", "account"].includes(parts[0]) ? parts[0] : "home" });
     }
     render();
   } catch (e) {
@@ -330,15 +363,16 @@ function showError(e) {
 // Layout
 
 function render() {
+  const signedOut = needsSignIn();
   const tabs = document.getElementById("tabs");
-  tabs.hidden = !state.pid;
+  tabs.hidden = !state.pid || signedOut;
   for (const a of tabs.querySelectorAll("a")) {
     a.classList.toggle("active", a.dataset.tab === state.tab);
     a.href = state.pid ? `#/p/${encodeURIComponent(state.pid)}/${a.dataset.tab}` : "#/";
   }
   // The estimate's tabs exist only while an estimate is open (a project page has its own).
   const estimateTabs = document.getElementById("estimate-tabs");
-  estimateTabs.hidden = !state.eid;
+  estimateTabs.hidden = !state.eid || signedOut;
   estimateTabs.replaceChildren(
     ...(state.eid
       ? ESTIMATE_TABS.map((tab) =>
@@ -348,7 +382,9 @@ function render() {
   );
   document.getElementById("settings-link").classList.toggle("active", state.tab === "settings");
   document.getElementById("about-link").classList.toggle("active", state.tab === "about");
-  document.getElementById("project-name").textContent = state.meta ? state.meta.name : state.estimate ? `Estimate: ${state.estimate.meta.name}` : "";
+  document.getElementById("users-link").classList.toggle("active", state.tab === "users");
+  document.getElementById("account-link").classList.toggle("active", state.tab === "account");
+  document.getElementById("project-name").textContent = signedOut ? "" : state.meta ? state.meta.name : state.estimate ? `Estimate: ${state.estimate.meta.name}` : "";
   renderProblems();
   state.afterSave = null;
   const views = {
@@ -365,6 +401,9 @@ function render() {
     home: viewHome,
     settings: viewSettings,
     about: viewAbout,
+    login: viewLogin,
+    account: viewAccount,
+    users: viewUsers,
     project: viewProject,
     drawings: viewDrawings,
     rooms: viewRooms,
@@ -390,7 +429,7 @@ function render() {
 
 function renderProblems() {
   const box = document.getElementById("problems");
-  const problems = state.pid ? state.problems : [];
+  const problems = state.pid && !needsSignIn() ? state.problems : [];
   box.hidden = problems.length === 0;
   if (!problems.length) return;
   box.replaceChildren(
@@ -601,18 +640,20 @@ async function viewHome() {
     }
   };
   return [
-    panel(
-      "New project",
-      h("p", { class: "hint" }, "Everything stays on this computer. Upload the floor plans (PDF exported from CAD, or DXF), check what was read, fill in what the drawing does not say, then run the takeoff."),
-      h("div", { class: "row" }, field("Name of work", name), field("Building", building), h("button", { class: "primary", onclick: create }, "Create")),
-    ),
+    allowed("project.create")
+      ? panel(
+          "New project",
+          h("p", { class: "hint" }, signInRequired() ? "Upload the floor plans (PDF exported from CAD, or DXF), check what was read, fill in what the drawing does not say, then run the takeoff. You and the owners can open the projects you create." : "Everything stays on this computer. Upload the floor plans (PDF exported from CAD, or DXF), check what was read, fill in what the drawing does not say, then run the takeoff."),
+          h("div", { class: "row" }, field("Name of work", name), field("Building", building), h("button", { class: "primary", onclick: create }, "Create")),
+        )
+      : null,
     panel(
       "Projects",
       projects.length
         ? h("div", { class: "cards" }, projects.map((p) => h("div", { class: "card", onclick: () => (location.hash = `#/p/${encodeURIComponent(p.id)}/project`) }, h("strong", {}, p.name), h("div", { class: "when" }, `Updated ${new Date(p.updated).toLocaleString()} · ${p.drawings.length} drawing(s)`))))
-        : h("p", { class: "muted" }, "No projects yet."),
+        : h("p", { class: "muted" }, signInRequired() && !allowed("users") ? "No projects yet: an owner gives you the projects you may open." : "No projects yet."),
     ),
-    newEstimatePanel(projects),
+    allowed("estimate.create") ? newEstimatePanel(projects) : null,
     panel(
       "Estimates",
       estimates.length
@@ -730,6 +771,183 @@ async function viewAbout() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Sign-in, account and users (M10e)
+
+function renderAccount() {
+  const user = state.session?.user;
+  const badge = document.getElementById("user-badge");
+  badge.hidden = !user;
+  badge.textContent = user ? `${user.name} · ${user.role}` : "";
+  badge.title = user ? `Signed in as ${user.login}` : "";
+  document.getElementById("users-link").hidden = !(user && allowed("users"));
+  document.getElementById("settings-link").hidden = !allowed("settings");
+  document.getElementById("account-link").hidden = !user;
+  document.getElementById("signout-link").hidden = !user;
+}
+
+function viewLogin() {
+  const login = h("input", { name: "login", autocomplete: "username", autocapitalize: "none", spellcheck: "false" });
+  const password = h("input", { name: "password", type: "password", autocomplete: "current-password" });
+  const failed = h("p", { class: "err", role: "alert" });
+  const submit = async (e) => {
+    e.preventDefault();
+    failed.textContent = "";
+    try {
+      const r = await api("POST", "/api/auth/login", { login: login.value.trim(), password: password.value });
+      if (state.lastLogin !== r.user.login) {
+        // Another person: nothing of what the last one had open is kept.
+        Object.assign(state, { dirty: false, estimateDirty: false, pid: null, meta: null, model: null, problems: [], result: null, evidence: null, eid: null, estimate: null, estimateDraft: null, estimateResult: null });
+        state.selected.clear();
+        state.openItems.clear();
+      }
+      Object.assign(state, { session: r, lastLogin: r.user.login, info: null, profiles: null });
+      await route();
+    } catch (err) {
+      password.value = "";
+      failed.textContent = err.message;
+    }
+  };
+  setTimeout(() => login.focus(), 0);
+  return panel(
+    "Sign in",
+    h("form", { class: "signin", onsubmit: submit }, field("Login", login), field("Password", password), h("button", { class: "primary", type: "submit" }, "Sign in")),
+    failed,
+    h("p", { class: "hint" }, "An owner of this BuildMetric gives you your login. ", h("a", { href: "#/about" }, "About BuildMetric and its licences")),
+  );
+}
+
+async function signOut(e) {
+  e.preventDefault();
+  await flush();
+  await leaveEstimate();
+  try {
+    await api("POST", "/api/auth/logout");
+  } catch (err) {
+    return alert(err.message);
+  }
+  Object.assign(state, { session: { auth: "required", user: null }, dirty: false, pid: null, meta: null, model: null, problems: [], result: null, evidence: null, info: null, profiles: null });
+  state.selected.clear();
+  state.openItems.clear();
+  if (location.hash.replace(/^#\/?/, "") === "") route();
+  else location.hash = "#/";
+}
+
+function viewAccount() {
+  const user = state.session.user;
+  const current = h("input", { type: "password", autocomplete: "current-password" });
+  const next = h("input", { type: "password", autocomplete: "new-password" });
+  const again = h("input", { type: "password", autocomplete: "new-password" });
+  const status = h("p", { class: "err" });
+  const change = async () => {
+    status.className = "err";
+    if (next.value !== again.value) {
+      status.textContent = "The two new passwords differ.";
+      return;
+    }
+    try {
+      await api("POST", "/api/auth/password", { current: current.value, new: next.value });
+      for (const input of [current, next, again]) input.value = "";
+      status.className = "hint";
+      status.textContent = "Password changed. You were signed out on every other computer.";
+    } catch (err) {
+      status.textContent = err.message;
+    }
+  };
+  return panel(
+    "Your account",
+    h("p", {}, `${user.name} (login ${user.login}), ${user.role}.`),
+    h("h3", {}, "Change your password"),
+    h("p", { class: "hint" }, "At least 10 characters: a few words that do not go together make a good one. Changing it signs you out on every other computer."),
+    h("div", { class: "row" }, field("Current password", current), field("New password", next), field("New password again", again), h("button", { class: "primary", onclick: change }, "Change password")),
+    status,
+  );
+}
+
+const ROLES = { owner: "everything: every project and estimate, users and settings", estimator: "creates and measures the projects and estimates given; does not verify lines or confirm rule sets", reviewer: "opens the projects and estimates given; verifies lines and confirms rule sets; changes nothing else" };
+
+async function viewUsers() {
+  const [r, activity] = await Promise.all([api("GET", "/api/users"), api("GET", "/api/users/activity?limit=100")]);
+  const failed = h("div", { class: "err" });
+  const act = async (method, url, body) => {
+    failed.replaceChildren();
+    try {
+      await api(method, url, body);
+      render();
+    } catch (err) {
+      failed.replaceChildren(err.message, h("ul", { class: "issues" }, (err.detail?.problems || []).map((p) => h("li", {}, p))));
+    }
+  };
+  const userUrl = (u, path = "") => `/api/users/${encodeURIComponent(u.login)}${path}`;
+  const roleSelect = (value, attrs = {}) => h("select", attrs, Object.keys(ROLES).map((x) => h("option", { value: x, selected: x === value }, x)));
+  const estimateName = Object.fromEntries(r.estimates.map((e) => [e.id, e.name]));
+  const rows = r.users.map((u) => {
+    const projects = new Set(u.projects);
+    const estimates = new Set(u.estimates);
+    const box = (set, id, label) => h("label", {}, h("input", { type: "checkbox", "data-id": id, checked: set.has(id), onchange: (e) => (e.target.checked ? set.add(id) : set.delete(id)) }), ` ${label}`);
+    const password = h("input", { type: "password", placeholder: "new password", autocomplete: "new-password", style: "width:150px" });
+    const access = u.role === "owner"
+      ? h("span", { class: "muted" }, "every project and estimate")
+      : h(
+          "details",
+          {},
+          h("summary", {}, `${u.projects.length} project(s), ${u.estimates.length} estimate(s)`),
+          h(
+            "div",
+            { class: "access" },
+            h("strong", {}, "Projects"),
+            r.projects.length ? r.projects.map((p) => box(projects, p.id, p.name)) : h("span", { class: "muted" }, "none yet"),
+            h("strong", {}, "Estimates (and the projects of all their blocks)"),
+            r.estimates.length ? r.estimates.map((e) => box(estimates, e.id, e.name)) : h("span", { class: "muted" }, "none yet"),
+            h("div", {}, h("button", { class: "small", onclick: () => act("PUT", userUrl(u, "/access"), { projects: [...projects], estimates: [...estimates] }) }, "Save access")),
+          ),
+        );
+    return h(
+      "tr",
+      { "data-login": u.login, class: u.active ? null : "muted" },
+      h("td", {}, u.login),
+      h("td", {}, u.name),
+      h("td", {}, roleSelect(u.role, { onchange: (e) => act("PATCH", userUrl(u), { role: e.target.value }) })),
+      h("td", {}, u.active ? "active" : "disabled"),
+      h("td", { class: "nowrap" }, u.last_sign_in ? new Date(u.last_sign_in).toLocaleString() : "never"),
+      h("td", {}, access, u.incomplete.length ? h("div", { class: "warn" }, `Cannot open ${u.incomplete.map((id) => estimateName[id] || id).join(", ")}: give the projects of every block too.`) : null),
+      h(
+        "td",
+        { class: "nowrap" },
+        password,
+        " ",
+        h("button", { class: "small", onclick: () => password.value && act("PATCH", userUrl(u), { password: password.value }) }, "Set password"),
+        " ",
+        h("button", { class: "small", onclick: () => act("PATCH", userUrl(u), { active: !u.active }) }, u.active ? "Disable" : "Enable"),
+      ),
+    );
+  });
+  const login = h("input", { name: "new-login", placeholder: "e.g. asha", autocomplete: "off", style: "width:120px" });
+  const name = h("input", { name: "new-name", placeholder: "as shown in the app", style: "width:180px" });
+  const role = roleSelect("estimator", { name: "new-role" });
+  const password = h("input", { name: "new-password", type: "password", autocomplete: "new-password", style: "width:160px" });
+  const add = () => act("POST", "/api/users", { login: login.value.trim(), name: name.value.trim() || login.value.trim(), role: role.value, password: password.value });
+  const detail = (a) => Object.entries(a).filter(([k]) => !["time", "event", "login", "by"].includes(k)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : v}`).join("; ");
+  return [
+    panel(
+      "Users",
+      h("p", { class: "hint" }, "Owners open every project and estimate. Everyone else opens only what is ticked here; an estimate opens only with the projects of all its blocks."),
+      h("ul", {}, Object.entries(ROLES).map(([k, v]) => h("li", {}, h("strong", {}, k), `: ${v}`))),
+      failed,
+      h("div", { class: "table-wrap" }, table(["Login", "Name", "Role", "State", "Last signed in", "May open", ""], rows)),
+    ),
+    panel(
+      "Add a user",
+      h("div", { class: "row" }, field("Login", login), field("Name", name), field("Role", role), field("Password", password), h("button", { class: "primary", onclick: add }, "Add user")),
+      h("p", { class: "hint" }, "Give the password to them in person; they change it under Account. Others using BuildMetric over a network brings in PyMuPDF's GNU AGPL v3: read LICENSING.md first."),
+    ),
+    panel(
+      "Sign-ins and changes",
+      h("div", { class: "table-wrap", style: "max-height:40vh" }, table(["When", "What", "Who", "By", "Details"], activity.map((a) => h("tr", {}, h("td", { class: "nowrap" }, new Date(a.time).toLocaleString()), h("td", {}, a.event), h("td", {}, a.login || ""), h("td", {}, a.by || ""), h("td", { class: "notes" }, detail(a)))))),
+    ),
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------
 // Project
 
 function viewProject() {
@@ -800,7 +1018,7 @@ function rulesetPanel() {
   };
   const show = (r) => {
     const confirmed = r.status === "CONFIRMED";
-    const by = h("input", { placeholder: "Name, designation", style: "width:220px" });
+    const by = h("input", { placeholder: "Name, designation", style: "width:220px", value: state.session?.user?.name || "" });
     const on = h("input", { type: "date", value: new Date().toISOString().slice(0, 10) });
     const checked = h("input", { type: "checkbox" });
     const upload = h("input", { type: "file", accept: ".yaml,.yml" });
@@ -833,7 +1051,9 @@ function rulesetPanel() {
       ),
       r.problems.length ? h("ul", { class: "issues" }, r.problems.map((x) => h("li", {}, x))) : null,
       h("details", {}, h("summary", {}, `The ${r.rules.length} rules and their sources`), h("div", { class: "table-wrap" }, table(["Rule", "Value", "Source / justification"], rows))),
-      confirmed
+      !allowed("project.confirm")
+        ? h("p", { class: "hint" }, "An owner or a reviewer confirms the rule set.")
+        : confirmed
         ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { onclick: () => confirm("Withdraw the confirmation? The rules stay as they are.") && act("POST", "/ruleset/withdraw") }, "Withdraw confirmation"))
         : h(
             "div",
@@ -4196,7 +4416,7 @@ function resultView(r) {
       const lineRows = item.lines.map((ln) => h(
         "tr",
         { class: state.lineFocus?.has(ln.id) ? "focus" : null },
-        h("td", {}, verifiable(ln) || ln.status === "VERIFIED"
+        h("td", {}, allowed("project.verify") && (verifiable(ln) || ln.status === "VERIFIED")
           ? h("input", { type: "checkbox", checked: state.selected.has(ln.fingerprint), onchange: (e) => (e.target.checked ? state.selected.add(ln.fingerprint) : state.selected.delete(ln.fingerprint)) })
           : null),
         h("td", {}, ln.level),
@@ -4206,14 +4426,14 @@ function resultView(r) {
           LINE_FORMS[ln.form] ? h("span", { class: "prov" }, ` · ${LINE_FORMS[ln.form]}`) : null,
           ln.derived_from ? h("span", { class: "prov" }, ` · L = total of item ${ln.derived_from.item}${ln.derived_from.group ? ` (${ln.derived_from.group})` : ""}`) : null),
         ...[ln.nos, ln.length_m, ln.breadth_m, ln.height_m, ln.quantity].map((v) => h("td", { class: "num" }, fmt(v))),
-        h("td", {}, badge(ln.status)),
+        h("td", { class: "nowrap" }, badge(ln.status), ln.verified_by ? h("span", { class: "prov", title: "Verified by" }, ` ${ln.verified_by}`) : null),
         h("td", { class: "nowrap" }, ln.sources.some((src) => state.evidence?.[src]) ? h("button", { class: "small", title: "Show on the drawing", onclick: () => showOnDrawing(ln.sources) }, "◎") : null,
           ln.bar_dia_mm !== null && ln.bar_dia_mm !== undefined ? [" ", h("button", { class: "small", title: "The bar groups this line weighs, in the Reinforcement tab", onclick: () => showBars({ level: ln.level, dia: ln.bar_dia_mm }) }, "Bars")] : null),
         h("td", { class: "notes" }, ln.notes.join(" ")),
       ));
       body.append(h("tr", { class: "sub" }, h("td", { colspan: 6 },
         h("table", {}, h("thead", {}, h("tr", {}, ["", "Level", "Description", "Nos", "L", "B", "H", "Qty", "Status", "", "Notes"].map((t) => h("th", { class: ["Nos", "L", "B", "H", "Qty"].includes(t) ? "num" : null }, t)))), h("tbody", {}, lineRows)),
-        h("div", { class: "row", style: "margin-top:6px" },
+        allowed("project.verify") && h("div", { class: "row", style: "margin-top:6px" },
           h("button", { class: "small", onclick: () => verifyLines(item.lines.filter((ln) => state.selected.has(ln.fingerprint)).map((ln) => ln.fingerprint), true) }, "Verify ticked"),
           h("button", { class: "small", onclick: () => verifyLines(item.lines.filter((ln) => ln.status === "CALCULATED" && ln.quantity !== null).map((ln) => ln.fingerprint), true) }, "Verify all CALCULATED lines"),
           h("button", { class: "small", onclick: () => verifyLines(item.lines.filter((ln) => state.selected.has(ln.fingerprint) && ln.status === "VERIFIED").map((ln) => ln.fingerprint), false) }, "Remove verification of ticked")),
@@ -4275,6 +4495,22 @@ function barSchedulePanel(r) {
 // ---------------------------------------------------------------------------------------------
 // History and audit
 
+// What was done, newest first; who did it when it was done signed in (`by`).
+function activityTable(audit, height) {
+  const by = audit.some((a) => a.by);
+  return h("div", { class: "table-wrap", style: `max-height:${height}` }, table(
+    ["When", "Action", ...(by ? ["By"] : []), "Details"],
+    audit.map((a) => h(
+      "tr",
+      {},
+      h("td", { class: "nowrap" }, new Date(a.time).toLocaleString()),
+      h("td", {}, a.action),
+      by ? h("td", {}, a.by || "") : null,
+      h("td", { class: "notes" }, a.detail.join("; ")),
+    )),
+  ));
+}
+
 async function viewHistory() {
   await flush();
   const [versions, audit] = await Promise.all([api("GET", projectUrl("/history")), api("GET", projectUrl("/audit"))]);
@@ -4305,13 +4541,7 @@ async function viewHistory() {
     panel(
       "Activity",
       h("p", { class: "hint" }, "What was done in this project, newest first. Drawing content is not recorded here."),
-      h("div", { class: "table-wrap", style: "max-height:50vh" }, table(["When", "Action", "Details"], audit.map((a) => h(
-        "tr",
-        {},
-        h("td", { class: "nowrap" }, new Date(a.time).toLocaleString()),
-        h("td", {}, a.action),
-        h("td", { class: "notes" }, a.detail.join("; ")),
-      )))),
+      activityTable(audit, "50vh"),
     ),
   ];
 }
@@ -4465,7 +4695,7 @@ async function viewBlocks() {
     ),
     panel(
       "Activity",
-      h("div", { class: "table-wrap", style: "max-height:40vh" }, table(["When", "Action", "Details"], audit.map((a) => h("tr", {}, h("td", { class: "nowrap" }, new Date(a.time).toLocaleString()), h("td", {}, a.action), h("td", { class: "notes" }, a.detail.join("; ")))))),
+      activityTable(audit, "40vh"),
     ),
   ];
 }
@@ -5204,6 +5434,7 @@ function amountsPanel(a) {
 }
 
 window.addEventListener("hashchange", route);
+document.getElementById("signout-link").addEventListener("click", signOut);
 route();
 
 // ---------------------------------------------------------------------------------------------
@@ -5302,7 +5533,7 @@ async function changesView(on) {
           "tr",
           { "data-baseline": b.id },
           h("td", {}, b.label, b.note ? h("span", { class: "prov" }, ` ${b.note}`) : null),
-          h("td", { class: "nowrap" }, new Date(b.created_at).toLocaleString()),
+          h("td", { class: "nowrap" }, new Date(b.created_at).toLocaleString(), b.created_by ? h("span", { class: "prov" }, ` by ${b.created_by}`) : null),
           ...[b.items, b.lines, b.verified].map((v) => h("td", { class: "num" }, String(v))),
           h("td", { class: "notes" }, `BuildMetric ${b.engine_version}; ${Object.values(b.rulesets).join(", ")}`),
           h("td", { class: "nowrap" }, h("button", { class: "small", onclick: () => compareWith(b) }, "Compare")),
@@ -5314,7 +5545,7 @@ async function changesView(on) {
     panel(
       "Baselines",
       h("p", { class: "hint" }, "A baseline freezes the takeoff as it is now: every line with its dimensions, quantity and status (VERIFIED where a reviewer verified it), and every item's total. It is written once and never changed. Compare it with the takeoff later, after the drawings or the model change: what was added, removed or changed, item by item, and which verified lines changed since and need checking again."),
-      h("div", { class: "row" }, field("Label", label), field("Note", note), h("button", { class: "primary", onclick: freezeNow }, "Freeze a baseline")),
+      allowed(state.eid ? "estimate.baseline" : "project.baseline") ? h("div", { class: "row" }, field("Label", label), field("Note", note), h("button", { class: "primary", onclick: freezeNow }, "Freeze a baseline")) : null,
       failed,
       list.length
         ? h("div", { class: "table-wrap" }, h("table", { class: "baselines" }, h("thead", {}, h("tr", {}, ["Baseline", "Frozen", "Items", "Lines", "Verified", "Measured by", ""].map((t) => h("th", { class: ["Items", "Lines", "Verified"].includes(t) ? "num" : null }, t)))), rows))

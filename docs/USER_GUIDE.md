@@ -925,6 +925,59 @@ reasons for a gap can be read off it.
 Keep real project files and their reports in `benchmarks/private/`. That folder is never
 committed.
 
+## Sign-in and users (optional)
+
+On your own computer BuildMetric needs no sign-in, and it answers only this computer: another
+computer on the network, or a page of another website open in your browser, cannot use it.
+
+To have people sign in, make an owner first, then start the app with `--auth`:
+
+    uv run buildmetric user add olive --role owner --name "Olive S." --data data
+    uv run buildmetric serve --auth --data data
+
+The password is typed twice and never shown. Everyone then signs in; **Account** in the top bar
+changes your own password, and **Sign out** ends the session. A session ends by itself 12 hours
+after your last action, and 7 days after signing in. Five wrong passwords for one login lock
+it for 15 minutes.
+
+Each user has one role:
+
+| Role | May |
+|---|---|
+| owner | everything, on every project and estimate; manage users; Settings (the AI key) |
+| estimator | create projects and estimates, change them, use the AI helper, freeze baselines; not verify lines or confirm rule sets |
+| reviewer | open what is given, verify lines, confirm or withdraw the rule set; change nothing else |
+
+An owner gives the others what they may open on the **Users** page: tick the projects and the
+estimates in a user's row and press **Save access**. Whoever creates a project or an estimate may
+open it. An estimate opens only with the projects of all its blocks too; the Users page says
+when one is missing. Someone who has not been given a project sees no trace of it: it is not
+listed, and opening it answers as if it did not exist. On the same page an owner adds users,
+changes a role, sets a new password (which signs the user out everywhere), disables a user and
+reads the sign-ins, failed sign-ins and changes made. Users are disabled, never deleted, so the
+names in the records stay valid. The last owner cannot be disabled or given another role.
+
+With sign-in, the records say who did what: the **History** tab's activity has a **By** column,
+a verified line shows who verified it, and a baseline who froze it (also in the workbook's
+Changes sheet). The rule set still records the name you type as the engineer who confirmed it;
+the activity records who pressed **Confirm**.
+
+The same can be done on the command line (`--data DIR` on each):
+
+    buildmetric user list
+    buildmetric user passwd LOGIN            # signs the user out everywhere
+    buildmetric user role LOGIN reviewer
+    buildmetric user disable LOGIN           # and enable
+    buildmetric user grant LOGIN --project ID     # or --estimate ID; revoke takes it away
+
+To let other computers reach the app, both sign-in and the names they open it at are needed;
+otherwise BuildMetric refuses to start:
+
+    buildmetric serve --auth --host 0.0.0.0 --allowed-host bm.example.org
+
+Put it behind HTTPS (a proxy or a tunnel in front of it): without HTTPS, passwords travel in
+the clear. Before anyone other than you uses it over a network, read `LICENSING.md`.
+
 ## What BuildMetric does not do yet
 
 - Scanned drawings: they would need OCR of the whole sheet. Only text drawn as lines on a

@@ -279,6 +279,14 @@ Built:
     `src/buildmetric/licences/` (the reviewed licence of every package in `uv.lock`, built-in
     libraries, reasons for each non-permissive licence, the FSF's AGPL text), PEP 639 metadata in
     `pyproject.toml` (`Private :: Do Not Upload`), `GET /api/about` and the **About** page.
+  - The storage seam (M10c): `app/objects.py` (`ObjectStore`: get, put atomic, create only if
+    new, append, delete, delete_prefix, move, files, folders, `local_file`; strict keys that never
+    leave the store; `LocalObjects` = the data folder's files as always, `MemoryObjects` for
+    tests) under `app/store.py` (`Store(data)` or `Store(docs=..., blobs=...)`: drawings, readings,
+    renders, revision archives and exports go to `blobs`, records to `docs`, by `_BLOB_KEY`).
+    Routes take bytes from the store (`drawing_bytes`, `revision_bytes`, `render`,
+    `save_export`) or a file for a `with` block (`drawing_file`), never a path; the data folder's
+    layout is unchanged. `BUILDMETRIC_TEST_STORE=memory` runs the tests on memory stores.
 
 Not built: scanned drawings (OCR of a whole sheet), sloping or curved walls, reinforcement read
 from sections or plans (only schedules are read), and production hosting/auth/DB migration
@@ -335,6 +343,7 @@ applies (PyMuPDF is AGPL): never set that up without the author's decision.
 ```
 uv sync                                   # install
 uv run pytest                             # tests, the Playwright browser test included
+BUILDMETRIC_TEST_STORE=memory uv run pytest   # the same, the app on memory object stores
 uv run ruff check . && uv run ruff format --check .
 uv run python -m buildmetric.licences --check   # third-party licences up to date
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
@@ -390,8 +399,9 @@ uv run buildmetric serve --data data       # local web app, http://localhost:876
 - `src/buildmetric/ai/`: the Gemini provider, settings (key in `data/`) and suggestion tasks.
 - `src/buildmetric/app/`:
   - `api.py`: the FastAPI app (projects, and estimates of several projects);
-  - `store.py`: the file store under `data/` (git-ignored), with model history, audit log,
-    evidence and review records, and estimates;
+  - `store.py`: the project store (model history, audit log, evidence and review records,
+    drawings, baselines, estimates) over `objects.py`: the files under `data/` (git-ignored), or
+    any other object store; never hand out a path into it;
   - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.

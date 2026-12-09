@@ -17,11 +17,12 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import quote
 
 import yaml
 from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
@@ -65,6 +66,7 @@ from buildmetric.takeoff.changes import compare, freeze
 
 STATIC = Path(__file__).parent / "static"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MAX_PAGES_PER_UPLOAD = 60
 #: Edits kept with one drawing (each may name up to 500 shapes).
 MAX_EDITS = 1000
@@ -189,9 +191,11 @@ class AiItems(BaseModel):
     items: list[dict[str, Any]] | None = None
 
 
-def create_app(data_dir: str | Path) -> FastAPI:
+def create_app(data_dir: str | Path, *, store: Store | None = None) -> FastAPI:
+    """The app over the projects in ``data_dir``; ``store`` keeps them elsewhere (the AI
+    settings, ``settings.json``, stay in ``data_dir`` on this computer either way)."""
     data_dir = Path(data_dir)
-    store = Store(data_dir)
+    store = store or Store(data_dir)
     app = FastAPI(title="BuildMetric", version=__version__, docs_url="/api/docs")
     app.state.store = store
     #: Replaced in tests with a fake; built from the saved settings otherwise.
@@ -770,21 +774,23 @@ def create_app(data_dir: str | Path) -> FastAPI:
         }
 
     @app.get("/api/projects/{pid}/drawings/{did}/revisions/{rev}/file")
-    def drawing_revision_file(pid: str, did: str, rev: int) -> FileResponse:
+    def drawing_revision_file(pid: str, did: str, rev: int) -> Response:
         entry = store.drawing_entry(pid, did)
         archived = next((r for r in entry.get("revisions") or [] if r.get("revision") == rev), None)
         if archived is None:
             raise NotFound(f"revision {rev} of drawing {did}")
-        path = store.revision_path(pid, did, rev, ".pdf")
-        return FileResponse(path, media_type="application/pdf", filename=archived["filename"])
+        data = store.revision_bytes(pid, did, rev, ".pdf")
+        return _download(data, "application/pdf", archived["filename"])
 
     @app.get("/api/projects/{pid}/drawings/{did}/page.png")
     def drawing_image(pid: str, did: str) -> Response:
-        png = store.drawing_path(pid, did, ".png")
-        if not png.is_file():
+        png = store.render(pid, did)
+        if png is None:
             entry = store.drawing_entry(pid, did)
-            png.write_bytes(render_png(store.drawing_path(pid, did), entry.get("page", 0)))
-        return FileResponse(png, media_type="image/png")
+            with store.drawing_file(pid, did) as path:
+                png = render_png(path, entry.get("page", 0))
+            store.save_render(pid, did, png)
+        return Response(png, media_type="image/png")
 
     @app.post("/api/projects/{pid}/drawings/{did}/apply")
     def apply_drawing(pid: str, did: str, body: ApplyDrawing) -> dict[str, Any]:
@@ -1021,29 +1027,27 @@ def create_app(data_dir: str | Path) -> FastAPI:
         return {**_bbs_summary(result), "message": None, "problems": []}
 
     @app.get("/api/projects/{pid}/export.xlsx")
-    def export(pid: str, baseline: str | None = None, profile: str | None = None) -> FileResponse:
+    def export(pid: str, baseline: str | None = None, profile: str | None = None) -> Response:
         """The workbook; with ``baseline``, a Changes sheet against that baseline too."""
         prof = _packaged_profile(profile)
         result, _ = apply_review(_run(store, pid), store.review(pid))
         changes = None
         if baseline is not None:
             changes = compare(_stored_baseline(store, "project", pid, baseline), result)
-        name = _safe_name(store.meta(pid)["name"])
-        path = write_workbook(
+        filename = f"{_safe_name(store.meta(pid)['name'])}-measurement.xlsx"
+        data = _workbook_bytes(
+            write_workbook,
             result,
-            store.export_dir(pid) / f"{name}-measurement.xlsx",
+            filename,
             where=_where(store, pid),
             changes=changes,
             profile=prof,
         )
+        store.save_export(pid, filename, data)
         since = f" with the changes since baseline '{changes.baseline_label}'" if changes else ""
         prof_note = "" if prof.is_default else f" (profile {prof.id})"
-        store.audit(pid, "workbook exported", f"{path.name}{since}{prof_note}")
-        return FileResponse(
-            path,
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            filename=path.name,
-        )
+        store.audit(pid, "workbook exported", f"{filename}{since}{prof_note}")
+        return _download(data, XLSX_TYPE, filename)
 
     # -- baselines: the takeoff frozen, and what changed since -----------------------------
 
@@ -1068,7 +1072,7 @@ def create_app(data_dir: str | Path) -> FastAPI:
         return {"baseline": bid, **compare(baseline, result).model_dump(mode="json")}
 
     @app.get("/api/projects/{pid}/markup.pdf")
-    def markup(pid: str) -> FileResponse:
+    def markup(pid: str) -> Response:
         """The drawings with every entity read from them outlined and labelled with the Refs
         of the measurement lines that use it."""
         from buildmetric.drawing.markup import Highlight, markup_pdf
@@ -1100,7 +1104,7 @@ def create_app(data_dir: str | Path) -> FastAPI:
                     )
                 )
         drawings = [
-            (store.drawing_path(pid, entry["id"]).read_bytes(), found[entry["id"]])
+            (store.drawing_bytes(pid, entry["id"]), found[entry["id"]])
             for entry in store.meta(pid)["drawings"]
             if entry["id"] in found
         ]
@@ -1108,11 +1112,10 @@ def create_app(data_dir: str | Path) -> FastAPI:
             data = markup_pdf(drawings)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        name = _safe_name(store.meta(pid)["name"])
-        path = store.export_dir(pid) / f"{name}-markup.pdf"
-        path.write_bytes(data)
-        store.audit(pid, "marked-up drawing exported", path.name)
-        return FileResponse(path, media_type="application/pdf", filename=path.name)
+        filename = f"{_safe_name(store.meta(pid)['name'])}-markup.pdf"
+        store.save_export(pid, filename, data)
+        store.audit(pid, "marked-up drawing exported", filename)
+        return _download(data, "application/pdf", filename)
 
     # -- AI helper -----------------------------------------------------------------------------
 
@@ -1259,7 +1262,7 @@ def create_app(data_dir: str | Path) -> FastAPI:
     @app.get("/api/estimates/{eid}/export.xlsx")
     def export_estimate(
         eid: str, baseline: str | None = None, profile: str | None = None
-    ) -> FileResponse:
+    ) -> Response:
         """The workbook of all blocks; with ``baseline``, a Changes sheet against it too."""
         prof = _packaged_profile(profile)
         result = _run_estimate(store, eid)
@@ -1267,22 +1270,20 @@ def create_app(data_dir: str | Path) -> FastAPI:
         if baseline is not None:
             changes = compare(_stored_baseline(store, "estimate", eid, baseline), result)
         where = {block.id: _where(store, block.project or "") for block in result.estimate.blocks}
-        name = _safe_name(store.estimate_meta(eid)["name"])
-        path = write_estimate_workbook(
+        filename = f"{_safe_name(store.estimate_meta(eid)['name'])}-estimate.xlsx"
+        data = _workbook_bytes(
+            write_estimate_workbook,
             result,
-            store.estimate_export_dir(eid) / f"{name}-estimate.xlsx",
+            filename,
             where=where,
             changes=changes,
             profile=prof,
         )
+        store.save_estimate_export(eid, filename, data)
         since = f" with the changes since baseline '{changes.baseline_label}'" if changes else ""
         prof_note = "" if prof.is_default else f" (profile {prof.id})"
-        store.estimate_audit(eid, "workbook exported", f"{path.name}{since}{prof_note}")
-        return FileResponse(
-            path,
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            filename=path.name,
-        )
+        store.estimate_audit(eid, "workbook exported", f"{filename}{since}{prof_note}")
+        return _download(data, XLSX_TYPE, filename)
 
     # -- an estimate's agreement ---------------------------------------------------------------
 
@@ -1752,9 +1753,10 @@ def _entry_reading_fields(page: int, extraction: DrawingExtraction) -> dict[str,
 
 def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]:
     entry = store.drawing_entry(pid, did)
-    extraction = _extract_with_entry(store.drawing_path(pid, did), entry, page)
+    with store.drawing_file(pid, did) as path:
+        extraction = _extract_with_entry(path, entry, page)
     store.save_extraction(pid, did, extraction)
-    store.drawing_path(pid, did, ".png").unlink(missing_ok=True)
+    store.drop_render(pid, did)
     entry = store.update_drawing(pid, did, **_entry_reading_fields(page, extraction))
     return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
 
@@ -2374,6 +2376,24 @@ def _bbs_summary(result: TakeoffResult) -> dict[str, Any]:
         "steel": dumped["steel"],
         "issues": [i for i in dumped["issues"] if i["code"].startswith(_BBS_ISSUE_PREFIXES)],
     }
+
+
+def _download(data: bytes, media_type: str, filename: str) -> Response:
+    """Bytes to be saved as ``filename`` (the Content-Disposition Starlette sends for a file)."""
+    quoted = quote(filename)
+    if quoted != filename:
+        disposition = f"attachment; filename*=utf-8''{quoted}"
+    else:
+        disposition = f'attachment; filename="{filename}"'
+    return Response(data, media_type=media_type, headers={"content-disposition": disposition})
+
+
+def _workbook_bytes(writer: Any, result: Any, filename: str, **options: Any) -> bytes:
+    """A workbook written by ``writer`` (``write_workbook``, ``write_estimate_workbook``),
+    as bytes. XlsxWriter writes to a file; the file is a temporary one, closed when written."""
+    with tempfile.TemporaryDirectory(prefix="buildmetric-") as folder:
+        path = writer(result, Path(folder) / filename, **options)
+        return Path(path).read_bytes()
 
 
 def _safe_name(name: str) -> str:

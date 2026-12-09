@@ -1,12 +1,14 @@
-"""File-based project store.
+"""The project store: projects and estimates, kept as named objects (``objects.py``).
 
-    <data>/projects/<project id>/
+    projects/<project id>/
         meta.json              name, timestamps, drawings
         model.yaml             the building model (may be an incomplete draft)
+        ruleset.yaml           the project's own rule set, when it has one
         drawings/<id>.pdf      uploaded drawing (pages of one PDF share the first page's file)
         drawings/<id>.dxf      uploaded DXF (the .pdf is generated from it)
         drawings/<id>.json     what the drawing reader found
         drawings/<id>.png      rendered page (cache)
+        drawings/revisions/<id>/r<n>.pdf|.dxf|.json   earlier revisions of a drawing
         history/*.yaml         earlier versions of model.yaml
         audit.jsonl            what was done, when (no drawing content)
         evidence.json          model entity id -> where on which drawing it was read
@@ -14,12 +16,18 @@
         baselines/<id>.json    frozen takeoffs (written once, never changed)
         exports/               generated workbooks
 
-    <data>/estimates/<estimate id>/
+    estimates/<estimate id>/
         meta.json              name, timestamps, number of blocks
         estimate.yaml          the estimate: its information and its blocks (app projects)
         audit.jsonl            what was done, when
         baselines/<id>.json    frozen takeoffs of all its blocks (written once)
         exports/               generated workbooks
+
+``Store(data)`` keeps them as files under the data folder, as always. ``Store(docs=..., blobs=...)``
+takes two object stores: the drawings, what is made from them and the exported workbooks go to
+``blobs`` (files), the rest to ``docs`` (records); ``_BLOB_KEY`` is the one place that says so.
+No caller sees a path into the data folder: a drawing is given as bytes, or as a file for the
+length of a ``with`` block (``drawing_file``) to the reader that needs one.
 
 Drafts are stored as plain data so an incomplete model can be saved and finished later; the
 takeoff validates strictly. An estimate is small and is stored only when it is valid
@@ -29,11 +37,10 @@ takeoff validates strictly. An estimate is small and is stored only when it is v
 from __future__ import annotations
 
 import json
-import os
 import re
 import secrets
-import shutil
-import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -41,6 +48,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
+from buildmetric.app.objects import LocalObjects, ObjectInfo, ObjectStore
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.model.changes import Baseline
 from buildmetric.model.enums import Status
@@ -51,6 +59,9 @@ _ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
 _DRAWING_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")
 _HISTORY_RE = re.compile(r"\d{8}T\d{6}-\d{3}-[a-z0-9-]{1,40}")
 _BASELINE_RE = re.compile(r"\d{8}T\d{6}-[a-z0-9-]{1,48}")
+_EXPORT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,120}")
+#: Keys kept in ``blobs``: drawings, what is made from them, and exported workbooks.
+_BLOB_KEY = re.compile(r"(?:projects/[^/]+/(?:drawings|exports)|estimates/[^/]+/exports)/")
 #: Snapshots kept per project; the oldest are removed beyond this.
 MAX_SNAPSHOTS = 200
 #: Autosaves within this many seconds of the last snapshot do not take a new one.
@@ -78,21 +89,25 @@ def starter_model(name: str, building: str | None = None) -> dict[str, Any]:
 
 
 class Store:
-    def __init__(self, root: str | Path) -> None:
-        self.projects = Path(root) / "projects"
-        self.projects.mkdir(parents=True, exist_ok=True)
-        self.estimates = Path(root) / "estimates"
-        self.estimates.mkdir(parents=True, exist_ok=True)
+    def __init__(
+        self,
+        root: str | Path | None = None,
+        *,
+        docs: ObjectStore | None = None,
+        blobs: ObjectStore | None = None,
+    ) -> None:
+        if root is not None:
+            local = LocalObjects(root)
+            docs, blobs = docs or local, blobs or local
+        if docs is None or blobs is None:
+            raise ValueError("a Store needs a data folder, or both a docs and a blobs store")
+        self.docs: ObjectStore = docs
+        self.blobs: ObjectStore = blobs
 
     # -- projects ------------------------------------------------------------------------------
 
     def list_projects(self) -> list[dict[str, Any]]:
-        metas = []
-        for folder in self.projects.iterdir():
-            meta_path = folder / "meta.json"
-            if folder.is_dir() and meta_path.is_file():
-                metas.append(json.loads(meta_path.read_text(encoding="utf-8")))
-        return sorted(metas, key=lambda m: m["updated"], reverse=True)
+        return _metas(self.docs, "projects")
 
     def create_project(self, name: str, building: str | None = None) -> dict[str, Any]:
         name = name.strip()
@@ -100,20 +115,19 @@ class Store:
             raise ValueError("project name is required")
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "project"
         pid = f"{slug}-{secrets.token_hex(3)}"
-        folder = self.projects / pid
-        (folder / "drawings").mkdir(parents=True)
         now = _now()
         meta = {"id": pid, "name": name, "created": now, "updated": now, "drawings": []}
-        _write_json(folder / "meta.json", meta)
+        if not self.docs.create(f"projects/{pid}/meta.json", _json_bytes(meta)):
+            raise RuntimeError(f"project id {pid} is taken")  # pragma: no cover
         self._write_model(pid, starter_model(name, building))
         return meta
 
     def meta(self, pid: str) -> dict[str, Any]:
-        return json.loads((self._folder(pid) / "meta.json").read_text(encoding="utf-8"))
+        return json.loads(self._need(f"{self._project(pid)}/meta.json"))
 
     def _save_meta(self, pid: str, meta: dict[str, Any]) -> None:
         meta["updated"] = _now()
-        _write_json(self._folder(pid) / "meta.json", meta)
+        self._put_json(f"{self._project(pid)}/meta.json", meta)
 
     # -- model ---------------------------------------------------------------------------------
 
@@ -122,7 +136,7 @@ class Store:
         return raw if isinstance(raw, dict) else {}
 
     def model_bytes(self, pid: str) -> bytes:
-        return (self._folder(pid) / "model.yaml").read_bytes()
+        return self._need(f"{self._project(pid)}/model.yaml")
 
     def save_model(self, pid: str, model: dict[str, Any], *, reason: str | None = None) -> None:
         """Saves the model. With a ``reason`` (an import, a drawing applied, a restore) the
@@ -137,7 +151,7 @@ class Store:
 
     def _write_model(self, pid: str, model: dict[str, Any]) -> None:
         text = yaml.safe_dump(model, sort_keys=False, allow_unicode=True, width=100)
-        _write_bytes(self._folder(pid) / "model.yaml", text.encode("utf-8"))
+        self._put(f"projects/{pid}/model.yaml", text.encode("utf-8"))
 
     # -- rule set ----------------------------------------------------------------------------------
 
@@ -145,74 +159,77 @@ class Store:
         """The project's own rule set for the preset ``preset`` (the preset confirmed for this
         project, or a rule set edited from it) if it has one, else the packaged preset; and
         whether it is the project's."""
-        path = self._folder(pid) / "ruleset.yaml"
-        if path.is_file():
-            own = RuleSet.model_validate(yaml.safe_load(path.read_bytes()))
+        raw = self._get(f"{self._project(pid)}/ruleset.yaml")
+        if raw is not None:
+            own = RuleSet.model_validate(yaml.safe_load(raw))
             if own.id == preset or (own.based_on or "").split("@")[0] == preset:
                 return own, True
         return load_ruleset(preset), False
 
     def save_ruleset(self, pid: str, rules: RuleSet | None) -> None:
         """Keeps ``rules`` as the project's copy; None goes back to the packaged preset."""
-        path = self._folder(pid) / "ruleset.yaml"
+        key = f"{self._project(pid)}/ruleset.yaml"
         if rules is None:
-            path.unlink(missing_ok=True)
+            self._delete(key)
             return
         text = yaml.safe_dump(rules.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
-        _write_bytes(path, text.encode("utf-8"))
+        self._put(key, text.encode("utf-8"))
 
     # -- history and audit -----------------------------------------------------------------------
 
     def snapshot(self, pid: str, reason: str) -> str:
-        folder = self._folder(pid) / "history"
-        folder.mkdir(exist_ok=True)
+        prefix = f"{self._project(pid)}/history"
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S-%f")[:19]
         slug = re.sub(r"[^a-z0-9]+", "-", reason.lower()).strip("-")[:40] or "snapshot"
         hid = f"{stamp}-{slug}"
-        _write_bytes(folder / f"{hid}.yaml", self.model_bytes(pid))
-        for old in sorted(folder.glob("*.yaml"))[:-MAX_SNAPSHOTS]:
-            old.unlink(missing_ok=True)
+        self._put(f"{prefix}/{hid}.yaml", self.model_bytes(pid))
+        for old in self._snapshots(prefix)[:-MAX_SNAPSHOTS]:
+            self._delete(f"{prefix}/{old.name}")
         return hid
 
     def history(self, pid: str) -> list[dict[str, Any]]:
-        folder = self._folder(pid) / "history"
         out = []
-        for path in sorted(folder.glob("*.yaml"), reverse=True) if folder.is_dir() else []:
-            stamp, _, reason = path.stem.partition("-")
+        for info in reversed(self._snapshots(f"{self._project(pid)}/history")):
+            hid = info.name.removesuffix(".yaml")
+            stamp, _, reason = hid.partition("-")
             reason = reason.split("-", 1)[1] if "-" in reason else reason
             when = datetime.strptime(stamp, "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
             out.append(
                 {
-                    "id": path.stem,
+                    "id": hid,
                     "time": when.isoformat(),
                     "reason": reason.replace("-", " "),
-                    "bytes": path.stat().st_size,
+                    "bytes": info.size,
                 }
             )
         return out
 
     def history_model(self, pid: str, hid: str) -> dict[str, Any]:
-        path = self._folder(pid) / "history" / f"{hid}.yaml"
-        if not _HISTORY_RE.fullmatch(hid) or not path.is_file():
+        prefix = self._project(pid)
+        raw = self._get(f"{prefix}/history/{hid}.yaml") if _HISTORY_RE.fullmatch(hid) else None
+        if raw is None:
             raise NotFound(f"version {hid}")
-        raw = yaml.safe_load(path.read_bytes())
-        return raw if isinstance(raw, dict) else {}
+        loaded = yaml.safe_load(raw)
+        return loaded if isinstance(loaded, dict) else {}
+
+    def _snapshots(self, prefix: str) -> list[ObjectInfo]:
+        return [info for info in self._files(prefix) if info.name.endswith(".yaml")]
 
     def _snapshot_age(self, pid: str) -> float:
-        folder = self._folder(pid) / "history"
-        newest = max(folder.glob("*.yaml"), default=None) if folder.is_dir() else None
-        if newest is None:
+        snapshots = self._snapshots(f"{self._project(pid)}/history")
+        if not snapshots:
             return float("inf")
-        return datetime.now().timestamp() - newest.stat().st_mtime
+        return datetime.now().timestamp() - snapshots[-1].modified
 
     def audit(
         self, pid: str, action: str, detail: list[str] | str | None = None, *, merge=False
     ) -> None:
-        path = self._folder(pid) / "audit.jsonl"
+        key = f"{self._project(pid)}/audit.jsonl"
         details = [detail] if isinstance(detail, str) else list(detail or [])
         entry = {"time": _now(), "action": action, "detail": details}
-        if merge and path.is_file():
-            lines = path.read_text(encoding="utf-8").splitlines()
+        raw = self._get(key) if merge else None
+        if raw is not None:
+            lines = raw.decode("utf-8").splitlines()
             last = json.loads(lines[-1]) if lines else None
             if (
                 last
@@ -222,31 +239,26 @@ class Store:
                 last["detail"] = list(dict.fromkeys(last["detail"] + details))[-30:]
                 last["time"] = entry["time"]
                 lines[-1] = json.dumps(last, ensure_ascii=False)
-                _write_bytes(path, ("\n".join(lines) + "\n").encode("utf-8"))
+                self._put(key, ("\n".join(lines) + "\n").encode("utf-8"))
                 return
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        self._append_line(key, entry)
 
     def audit_log(self, pid: str, limit: int = 300) -> list[dict[str, Any]]:
-        path = self._folder(pid) / "audit.jsonl"
-        if not path.is_file():
-            return []
-        lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
-        return [json.loads(line) for line in reversed(lines) if line.strip()]
+        return _log(self._get(f"{self._project(pid)}/audit.jsonl"), limit)
 
     # -- evidence and review ---------------------------------------------------------------------
 
     def evidence(self, pid: str) -> dict[str, Any]:
-        return _read_json(self._folder(pid) / "evidence.json", {})
+        return self._json(f"{self._project(pid)}/evidence.json", {})
 
     def save_evidence(self, pid: str, evidence: dict[str, Any]) -> None:
-        _write_json(self._folder(pid) / "evidence.json", evidence)
+        self._put_json(f"{self._project(pid)}/evidence.json", evidence)
 
     def review(self, pid: str) -> dict[str, Any]:
-        return _read_json(self._folder(pid) / "review.json", {"verified": {}})
+        return self._json(f"{self._project(pid)}/review.json", {"verified": {}})
 
     def save_review(self, pid: str, review: dict[str, Any]) -> None:
-        _write_json(self._folder(pid) / "review.json", review)
+        self._put_json(f"{self._project(pid)}/review.json", review)
 
     # -- drawings ------------------------------------------------------------------------------
 
@@ -264,11 +276,11 @@ class Store:
         ``shares`` names an earlier drawing whose PDF this one uses (another page of it)."""
         meta = self.meta(pid)
         did = f"d{secrets.token_hex(4)}"
-        folder = self._folder(pid) / "drawings"
+        folder = f"{self._project(pid)}/drawings"
         if shares is None:
-            _write_bytes(folder / f"{did}.pdf", data)
+            self._put(f"{folder}/{did}.pdf", data)
             if source is not None:
-                _write_bytes(folder / f"{did}.dxf", source)
+                self._put(f"{folder}/{did}.dxf", source)
         entry = {"id": did, "filename": Path(filename).name or "drawing.pdf", "uploaded": _now()}
         if shares is not None:
             entry["file"] = shares
@@ -298,30 +310,36 @@ class Store:
         if entry is None:
             raise NotFound(f"drawing {did}")
         meta["drawings"] = [d for d in meta["drawings"] if d["id"] != did]
-        folder = self._folder(pid) / "drawings"
+        folder = f"{self._project(pid)}/drawings"
         for suffix in (".json", ".png"):
-            (folder / f"{did}{suffix}").unlink(missing_ok=True)
+            self._delete(f"{folder}/{did}{suffix}")
         # The file goes when no other page uses it; a page that used it takes it over.
-        if "file" not in entry:
-            users = [d for d in meta["drawings"] if d.get("file") == did]
-            if users:
-                heir = users[0]
-                for suffix in (".pdf", ".dxf"):
-                    if (folder / f"{did}{suffix}").is_file():
-                        os.replace(folder / f"{did}{suffix}", folder / f"{heir['id']}{suffix}")
-                del heir["file"]
-                for other in users[1:]:
-                    other["file"] = heir["id"]
-            else:
-                for suffix in (".pdf", ".dxf"):
-                    (folder / f"{did}{suffix}").unlink(missing_ok=True)
-        shutil.rmtree(self._revision_folder(pid, did), ignore_errors=True)
+        if "file" not in entry and not self._hand_over(folder, did, meta):
+            for suffix in (".pdf", ".dxf"):
+                self._delete(f"{folder}/{did}{suffix}")
+        revisions = self._revision_prefix(pid, did)
+        self._objects(revisions + "/").delete_prefix(revisions)
         self._save_meta(pid, meta)
 
-    def _revision_folder(self, pid: str, did: str) -> Path:
+    def _hand_over(self, folder: str, did: str, meta: dict[str, Any]) -> bool:
+        """Gives drawing ``did``'s own file to the first other page that uses it; False when no
+        page does."""
+        users = [d for d in meta["drawings"] if d.get("file") == did]
+        if not users:
+            return False
+        heir = users[0]
+        for suffix in (".pdf", ".dxf"):
+            if self._exists(f"{folder}/{did}{suffix}"):
+                self._move(f"{folder}/{did}{suffix}", f"{folder}/{heir['id']}{suffix}")
+        del heir["file"]
+        for other in users[1:]:
+            other["file"] = heir["id"]
+        return True
+
+    def _revision_prefix(self, pid: str, did: str) -> str:
         if not _DRAWING_RE.fullmatch(did):
             raise NotFound(f"drawing {did}")
-        return self._folder(pid) / "drawings" / "revisions" / did
+        return f"{self._project(pid)}/drawings/revisions/{did}"
 
     def revise_drawing(
         self,
@@ -344,24 +362,22 @@ class Store:
         entry = next((d for d in meta["drawings"] if d["id"] == did), None)
         if entry is None:
             raise NotFound(f"drawing {did}")
-        folder = self._folder(pid) / "drawings"
+        folder = f"{self._project(pid)}/drawings"
         rev_num = max(1, int(entry.get("revision", 1)))
-        rev_dir = self._revision_folder(pid, did)
-        rev_dir.mkdir(parents=True, exist_ok=True)
-        while (rev_dir / f"r{rev_num}.pdf").exists():
+        rev_dir = self._revision_prefix(pid, did)
+        while self._exists(f"{rev_dir}/r{rev_num}.pdf"):
             rev_num += 1
 
-        old_pdf = self.drawing_path(pid, did, ".pdf")
-        if old_pdf.is_file():
-            _write_bytes(rev_dir / f"r{rev_num}.pdf", old_pdf.read_bytes())
-        old_dxf = self.drawing_path(pid, did, ".dxf")
-        if old_dxf.is_file():
-            _write_bytes(rev_dir / f"r{rev_num}.dxf", old_dxf.read_bytes())
+        old_pdf = self._get(self._drawing_key(pid, did, ".pdf"))
+        if old_pdf is not None:
+            self._put(f"{rev_dir}/r{rev_num}.pdf", old_pdf)
+        old_dxf = self._get(self._drawing_key(pid, did, ".dxf"))
+        if old_dxf is not None:
+            self._put(f"{rev_dir}/r{rev_num}.dxf", old_dxf)
         old_sha256: str | None = None
-        old_json = self.drawing_path(pid, did, ".json")
-        if old_json.is_file():
-            raw_json = old_json.read_bytes()
-            _write_bytes(rev_dir / f"r{rev_num}.json", raw_json)
+        raw_json = self._get(self._drawing_key(pid, did, ".json"))
+        if raw_json is not None:
+            self._put(f"{rev_dir}/r{rev_num}.json", raw_json)
             try:
                 old_sha256 = json.loads(raw_json).get("sha256")
             except ValueError:
@@ -369,25 +385,17 @@ class Store:
 
         # Siblings sharing this drawing's old file keep the old PDF/DXF.
         if "file" not in entry:
-            users = [d for d in meta["drawings"] if d.get("file") == did]
-            if users:
-                heir = users[0]
-                for suffix in (".pdf", ".dxf"):
-                    if (folder / f"{did}{suffix}").is_file():
-                        os.replace(folder / f"{did}{suffix}", folder / f"{heir['id']}{suffix}")
-                del heir["file"]
-                for other in users[1:]:
-                    other["file"] = heir["id"]
+            self._hand_over(folder, did, meta)
         else:
             del entry["file"]
 
-        _write_bytes(folder / f"{did}.pdf", data)
+        self._put(f"{folder}/{did}.pdf", data)
         if source is not None:
-            _write_bytes(folder / f"{did}.dxf", source)
+            self._put(f"{folder}/{did}.dxf", source)
         else:
-            (folder / f"{did}.dxf").unlink(missing_ok=True)
-        (folder / f"{did}.png").unlink(missing_ok=True)
-        _write_bytes(folder / f"{did}.json", extraction.model_dump_json(indent=1).encode("utf-8"))
+            self._delete(f"{folder}/{did}.dxf")
+        self._delete(f"{folder}/{did}.png")
+        self._put(f"{folder}/{did}.json", extraction.model_dump_json(indent=1).encode("utf-8"))
 
         archived: dict[str, Any] = {
             "revision": rev_num,
@@ -423,49 +431,68 @@ class Store:
         self._save_meta(pid, meta)
         return entry
 
-    def revision_path(self, pid: str, did: str, rev: int, suffix: str = ".pdf") -> Path:
+    def revision_bytes(self, pid: str, did: str, rev: int, suffix: str = ".pdf") -> bytes:
+        """An archived revision's file (``.pdf``, ``.dxf``) or reading (``.json``)."""
         if rev < 1 or suffix not in (".pdf", ".dxf", ".json"):
             raise NotFound(f"revision {rev} of drawing {did}")
         self.drawing_entry(pid, did)
-        path = self._revision_folder(pid, did) / f"r{rev}{suffix}"
-        if not path.is_file():
+        data = self._get(f"{self._revision_prefix(pid, did)}/r{rev}{suffix}")
+        if data is None:
             raise NotFound(f"revision {rev} of drawing {did}")
-        return path
+        return data
 
     def revision_extraction(self, pid: str, did: str, rev: int) -> DrawingExtraction:
-        return DrawingExtraction.model_validate_json(
-            self.revision_path(pid, did, rev, ".json").read_bytes()
-        )
+        return DrawingExtraction.model_validate_json(self.revision_bytes(pid, did, rev, ".json"))
 
-    def drawing_path(self, pid: str, did: str, suffix: str = ".pdf") -> Path:
+    def _drawing_key(self, pid: str, did: str, suffix: str) -> str:
         entry = self.drawing_entry(pid, did)
         owner = entry.get("file", did) if suffix in (".pdf", ".dxf") else did
-        return self._folder(pid) / "drawings" / f"{owner}{suffix}"
+        return f"{self._project(pid)}/drawings/{owner}{suffix}"
+
+    def drawing_bytes(self, pid: str, did: str, suffix: str = ".pdf") -> bytes:
+        """The drawing's PDF (or its DXF, ``suffix=".dxf"``): a page's shared file is its
+        owner's."""
+        return self._need(self._drawing_key(pid, did, suffix), f"file of drawing {did}")
+
+    @contextmanager
+    def drawing_file(self, pid: str, did: str) -> Iterator[Path]:
+        """The drawing's PDF as a file on this computer, for the ``with`` block only: the data
+        folder's own file locally, a temporary copy from any other store."""
+        key = self._drawing_key(pid, did, ".pdf")
+        objects = self._objects(key)
+        if not objects.exists(key):
+            raise NotFound(f"file of drawing {did}")
+        with objects.local_file(key) as path:
+            yield path
+
+    def render(self, pid: str, did: str) -> bytes | None:
+        """The rendered page kept from an earlier request, if any."""
+        return self._get(self._drawing_key(pid, did, ".png"))
+
+    def save_render(self, pid: str, did: str, png: bytes) -> None:
+        self._put(self._drawing_key(pid, did, ".png"), png)
+
+    def drop_render(self, pid: str, did: str) -> None:
+        self._delete(self._drawing_key(pid, did, ".png"))
 
     def save_extraction(self, pid: str, did: str, extraction: DrawingExtraction) -> None:
-        path = self.drawing_path(pid, did, ".json")
-        _write_bytes(path, extraction.model_dump_json(indent=1).encode("utf-8"))
+        key = self._drawing_key(pid, did, ".json")
+        self._put(key, extraction.model_dump_json(indent=1).encode("utf-8"))
 
     def extraction(self, pid: str, did: str) -> DrawingExtraction:
-        path = self.drawing_path(pid, did, ".json")
-        if not path.is_file():
+        raw = self._get(self._drawing_key(pid, did, ".json"))
+        if raw is None:
             raise NotFound(f"drawing {did} has not been read")
-        return DrawingExtraction.model_validate_json(path.read_bytes())
+        return DrawingExtraction.model_validate_json(raw)
 
-    def export_dir(self, pid: str) -> Path:
-        folder = self._folder(pid) / "exports"
-        folder.mkdir(exist_ok=True)
-        return folder
+    def save_export(self, pid: str, filename: str, data: bytes) -> None:
+        """Keeps a generated workbook or marked-up PDF (the latest of each name)."""
+        self._put(f"{self._project(pid)}/exports/{_export_name(filename)}", data)
 
     # -- estimates -----------------------------------------------------------------------------
 
     def list_estimates(self) -> list[dict[str, Any]]:
-        metas = []
-        for folder in self.estimates.iterdir():
-            meta_path = folder / "meta.json"
-            if folder.is_dir() and meta_path.is_file():
-                metas.append(json.loads(meta_path.read_text(encoding="utf-8")))
-        return sorted(metas, key=lambda m: m["updated"], reverse=True)
+        return _metas(self.docs, "estimates")
 
     def create_estimate(self, estimate: Estimate) -> dict[str, Any]:
         name = estimate.info.name_of_work.strip()
@@ -473,19 +500,18 @@ class Store:
             raise ValueError("the name of work is required")
         slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "estimate"
         eid = f"{slug}-{secrets.token_hex(3)}"
-        folder = self.estimates / eid
-        folder.mkdir(parents=True)
         now = _now()
         meta = {"id": eid, "name": name, "created": now, "updated": now, "blocks": 0}
-        _write_json(folder / "meta.json", meta)
+        if not self.docs.create(f"estimates/{eid}/meta.json", _json_bytes(meta)):
+            raise RuntimeError(f"estimate id {eid} is taken")  # pragma: no cover
         self._write_estimate(eid, estimate)
         return self.estimate_meta(eid)
 
     def estimate_meta(self, eid: str) -> dict[str, Any]:
-        return json.loads((self._estimate_folder(eid) / "meta.json").read_text(encoding="utf-8"))
+        return json.loads(self._need(f"{self._estimate(eid)}/meta.json"))
 
     def estimate_bytes(self, eid: str) -> bytes:
-        return (self._estimate_folder(eid) / "estimate.yaml").read_bytes()
+        return self._need(f"{self._estimate(eid)}/estimate.yaml")
 
     def estimate(self, eid: str) -> Estimate:
         """The stored estimate, validated again (the file may have been edited by hand:
@@ -493,79 +519,69 @@ class Store:
         return Estimate.model_validate(yaml.safe_load(self.estimate_bytes(eid)))
 
     def save_estimate(self, eid: str, estimate: Estimate) -> None:
-        self._estimate_folder(eid)
+        self._estimate(eid)
         self._write_estimate(eid, estimate)
 
     def _write_estimate(self, eid: str, estimate: Estimate) -> None:
         data = estimate.model_dump(mode="json", exclude_none=True)
         text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100)
-        folder = self.estimates / eid
-        _write_bytes(folder / "estimate.yaml", text.encode("utf-8"))
-        meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+        prefix = f"estimates/{eid}"
+        self._put(f"{prefix}/estimate.yaml", text.encode("utf-8"))
+        meta = json.loads(self._need(f"{prefix}/meta.json"))
         meta.update(name=estimate.info.name_of_work, blocks=len(estimate.blocks), updated=_now())
-        _write_json(folder / "meta.json", meta)
+        self._put_json(f"{prefix}/meta.json", meta)
 
     def estimate_audit(self, eid: str, action: str, detail: list[str] | str | None = None) -> None:
-        path = self._estimate_folder(eid) / "audit.jsonl"
         details = [detail] if isinstance(detail, str) else list(detail or [])
         entry = {"time": _now(), "action": action, "detail": details}
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        self._append_line(f"{self._estimate(eid)}/audit.jsonl", entry)
 
     def estimate_audit_log(self, eid: str, limit: int = 300) -> list[dict[str, Any]]:
-        path = self._estimate_folder(eid) / "audit.jsonl"
-        if not path.is_file():
-            return []
-        lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
-        return [json.loads(line) for line in reversed(lines) if line.strip()]
+        return _log(self._get(f"{self._estimate(eid)}/audit.jsonl"), limit)
 
-    def estimate_export_dir(self, eid: str) -> Path:
-        folder = self._estimate_folder(eid) / "exports"
-        folder.mkdir(exist_ok=True)
-        return folder
+    def save_estimate_export(self, eid: str, filename: str, data: bytes) -> None:
+        """Keeps a generated workbook of the estimate (the latest of each name)."""
+        self._put(f"{self._estimate(eid)}/exports/{_export_name(filename)}", data)
 
     # -- baselines: frozen takeoffs of a project or an estimate, written once ----------------
 
-    def _baseline_folder(self, owner: str, oid: str) -> Path:
-        folder = self._folder(oid) if owner == "project" else self._estimate_folder(oid)
-        return folder / "baselines"
+    def _baselines(self, owner: str, oid: str) -> str:
+        folder = self._project(oid) if owner == "project" else self._estimate(oid)
+        return f"{folder}/baselines"
 
     def save_baseline(self, owner: str, oid: str, baseline: Baseline) -> dict[str, Any]:
-        """Stores a new baseline under a new id; an existing file is never written over."""
-        folder = self._baseline_folder(owner, oid)
-        folder.mkdir(exist_ok=True)
+        """Stores a new baseline under a new id; an existing one is never written over."""
+        prefix = self._baselines(owner, oid)
         slug = re.sub(r"[^a-z0-9]+", "-", baseline.label.lower()).strip("-")[:40] or "baseline"
         stem = f"{baseline.created_at:%Y%m%dT%H%M%S}-{slug}"
         data = baseline.model_dump_json(indent=1).encode("utf-8")
         for n in range(1, 1000):
             bid = stem if n == 1 else f"{stem}-{n}"
-            try:
-                with (folder / f"{bid}.json").open("xb") as handle:
-                    handle.write(data)
-            except FileExistsError:
-                continue
-            return _baseline_entry(bid, baseline)
+            key = f"{prefix}/{bid}.json"
+            if self._objects(key).create(key, data):
+                return _baseline_entry(bid, baseline)
         raise RuntimeError("no free baseline id")  # pragma: no cover
 
     def list_baselines(self, owner: str, oid: str) -> list[dict[str, Any]]:
         """Newest first; a file that no longer reads as a baseline is listed as broken."""
-        folder = self._baseline_folder(owner, oid)
         out = []
-        for path in sorted(folder.glob("*.json"), reverse=True) if folder.is_dir() else []:
-            if not _BASELINE_RE.fullmatch(path.stem):
+        for info in reversed(self._files(self._baselines(owner, oid))):
+            bid = info.name.removesuffix(".json")
+            if not info.name.endswith(".json") or not _BASELINE_RE.fullmatch(bid):
                 continue
             try:
-                out.append(_baseline_entry(path.stem, self.baseline(owner, oid, path.stem)))
+                out.append(_baseline_entry(bid, self.baseline(owner, oid, bid)))
             except ValueError as exc:
-                out.append({"id": path.stem, "broken": str(exc)})
+                out.append({"id": bid, "broken": str(exc)})
         return out
 
     def baseline(self, owner: str, oid: str, bid: str) -> Baseline:
-        path = self._baseline_folder(owner, oid) / f"{bid}.json"
-        if not _BASELINE_RE.fullmatch(bid) or not path.is_file():
+        prefix = self._baselines(owner, oid)
+        raw = self._get(f"{prefix}/{bid}.json") if _BASELINE_RE.fullmatch(bid) else None
+        if raw is None:
             raise NotFound(f"baseline {bid}")
         try:
-            return Baseline.model_validate_json(path.read_bytes())
+            return Baseline.model_validate_json(raw)
         except ValidationError as exc:
             raise ValueError(
                 f"baseline {bid} is not readable: {exc.error_count()} problem(s)"
@@ -573,21 +589,81 @@ class Store:
 
     # -- helpers -------------------------------------------------------------------------------
 
-    def _folder(self, pid: str) -> Path:
-        if not _ID_RE.fullmatch(pid):
+    def _project(self, pid: str) -> str:
+        """The key prefix of an existing project."""
+        if not _ID_RE.fullmatch(pid) or not self.docs.exists(f"projects/{pid}/meta.json"):
             raise NotFound(f"project {pid}")
-        folder = self.projects / pid
-        if not (folder / "meta.json").is_file():
-            raise NotFound(f"project {pid}")
-        return folder
+        return f"projects/{pid}"
 
-    def _estimate_folder(self, eid: str) -> Path:
-        if not _ID_RE.fullmatch(eid):
+    def _estimate(self, eid: str) -> str:
+        """The key prefix of an existing estimate."""
+        if not _ID_RE.fullmatch(eid) or not self.docs.exists(f"estimates/{eid}/meta.json"):
             raise NotFound(f"estimate {eid}")
-        folder = self.estimates / eid
-        if not (folder / "meta.json").is_file():
-            raise NotFound(f"estimate {eid}")
-        return folder
+        return f"estimates/{eid}"
+
+    def _objects(self, key: str) -> ObjectStore:
+        return self.blobs if _BLOB_KEY.match(key) else self.docs
+
+    def _get(self, key: str) -> bytes | None:
+        return self._objects(key).get(key)
+
+    def _need(self, key: str, what: str | None = None) -> bytes:
+        data = self._get(key)
+        if data is None:
+            raise NotFound(what or key)
+        return data
+
+    def _exists(self, key: str) -> bool:
+        return self._objects(key).exists(key)
+
+    def _put(self, key: str, data: bytes) -> None:
+        self._objects(key).put(key, data)
+
+    def _delete(self, key: str) -> None:
+        self._objects(key).delete(key)
+
+    def _move(self, src: str, dst: str) -> None:
+        objects = self._objects(src)
+        if objects is not self._objects(dst):  # pragma: no cover
+            raise ValueError(f"{src} and {dst} are kept in different stores")
+        objects.move(src, dst)
+
+    def _files(self, prefix: str) -> list[ObjectInfo]:
+        return self._objects(prefix + "/").files(prefix)
+
+    def _json(self, key: str, default: Any) -> Any:
+        raw = self._get(key)
+        return default if raw is None else json.loads(raw)
+
+    def _put_json(self, key: str, data: Any) -> None:
+        self._put(key, _json_bytes(data))
+
+    def _append_line(self, key: str, entry: dict[str, Any]) -> None:
+        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        self._objects(key).append(key, line.encode("utf-8"))
+
+
+def _metas(docs: ObjectStore, top: str) -> list[dict[str, Any]]:
+    """The meta.json of every folder under ``top`` that has one, newest first."""
+    metas = []
+    for name in docs.folders(top):
+        raw = docs.get(f"{top}/{name}/meta.json")
+        if raw is not None:
+            metas.append(json.loads(raw))
+    return sorted(metas, key=lambda m: m["updated"], reverse=True)
+
+
+def _export_name(filename: str) -> str:
+    if not _EXPORT_RE.fullmatch(filename):
+        raise ValueError(f"not a valid export name: {filename!r}")
+    return filename
+
+
+def _log(raw: bytes | None, limit: int) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    lines = raw.decode("utf-8").splitlines()[-limit:]
+    return [json.loads(line) for line in reversed(lines) if line.strip()]
 
 
 def _baseline_entry(bid: str, baseline: Baseline) -> dict[str, Any]:
@@ -614,10 +690,8 @@ def _seconds_between(a: str, b: str) -> float:
     return abs((datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds())
 
 
-def _read_json(path: Path, default: Any) -> Any:
-    if not path.is_file():
-        return default
-    return json.loads(path.read_text(encoding="utf-8"))
+def _json_bytes(data: Any) -> bytes:
+    return json.dumps(data, indent=1, ensure_ascii=False).encode("utf-8")
 
 
 def _changes(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
@@ -643,19 +717,3 @@ def _changes(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
         else:
             out.append(f"{key} changed")
     return out
-
-
-def _write_json(path: Path, data: Any) -> None:
-    _write_bytes(path, json.dumps(data, indent=1, ensure_ascii=False).encode("utf-8"))
-
-
-def _write_bytes(path: Path, data: bytes) -> None:
-    """Writes atomically, so a crash never leaves a half-written model."""
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise

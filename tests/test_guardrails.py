@@ -128,3 +128,17 @@ def test_drawings_stay_on_this_computer():
         for name in _imported_modules(path):
             assert not (name == "buildmetric.ai" or name.startswith("buildmetric.ai.")), path
             assert name.split(".")[0] not in NETWORK and name != "google", (path, name)
+
+
+def test_the_app_reaches_stored_files_only_through_the_store():
+    """M10c: the routes take drawings and workbooks from the store as bytes (or as a file for a
+    ``with`` block), never by a path into the data folder, so a database or bucket store (M10d)
+    works the same. Only the local object store (``app/objects.py``) touches the data folder."""
+    api = (PACKAGE / "app" / "api.py").read_text(encoding="utf-8")
+    for banned in ("FileResponse", "drawing_path", "revision_path", "export_dir", "data_dir /"):
+        assert banned not in api, banned
+    # The routes use the store's methods, never its object stores directly.
+    assert "store.docs" not in api and "store.blobs" not in api
+    store = (PACKAGE / "app" / "store.py").read_text(encoding="utf-8")
+    for banned in ("open(", "read_bytes", "write_bytes", "shutil", "os.replace", "mkdir", "glob("):
+        assert banned not in store, banned

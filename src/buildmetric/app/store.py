@@ -903,8 +903,13 @@ def _changes(old: dict[str, Any], new: dict[str, Any]) -> list[str]:
             continue
         if isinstance(a, list) and isinstance(b, list) and all(isinstance(e, dict) for e in a + b):
             ident = "tag" if key == "opening_types" else ("code" if key == "boq_items" else "id")
-            before = {str(e.get(ident)): e for e in a}
-            after = {str(e.get(ident)): e for e in b}
+
+            def _label(e: dict[str, Any], field: str = ident) -> str:
+                val = e.get(field)
+                return "(blank)" if val is None or val == "" else str(val)
+
+            before = {_label(e): e for e in a}
+            after = {_label(e): e for e in b}
             added = [k for k in after if k not in before]
             removed = [k for k in before if k not in after]
             edited = [k for k in after if k in before and after[k] != before[k]]

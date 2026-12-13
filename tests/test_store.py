@@ -297,3 +297,11 @@ def test_audit_log_reads_as_the_old_merge_wrote_it(tmp_path, monkeypatch, kind, 
 
 def _text(lines: list[str], end: str = "\n") -> bytes:
     return "".join(line + end for line in lines).encode("utf-8")
+
+
+def test_audit_changes_labels_blank_ident_without_none():
+    diff = store_module._changes(
+        {"opening_types": [{"tag": None, "kind": "door"}], "boq_items": []},
+        {"opening_types": [], "boq_items": [{"code": None, "unit": "Sqm"}]},
+    )
+    assert diff == ["boq_items: added (blank)", "opening_types: removed (blank)"]

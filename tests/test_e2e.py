@@ -170,6 +170,7 @@ def test_journey(server, browser, tmp_path):
     panel("Boundary lines").get_by_text("Changed: read again").wait_for()
     panel("Boundary lines").get_by_role("button", name="Read again with these boundaries").click()
     page.get_by_role("heading", name="Rooms found (8)").wait_for(timeout=60000)
+    assert not re.search(r"(?m)^\s*null\s*$", panel("Boundary lines").inner_text())
     # The corridor (1800 wide) in two pieces, each open on one 1800 stretch.
     assert panel("Rooms found (8)").inner_text().count("Open on 1 stretch(es) (1800 mm)") == 2
     panel("Boundary lines").get_by_role("button", name="Remove").click()
@@ -204,6 +205,7 @@ def test_journey(server, browser, tmp_path):
     region.get_by_text("New region drawn").wait_for()
     region.get_by_role("button", name="Read this region").click()
     region.get_by_text("Reading a region of the page").wait_for(timeout=60000)
+    assert not re.search(r"(?m)^\s*null\s*$", region.inner_text())
     page.get_by_role("heading", name="Rooms found (7)").wait_for()
     page.get_by_role("heading", name="Schedule (6)").wait_for()
     assert page.locator("table tr", has_text="floor.pdf").first.inner_text().count("region") == 1
@@ -229,6 +231,7 @@ def test_journey(server, browser, tmp_path):
         gf.locator("td").nth(column).locator("input").press("Tab")
     rules = panel("Measurement rules")
     rules.get_by_text("DRAFT_UNCONFIRMED").first.wait_for()
+    assert not re.search(r"(?m)^\s*null\s*$", rules.inner_text())
     rules.locator("input[placeholder='Name, designation']").fill("A. Engineer, EE")
     rules.locator("input[type=checkbox]").check()
     rules.get_by_role("button", name="Confirm rule set").click()
@@ -2225,6 +2228,65 @@ def test_assisted_raster_upload_calibrate_and_trace_journey(server, browser, tmp
 
         page.locator("#tabs a[data-tab=rooms]").click()
         page.locator("table input[value='VERANDAH']").wait_for(timeout=30000)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
+    context = browser.new_context()
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    try:
+        res = page.request.get(f"{server}/app.js")
+        assert res.ok and res.headers.get("cache-control") == "no-cache"
+
+        page.goto(server)
+        new_proj = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="New project", exact=True)
+        )
+        new_proj.locator("input").first.fill("Live Reactivity Check")
+        new_proj.get_by_role("button", name="Create", exact=True).click()
+        page.locator("#tabs a[data-tab=project]").wait_for(timeout=30000)
+        page.locator("#tabs a[data-tab=project]").click()
+        page.get_by_role("button", name="Add level", exact=True).click()
+
+        # Rooms: adding a room immediately populates Extra lines for a room on the same tab.
+        page.locator("#tabs a[data-tab=rooms]").click()
+        room_lines = page.locator("section.panel", has_text="Extra lines for a room")
+        room_lines.get_by_text("Add a room first.").wait_for()
+        page.get_by_role("button", name="Add room", exact=True).click()
+        room_lines.get_by_role("button", name="Add line", exact=True).wait_for()
+
+        # Walls: adding an external face immediately opens External face steps & gables.
+        page.locator("#tabs a[data-tab=walls]").click()
+        face_shapes = page.locator("section.panel", has_text="External face steps & gables")
+        face_shapes.get_by_text("Add an external face above").wait_for()
+        page.get_by_role("button", name="Add external face", exact=True).click()
+        face_shapes.get_by_role("button", name="Add step", exact=True).wait_for()
+
+        # Structure: zero literal "null"; column & staircase adds refresh dependent panels live.
+        page.locator("#tabs a[data-tab=structure]").click()
+        assert not re.search(r"(?m)^\s*null\s*$", page.locator("#main").inner_text())
+        repeat_panel = page.locator("section.panel", has_text="Repeat columns to levels")
+        assert "No columns yet" in repeat_panel.inner_text()
+        page.get_by_role("button", name="Add column", exact=True).click()
+        assert repeat_panel.locator("select").input_value() == "L1"
+        assert "L1 (1)" in repeat_panel.locator("select option").first.inner_text()
+        stair_parts = page.locator("section.panel", has_text="Staircase flights and landings")
+        assert stair_parts.is_hidden()
+        page.get_by_role("button", name="Add staircase", exact=True).click()
+        stair_parts.wait_for(state="visible")
+        stair_parts.get_by_role("button", name="Add flight", exact=True).wait_for()
+
+        # BOQ items: adding an item immediately updates Extra measurement lines.
+        page.locator("#tabs a[data-tab=boq]").click()
+        item_lines = page.locator("section.panel", has_text="Extra measurement lines")
+        item_lines.get_by_text("Add a BOQ item first.").wait_for()
+        page.get_by_role("button", name="Add item", exact=True).click()
+        item_lines.get_by_role("button", name="Add line", exact=True).wait_for()
+
         assert errors == []
     finally:
         context.close()

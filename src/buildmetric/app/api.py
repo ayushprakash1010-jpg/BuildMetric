@@ -2184,7 +2184,13 @@ def create_app(
         signin_on()
         return accounts.audit_log(limit)
 
-    app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+    class _NoCacheStaticFiles(StaticFiles):
+        async def get_response(self, path: str, scope: Scope) -> Response:
+            response = await super().get_response(path, scope)
+            response.headers.setdefault("Cache-Control", "no-cache")
+            return response
+
+    app.mount("/", _NoCacheStaticFiles(directory=STATIC, html=True), name="static")
     return app
 
 

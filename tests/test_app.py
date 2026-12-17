@@ -7,6 +7,7 @@ import openpyxl
 import pytest
 from fastapi.testclient import TestClient
 
+from buildmetric.ai.client import Reply
 from buildmetric.app import create_app
 from tests.drawing_builder import build_plan
 
@@ -761,11 +762,17 @@ def test_boq_import_reads_the_sheets_chosen(client):
 
 
 class FakeModel:
+    name = "fake-model"
+
     def __init__(self):
         self.prompts = []
 
-    def generate_json(self, prompt, schema, *, task):
-        self.prompts.append((task, prompt))
+    def ask(self, question, *, stop=None, log=None):
+        (prompt,) = question.parts  # text alone, no picture
+        self.prompts.append((question.task, prompt))
+        return Reply(self._answer(question.task))
+
+    def _answer(self, task):
         if task == "boq_mapping":
             return {
                 "items": [
@@ -786,26 +793,28 @@ class FakeModel:
                     },
                     {"code": "99", "calculator": "flooring", "confidence": 1, "reason": "?"},
                 ]
-            }, None
+            }
         if task == "room_finishes":
             return {
                 "rooms": [
                     {"name": "STORE", "flooring": "vitrified", "confidence": 0.7, "reason": "store"}
                 ]
-            }, None
+            }
         if task == "layer_roles":
             return {
                 "layers": [
                     {"name": "A-WALL", "role": "wall"},
                     {"name": "NOT-THERE", "role": "wall"},
                 ]
-            }, None
-        return {"ok": True}, None
+            }
+        return {"ok": True}
 
 
 def test_ai_suggestions_are_checked_and_logged(client, tmp_path, monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     pid = _create(client)
+    assert client.post(f"/api/projects/{pid}/ai/boq").status_code == 403  # not allowed yet
+    client.put(f"/api/projects/{pid}/ai/consent", json={"allowed": True})
     assert client.post(f"/api/projects/{pid}/ai/boq").status_code == 400  # no key yet
     fake = FakeModel()
     client.app.state.ai_model = fake

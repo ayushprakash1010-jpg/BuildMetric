@@ -14,6 +14,10 @@
         evidence.json          model entity id -> where on which drawing it was read
         review.json            measurement lines a human has verified
         baselines/<id>.json    frozen takeoffs (written once, never changed)
+        ai/answers/<sha>.json  what the AI answered, by question (asked once, never again)
+        ai/runs/<id>.json      what each run read and proposed
+        ai/decisions.json      the proposals a person accepted or rejected
+        ai/log/<day>.json      every request sent to the AI service, without its content
         exports/               generated workbooks
 
     estimates/<estimate id>/
@@ -41,10 +45,11 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +88,10 @@ AUDIT_MERGE_S = 120
 #: The login of the signed-in person a request acts for (set by the app's sign-in guard,
 #: ``auth.Guard``); audit lines record it as ``by``. None with sign-in off: lines stay as before.
 ACTOR: ContextVar[str | None] = ContextVar("buildmetric_actor", default=None)
+
+
+#: The AI log of a day and the decisions are read, added to and written again: one at a time.
+_AI_LOCK = threading.Lock()
 
 
 class NotFound(LookupError):
@@ -280,6 +289,61 @@ class Store:
 
     def save_review(self, pid: str, review: dict[str, Any]) -> None:
         self._put_json(f"{self._project(pid)}/review.json", review)
+
+    # -- AI --------------------------------------------------------------------------------------
+
+    def ai_consent(self, pid: str) -> dict[str, Any] | None:
+        """Who allowed AI for this project, and when; None: nobody (or they withdrew it)."""
+        return self.meta(pid).get("ai")
+
+    def set_ai_consent(self, pid: str, allowed: bool) -> None:
+        meta = self.meta(pid)
+        meta.pop("ai", None)
+        if allowed:
+            meta["ai"] = {"at": _now(), "by": ACTOR.get()}
+        self._save_meta(pid, meta)
+        self.audit(pid, "AI allowed for this project" if allowed else "AI no longer allowed")
+
+    def ai_answer(self, pid: str, key: str) -> dict[str, Any] | None:
+        return self._json(f"{self._project(pid)}/ai/answers/{key}.json", None)
+
+    def save_ai_answer(self, pid: str, key: str, record: dict[str, Any]) -> None:
+        self._put_json(f"{self._project(pid)}/ai/answers/{key}.json", record)
+
+    def ai_run(self, pid: str) -> dict[str, Any] | None:
+        """The latest run, if any."""
+        prefix = f"{self._project(pid)}/ai/runs"
+        runs = sorted(info.name for info in self._files(prefix))
+        return self._json(f"{prefix}/{runs[-1]}", None) if runs else None
+
+    def save_ai_run(self, pid: str, run: dict[str, Any]) -> None:
+        self._put_json(f"{self._project(pid)}/ai/runs/{run['id']}.json", run)
+
+    def ai_decisions(self, pid: str) -> dict[str, Any]:
+        """Proposal key -> what a person decided about it."""
+        return self._json(f"{self._project(pid)}/ai/decisions.json", {})
+
+    def add_ai_decisions(self, pid: str, decisions: dict[str, dict[str, Any]]) -> None:
+        with _AI_LOCK:
+            kept = self.ai_decisions(pid)
+            for key, decision in decisions.items():
+                kept[key] = {**decision, "at": _now(), "by": ACTOR.get()}
+            self._put_json(f"{self._project(pid)}/ai/decisions.json", kept)
+
+    def log_ai_request(self, pid: str, entry: dict[str, Any]) -> None:
+        key = f"{self._project(pid)}/ai/log/{entry['at'][:10]}.json"
+        with _AI_LOCK:
+            self._put_json(key, [*self._json(key, []), entry])
+
+    def ai_requests(self, pid: str, now: datetime) -> list[dict[str, Any]]:
+        """The requests sent in the 24 hours before ``now``, failed ones included."""
+        now = now.astimezone(UTC)
+        since = now - timedelta(days=1)
+        logs = [
+            self._json(f"{self._project(pid)}/ai/log/{day.date().isoformat()}.json", [])
+            for day in (since, now)
+        ]
+        return [e for log in logs for e in log if datetime.fromisoformat(e["at"]) > since]
 
     # -- drawings ------------------------------------------------------------------------------
 

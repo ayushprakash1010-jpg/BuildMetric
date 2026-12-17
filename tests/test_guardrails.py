@@ -121,9 +121,10 @@ NETWORK = {"socket", "ssl", "http", "urllib", "requests", "httpx", "aiohttp", "f
 
 
 def test_drawings_stay_on_this_computer():
-    """CLAUDE.md rule 2: drawings are never sent to the AI helper. The drawing reader and the
-    geometry never import it, and nothing in them (local OCR of SHX text included) imports a
-    network module."""
+    """CLAUDE.md rule 2: reading a drawing sends nothing. The drawing reader and the geometry
+    never import the AI helper, and nothing in them (local OCR of SHX text included) imports a
+    network module. Only the AI's own readers send pictures, through the gateway, for a project
+    whose owner allowed it."""
     for path in _modules("drawing", "geometry"):
         for name in _imported_modules(path):
             assert not (name == "buildmetric.ai" or name.startswith("buildmetric.ai.")), path
@@ -144,3 +145,30 @@ def test_the_app_reaches_stored_files_only_through_the_store():
     store = (PACKAGE / "app" / "store.py").read_text(encoding="utf-8")
     for banned in ("open(", "read_bytes", "write_bytes", "shutil", "os.replace", "mkdir", "glob("):
         assert banned not in store, banned
+
+
+def test_only_the_client_talks_to_the_ai_service():
+    """Everything sent goes through one gateway (consent, the log) and one client (the pacing)."""
+    network = {"urllib", "http", "socket", "ssl", "requests", "httpx"}
+    for path in _modules("ai"):
+        if path.name != "client.py":
+            assert not {name.split(".")[0] for name in _imported_modules(path)} & network, path
+    for path in _modules():
+        text = path.read_text(encoding="utf-8")
+        if "generativelanguage" in text:
+            assert path == PACKAGE / "ai" / "client.py", path
+        if "GeminiClient(" in text and path.name not in ("client.py", "api.py"):
+            raise AssertionError(path)
+
+
+def test_the_ai_never_sees_rates_or_changes_the_model():
+    """The readers take nothing of an estimate (its rates and amounts), and the background run
+    writes only its own records: the model and the drawings change when a person accepts."""
+    for path in _modules("ai"):
+        names = set(_imported_modules(path))
+        assert not any(n.startswith("buildmetric.model.estimate") for n in names), path
+        assert not any(n.startswith("buildmetric.app") for n in names), path
+        assert not any(n.startswith("buildmetric.takeoff") for n in names), path
+    jobs = (PACKAGE / "app" / "jobs.py").read_text(encoding="utf-8")
+    for write in ("save_model", "update_drawing", "add_drawing", "save_review", "accept("):
+        assert write not in jobs, write

@@ -97,5 +97,10 @@ commercial licence from Artifex. Until that is decided, do not give copies away.
 - A backup (`buildmetric storage backup`) holds client drawings, estimates and workbooks; a full
   one also holds every user account with its password hash, and the audit logs. Keep backups
   where the data itself may be kept, never in the repository or anywhere shared.
-- The optional AI helper sends only short texts (BOQ descriptions, room names, layer names), only
-  when you click, and never drawings or quantities.
+- The optional AI helper is off for every project until its owner allows it there. Then, when a
+  person starts it, it sends Google's Gemini service pictures of parts of the drawings (title blocks
+  and names printed there included), the words of general notes, BOQ descriptions, room names and
+  layer names; never quantities, rates, amounts or priced sheets. With a free key, Google may use
+  what is sent to improve its products, and people may read it: allow it for a client's drawings
+  only with the written permission of the design consultant or the owner. `BUILDMETRIC_AI=off`
+  turns it off for a whole server.

@@ -514,7 +514,13 @@ MATRIX = [
     ("DELETE", "/api/projects/{pid}/ruleset", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/history/20260101T000000-000-x/restore", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/boq/import", None, {OWN, EST}),
+    ("GET", "/api/projects/{pid}/ai", None, {OWN, EST, REV}),
+    ("GET", "/api/projects/{pid}/ai/plan", None, {OWN, EST, REV}),
+    ("PUT", "/api/projects/{pid}/ai/consent", {"allowed": True}, {OWN}),
     ("POST", "/api/projects/{pid}/ai/finishes", None, {OWN, EST}),
+    ("POST", "/api/projects/{pid}/ai/prepare", None, {OWN, EST}),
+    ("POST", "/api/projects/{pid}/ai/stop", None, {OWN, EST}),
+    ("POST", "/api/projects/{pid}/ai/decide", {"keys": ["x"], "accept": True}, {OWN, EST}),
     ("POST", "/api/projects/{pid}/review", {"fingerprints": []}, {OWN, REV}),
     ("POST", "/api/projects/{pid}/ruleset/withdraw", None, {OWN, REV}),
     (
@@ -578,8 +584,9 @@ def test_the_permission_table_is_the_plan(team):
     expected = {
         "owner": {
             "signed_in", "project.create", "project.read", "project.edit", "project.ai",
-            "project.verify", "project.confirm", "project.baseline", "estimate.create",
-            "estimate.read", "estimate.edit", "estimate.baseline", "users", "settings",
+            "project.ai_consent", "project.verify", "project.confirm", "project.baseline",
+            "estimate.create", "estimate.read", "estimate.edit", "estimate.baseline", "users",
+            "settings",
         },
         "estimator": {
             "signed_in", "project.create", "project.read", "project.edit", "project.ai",

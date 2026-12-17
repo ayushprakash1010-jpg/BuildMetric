@@ -97,7 +97,7 @@ Built:
   - extra-line editors and bulk wall heights;
   - rule-set confirmation (an edited rule set has its own id and `based_on`);
   - a marked-up drawing PDF and a Trace sheet;
-- an optional Gemini AI helper that only suggests;
+- an optional Gemini AI helper that only suggests (the AI engine, Phase 1, below);
 - a benchmark comparison, whole items or one floor (`--floor GF`), and line by line
   (`--report out.md`);
 - estimates of several blocks (M7a-1, command line):
@@ -381,6 +381,34 @@ Built:
       or structure were read, or on a calibrated non-elevation scan (`ex.is_raster`) only, adds
       `ocr` crop tool + `Crop OCR proposals` review panel.
 
+- The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
+  `gemini-3.5-flash-lite`, no other model in the code):
+  - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,
+    `store: false`; one `Pacer` at 8 requests a minute; a busy service asked 3 times at most;
+    `DailyLimit` never asked again, since failed requests count in the day's quota),
+    `ai/gateway.py` (the only way a project's content is sent: the project's consent before each
+    request, answers kept by the hash of the question, a log without content; `looks_priced`
+    pages and pages without text of their own among a file's other pages never sent,
+    `without_prices` on texts), `ai/proposals.py` (`Proposal`, `Step`, `Run`), `ai/checks.py`
+    (verdicts `checked`, `read_once`, `conflict` decided by code, never by the model's
+    confidence), `ai/pictures.py` (a plan sent twice, as drawn and with our labels; the answer
+    names our shapes, never a position), `ai/readers/` (plan, schedule, notes, sheets, boq) and
+    `ai/prepare.py`;
+  - `app/prepare.py` (`StoreProject`, `StoreBook`, and `accept`: names and tags become drawing
+    edits with a `review_note`, the rest model entries with one; a stale place is refused) and
+    `app/jobs.py` (`Runs`: one worker thread, the run written after each step, `waiting` until
+    `resume_at` on the daily limit or a busy service, resumed by a person after a restart; it
+    writes only `projects/<pid>/ai/`);
+  - routes `GET .../ai`, `PUT .../ai/consent` (`project.ai_consent`, owners only), `GET .../ai/plan`,
+    `POST .../ai/prepare|resume|stop|decide`; the older suggestion routes need the consent too;
+    the **Prepare (AI)** tab;
+  - `review_note` on levels, opening types, rooms, openings, walls, external faces and BOQ items
+    (`model/notes.py`; `takeoff/doubts.py` marks their lines NEEDS_REVIEW and never changes a
+    quantity; `REVIEW_NOTES_OPEN`). A note that starts with `notes.FROM_DRAWING` is renewed by
+    applying the drawing again, and stays cleared once a person cleared it;
+  - tests use `tests/ai_fakes.py` (`FakeClient` as `app.state.ai_model`); none calls the service.
+  Not started: scans and structural drawings, the checker, the copilot, learning (Phases 2-5).
+
 Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
 read from sections or plans (only schedules are read). Phase 10 is built: M10a and M10c–M10i;
 M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applies.
@@ -392,9 +420,12 @@ M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applie
    the Excel writer, CLI, UI or AI code.
 2. **AI never produces a final quantity.** `buildmetric.ai` must not be imported by `takeoff/` or
    `excel/`. AI output is a suggestion with provenance `AI_INFERRED`, and it changes nothing until a
-   human accepts it. Send only short texts (BOQ descriptions, room names, layer names), never
-   drawings or quantities, and only when the user clicks. The drawing reader (`drawing/`,
-   `geometry/`) proposes model entries only; it never computes a quantity.
+   human accepts it, with a `review_note` that keeps its lines NEEDS_REVIEW. Nothing of a project is
+   sent without its owner's consent for that project (off by default) and a person's click, and only
+   through `ai/gateway.py`: parts of drawings, notes, BOQ descriptions, room and layer names; never
+   quantities, agreement rates, amounts or priced sheets. `BUILDMETRIC_AI=off` turns it all off.
+   Reading a drawing (`drawing/`, `geometry/`) sends nothing, imports no AI and no network code, and
+   proposes model entries only; it never computes a quantity.
 3. **Never set `Status.VERIFIED` in code.** The one exception is `app/review.py:apply_review`. It
    re-applies a human's recorded verification, and only to the exact line fingerprint the human
    checked (`tests/test_guardrails.py` enforces this). Likewise, a rule set becomes `CONFIRMED`
@@ -416,7 +447,8 @@ M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applie
 
 The GitHub repository may be public. **Never commit client drawings, estimates, measurement
 workbooks, or anything derived from them** (names, drawing numbers, quantities). Real project data
-belongs in `benchmarks/private/` (git-ignored). Tests and examples use synthetic data only.
+belongs in `benchmarks/private/` (git-ignored), and nothing of it goes to the AI service without
+the written permission of the design consultant or the owner. Tests and examples use synthetic data only.
 
 API keys live only in `data/settings.json` (git-ignored) or the `GEMINI_API_KEY` environment
 variable. Never put a key in source, tests, docs or commits.
@@ -503,7 +535,8 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
 - `src/buildmetric/geometry/`: walls from parallel face pairs, rooms as closed spaces,
   openings, cut-outs and grid-relative wall descriptions; `exterior.py` (outlines of the
   outside faces) and `edits.py` (edits made on the drawing; they change the reading only).
-- `src/buildmetric/ai/`: the Gemini provider, settings (key in `data/`) and suggestion tasks.
+- `src/buildmetric/ai/`: the Gemini client, the gateway, the readers and their checks, settings
+  (key in `data/`) and the text suggestion tasks.
 - `src/buildmetric/app/`:
   - `api.py`: the FastAPI app (projects, and estimates of several projects);
   - `auth.py`: sign-in, sessions, roles and access (M10e); every `/api` route declares
@@ -514,6 +547,8 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
   - `hosted.py`: PostgreSQL and S3 object stores, their settings, `storage init|check` (M10d);
     `transfer.py`: copying a project store, checked object by object (`storage migrate|export`);
     `backup.py`: verified ZIP backups and restores (`storage backup|restore`, M10g);
+  - `prepare.py` and `jobs.py`: a stored project for the AI's readers, accepting proposals, and the
+    background runs; `reading.py`: reading a stored drawing again with everything kept with it;
   - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.

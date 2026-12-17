@@ -97,7 +97,7 @@ def test_without_an_ocr_engine_the_strokes_are_reported_not_read(shx):
     finding = ex.issues[0]
     assert finding.startswith("28 row(s) of short strokes look like text drawn as lines")
     assert "no local OCR engine is installed" in finding
-    assert "never sent online" in finding
+    assert "sends nothing online" in finding
     assert "Tesseract" in finding
     # The schedule is text on this sheet, so it is still read; its tags are now not found.
     assert len(ex.schedule_rows) == 6

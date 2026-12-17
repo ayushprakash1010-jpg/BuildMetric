@@ -287,6 +287,7 @@ async function route() {
     }
     renderAccount();
     if (needsSignIn()) {
+      setSaveState("");
       state.tab = parts[0] === "about" ? "about" : "login";
       render();
       return;
@@ -324,6 +325,7 @@ async function route() {
     } else {
       await flush();
       await leaveEstimate();
+      setSaveState("");
       Object.assign(state, { pid: null, meta: null, model: null, problems: [], tab: ["settings", "about", "users", "account"].includes(parts[0]) ? parts[0] : "home" });
     }
     render();
@@ -589,7 +591,9 @@ function editTable(list, cols, opts = {}) {
         },
       }, opts.addLabel || "Add row")
     : null;
-  return h("div", {}, h("div", { class: "table-wrap" }, h("table", { class: "edit" }, h("thead", {}, head), tbody)), h("div", { class: "row", style: "margin-top:8px" }, add, opts.extra));
+  const wrap = h("div", {}, h("div", { class: "table-wrap" }, h("table", { class: "edit" }, h("thead", {}, head), tbody)), h("div", { class: "row", style: "margin-top:8px" }, add, opts.extra));
+  wrap.redraw = draw;
+  return wrap;
 }
 
 function cell(row, c, draw, onChange) {
@@ -603,7 +607,7 @@ function cell(row, c, draw, onChange) {
     el = h(
       "select",
       { onchange: (e) => update(row, c, e.target.value || null, draw, e.target, onChange) },
-      h("option", { value: "" }, c.placeholder || "—"),
+      c.noBlank ? null : h("option", { value: "" }, c.placeholder || "—"),
       options.map(([v, label]) => h("option", { value: v, selected: v === value }, label)),
     );
     if (!missing && !options.some(([v]) => v === value)) el.append(h("option", { value, selected: true }, `${value} (unknown)`));
@@ -865,7 +869,7 @@ async function signOut(e) {
   } catch (err) {
     return alert(err.message);
   }
-  Object.assign(state, { session: { auth: "required", user: null }, dirty: false, pid: null, meta: null, model: null, problems: [], result: null, evidence: null, info: null, profiles: null });
+  Object.assign(state, { session: { auth: "required", user: null, demo_banner: state.session?.demo_banner || "" }, dirty: false, pid: null, meta: null, model: null, problems: [], result: null, evidence: null, info: null, profiles: null });
   state.selected.clear();
   state.openItems.clear();
   if (location.hash.replace(/^#\/?/, "") === "") route();
@@ -2626,7 +2630,7 @@ async function viewRooms() {
       editTable(m.rooms, [
         evidenceButton((r) => r.id),
         { label: "Id", key: "id", required: true, width: 150 },
-        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 135 },
         { label: "Name", key: "name", required: true, width: 120 },
         { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 70 },
         { label: "B (mm)", key: "breadth_mm", type: "int", required: true, num: true, width: 70 },
@@ -2683,12 +2687,19 @@ function beamsPanel() {
 function bulkFinishes() {
   const m = state.model;
   const name = h("select");
-  const calc = h("select", {}, ROOM_CALCULATORS.map((c) => h("option", { value: c }, c)));
-  const key = h("input", { list: "fin-flooring", placeholder: "finish key", style: "width:140px" });
-  calc.addEventListener("change", () => key.setAttribute("list", `fin-${calc.value}`));
+  const calc = h("select", {}, ROOM_CALCULATORS.map((c) => h("option", { value: c }, c.replace(/_/g, " "))));
+  if (state.bulkFinishCalc && ROOM_CALCULATORS.includes(state.bulkFinishCalc)) calc.value = state.bulkFinishCalc;
+  const key = h("input", { list: `fin-${calc.value}`, placeholder: "finish key", style: "width:140px" });
+  name.addEventListener("change", () => { state.bulkFinishName = name.value; });
+  calc.addEventListener("change", () => {
+    state.bulkFinishCalc = calc.value;
+    key.setAttribute("list", `fin-${calc.value}`);
+  });
   const applyAll = () => {
     const rooms = m.rooms.filter((r) => r.name === name.value);
     if (!rooms.length) return;
+    state.bulkFinishName = name.value;
+    state.bulkFinishCalc = calc.value;
     for (const r of rooms) {
       r.finishes = r.finishes || {};
       if (key.value.trim()) r.finishes[calc.value] = key.value.trim();
@@ -2700,9 +2711,10 @@ function bulkFinishes() {
   const applyBtn = h("button", { onclick: applyAll }, "Apply");
   const refresh = () => {
     const names = [...new Set((m.rooms || []).map((r) => r.name).filter(Boolean))].sort(natural);
-    const prev = name.value;
+    const prev = name.value || state.bulkFinishName;
     setChildren(name, names.map((n) => h("option", { value: n }, `${n} (${m.rooms.filter((r) => r.name === n).length})`)));
     if (names.includes(prev)) name.value = prev;
+    state.bulkFinishName = name.value || null;
     applyBtn.disabled = !names.length;
   };
   refresh();
@@ -2848,11 +2860,9 @@ function bulkWalls() {
   const m = state.model;
   const walls = m.walls;
   const opt = (value, text) => h("option", { value }, text);
-  const level = h("select", {}, [opt("", "every level"), ...(m.levels || []).map((l) => opt(l.id, `${l.id}${l.name ? " " + l.name : ""}`))]);
-  const sizes = [...new Set(walls.map((w) => w.thickness_mm).filter(Boolean))].sort((a, b) => a - b);
-  const thickness = h("select", {}, [opt("", "any thickness"), ...sizes.map((t) => opt(String(t), `${t} mm`))]);
-  const lines = [...new Set(walls.map(wallGridLine).filter(Boolean))].sort(natural);
-  const grid = h("select", {}, [opt("", "any grid line"), ...lines.map((g) => opt(g, `on grid line ${g}`))]);
+  const level = h("select");
+  const thickness = h("select");
+  const grid = h("select");
   const height = h("input", { type: "number", min: 1, step: 1, placeholder: "empty: the level's", style: "width:140px" });
   const material = h("input", { placeholder: "unchanged", style: "width:100px" });
   const count = h("span", { class: "muted" });
@@ -2866,7 +2876,6 @@ function bulkWalls() {
     );
   const update = () => (count.textContent = ` ${matching().length} of ${walls.length} wall(s) match.`);
   for (const c of [level, thickness, grid]) c.addEventListener("change", update);
-  update();
   const apply = () => {
     const chosen = matching();
     const ht = height.value.trim();
@@ -2883,24 +2892,46 @@ function bulkWalls() {
     changed();
     render();
   };
-  return panel(
+  const applyBtn = h("button", { onclick: apply }, "Apply");
+  const refresh = () => {
+    const sizes = [...new Set(walls.map((w) => w.thickness_mm).filter(Boolean))].sort((a, b) => a - b);
+    const lines = [...new Set(walls.map(wallGridLine).filter(Boolean))].sort(natural);
+    const fill = (sel, opts) => {
+      const prev = sel.value;
+      setChildren(sel, ...opts);
+      if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    };
+    fill(level, [opt("", "every level"), ...(m.levels || []).map((l) => opt(l.id, `${l.id}${l.name ? " " + l.name : ""}`))]);
+    fill(thickness, [opt("", "any thickness"), ...sizes.map((t) => opt(String(t), `${t} mm`))]);
+    fill(grid, [opt("", "any grid line"), ...lines.map((g) => opt(g, `on grid line ${g}`))]);
+    applyBtn.disabled = !walls.length;
+    update();
+  };
+  refresh();
+  const root = panel(
     "Set the height or material of many walls",
     h("p", { class: "hint" }, "Choose walls by level, thickness and grid line, then set their brick height (e.g. floor to beam bottom under a deeper beam, or 2100 for toilet partitions). An empty height clears it, so the level's brick height applies. Walls without a grid line in their description are matched by level and thickness only."),
-    h("div", { class: "row" }, field("Level", level), field("Thickness", thickness), field("Grid line", grid), field("Height (mm)", height), field("Material", material), h("button", { onclick: apply, disabled: !walls.length }, "Apply"), count, problem),
+    h("div", { class: "row" }, field("Level", level), field("Thickness", thickness), field("Grid line", grid), field("Height (mm)", height), field("Material", material), applyBtn, count, problem),
   );
+  root.refresh = refresh;
+  return root;
 }
 
 async function viewWalls() {
   const m = state.model;
   m.walls = m.walls || [];
   await evidence();
-  return [bulkWalls(), panel(
+  const bulk = bulkWalls();
+  let facesRef = null;
+  const faceShapes = faceShapesPanel(() => facesRef?.redraw?.());
+  facesRef = facesPanel(() => faceShapes.refresh());
+  return [bulk, panel(
     "Walls (brickwork)",
     h("p", { class: "hint" }, "Walls are measured by brickwork items selected by material and thickness. Walls read from the drawing are split at junctions; each junction square is counted once (at a corner in the horizontal wall, at a T junction in the wall running through), also where the walls were drawn as overlapping rectangles. Material is brick unless you say otherwise."),
     editTable(m.walls, [
       evidenceButton((w) => w.id),
       { label: "Id", key: "id", required: true, width: 90 },
-      { label: "Level", key: "level", type: "select", options: levelOptions, required: true },
+      { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 115 },
       { label: "Description", key: "description", required: true, width: 220 },
       { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 80 },
       { label: "Thickness (mm)", key: "thickness_mm", type: "int", required: true, num: true, width: 80 },
@@ -2912,11 +2943,9 @@ async function viewWalls() {
       newRow: () => ({ id: `W${m.walls.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, thickness_mm: 230, material: "brick", count: 1 }),
       addLabel: "Add wall",
       focus: (w) => w.id,
+      onChange: () => bulk.refresh(),
     }),
-  ), (() => {
-    const faceShapes = faceShapesPanel();
-    return [facesPanel(() => faceShapes.refresh()), faceShapes];
-  })()];
+  ), facesRef, faceShapes];
 }
 
 function faceShapeSummary(f) {
@@ -2949,42 +2978,45 @@ function facesPanel(onFacesChange) {
     changed();
     render();
   };
-  return panel(
+  const tableEl = editTable(faces, [
+    evidenceButton((f) => f.id),
+    { label: "Id", key: "id", required: true, width: 70 },
+    { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 115 },
+    { label: "Description", key: "description", required: true, width: 170 },
+    { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 85 },
+    { label: "Height (mm)", key: "height_mm", type: "int", num: true, dropEmpty: true, width: 80, help: "Uniform height (leave empty when using steps or gable_only; else overrides the level's external height)" },
+    { label: "Count", key: "count", type: "int", num: true, dropEmpty: true, placeholder: "1", width: 50, help: "Identical outlines (e.g. 3 ducts alike)" },
+    { label: "Finish", key: "finish", list: "fin-external_plaster", dropEmpty: true, width: 95, help: "Finish key of an external plaster BOQ item" },
+    { label: "Paint finish", key: "paint_finish", list: "fin-external_paint", dropEmpty: true, width: 95, help: "Finish key of an external paint BOQ item" },
+    {
+      label: "Openings in it",
+      key: "openings",
+      width: 180,
+      help: "Opening entries (ids) in these faces, each with its whole count",
+      parse: (v) => wordList(v) || [],
+    },
+    { label: "Shape", type: "readonly", get: faceShapeSummary, help: "Edit steps & gable peaks in the panel below" },
+    provCol,
+  ], {
+    newRow: () => ({ id: `X${faces.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, openings: [] }),
+    addLabel: "Add external face",
+    focus: (f) => f.id,
+    onChange: () => onFacesChange?.(),
+    empty: "No external faces. Apply a drawing with walls, or add them by hand.",
+    extra: h("span", { class: "row" }, field("Finish of every face (empty clears it)", finish), h("button", { onclick: setAll, disabled: !faces.length }, "Apply"), field("Paint finish (every face)", paintFinish), h("button", { onclick: setAllPaint, disabled: !faces.length }, "Set paint")),
+  });
+  const root = panel(
     "External faces",
     h("p", { class: "hint" }, "The outside faces of the walls along each outline: round the building, and round each courtyard, duct or light well (mark a duct open to the sky on the drawing). Read from the drawing as the purple outline; check them there with ◎. An external_plaster item measures faces by Finish and an external_paint item measures faces by Paint finish: rectangular height (the face's, else the level's external height) or horizontal steps, plus any gable peaks below, less the openings listed."),
     datalist("fin-external_plaster", finishKeys("external_plaster")),
     datalist("fin-external_paint", finishKeys("external_paint")),
-    editTable(faces, [
-      evidenceButton((f) => f.id),
-      { label: "Id", key: "id", required: true, width: 70 },
-      { label: "Level", key: "level", type: "select", options: levelOptions, required: true },
-      { label: "Description", key: "description", required: true, width: 170 },
-      { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 85 },
-      { label: "Height (mm)", key: "height_mm", type: "int", num: true, dropEmpty: true, width: 80, help: "Uniform height (leave empty when using steps or gable_only; else overrides the level's external height)" },
-      { label: "Count", key: "count", type: "int", num: true, dropEmpty: true, placeholder: "1", width: 50, help: "Identical outlines (e.g. 3 ducts alike)" },
-      { label: "Finish", key: "finish", list: "fin-external_plaster", dropEmpty: true, width: 95, help: "Finish key of an external plaster BOQ item" },
-      { label: "Paint finish", key: "paint_finish", list: "fin-external_paint", dropEmpty: true, width: 95, help: "Finish key of an external paint BOQ item" },
-      {
-        label: "Openings in it",
-        key: "openings",
-        width: 180,
-        help: "Opening entries (ids) in these faces, each with its whole count",
-        parse: (v) => wordList(v) || [],
-      },
-      { label: "Shape", type: "readonly", get: faceShapeSummary, help: "Edit steps & gable peaks in the panel below" },
-      provCol,
-    ], {
-      newRow: () => ({ id: `X${faces.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, openings: [] }),
-      addLabel: "Add external face",
-      focus: (f) => f.id,
-      onChange: () => onFacesChange?.(),
-      empty: "No external faces. Apply a drawing with walls, or add them by hand.",
-      extra: h("span", { class: "row" }, field("Finish of every face (empty clears it)", finish), h("button", { onclick: setAll, disabled: !faces.length }, "Apply"), field("Paint finish (every face)", paintFinish), h("button", { onclick: setAllPaint, disabled: !faces.length }, "Set paint")),
-    }),
+    tableEl,
   );
+  root.redraw = () => tableEl.redraw();
+  return root;
 }
 
-function faceShapesPanel() {
+function faceShapesPanel(onShapeChange) {
   const m = state.model;
   const root = h("section", { class: "panel" });
   let renderedFaceId = null;
@@ -3056,6 +3088,7 @@ function faceShapesPanel() {
           return { description: `Step ${active.steps.length + 1}`, length_mm: null, height_mm: null, count: 1, openings: [] };
         },
         addLabel: "Add step",
+        onChange: () => onShapeChange?.(),
         empty: "No horizontal steps (uses the face's uniform height).",
       }),
       h("h3", {}, `Gables on ${active.id}`),
@@ -3067,6 +3100,7 @@ function faceShapesPanel() {
       ], {
         newRow: () => ({ description: `Gable ${active.gables.length + 1}`, base_mm: active.length_mm || null, height_mm: null, count: 1 }),
         addLabel: "Add gable",
+        onChange: () => onShapeChange?.(),
         empty: "No gable triangles on this face.",
       }),
     );
@@ -3129,7 +3163,8 @@ async function viewStructure() {
     },
   };
   const repeatCols = repeatColumnsPanel();
-  const stairParts = stairPartsPanel();
+  let stairsTable = null;
+  const stairParts = stairPartsPanel(() => stairsTable?.redraw?.());
   return [
     panel(
       "Footing types (schedule)",
@@ -3272,9 +3307,9 @@ async function viewStructure() {
     panel(
       "Staircases",
       h("p", { class: "hint" }, "Flights, steps and landings in each staircase, measured on the level it starts from."),
-      editTable(m.staircases, [
+      stairsTable = editTable(m.staircases, [
         { label: "Id", key: "id", required: true, width: 90 },
-        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 135 },
         { label: "Description", key: "description", required: true, width: 180 },
         { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
         { label: "Waist (mm)", key: "waist_mm", type: "int", num: true, dropEmpty: true, width: 80 },
@@ -3334,18 +3369,21 @@ function repeatColumnsPanel() {
   const msg = h("span", { class: "muted" }, state.structNotice || "");
   state.structNotice = null;
   const boxes = h("div", { class: "row" });
+  let lastKey = null;
   const refreshTargets = () => {
-    selectedTargets.clear();
     const allLevels = (m.levels || []).map((l) => l.id);
     const src = from.value;
+    const targets = allLevels.filter((lv) => lv !== src);
+    for (const lv of [...selectedTargets]) {
+      if (!targets.includes(lv)) selectedTargets.delete(lv);
+    }
     setChildren(
       boxes,
-      ...allLevels
-        .filter((lv) => lv !== src)
-        .map((lv) => h("label", {}, h("input", {
-          type: "checkbox",
-          onchange: (e) => (e.target.checked ? selectedTargets.add(lv) : selectedTargets.delete(lv)),
-        }), ` ${lv}`)),
+      ...targets.map((lv) => h("label", {}, h("input", {
+        type: "checkbox",
+        checked: selectedTargets.has(lv),
+        onchange: (e) => (e.target.checked ? selectedTargets.add(lv) : selectedTargets.delete(lv)),
+      }), ` ${lv}`)),
     );
   };
   from.addEventListener("change", refreshTargets);
@@ -3383,6 +3421,9 @@ function repeatColumnsPanel() {
   const refresh = () => {
     const colLevels = [...new Set((m.columns || []).map((c) => c.level).filter(Boolean))];
     const allLevels = (m.levels || []).map((l) => l.id);
+    const key = `${colLevels.map((lv) => `${lv}:${m.columns.filter((c) => c.level === lv).length}`).join("|")}//${allLevels.join(",")}`;
+    if (key === lastKey) return;
+    lastKey = key;
     const prev = from.value;
     setChildren(
       from,
@@ -3404,7 +3445,7 @@ function repeatColumnsPanel() {
   return root;
 }
 
-function stairPartsPanel() {
+function stairPartsPanel(onPartsChange) {
   const m = state.model;
   const picker = h("select");
   const holder = h("div");
@@ -3433,6 +3474,7 @@ function stairPartsPanel() {
       ], {
         newRow: () => ({ description: "Flight", count: 1, width_mm: 1200, steps: 0, side_edges: 0 }),
         addLabel: "Add flight",
+        onChange: () => onPartsChange?.(),
         empty: "No flights.",
       }),
       h("h3", {}, "Landings"),
@@ -3447,6 +3489,7 @@ function stairPartsPanel() {
       ], {
         newRow: () => ({ description: "Landing", count: 1, length_mm: 2400, breadth_mm: 1200, on_ground: false }),
         addLabel: "Add landing",
+        onChange: () => onPartsChange?.(),
         empty: "No landings.",
       }),
     );
@@ -3526,8 +3569,9 @@ const BAR_SKETCH = {
 /** The shape as an SVG: a small thumbnail, or (letters) a large sketch lettered a..f. */
 function barSketch(shape, letters = false) {
   const sk = BAR_SKETCH[shape] || BAR_SKETCH.custom;
+  const label = BAR_SHAPE_LABELS[shape] || shape;
   const svg = s("svg", letters
-    ? { class: "bar-sketch", viewBox: "-10 -10 140 80", role: "img", "aria-label": `${BAR_SHAPE_LABELS[shape] || shape} bar, segments ${[...(BAR_SHAPES[shape] || "")].join(", ")}` }
+    ? { class: "bar-sketch", viewBox: "-10 -10 140 80", role: "img", "aria-label": `${label}${/\bbar$/i.test(label) ? "" : " bar"}, segments ${[...(BAR_SHAPES[shape] || "")].join(", ")}` }
     : { class: "bar-thumb", viewBox: "-10 -10 140 80", "aria-hidden": "true" });
   const cls = `bar${sk.dash ? " dash" : ""}`;
   if (sk.circle) svg.append(s("circle", { class: cls, cx: sk.circle[0], cy: sk.circle[1], r: sk.circle[2] }));
@@ -3819,6 +3863,8 @@ async function viewReinforcement() {
     }
   }
 
+  const savedFromMember = new WeakMap();
+  const savedSegments = new WeakMap();
   function drawDetail() {
     detailComputed = null;
     const g = groups.find((x) => x.id === state.barSelected);
@@ -3835,7 +3881,17 @@ async function viewReinforcement() {
       drawDetail();
     };
     const f = (label, c, draw = tableOnly) => field(label, cell(g, { redraw: true, ...c }, draw));
-    const spec = (key, label, extra = {}) => f(label, { type: "int", get: (x) => x.from_member?.[key] ?? null, set: (x, v) => { x.from_member[key] = v; }, ...extra });
+    const spec = (key, label, extra = {}) => f(label, {
+      type: "int",
+      get: (x) => (x.from_member ?? savedFromMember.get(x))?.[key] ?? null,
+      set: (x, v) => {
+        const target = x.from_member ?? savedFromMember.get(x);
+        if (!target) return;
+        if (v === null) delete target[key];
+        else target[key] = v;
+      },
+      ...extra,
+    });
     const intList = (v) => (v === "" ? null : v.split(/[\s,]+/).filter(Boolean).map((x) => (/^\d+$/.test(x) ? Number(x) : x)));
     const setShape = (shape) => {
       if (shape === g.shape) return;
@@ -3853,11 +3909,15 @@ async function viewReinforcement() {
     };
     const setMode = (mode) => {
       if (mode === "member") {
+        if (g.segments) savedSegments.set(g, structuredClone(g.segments));
         delete g.segments;
-        g.from_member = { along: { columns: "height", frame_beams: "length" }[mem?.key] ?? null, bearing_mm: 0 };
+        g.from_member = savedFromMember.get(g)
+          ? structuredClone(savedFromMember.get(g))
+          : { along: { columns: "height", frame_beams: "length" }[mem?.key] ?? null, bearing_mm: 0 };
       } else {
+        if (g.from_member) savedFromMember.set(g, structuredClone(g.from_member));
         delete g.from_member;
-        g.segments = {};
+        g.segments = savedSegments.get(g) ? structuredClone(savedSegments.get(g)) : {};
       }
       changed();
       both();
@@ -3891,13 +3951,13 @@ async function viewReinforcement() {
     );
     const shapeFields = fromMember
       ? [
-          f("Runs", { type: "select", options: (alongs || Object.keys(ALONG_LABELS)).map((a) => [a, ALONG_LABELS[a]]), placeholder: "not set", get: (x) => x.from_member.along ?? null, set: (x, v) => { x.from_member.along = v; } }, both),
+          f("Runs", { type: "select", options: (alongs || Object.keys(ALONG_LABELS)).map((a) => [a, ALONG_LABELS[a]]), placeholder: "not set", get: (x) => (x.from_member ?? savedFromMember.get(x))?.along ?? null, set: (x, v) => { const target = x.from_member ?? savedFromMember.get(x); if (target) target.along = v; } }, both),
           spec("cover_mm", "Cover (mm)", { placeholder: "rule set's" }),
           ["l_bar", "u_bar", "chair"].includes(g.shape) ? spec("leg_mm", "Leg (mm)", { placeholder: "thickness − 2 covers" }) : null,
           spec("bearing_mm", "Beyond each end (mm)", { placeholder: "not known", required: true, help: "Bearing, anchorage or lap into the next member, at each end; 0 if the bars stop at the cover" }),
           g.shape === "chair" ? [spec("foot_mm", "Foot (mm)", { required: true }), spec("top_mm", "Top (mm)", { required: true })] : null,
         ]
-      : names.map((k) => f(`${k} (mm)`, { type: "int", required: true, get: (x) => x.segments?.[k] ?? null, set: (x, v) => { x.segments = x.segments || {}; if (v === null) delete x.segments[k]; else x.segments[k] = v; } }));
+      : names.map((k) => f(`${k} (mm)`, { type: "int", required: true, get: (x) => (x.segments ?? savedSegments.get(x))?.[k] ?? null, set: (x, v) => { const target = x.segments ?? savedSegments.get(x); if (!target) return; if (v === null) delete target[k]; else target[k] = v; } }));
     const countFields = spacedGroup(g)
       ? [
           f("Spacing (mm)", { key: "spacing_mm", type: "int", required: true }),
@@ -3919,7 +3979,7 @@ async function viewReinforcement() {
         f("Member", { key: "member", type: "select", placeholder: "none (give Members)", options: barMembers().map((x) => [x.id, `${x.id} (${x.kind})`]) }, both),
         f("Mark", { key: "mark", required: true }),
         f("Dia (mm)", { key: "dia_mm", type: "int", required: true }),
-        f("Layer", { key: "layer", type: "select", options: [["none", "—"], ["bottom", "bottom"], ["top", "top"]], required: true, help: "Bottom or top layer of a slab or footing mat (a top mat needs chairs)" }),
+        f("Layer", { key: "layer", type: "select", noBlank: true, options: [["none", "—"], ["bottom", "bottom"], ["top", "top"]], required: true, help: "Bottom or top layer of a slab or footing mat (a top mat needs chairs)" }),
       ),
       h("h3", {}, "Shape"),
       h("div", { class: "shape-picker" }, Object.keys(BAR_SHAPES).map((shape) => h("button", { class: shape === g.shape ? "active" : null, title: BAR_SHAPE_HELP[shape], "data-shape": shape, onclick: () => setShape(shape) }, barSketch(shape), BAR_SHAPE_LABELS[shape]))),
@@ -4139,12 +4199,13 @@ function viewBoq() {
     ...(m.external_faces || []).flatMap((f) => [f.finish, f.paint_finish].filter(Boolean)),
   ])];
   const addTypicalFrom = (source, label) => h("button", { onclick: () => {
-    if (!confirm(`Add ${source.length} typical ${label} items? Enter each item's BOQ number and check its description and unit.`)) return;
+    const kind = label ? `${label} ` : "";
+    if (!confirm(`Add ${source.length} typical ${kind}items? Enter each item's BOQ number and check its description and unit.`)) return;
     for (const t of source) m.boq_items.push({ code: null, ...structuredClone(t) });
     changed();
     render();
-  } }, `Add typical ${label}items`);
-  const addTypical = h("span", { class: "row" }, addTypicalFrom(TYPICAL_ITEMS, ""), addTypicalFrom(TYPICAL_STRUCTURAL_ITEMS, "structural "));
+  } }, `Add typical ${label ? `${label} ` : ""}items`);
+  const addTypical = h("span", { class: "row" }, addTypicalFrom(TYPICAL_ITEMS, ""), addTypicalFrom(TYPICAL_STRUCTURAL_ITEMS, "structural"));
   const itemLines = itemLinesPanel();
   return [
     panel(

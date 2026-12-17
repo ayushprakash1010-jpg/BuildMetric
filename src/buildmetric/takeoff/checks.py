@@ -17,6 +17,7 @@ from buildmetric.model.enums import Severity, Unit
 from buildmetric.model.results import BarSchedule, BbsLine, Issue, SteelAbstract
 from buildmetric.rules.ruleset import BbsRules
 from buildmetric.takeoff.context import Context
+from buildmetric.takeoff.doubts import noted
 from buildmetric.takeoff.footings import footing_concrete
 from buildmetric.takeoff.frame import beam_concrete, column_concrete, slab_concrete
 from buildmetric.takeoff.stairs import stair_concrete
@@ -44,6 +45,20 @@ def check_model(ctx: Context) -> list[Issue]:
                 message=f"Rule set {rules.ref} is {rules.status}. The measurement conventions "
                 "listed in the Review sheet must be confirmed by the engineer-in-charge "
                 "before these quantities are used for billing.",
+            )
+        )
+
+    # A noted opening type can matter where no line shows it (too small to be deducted).
+    doubtful = noted(ctx)
+    if doubtful:
+        counts = ", ".join(f"{len(ids)} {kind}(s)" for kind, ids in doubtful.items())
+        issues.append(
+            Issue(
+                severity=Severity.WARNING,
+                code="REVIEW_NOTES_OPEN",
+                message=f"{counts} still have a review note: check each against the drawing or "
+                "the BOQ and clear its note. Until then the lines measured from them need review.",
+                entities=[entity for ids in doubtful.values() for entity in ids],
             )
         )
 

@@ -12,6 +12,7 @@ import pytest
 from shapely import box
 
 from buildmetric.drawing import extract_drawing
+from buildmetric.drawing.draft import _carry_note, apply_extraction
 from buildmetric.geometry.models import (
     AddOpening,
     AddRoom,
@@ -72,6 +73,70 @@ def test_an_edit_that_finds_nothing_is_reported_not_moved(floor_pdf):
     (result,) = ex.edit_results
     assert (result.found, result.of) == (1, 2)
     assert any("1 edit(s) made on the drawing found nothing" in i for i in ex.issues)
+
+
+NAME_NOTE = "Read from the drawing by AI (name PANTRY): check it."
+TAG_NOTE = "Read from the drawing by AI (tag D1): check it."
+
+
+def test_a_name_accepted_from_ai_stays_to_be_checked_on_its_room(floor_pdf):
+    asked = NameSpace(at=[fp(1130, 7190)], name="PANTRY", review_note=NAME_NOTE)  # the TOILET
+    ex = _read(floor_pdf, asked)
+    assert _space(ex, "PANTRY").review_note == NAME_NOTE
+    assert ex.edit_results[0].text == "1 space(s) named PANTRY (an AI reading, to be checked)"
+    first = apply_extraction({}, ex, "GF")
+    (pantry,) = [r for r in first.model["rooms"] if r["name"] == "PANTRY"]
+    assert pantry["review_note"] == NAME_NOTE
+    assert [r["name"] for r in first.model["rooms"] if "review_note" in r] == ["PANTRY"]
+
+    def again(reading):
+        done = apply_extraction(
+            first.model, reading, "GF", replace=True, previous_evidence=first.evidence
+        )
+        (room,) = [r for r in done.model["rooms"] if r["name"] == "PANTRY"]
+        return room.get("review_note")
+
+    # Applied again, the doubt stays, beside one of another kind a person has not settled.
+    assert again(ex) == NAME_NOTE
+    pantry["review_note"] = f"Height from the notes. | {NAME_NOTE}"
+    assert again(ex) == f"{NAME_NOTE} | Height from the notes."
+    # Cleared by a person: it stays cleared while the reading says the same.
+    del pantry["review_note"]
+    assert again(ex) is None
+    # A person names the space: their own reading, nothing to check.
+    by_hand = _read(
+        floor_pdf,
+        asked.model_copy(),
+        NameSpace(at=[fp(1130, 7190)], name="PANTRY"),
+    )
+    pantry["review_note"] = NAME_NOTE
+    assert again(by_hand) is None
+
+
+def test_an_opening_tagged_by_ai_doubts_the_group_it_joins(floor_pdf):
+    plain = extract_drawing(floor_pdf)
+    first = apply_extraction({}, plain, "GF")
+    groups = {o["id"]: o for o in first.model["openings"]}
+    # A window in the top wall of one room, alike another in its tag, rooms and wall but for a
+    # tag read by AI: the group of two is in doubt, though the one before it never was.
+    twins = [o for o in groups.values() if o["type"] == "W1"]
+    assert twins and not any("review_note" in o for o in twins)
+    target = next(o for o in plain.geometry.openings if o.tag == "W1")
+    at = ((target.bbox[0] + target.bbox[2]) / 2, (target.bbox[1] + target.bbox[3]) / 2)
+    ex = _read(floor_pdf, TagOpening(at=[at], tag="D1", review_note=TAG_NOTE))
+    done = apply_extraction(first.model, ex, "GF", replace=True, previous_evidence=first.evidence)
+    noted = [o for o in done.model["openings"] if o.get("review_note")]
+    assert [(o["type"], o["review_note"]) for o in noted] == [("D1", TAG_NOTE)]
+
+
+def test_a_cleared_doubt_returns_when_ai_reads_one_more_of_the_group():
+    old = {"name": "STORE", "count": 1}
+    entry = {"name": "STORE", "count": 2, "review_note": NAME_NOTE}
+    _carry_note("rooms", old, entry)
+    assert entry["review_note"] == NAME_NOTE  # two stores now, one of them read by AI
+    entry = {"name": "STORE", "count": 1, "review_note": NAME_NOTE}
+    _carry_note("rooms", old, entry)
+    assert "review_note" not in entry
 
 
 # -- openings -----------------------------------------------------------------------------------

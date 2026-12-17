@@ -2150,6 +2150,11 @@ def test_demo_banner_csp_and_disabled_ai(tmp_path_factory, tmp_path, browser):
         )
         settings_panel.get_by_text("The AI helper is turned off on this server.").wait_for()
         assert settings_panel.get_by_role("button", name="Save").is_disabled()
+
+        # Demo banner must stay visible on the Sign-in screen right after Sign out.
+        page.locator("#signout-link").click()
+        page.locator("form.signin").wait_for(timeout=30000)
+        assert banner in bar.inner_text()
         assert errors == []
     finally:
         context.close()
@@ -2259,14 +2264,26 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         page.get_by_role("button", name="Add room", exact=True).click()
         room_lines.get_by_role("button", name="Add line", exact=True).wait_for()
 
-        # Walls: adding an external face immediately opens External face steps & gables.
+        # Walls: adding a wall refreshes bulk count; step updates Shape cell live.
         page.locator("#tabs a[data-tab=walls]").click()
+        bulk_walls = page.locator(
+            "section.panel", has_text="Set the height or material of many walls"
+        )
+        assert "0 of 0 wall(s) match" in bulk_walls.inner_text()
+        page.get_by_role("button", name="Add wall", exact=True).click()
+        assert "1 of 1 wall(s) match" in bulk_walls.inner_text()
         face_shapes = page.locator("section.panel", has_text="External face steps & gables")
         face_shapes.get_by_text("Add an external face above").wait_for()
         page.get_by_role("button", name="Add external face", exact=True).click()
         face_shapes.get_by_role("button", name="Add step", exact=True).wait_for()
+        faces_panel = page.locator("section.panel", has_text="External faces")
+        assert "rect" in faces_panel.inner_text()
+        face_shapes.get_by_role("button", name="Add step", exact=True).click()
+        assert "1 step(s)" in faces_panel.inner_text()
 
-        # Structure: zero literal "null"; column & staircase adds refresh dependent panels live.
+        # Structure: 2nd level for Repeat columns; verify checkbox & Staircase Parts.
+        page.locator("#tabs a[data-tab=project]").click()
+        page.get_by_role("button", name="Add level", exact=True).click()
         page.locator("#tabs a[data-tab=structure]").click()
         assert not re.search(r"(?m)^\s*null\s*$", page.locator("#main").inner_text())
         repeat_panel = page.locator("section.panel", has_text="Repeat columns to levels")
@@ -2274,11 +2291,42 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         page.get_by_role("button", name="Add column", exact=True).click()
         assert repeat_panel.locator("select").input_value() == "L1"
         assert "L1 (1)" in repeat_panel.locator("select option").first.inner_text()
+        target_box = repeat_panel.locator("label", has_text="L2").locator("input[type=checkbox]")
+        target_box.check()
+        cols_panel = page.locator(
+            "section.panel", has_text="Height defaults to the level's Storey height"
+        )
+        cols_panel.locator("table.edit tbody tr td").nth(4).locator("input").fill("3")
+        cols_panel.locator("table.edit tbody tr td").nth(4).locator("input").blur()
+        assert target_box.is_checked()
         stair_parts = page.locator("section.panel", has_text="Staircase flights and landings")
         assert stair_parts.is_hidden()
         page.get_by_role("button", name="Add staircase", exact=True).click()
         stair_parts.wait_for(state="visible")
-        stair_parts.get_by_role("button", name="Add flight", exact=True).wait_for()
+        stairs_panel = page.locator(
+            "section.panel", has_text="Flights, steps and landings in each staircase"
+        )
+        assert "0 flight(s), 0 landing(s)" in stairs_panel.inner_text()
+        stair_parts.get_by_role("button", name="Add flight", exact=True).click()
+        assert "1 flight(s), 0 landing(s)" in stairs_panel.inner_text()
+
+        # Reinforcement: unique Layer option, clean L bar label, Cover retained.
+        page.locator("#tabs a[data-tab=reinforcement]").click()
+        members_panel = page.locator("section.panel", has_text="Members")
+        members_panel.get_by_role("button", name="Add bars").first.click()
+        detail = page.locator("section.panel", has_text="Computed by the engine")
+        layer_sel = detail.locator("label.field", has_text="Layer").locator("select option")
+        assert layer_sel.all_inner_texts() == ["—", "bottom", "top"]
+        detail.locator("button[data-shape=l_bar]").click()
+        aria = detail.locator("svg.bar-sketch").get_attribute("aria-label")
+        assert aria == "L bar, segments a, b"
+        # Test Cover -> immediate Segments toggle WITHOUT blurring Cover first (regression check).
+        cover_in = detail.locator("label.field", has_text="Cover (mm)").locator("input")
+        cover_in.fill("35")
+        seg_sel = detail.locator("label.field", has_text="Segments").locator("select")
+        seg_sel.select_option("segments")
+        seg_sel.select_option("member")
+        assert cover_in.input_value() == "35"
 
         # BOQ items: adding an item immediately updates Extra measurement lines.
         page.locator("#tabs a[data-tab=boq]").click()
@@ -2286,6 +2334,18 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         item_lines.get_by_text("Add a BOQ item first.").wait_for()
         page.get_by_role("button", name="Add item", exact=True).click()
         item_lines.get_by_role("button", name="Add line", exact=True).wait_for()
+
+        # Mobile header wraps cleanly without overlapping <main>; leaving clears Save.
+        page.set_viewport_size({"width": 420, "height": 800})
+        page.evaluate("window.scrollTo(0, 0)")
+        header_box = page.locator("header.topbar").bounding_box()
+        main_box = page.locator("#main").bounding_box()
+        assert header_box and main_box
+        assert header_box["y"] + header_box["height"] <= main_box["y"] + 1
+        assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        page.locator("header.topbar a.brand").click()
+        page.get_by_role("heading", name="New project", exact=True).wait_for()
+        assert page.locator("#save-state").inner_text().strip() == ""
 
         assert errors == []
     finally:

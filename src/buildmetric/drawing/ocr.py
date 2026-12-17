@@ -32,7 +32,7 @@ from buildmetric.drawing.patterns import (
     plain_text,
 )
 from buildmetric.drawing.pdf import Span, open_page
-from buildmetric.drawing.schedule import find_schedules
+from buildmetric.drawing.schedule import find_schedules, height_first
 from buildmetric.drawing.strokes import StrokeText
 
 #: Lines below this confidence (0-100) are flagged low-confidence for human verification.
@@ -332,7 +332,10 @@ class CropOcrResult(BaseModel):
     warnings: list[str] = Field(default_factory=list)
 
 
-def _crop_schedule_fallback(spans: list[Span]) -> list[dict[str, Any]]:
+def _crop_schedule_fallback(spans: list[Span]) -> tuple[list[dict[str, Any]], str | None]:
+    """Tag + size rows of a cropped table whose heading was not read, and a warning when the crop
+    does not say which number of a size is the width."""
+    order = height_first(s.text for s in spans)
     rows: list[dict[str, Any]] = []
     seen: set[str] = set()
     for span in spans:
@@ -346,16 +349,23 @@ def _crop_schedule_fallback(spans: list[Span]) -> list[dict[str, Any]]:
         if tag and size and tag not in seen:
             seen.add(tag)
             kind = kind_for_tag(tag)
+            width, height = (size[1], size[0]) if order else size
             rows.append(
                 {
                     "tag": tag,
                     "kind": kind.value if kind else None,
-                    "width_mm": size[0],
-                    "height_mm": size[1],
+                    "width_mm": width,
+                    "height_mm": height,
                     "bbox": span.bbox,
                 }
             )
-    return rows
+    if not rows or order is not None:
+        return rows, None
+    return rows, (
+        "The crop does not say which number of a size is the width (no W X H or H X W heading "
+        "was read): the first is shown as the width. Crop the table with its headings, or check "
+        "each size."
+    )
 
 
 def read_crop(
@@ -448,6 +458,7 @@ def read_crop(
         )
 
     proposals: dict[str, Any] = {}
+    size_warning: str | None = None
     if mode in ("text", "room"):
         found_rooms = [r.model_dump() for r in find_room_labels(spans, [])]
         proposals["rooms"] = found_rooms
@@ -455,7 +466,7 @@ def read_crop(
         found_scheds = find_schedules(spans)
         sched_rows = [row.model_dump(mode="json") for sch in found_scheds for row in sch.rows]
         if not sched_rows:
-            sched_rows = _crop_schedule_fallback(spans)
+            sched_rows, size_warning = _crop_schedule_fallback(spans)
         proposals["schedule_rows"] = sched_rows
 
     confs = [ln.confidence for ln in lines]
@@ -469,6 +480,8 @@ def read_crop(
         warnings.append(
             f"Some words have confidence below {MIN_CROP_CONFIDENCE:.0f}% — check carefully."
         )
+    if size_warning:
+        warnings.append(size_warning)
 
     return CropOcrResult(
         engine=active.name,

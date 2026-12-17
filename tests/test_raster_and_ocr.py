@@ -223,6 +223,35 @@ def test_parse_tsv_lines_and_local_crop_ocr(tmp_path):
         ocr.read_crop(scan_pdf, 0, (10.0, 10.0, 11.0, 11.0), reader=_FakeReader())
 
 
+@pytest.mark.parametrize(
+    ("heading", "row", "width", "height", "warned"),
+    [
+        ("MARK SIZE (H X W)", "W1 1200X1500", 1500, 1200, False),
+        ("MARK HEIGHT x WIDTH", "W1 1200X1500", 1500, 1200, False),
+        ("MARK SIZE (W X H)", "W1 1500X1200", 1500, 1200, False),
+        (None, "W1 1500X1200", 1500, 1200, True),  # nothing says which is the width
+        ("MARK SIZE", "W1 1500X1200", 1500, 1200, True),
+    ],
+)
+def test_crop_ocr_reads_sizes_in_the_order_the_heading_gives(
+    tmp_path, heading, row, width, height, warned
+):
+    scan_pdf = tmp_path / "schedule_scan.pdf"
+    scan_pdf.write_bytes(raster.image_to_pdf(_png_bytes(600, 400), "schedule.png")[0])
+
+    class _Reader:
+        name = "Fake Tesseract"
+
+        def read_region(self, png: bytes, *, psm: int = 6):
+            head = [((5, 5, 200, 22), heading, 95.0)] if heading else []
+            return [*head, ((5, 40, 200, 58), row, 95.0)]
+
+    res = ocr.read_crop(scan_pdf, 0, (20.0, 20.0, 200.0, 150.0), reader=_Reader(), mode="schedule")
+    (found,) = res.proposals["schedule_rows"]
+    assert (found["tag"], found["width_mm"], found["height_mm"]) == ("W1", width, height)
+    assert any("which number of a size is the width" in w for w in res.warnings) is warned
+
+
 def test_api_image_upload_revision_and_crop_ocr_route(monkeypatch, tmp_path):
     client = TestClient(create_app(tmp_path / "data"))
     pid = client.post("/api/projects", json={"name": "Raster App Test"}).json()["id"]

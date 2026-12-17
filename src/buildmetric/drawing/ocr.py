@@ -382,7 +382,7 @@ def read_crop(
     if active is None:
         raise OcrError(
             "no local Tesseract OCR program is installed on this computer "
-            f"(set {ENV} to its path; drawings are never sent online)"
+            f"(set {ENV} to its path; nothing is sent online)"
         )
     doc, page = open_page(path, page_index)
     try:

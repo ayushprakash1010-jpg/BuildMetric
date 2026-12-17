@@ -199,3 +199,8 @@ p.notice { background: #eaf4ec; border: 1px solid #b9dcc0; padding: 6px 10px; bo
 table.edit td.to-check { max-width: 44ch; }
 table.amounts td.num { white-space: nowrap; }
 tr.lapsed td { background: #ffe699; }
+
+/* What the AI proposes: its place cut out of the drawing beside each proposal. */
+table.ai-proposals td { padding: 8px 6px; }
+td.ai-crop-cell { width: 210px; }
+svg.ai-crop { width: 200px; height: 120px; display: block; background: #e9edf1; border: 1px solid var(--line); border-radius: 4px; }

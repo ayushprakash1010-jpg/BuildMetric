@@ -328,13 +328,26 @@ def temporary_copy(key: str, data: bytes) -> Iterator[Path]:
         yield path
 
 
+def _replace(tmp: str, path: Path) -> None:
+    """``os.replace``, tried again for a moment: on Windows it is refused while another thread
+    (a request, the AI worker) has the file open to read it."""
+    for attempt in range(40):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == 39:
+                raise
+            time.sleep(0.025)
+
+
 def write_atomic(path: Path, data: bytes) -> None:
     """Writes a file whole, so a crash never leaves a half-written model."""
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-        os.replace(tmp, path)
+        _replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

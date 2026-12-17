@@ -14,8 +14,8 @@ the workbook.
    only without uv, the `.venv` an earlier `uv sync` made; `BuildMetric.bat doctor` checks the
    setup instead.
 3. The app opens at http://localhost:8765. Projects are kept in the `data` folder on this
-   computer, and nothing is uploaded anywhere. The one exception is the optional AI helper:
-   see the AI helper section below.
+   computer, and nothing is uploaded anywhere. The one exception is the optional AI helper, off
+   for every project until you allow it there: see *Preparing a project with AI* below.
 
 **About** in the top bar shows BuildMetric's version and the licence of every package it runs
 on, each with its full licence texts. One of them, PyMuPDF (which reads the PDF drawings), is
@@ -62,7 +62,7 @@ same pen, the reader says so: check the walls closely.
 reader finds rows of such strokes and marks them on the plan (*text as lines*). If the
 Tesseract OCR program is installed on this computer, it reads them there and its text is
 used like any other: check what it read. Nothing is sent online for this, and the AI helper is
-never used. Without Tesseract, the Findings say how many rows could not be read: re-export the
+not used. Without Tesseract, the Findings say how many rows could not be read: re-export the
 PDF with TrueType fonts or SHX text as text, or install Tesseract (set `BUILDMETRIC_TESSERACT`
 to the program's path if it is not in the usual place; `off` turns OCR off).
 
@@ -617,23 +617,94 @@ uv run buildmetric estimate estimate.yaml -o out/now.xlsx --baseline tender.base
 `baseline` refuses to overwrite a file that exists. With `--baseline`, the workbook gets the
 Changes sheet and the changes of each item are printed.
 
-## AI helper (optional)
+## Preparing a project with AI (optional)
 
-Under **Settings** you can enter a Google Gemini API key. You can get one free from Google AI
-Studio. The key is stored in `data/settings.json` on this computer only. Once it is set, three
-buttons appear:
+The drawing reader reads what it can by itself: walls, spaces, schedules, tags. What it leaves
+open (a room without a name, a door without a tag, a schedule it cannot follow, a BOQ item
+without a calculator) the AI helper can propose. You accept or reject every proposal. The AI
+never computes a quantity.
+
+### Before you use it
+
+1. Under **Settings**, enter a Google Gemini API key. You can get one free from Google AI Studio.
+   It is stored in `data/settings.json` on this computer only. The model is
+   `gemini-3.5-flash-lite`, which fits in the free tier.
+2. On the project's **Prepare (AI)** tab, read *What is sent, and to whom*, then press **Allow AI
+   for this project**. AI is off for every project until you do. With sign-in on, only an owner can
+   allow it. **Withdraw** turns it off again and stops a run that is going on.
+
+**With a free key, Google may use what is sent to improve its products, and people may read it.**
+Allow AI only for drawings you may share in that way. For a client's drawings, get the written
+permission of the design consultant or the owner first.
+
+What is sent:
+
+- pictures of the parts of a plan with unnamed rooms or untagged openings, twice: as drawn, and
+  with the reader's own marks;
+- a picture of a door and window schedule the reader could not read;
+- a picture of each other page of an uploaded PDF that is not in the project yet, its title block
+  included;
+- the words of the general notes;
+- the number, unit and description of BOQ items without a calculator; and, from the three
+  buttons below, room names and layer names.
+
+Never sent: quantities, rates and amounts. A page whose text has rate and amount columns is never
+sent, nor is another page without text of its own (a scan), because it cannot be checked for
+prices. Sums of money inside a description are blanked.
+
+### A run
+
+Upload the drawings and the BOQ, then press **Prepare project**. The tab lists first what would be
+asked and sent; nothing goes out before you press the button. The run goes on in the background:
+
+- questions go out at most 8 a minute, and a question answered before is never sent again;
+- a busy service is asked at most three times, then the run waits 10 minutes;
+- when the day's free requests are used up, the run waits until the service answers again. What
+  was read is kept;
+- if BuildMetric is closed meanwhile, press **Go on with it** later. Nothing is asked twice.
+
+### The review
+
+Proposals come in three groups. BuildMetric's own checks decide the group, never the AI:
+
+| Group | Meaning |
+|---|---|
+| **Conflict** | Something says otherwise: the tag's width in the schedule is not the width drawn, the name is printed in another room. Decide each one yourself. |
+| **Read once** | Only the AI read it. |
+| **Checked** | The drawing's own text at that place, or the BOQ item's own words, say the same. |
+
+Each proposal shows its place cut out of the drawing. **Show on drawing** opens it there.
+
+Accepting does what you would do by hand:
+
+- a room name or a tag goes onto the drawing: apply the drawing to its level (again) to bring it
+  into the model;
+- a schedule row, a height from the notes or an item's calculator goes into the model. A height is
+  set only where none is set;
+- a page is added to the drawings: press **Prepare project** again to read it.
+
+Everything accepted keeps a **Review note**, and every line measured from it stays NEEDS REVIEW
+until you clear that note in its table (Project, Rooms, Openings or BOQ items). Clear it once you
+have checked the value on the drawing.
+
+*Not a room*, *looks like a window* and *may not be an opening* are advice only: nothing changes.
+What the AI did not answer is listed under **Not read: enter these by hand**. Plans that are scans
+and structural drawings are not read by AI.
+
+### The three buttons
+
+They need the same permission, and what you accept keeps a review note too (a layer's role does
+not: you see its effect when the drawing is read again):
 
 - **Suggest for all items** (BOQ items tab): which calculator measures each BOQ item.
 - **Suggest finishes (AI)** (Rooms tab): finishes from the room names.
 - **Suggest roles (AI)** (drawing review, Layers): the role of each CAD layer.
 
-Only short texts are sent to Google: BOQ descriptions, room names and layer names. Drawings,
-sizes and quantities are never sent. The AI never produces a quantity. Its answers are shown
-as suggestions, nothing changes until you tick them and accept, and every request is recorded
-in the activity list.
+### What is kept
 
-On Google's free tier, the text you send may be used to improve Google's products. Do not use
-the AI helper on confidential tender documents unless your client agrees, or use a paid key.
+The project keeps what the AI answered, each run, your decisions, and a log of every request (its
+time, kind and size, not its content). They are included in backups. `BUILDMETRIC_AI=off` turns the
+helper off for the whole server.
 
 ## Measurement rules
 
@@ -958,7 +1029,7 @@ Each user has one role:
 | Role | May |
 |---|---|
 | owner | everything, on every project and estimate; manage users; Settings (the AI key) |
-| estimator | create projects and estimates, change them, use the AI helper, freeze baselines; not verify lines or confirm rule sets |
+| estimator | create projects and estimates, change them, use the AI helper where an owner allowed it, freeze baselines; not verify lines or confirm rule sets |
 | reviewer | open what is given, verify lines, confirm or withdraw the rule set; change nothing else |
 
 An owner gives the others what they may open on the **Users** page: tick the projects and the

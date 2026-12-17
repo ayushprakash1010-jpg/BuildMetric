@@ -30,7 +30,7 @@ corrects; nothing uncertain is silently marked as verified.
   One plan can be cropped out of a sheet of several; the schedule and title block are still
   read from the whole sheet. A PDF without CAD layers is read from its pens, dash patterns and
   shapes. Text exported as lines (SHX fonts) is found, and read by the Tesseract OCR program if
-  it is installed on your computer; drawings are never sent anywhere to be read.
+  it is installed on your computer. Reading a drawing sends nothing anywhere.
 
   It proposes model entries and never produces a quantity. Scanned drawings are not supported.
   If the scale it reads is wrong, you set it: type it, measure a dimension line, or (for a DXF)
@@ -47,10 +47,14 @@ corrects; nothing uncertain is silently marked as verified.
   verify lines, and download the workbook (with a Trace sheet: what each line was measured
   from) and a marked-up drawing (each room, wall and opening labelled with its line Refs).
   Every change is kept in the project history. Everything stays on your computer.
-- **Optional AI helper** (Google Gemini, your own key). It suggests which calculator measures
-  each BOQ item, room finishes from room names, and the role of each drawing layer. Only
-  short texts are sent: BOQ descriptions, room names and layer names, never drawings. Every
-  suggestion is shown first and applied only when you tick it.
+- **Optional AI helper** (Google Gemini, your own key; the free tier is enough). **Prepare
+  project** proposes what the reader left open: room names, door and window tags, schedule rows,
+  heights from the notes, the calculator of each BOQ item, and which other pages of a PDF to add.
+  Each proposal is checked by code against the drawing and shown for you to accept or reject;
+  accepted values stay NEEDS REVIEW until you clear their note. It is off for every project until
+  you allow it, because it sends pictures of parts of the drawings to Google (with a free key,
+  Google may use them and people may read them). Quantities, rates and amounts are never sent, and
+  the AI never computes a quantity.
 - **Benchmark:** `buildmetric compare` checks a takeoff against a reference abstract or
   measurement sheet, item by item; with `--floor GF`, one floor against the lines under that
   floor's sub-headings. With `--report out.md` it also compares the lines: lines of the same
@@ -131,8 +135,8 @@ when no browser can be started.
    of the external faces.
 4. Fill in what the drawing does not give: level heights, room finishes, beams, the finishes
    of the external faces, and BOQ items. You
-   can import BOQ items from the tender's Excel/CSV, and optionally ask the AI helper for
-   suggestions.
+   can import BOQ items from the tender's Excel/CSV, and optionally let the AI helper
+   propose what is missing (**Prepare (AI)** tab).
 5. **Run takeoff**, review the lines marked NEEDS REVIEW or MISSING INFO, verify the lines you
    have checked, then export. The export check lists anything still open.
 

@@ -1,11 +1,12 @@
 """Local web app: projects, drawings, model editing, review, takeoff and Excel export, and
 estimates of several blocks (each block one of the app's projects).
 
-Runs on the user's own machine (``buildmetric serve``); drawings never leave it. Sign-in, roles
-and who may open what (``auth.py``) are off unless asked for (``--auth``). The optional AI
-helper sends short texts only (BOQ descriptions, room names, layer names), and only when the user
-asks for a suggestion. All quantities come from the takeoff engine; this module only moves data
-between the store, the drawing reader, the AI helper and the engine.
+Runs on the user's own machine (``buildmetric serve``). Sign-in, roles and who may open what
+(``auth.py``) are off unless asked for (``--auth``). Nothing leaves the machine but what the
+optional AI helper sends, for a project whose owner allowed it there (``ai/gateway.py``) and when
+a person asks; it only proposes (``prepare.py``, ``jobs.py``). All quantities come
+from the takeoff engine; this module only moves data between the store, the drawing reader, the
+AI helper and the engine.
 """
 
 from __future__ import annotations
@@ -32,11 +33,24 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from buildmetric import __version__, licences
+from buildmetric.ai import (
+    AIError,
+    Gateway,
+    GeminiClient,
+    Question,
+    load_settings,
+    save_settings,
+    suggest_boq_mapping,
+    suggest_layer_roles,
+    suggest_room_finishes,
+)
+from buildmetric.ai.client import Client
+from buildmetric.ai.prepare import plan_run
 from buildmetric.app import auth as signin
 from buildmetric.app.auth import (
     COOKIE,
@@ -51,14 +65,15 @@ from buildmetric.app.auth import (
     session_view,
     user_of,
 )
+from buildmetric.app.jobs import RunConflict, Runs
+from buildmetric.app.prepare import Accepted, StoreBook, StoreProject, accept, view
+from buildmetric.app.reading import MAX_EDITS, extract_with_entry, read_drawing, reading_fields
 from buildmetric.app.review import apply_block_reviews, apply_review, fingerprint, record
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import BoqImport, BoqRow, read_boq
 from buildmetric.drawing import (
     DraftConflict,
-    DrawingExtraction,
     apply_extraction,
-    extract_drawing,
     render_png,
 )
 from buildmetric.drawing.draft_structure import apply_structure
@@ -104,7 +119,6 @@ ENV_SOURCE_URL = "BUILDMETRIC_SOURCE_URL"
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 MAX_PAGES_PER_UPLOAD = 60
 #: Edits kept with one drawing (each may name up to 500 shapes).
-MAX_EDITS = 1000
 _RULESET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,59}")
 
 _CSP = (
@@ -425,6 +439,15 @@ class AiItems(BaseModel):
 
 
 Role = Literal["owner", "estimator", "reviewer"]
+
+
+class AiConsent(BaseModel):
+    allowed: bool
+
+
+class AiDecision(BaseModel):
+    keys: Annotated[list[str], Field(min_length=1, max_length=2000)]
+    accept: bool
 
 
 class SignIn(BaseModel):
@@ -853,7 +876,7 @@ def create_app(
         wanted = (pages or str(page)).strip().lower()
         try:
             first_page = 0 if wanted == "all" else _page_list(wanted)[0] - 1
-            first = _read_drawing(store, pid, did, first_page)
+            first = read_drawing(store, pid, did, first_page)
         except (ValueError, RuntimeError) as exc:  # pymupdf raises RuntimeError subclasses
             store.delete_drawing(pid, did)
             raise HTTPException(400, f"could not read the PDF: {exc}") from exc
@@ -866,7 +889,7 @@ def create_app(
                 continue
             other = store.add_drawing(pid, filename, data, shares=did)
             try:
-                added.append(_read_drawing(store, pid, other, number - 1)["entry"])
+                added.append(read_drawing(store, pid, other, number - 1)["entry"])
             except (ValueError, RuntimeError) as exc:
                 store.delete_drawing(pid, other)
                 failed.append(f"page {number}: {exc}")
@@ -930,7 +953,7 @@ def create_app(
             store.update_drawing(pid, did, edits=[])
             store.audit(pid, "drawing edits removed", f"{entry['filename']}: page changed")
         try:
-            return _read_drawing(store, pid, did, target)
+            return read_drawing(store, pid, did, target)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
@@ -946,7 +969,7 @@ def create_app(
         )
         page = entry.get("page", 0)
         try:
-            result = _read_drawing(store, pid, other, page)
+            result = read_drawing(store, pid, other, page)
         except (ValueError, RuntimeError) as exc:
             store.delete_drawing(pid, other)
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
@@ -970,7 +993,7 @@ def create_app(
         store.update_drawing(pid, did, edits=edits)
         store.audit(pid, "drawing edited", f"{entry['filename']}: {edit.id}: {describe_edit(edit)}")
         try:
-            return _read_drawing(store, pid, did, entry.get("page", 0))
+            return read_drawing(store, pid, did, entry.get("page", 0))
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
@@ -986,7 +1009,7 @@ def create_app(
         store.update_drawing(pid, did, edits=kept)
         store.audit(pid, "drawing edit removed", f"{entry['filename']}: {eid}")
         try:
-            return _read_drawing(store, pid, did, entry.get("page", 0))
+            return read_drawing(store, pid, did, entry.get("page", 0))
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
@@ -1161,7 +1184,7 @@ def create_app(
                     region = [round(v, 2) for v in (x0, y0, x1, y1)]
 
             try:
-                extraction = _extract_with_entry(
+                extraction = extract_with_entry(
                     tmp_pdf,
                     entry,
                     target_page,
@@ -1173,7 +1196,7 @@ def create_app(
             except (ValueError, RuntimeError) as exc:
                 raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
-        updates = {**extra_meta, **_entry_reading_fields(target_page, extraction)}
+        updates = {**extra_meta, **reading_fields(target_page, extraction)}
         if region_dropped:
             updates["region"] = None
             updates["boundaries"] = []
@@ -1596,8 +1619,6 @@ def create_app(
 
     @app.get("/api/settings", dependencies=[need("settings")])
     def settings() -> dict[str, Any]:
-        from buildmetric.ai import load_settings
-
         return {
             "ai": {**load_settings(data_dir).public(), "enabled": ai_on},
             "data_dir": str(data_dir.resolve()),
@@ -1605,8 +1626,6 @@ def create_app(
 
     @app.put("/api/settings", dependencies=[need("settings")])
     def update_settings(body: SettingsUpdate) -> dict[str, Any]:
-        from buildmetric.ai import load_settings, save_settings
-
         _require_ai()
         current = load_settings(data_dir)
         if body.model is not None:
@@ -1621,36 +1640,62 @@ def create_app(
                 raise HTTPException(400, "that does not look like an API key")
             current.api_key = key
         save_settings(data_dir, current)
-        app.state.ai_model = None
         return {"ai": {**current.public(), "enabled": ai_on}}
+
+    def _client() -> Client:
+        """What asks the AI service: a fake in the tests, else Gemini with the saved key."""
+        if app.state.ai_model is not None:
+            return app.state.ai_model
+        settings = load_settings(data_dir)
+        key = settings.effective_key()
+        if not key:
+            raise AIError(
+                "No AI key set. Add a Gemini API key in Settings (free from Google AI Studio)"
+            )
+        return GeminiClient(key, settings.model)
+
+    runs = Runs(store, _client)
+    app.state.ai_runs = runs
+
+    def _gateway(pid: str) -> Gateway:
+        """The only way a project's content is sent: nothing without its consent."""
+        _require_ai()
+        book = StoreBook(store, pid)
+        if not book.allowed():
+            raise HTTPException(
+                403, "AI is not allowed for this project: an owner allows it on its Prepare tab."
+            )
+        try:
+            return Gateway(_client(), book)
+        except AIError as exc:
+            raise HTTPException(400, f"{exc}.") from exc
 
     @app.post("/api/settings/test", dependencies=[need("settings")])
     def test_settings() -> dict[str, Any]:
+        """Asks one question with nothing of any project in it."""
         _require_ai()
-        model = _ai(app, data_dir)
-        from buildmetric.ai import AIError
-
         try:
-            answer, _ = model.generate_json(
-                "Reply with ok = true.",
-                {"type": "OBJECT", "properties": {"ok": {"type": "BOOLEAN"}}, "required": ["ok"]},
-                task="connection_test",
-            )
+            client = _client()
+        except AIError as exc:
+            raise HTTPException(400, f"{exc}.") from exc
+        question = Question(
+            task="connection_test",
+            parts=("Reply with ok = true.",),
+            schema={"type": "object", "properties": {"ok": {"type": "boolean"}}},
+        )
+        try:
+            answer = client.ask(question).answer
         except AIError as exc:
             raise HTTPException(502, str(exc)) from exc
         return {"ok": bool(isinstance(answer, dict) and answer.get("ok"))}
 
     @app.post("/api/projects/{pid}/ai/boq", dependencies=[need("project.ai")])
     def ai_boq(pid: str, body: AiItems | None = None) -> dict[str, Any]:
-        from buildmetric.ai import AIError, suggest_boq_mapping
-
-        _require_ai()
-
+        model = _gateway(pid)
         items = (body.items if body and body.items is not None else None) or [
             {"code": i.get("code"), "unit": i.get("unit"), "description": i.get("description")}
             for i in store.model(pid).get("boq_items", [])
         ]
-        model = _ai(app, data_dir)
         try:
             found = suggest_boq_mapping(model, items)
         except AIError as exc:
@@ -1661,14 +1706,10 @@ def create_app(
 
     @app.post("/api/projects/{pid}/ai/finishes", dependencies=[need("project.ai")])
     def ai_finishes(pid: str) -> dict[str, Any]:
-        from buildmetric.ai import AIError, suggest_room_finishes
-
-        _require_ai()
-
+        model = _gateway(pid)
         current = store.model(pid)
         names = [r.get("name") for r in current.get("rooms", []) if r.get("name")]
         items = current.get("boq_items", [])
-        model = _ai(app, data_dir)
         try:
             found = suggest_room_finishes(model, names, items)
         except AIError as exc:
@@ -1678,18 +1719,100 @@ def create_app(
 
     @app.post("/api/projects/{pid}/drawings/{did}/ai/layers", dependencies=[need("project.ai")])
     def ai_layers(pid: str, did: str) -> dict[str, Any]:
-        from buildmetric.ai import AIError, suggest_layer_roles
-
-        _require_ai()
-
+        model = _gateway(pid)
         layers = sorted(store.extraction(pid, did).layer_profile)
-        model = _ai(app, data_dir)
         try:
             found = suggest_layer_roles(model, layers)
         except AIError as exc:
             raise HTTPException(502, str(exc)) from exc
         store.audit(pid, "AI suggestions asked", f"roles for {len(layers)} layer name(s)")
         return {"suggestions": [s.model_dump() for s in found]}
+
+    @app.get("/api/projects/{pid}/ai", dependencies=[need("project.read")])
+    def ai_view(pid: str) -> dict[str, Any]:
+        """Whether AI is allowed here, what its latest run did, and what a person decided."""
+        consent = store.ai_consent(pid)
+        run, live = runs.latest(pid)
+        return {
+            "enabled": ai_on,
+            "consent": consent,
+            "model": load_settings(data_dir).model,
+            "requests_last_day": len(store.ai_requests(pid, _now())),
+            "run": None if run is None else view(store, pid, run),
+            "live": live,
+        }
+
+    @app.put("/api/projects/{pid}/ai/consent", dependencies=[need("project.ai_consent")])
+    def ai_consent(pid: str, body: AiConsent) -> dict[str, Any]:
+        if body.allowed:
+            _require_ai()
+        if body.allowed != (store.ai_consent(pid) is not None):
+            store.set_ai_consent(pid, body.allowed)
+        if not body.allowed:
+            runs.stop(pid, "AI is no longer allowed for this project.")
+        return ai_view(pid)
+
+    @app.get("/api/projects/{pid}/ai/plan", dependencies=[need("project.read")])
+    def ai_plan(pid: str) -> dict[str, Any]:
+        """What a run would ask and send. Nothing is sent by this."""
+        steps = plan_run(StoreProject(store, pid))
+        return {
+            "steps": [step.model_dump(mode="json") for step in steps],
+            "questions": sum(step.questions for step in steps),
+        }
+
+    @app.post("/api/projects/{pid}/ai/prepare", dependencies=[need("project.ai")])
+    def ai_prepare(pid: str, request: Request) -> dict[str, Any]:
+        _gateway(pid)
+        try:
+            run = runs.start(pid, by(request))
+        except RunConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        store.audit(
+            pid, "AI run started", f"{run.model}: {sum(s.questions for s in run.steps)} question(s)"
+        )
+        return ai_view(pid)
+
+    @app.post("/api/projects/{pid}/ai/resume", dependencies=[need("project.ai")])
+    def ai_resume(pid: str) -> dict[str, Any]:
+        _gateway(pid)
+        try:
+            runs.resume(pid)
+        except RunConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return ai_view(pid)
+
+    @app.post("/api/projects/{pid}/ai/stop", dependencies=[need("project.ai")])
+    def ai_stop(pid: str) -> dict[str, Any]:
+        store.meta(pid)
+        runs.stop(pid)
+        return ai_view(pid)
+
+    @app.post("/api/projects/{pid}/ai/decide", dependencies=[need("project.ai")])
+    def ai_decide(pid: str, body: AiDecision) -> dict[str, Any]:
+        """Accepts or rejects proposals of the latest run. Nothing is sent by this."""
+        run, _ = runs.latest(pid)
+        known = {p.key: p for p in run.proposals} if run else {}
+        if not all(key in known for key in body.keys):
+            raise HTTPException(404, "A proposal is not in the latest run: reload the page.")
+        decided = store.ai_decisions(pid)
+        chosen = [
+            known[key]
+            for key in dict.fromkeys(body.keys)
+            if (decided.get(key) or {}).get("decision") != "accepted"
+        ]
+        if body.accept:
+            done = accept(store, pid, chosen)
+            keys = done.accepted
+        else:
+            done = Accepted()
+            keys = [p.key for p in chosen]
+            store.audit(pid, "AI proposals rejected", [p.text for p in chosen][:50])
+        decision = "accepted" if body.accept else "rejected"
+        store.add_ai_decisions(
+            pid, {key: {"decision": decision, "text": known[key].text} for key in keys}
+        )
+        return {**ai_view(pid), "done": done.model_dump(mode="json")}
 
     # -- estimates of several blocks -----------------------------------------------------------
 
@@ -2197,21 +2320,6 @@ def create_app(
 # -- helpers -----------------------------------------------------------------------------------
 
 
-def _ai(app: FastAPI, data_dir: Path):
-    if app.state.ai_model is not None:
-        return app.state.ai_model
-    from buildmetric.ai import CachedModel, GeminiModel, load_settings
-
-    settings = load_settings(data_dir)
-    key = settings.effective_key()
-    if not key:
-        raise HTTPException(
-            400, "No AI key set. Add a Gemini API key in Settings (free from Google AI Studio)."
-        )
-    app.state.ai_model = CachedModel(GeminiModel(key, settings.model), data_dir)
-    return app.state.ai_model
-
-
 def _is_dxf(filename: str, data: bytes) -> bool:
     if filename.lower().endswith(".dxf"):
         return True
@@ -2236,7 +2344,7 @@ def _upload_dxf(store: Store, pid: str, filename: str, data: bytes) -> dict[str,
         dxf=info.model_dump(),
     )
     try:
-        first = _read_drawing(store, pid, did, 0)
+        first = read_drawing(store, pid, did, 0)
     except (ValueError, RuntimeError) as exc:
         store.delete_drawing(pid, did)
         raise HTTPException(400, f"could not read the converted DXF: {exc}") from exc
@@ -2260,7 +2368,7 @@ def _upload_dwg(store: Store, pid: str, filename: str, data: bytes) -> dict[str,
         dxf=info.model_dump(),
     )
     try:
-        first = _read_drawing(store, pid, did, 0)
+        first = read_drawing(store, pid, did, 0)
     except (ValueError, RuntimeError) as exc:
         store.delete_drawing(pid, did)
         raise HTTPException(400, f"could not read the converted DWG: {exc}") from exc
@@ -2281,7 +2389,7 @@ def _upload_raster(store: Store, pid: str, filename: str, data: bytes) -> dict[s
         image_format=img_fmt,
     )
     try:
-        first = _read_drawing(store, pid, did, 0)
+        first = read_drawing(store, pid, did, 0)
     except (ValueError, RuntimeError) as exc:
         store.delete_drawing(pid, did)
         raise HTTPException(400, f"could not read the image: {exc}") from exc
@@ -2382,81 +2490,6 @@ def _describe(choice: dict[str, Any] | None) -> str:
     )
 
 
-_UNSET = object()
-
-
-def _extract_with_entry(
-    path: Path,
-    entry: dict[str, Any],
-    page: int,
-    *,
-    filename: str | None = None,
-    known_ratio: Any = _UNSET,
-    region: Any = _UNSET,
-    boundaries: Any = _UNSET,
-) -> DrawingExtraction:
-    choice = entry.get("scale") or {}
-    manual = choice.get("source") in ("points", "ratio")
-    how = (
-        f"two points {choice['real_mm']:g} mm apart"
-        if choice.get("source") == "points"
-        else "typed"
-    )
-    ratio_val = entry.get("known_ratio") if known_ratio is _UNSET else known_ratio
-    region_val = entry.get("region") if region is _UNSET else region
-    bounds_val = entry.get("boundaries") if boundaries is _UNSET else boundaries
-    return extract_drawing(
-        path,
-        page,
-        source=filename or entry["filename"],
-        profile=entry.get("profile"),
-        known_ratio=None if choice.get("source") == "dimensions" else ratio_val,
-        manual_ratio=choice["ratio"] if manual else None,
-        manual_note=how if manual else "",
-        boundaries=[(x0, y0, x1, y1) for x0, y0, x1, y1 in bounds_val or []],
-        region=tuple(region_val) if region_val else None,
-        edits=[_EDIT.validate_python(e) for e in entry.get("edits") or []],
-        kind=entry.get("kind", "architectural"),
-    )
-
-
-def _entry_reading_fields(page: int, extraction: DrawingExtraction) -> dict[str, Any]:
-    geometry = extraction.geometry
-    return {
-        "page": page,
-        "pages": extraction.page_count,
-        "schedule_rows": len(extraction.schedule_rows),
-        "tags": len(extraction.tags),
-        "rooms": len(extraction.rooms),
-        "spaces": len(geometry.spaces) if geometry else None,
-        "walls": len(geometry.walls) if geometry else None,
-        "issues": len(extraction.issues),
-        "title": extraction.title_block.title,
-        "suggested_level": extraction.title_block.level,
-        "kind": extraction.kind,
-        "suggested_kind": extraction.suggested_kind,
-        "raster": extraction.is_raster,
-        "footings": len(extraction.structure.footings) if extraction.structure else None,
-        "columns": len(extraction.structure.columns) if extraction.structure else None,
-        "beams": len(extraction.structure.beams) if extraction.structure else None,
-        "slabs": len(extraction.structure.slabs) if extraction.structure else None,
-        "elevation_bays": len(extraction.elevation.steps) if extraction.elevation else None,
-        "elevation_gables": len(extraction.elevation.gables) if extraction.elevation else None,
-        "elevation_datums": len(extraction.elevation.datums) if extraction.elevation else None,
-    }
-
-
-def _read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]:
-    entry = store.drawing_entry(pid, did)
-    with store.drawing_file(pid, did) as path:
-        extraction = _extract_with_entry(path, entry, page)
-    store.save_extraction(pid, did, extraction)
-    store.drop_render(pid, did)
-    entry = store.update_drawing(pid, did, **_entry_reading_fields(page, extraction))
-    return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
-
-
-_EDIT: TypeAdapter[Any] = TypeAdapter(DrawingEdit)
 _ENTITY_KEYS = (
     "rooms",
     "openings",

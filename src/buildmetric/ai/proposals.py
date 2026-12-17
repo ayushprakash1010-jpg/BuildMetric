@@ -1,0 +1,101 @@
+"""What the AI proposes, for a person to accept or reject (``ai/prepare.py`` makes them).
+
+Every proposal says how far it was checked, and code decides that, never the model:
+
+- ``checked``: something on the drawing or in the BOQ says the same (the words stand in the PDF's
+  own text at that place; the item's own words name that work);
+- ``read_once``: only the AI read it;
+- ``conflict``: something says otherwise. These come first.
+
+A checked proposal is still a proposal. Accepting one changes the drawing or the model, with a
+note to check, so its lines stay NEEDS_REVIEW until a person clears it. One without a ``value``
+only tells a person where to look.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+Verdict = Literal["checked", "read_once", "conflict"]
+Kind = Literal["sheet", "space_name", "opening_tag", "opening_type", "note", "boq_item", "advice"]
+Box = tuple[float, float, float, float]
+#: Conflicts first, then what only the AI read.
+ORDER: dict[str, int] = {"conflict": 0, "read_once": 1, "checked": 2}
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Proposal(_Record):
+    key: str = ""
+    kind: Kind
+    #: What it proposes, in words.
+    text: str
+    #: What accepting it does (see ``app/prepare.py:accept``); None: nothing to accept.
+    value: dict[str, Any] | None = None
+    verdict: Verdict = "read_once"
+    reasons: list[str] = Field(default_factory=list)
+    #: The drawing, its page (0-based) and revision, and where on it (page points).
+    drawing: str | None = None
+    page: int | None = None
+    revision: int | None = None
+    boxes: list[Box] = Field(default_factory=list)
+    #: The app's own ids of what it is about (a space S3, an opening O4).
+    targets: list[str] = Field(default_factory=list)
+
+    def keyed(self) -> Proposal:
+        """With a key that stays the same when the same thing is proposed again at the same
+        place, so a rejected proposal stays rejected in a later run."""
+        content = [self.kind, self.drawing, self.page, self.revision, self.value]
+        content += [[[round(v) for v in b] for b in self.boxes], self.text]
+        raw = json.dumps(content, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        return self.model_copy(update={"key": hashlib.sha256(raw).hexdigest()[:16]})
+
+
+StepStatus = Literal["todo", "running", "done", "failed", "nothing_to_ask"]
+
+
+class Step(_Record):
+    """One thing to read: a file's pages, a drawing's plan, its schedule, its notes, the BOQ."""
+
+    id: str
+    kind: Literal["sheets", "schedule", "plan", "notes", "boq"]
+    title: str
+    drawing: str | None = None
+    #: Questions it takes (each one request, when its answer is not kept already).
+    questions: int = 0
+    #: What is sent, in words, for the person who starts the run.
+    sends: str = ""
+    status: StepStatus = "todo"
+    message: str = ""
+    #: What was asked about and not answered: never dropped in silence.
+    unread: list[str] = Field(default_factory=list)
+
+
+RunStatus = Literal["queued", "running", "waiting", "done", "stopped", "failed"]
+
+
+class Run(_Record):
+    id: str
+    model: str
+    by: str | None = None
+    started: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    ended: datetime | None = None
+    status: RunStatus = "queued"
+    message: str = ""
+    #: A waiting run asks again after this (the day's limit, a busy service).
+    resume_at: datetime | None = None
+    steps: list[Step] = Field(default_factory=list)
+    proposals: list[Proposal] = Field(default_factory=list)
+    #: Drawing -> the size of its page (points), to show a proposal's place cut out of it.
+    pages: dict[str, tuple[float, float]] = Field(default_factory=dict)
+
+    @property
+    def active(self) -> bool:
+        return self.status in ("queued", "running", "waiting")

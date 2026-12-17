@@ -365,8 +365,8 @@ def _stroke_finding(ex: DrawingExtraction, failed: str | None) -> str:
         return f"{found} Local OCR could not read them ({failed}). {redo}"
     if ex.ocr_engine is None:
         return (
-            f"{found} They were not read: no local OCR engine is installed, and drawings are "
-            f"never sent online to be read. Tags, room labels or the schedule may be missing. "
+            f"{found} They were not read: no local OCR engine is installed, and reading a "
+            f"drawing sends nothing online. Tags, room labels or the schedule may be missing. "
             f"{redo}"
         )
     return (

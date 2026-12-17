@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import socket
 import threading
@@ -39,8 +40,10 @@ sync_api = pytest.importorskip("playwright.sync_api")
 class _NoNetworkModel:
     """The AI helper is not used in this journey; nothing may be sent anywhere."""
 
-    def generate_json(self, prompt, schema, *, task):
-        raise AssertionError(f"unexpected AI request: {task}")
+    name = "no-network"
+
+    def ask(self, question, *, stop=None, log=None):
+        raise AssertionError(f"unexpected AI request: {question.task}")
 
 
 @pytest.fixture(scope="module")
@@ -2350,3 +2353,87 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         assert errors == []
     finally:
         context.close()
+
+
+def test_prepare_with_ai_journey(tmp_path_factory, tmp_path, browser, monkeypatch):
+    """Phase 1 of the AI engine with a fake model: allow it for the project, see what would be
+    sent, run it, review the proposals (conflicts first), accept, and bring a name into the model
+    with its review note."""
+    from tests.ai_fakes import FakeClient, plan_answer, synthetic_plan
+
+    app = create_app(tmp_path_factory.mktemp("ai-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = fake = FakeClient(
+        plan=plan_answer(
+            [("Z1", "TOILET <b>x</b>"), ("Z2", "PANTRY")],
+            [("Q1", "door", "D1"), ("Q2", "window", "W1")],
+        )
+    )
+    context = browser.new_context(viewport={"width": 1400, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+
+    def dialog(d):
+        if d.type == "alert":
+            errors.append(f"alert: {d.message}")
+        d.accept()
+
+    page.on("dialog", dialog)
+    try:
+        page.goto(base + "/")
+        page.locator("input[placeholder^='e.g.']").fill("AI synthetic block")
+        page.get_by_role("button", name="Create").click()
+        page.get_by_text("Upload a vector PDF").wait_for()
+        plan = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
+        page.locator("input[type=file]").first.set_input_files(str(plan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.get_by_text("Use in the model").wait_for(timeout=60000)
+
+        # Off until allowed: the old helpers say so too.
+        page.locator("#tabs a[data-tab=boq]").click()
+        page.get_by_text("AI is not allowed for this project.").wait_for()
+        assert page.get_by_role("button", name="Suggest for all items").is_disabled()
+        page.locator("#tabs a[data-tab=prepare]").click()
+        page.get_by_text("AI is off for this project: nothing of it is sent.").wait_for()
+        page.get_by_text("people may read it").wait_for()
+        assert page.get_by_role("button", name="Prepare project").count() == 0
+        page.get_by_role("button", name="Allow AI for this project").click()
+        page.get_by_text("1 question(s) to the AI at most").wait_for(timeout=30000)
+        assert fake.questions == []
+
+        page.get_by_role("button", name="Prepare project").click()
+        page.get_by_role("heading", name="Review: 4 to decide").wait_for(timeout=60000)
+        rows = page.locator("table.ai-proposals tbody tr")
+        assert "O7 is D1" in rows.first.inner_text()  # the conflict first: 750 mm is no D1
+        # The drawing's words are shown as text, never as markup.
+        assert page.get_by_text("S5 is TOILET <b>x</b>", exact=True).count() == 1
+        box = page.locator("svg.ai-crop").first.bounding_box()
+        assert box["width"] > 100 and box["height"] > 60
+
+        shot = os.environ.get("BUILDMETRIC_E2E_SHOTS")
+        if shot:
+            page.screenshot(path=f"{shot}/review.png", full_page=True)
+
+        rows.filter(has_text="O7 is D1").get_by_role("button", name="Reject").click()
+        page.get_by_role("heading", name="Review: 3 to decide").wait_for()
+        page.get_by_role("button", name="Accept all 2").click()
+        page.get_by_text("2 accepted.").wait_for(timeout=30000)
+        rows.filter(has_text="S7 is PANTRY").get_by_role("button", name="Accept").click()
+        page.get_by_text("Every proposal is decided.").wait_for(timeout=30000)
+        # What is left to ask is worked out again: one opening, the tag that was rejected.
+        page.get_by_text("0 space(s) without a name, 1 opening(s) without a tag").wait_for()
+
+        # Applied to a level, the room has its name and what is still to be checked about it.
+        page.locator("p.notice a").click()
+        page.get_by_text("Use in the model").wait_for(timeout=60000)
+        pid = page.url.split("/p/")[1].split("/")[0]
+        (entry,) = _api(base, f"/api/projects/{pid}")["meta"]["drawings"]
+        assert [e["action"] for e in entry["edits"]] == ["name_space", "tag_opening", "name_space"]
+        assert len(fake.questions) == 1
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()

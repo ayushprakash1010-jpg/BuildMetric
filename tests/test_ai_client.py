@@ -1,0 +1,249 @@
+"""Asking Gemini within the free tier's limits: pacing, busy answers, the daily limit, and what
+is never shown. The service is a fake; no test sends anything."""
+
+import io
+import json
+import threading
+import urllib.error
+from datetime import UTC, datetime
+
+import pytest
+
+from buildmetric.ai import client as ai_client
+from buildmetric.ai.client import (
+    AIBusy,
+    AIError,
+    AIRefused,
+    AIStopped,
+    DailyLimit,
+    GeminiClient,
+    Pacer,
+    Picture,
+    Question,
+)
+from buildmetric.ai.gateway import Gateway, NotAllowed, looks_priced, without_prices
+
+KEY = "synthetic-key-0123456789"
+QUESTION = Question("t", ("What?", Picture(b"png")), {"type": "object"}, system="Be exact.")
+NOW = datetime(2026, 1, 5, 8, 0, tzinfo=UTC)
+
+
+class Clock:
+    """Time that passes only when something sleeps."""
+
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+
+
+def _body(answer, **usage):
+    return json.dumps(
+        {
+            "status": "completed",
+            "steps": [
+                {"type": "thought", "content": [{"type": "text", "text": "hmm"}]},
+                {"type": "output", "content": [{"type": "text", "text": json.dumps(answer)}]},
+            ],
+            "usage": usage or {"total_input_tokens": 90, "total_tokens": 100},
+        }
+    ).encode()
+
+
+def _error(code, text="", retry=None):
+    headers = {"Retry-After": str(retry)} if retry is not None else {}
+    return urllib.error.HTTPError("u", code, "x", headers, io.BytesIO(text.encode()))
+
+
+class Service:
+    """Gives the answers in turn and records when and what it was asked."""
+
+    def __init__(self, clock, *answers):
+        self.clock, self.answers, self.requests = clock, list(answers), []
+
+    def __call__(self, request, timeout):
+        self.requests.append((self.clock(), request))
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer)
+
+
+@pytest.fixture
+def ask(monkeypatch):
+    clock = Clock()
+
+    def make(*answers):
+        service = Service(clock, *answers)
+        monkeypatch.setattr(ai_client.urllib.request, "urlopen", service)
+        pacer = Pacer(8, clock=clock, sleep=clock.sleep)
+        return GeminiClient(KEY, pacer=pacer, now=lambda: NOW), service
+
+    return make
+
+
+def test_one_question_and_its_answer(ask):
+    client, service = ask(_body({"ok": 1}))
+    reply = client.ask(QUESTION)
+    assert reply.answer == {"ok": 1}  # the thought is left out
+    # 100 tokens in all, 90 of them the question: 10 written
+    assert (reply.usage.prompt_tokens, reply.usage.output_tokens) == (90, 10)
+    request = service.requests[0][1]
+    assert request.get_header("X-goog-api-key") == KEY
+    assert KEY not in request.full_url
+    sent = json.loads(request.data)
+    assert sent["model"] == "gemini-3.5-flash-lite"
+    assert sent["store"] is False
+    assert sent["generation_config"] == {"thinking_level": "medium"}
+    assert [part["type"] for part in sent["input"]] == ["text", "image"]
+
+
+def test_requests_are_spaced_below_ten_a_minute(ask):
+    client, service = ask(*[_body({})] * 10)
+    for _ in range(10):
+        client.ask(QUESTION)
+    times = [t for t, _ in service.requests]
+    assert times == [7.5 * n for n in range(10)]  # 60 s / 8 = 7.5 s apart
+    # whatever minute is looked at, at most 8 requests started in it
+    assert max(sum(1 for t in times if s <= t < s + 60) for s in times) == 8
+
+
+def test_a_busy_service_is_asked_three_times_in_all(ask):
+    client, service = ask(*[_error(503)] * 9)
+    logged = []
+    with pytest.raises(AIBusy, match=r"busy \(asked 3 time"):
+        client.ask(QUESTION, log=lambda *entry: logged.append(entry))
+    assert len(service.requests) == 3
+    assert [entry[0] for entry in logged] == [503, 503, 503]  # each counts in the day's limit
+
+
+def test_busy_once_then_answered(ask):
+    client, service = ask(_error(503), _error(429, "quota per minute", retry=12), _body({"a": 1}))
+    assert client.ask(QUESTION).usage.requests == 3
+    first, second, third = (t for t, _ in service.requests)
+    # 10 s after the first failure; then the 12 s the service asked for
+    assert (second - first, third - second) == (10, 12)
+
+
+def test_the_daily_limit_is_not_asked_again(ask):
+    text = "You exceeded your quota: requests per day. Please retry in 13h6m14s."
+    client, service = ask(_error(429, text))
+    with pytest.raises(DailyLimit) as caught:
+        client.ask(QUESTION)
+    # 08:00:00 + 13 h 6 min 14 s = 21:06:14
+    assert caught.value.until == datetime(2026, 1, 5, 21, 6, 14, tzinfo=UTC)
+    assert len(service.requests) == 1
+
+
+def test_a_long_wait_without_words_is_the_daily_limit_too(ask):
+    client, _ = ask(_error(429, "quota", retry=7200))
+    with pytest.raises(DailyLimit) as caught:
+        client.ask(QUESTION)
+    assert caught.value.until == datetime(2026, 1, 5, 10, 0, tzinfo=UTC)  # 7200 s = 2 h
+
+
+@pytest.mark.parametrize(("code", "kind"), [(403, AIRefused), (404, AIRefused), (400, AIError)])
+def test_a_refusal_is_not_repeated_and_never_quotes_the_service(ask, code, kind):
+    client, service = ask(_error(code, f"bad key {KEY}"))
+    with pytest.raises(kind) as caught:
+        client.ask(QUESTION)
+    assert KEY not in str(caught.value)
+    assert len(service.requests) == 1
+
+
+@pytest.mark.parametrize("body", [b"<html>", b"[]", b'{"status": "failed", "steps": []}'])
+def test_an_answer_that_is_none_is_an_error(ask, body):
+    client, _ = ask(body)
+    with pytest.raises(AIError):
+        client.ask(QUESTION)
+
+
+def test_waiting_ends_when_a_person_stops_it(ask):
+    client, service = ask(_body({}), _body({}))
+    client.ask(QUESTION)
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(AIStopped):
+        client.ask(QUESTION, stop=stop)
+    assert len(service.requests) == 1
+
+
+# -- the gateway -----------------------------------------------------------------------------
+
+
+class Book:
+    def __init__(self, allowed=True):
+        self.ok, self.answers, self.entries = allowed, {}, []
+
+    def allowed(self):
+        return self.ok
+
+    def answer(self, key):
+        return self.answers.get(key)
+
+    def keep(self, key, record):
+        self.answers[key] = record
+
+    def log(self, entry):
+        self.entries.append(entry)
+
+
+def test_nothing_is_sent_without_consent(ask):
+    client, service = ask(_body({}))
+    book = Book(allowed=False)
+    with pytest.raises(NotAllowed):
+        Gateway(client, book).ask(QUESTION)
+    assert service.requests == [] and book.entries == []
+
+
+def test_the_same_question_is_sent_once(ask):
+    client, service = ask(_body({"a": 1}), _body({"a": 2}))
+    book = Book()
+    gateway = Gateway(client, book)
+    assert gateway.ask(QUESTION).answer == {"a": 1}
+    again = gateway.ask(QUESTION)
+    assert again.answer == {"a": 1} and again.usage.cached
+    assert len(service.requests) == 1
+    other = Question("t", ("What?", Picture(b"another")), {"type": "object"}, system="Be exact.")
+    assert gateway.ask(other).answer == {"a": 2}  # another picture is another question
+    # The log says what it cost, never what was asked or answered.
+    assert len(book.entries) == 2
+    assert set(book.entries[0]) == {
+        "at", "task", "model", "status", "seconds", "prompt_tokens", "output_tokens",
+    }  # fmt: skip
+
+
+def test_consent_withdrawn_stops_kept_answers_too(ask):
+    client, _ = ask(_body({"a": 1}))
+    book = Book()
+    gateway = Gateway(client, book)
+    gateway.ask(QUESTION)
+    book.ok = False
+    with pytest.raises(NotAllowed):
+        gateway.ask(QUESTION)
+
+
+@pytest.mark.parametrize(
+    ("text", "priced"),
+    [
+        ("S.No Description Qty Rate Amount", True),
+        ("ITEM RATE (Rs.) AMT", True),
+        ("SEPARATE DRAWING, THE AMOUNT OF COVER", False),  # "rate" inside another word
+        ("Application rate 2 kg per sqm", False),
+    ],
+)
+def test_priced_pages_are_known_by_their_columns(text, priced):
+    assert looks_priced(text) is priced
+
+
+def test_sums_of_money_are_blanked_and_sizes_are_not():
+    assert without_prices("Tiles 600x600 mm costing Rs. 1,250/- per sqm") == (
+        "Tiles 600x600 mm costing (price) per sqm"
+    )
+    assert without_prices("basic rate ₹ 450.50, 12 mm thick 1:6") == (
+        "basic rate (price), 12 mm thick 1:6"
+    )

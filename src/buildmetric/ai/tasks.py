@@ -4,20 +4,30 @@ carries provenance AI_INFERRED, and changes nothing until a human accepts it."""
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Protocol
 
 from pydantic import BaseModel, Field
 
-from buildmetric.ai.provider import CachedModel
+from buildmetric.ai.client import Usage
+from buildmetric.ai.gateway import without_prices
 from buildmetric.boq import normal_unit
 from buildmetric.drawing.layers import ROLES
 from buildmetric.model.building import ALLOWED_UNITS, FINISH_CALCULATORS, ROOM_CALCULATORS
 from buildmetric.model.enums import OpeningKind, Provenance
 
-CALCULATORS = list(ALLOWED_UNITS)
+#: "manual" is a person's own lines, never a suggestion.
+CALCULATORS = [c for c in ALLOWED_UNITS if c != "manual"]
 _FINISH_KEY = re.compile(r"[a-z][a-z0-9_]{0,23}")
 #: Items per request: long BOQs (500+ items) are sent in several requests, none dropped.
-_BATCH = 60
+BATCH = 60
+
+
+class JsonModel(Protocol):
+    """What a task asks: a project's ``Gateway`` (a fake in the tests)."""
+
+    def generate_json(
+        self, prompt: str, schema: dict[str, Any], *, task: str = ...
+    ) -> tuple[Any, Usage | None]: ...
 
 
 class BoqSuggestion(BaseModel):
@@ -64,7 +74,17 @@ Calculators:
 - brickwork: brick or block masonry walls, Cum (or Sqm for half-brick walls).
 - openings: door and window items measured per opening: shutters, windows, ventilators or
   glazing by area (Sqm), frames by length (Rmt), fittings counted per door or window (Nos).
-- none: anything else (earthwork, concrete, steel, electrical, plumbing, ...).
+- excavation: earthwork in excavation for foundations, Cum.
+- footing_pcc: lean cement concrete (1:4:8, 1:5:10, PCC) as a bed under footings, Cum.
+- footing_concrete, column_concrete, beam_concrete, slab_concrete, lintel_concrete,
+  stair_concrete: reinforced cement concrete in those members, Cum.
+- footing_formwork, column_formwork, beam_formwork, slab_formwork, lintel_formwork,
+  stair_formwork, landing_formwork: centering and shuttering of those members, Sqm.
+- edge_formwork: centering and shuttering of slab or stair edges by length, Rmt.
+- extra_height_formwork: extra for centering and shuttering at a greater height, Sqm.
+- reinforcement: steel reinforcement bars by weight, MT or Kg.
+- derived: filling, or another item worked out from other items' totals.
+- none: not measured by any of these (plumbing, electrical, waterproofing, sanitary ware, ...).
 
 For flooring, skirting, dado, wall_plaster, wall_paint, ceiling_plaster, external_plaster and
 external_paint also give a short
@@ -105,11 +125,11 @@ Layers:
 """
 
 
-def _batches(values: list[Any], size: int = _BATCH) -> list[list[Any]]:
+def _batches(values: list[Any], size: int = BATCH) -> list[list[Any]]:
     return [values[i : i + size] for i in range(0, len(values), size)]
 
 
-def suggest_boq_mapping(model: CachedModel, items: list[dict[str, Any]]) -> list[BoqSuggestion]:
+def suggest_boq_mapping(model: JsonModel, items: list[dict[str, Any]]) -> list[BoqSuggestion]:
     """Suggestions for every item with a code and a description, asked in batches. Finish keys
     chosen in earlier batches are passed on, so one material keeps one key."""
     items = [i for i in items if i.get("code") and i.get("description")]
@@ -129,35 +149,34 @@ def suggest_boq_mapping(model: CachedModel, items: list[dict[str, Any]]) -> list
     return out
 
 
-def _boq_batch(model: CachedModel, items: list[dict[str, Any]], used: str) -> list[BoqSuggestion]:
+def _boq_batch(model: JsonModel, items: list[dict[str, Any]], used: str) -> list[BoqSuggestion]:
     listing = "\n".join(
-        f"{i['code']} | {i.get('unit') or '?'} | {' '.join(str(i['description']).split())}"
+        f"{i['code']} | {i.get('unit') or '?'} | "
+        f"{without_prices(' '.join(str(i['description']).split()))}"
         for i in items
     )
     schema = {
-        "type": "OBJECT",
+        "type": "object",
         "properties": {
             "items": {
-                "type": "ARRAY",
+                "type": "array",
                 "items": {
-                    "type": "OBJECT",
+                    "type": "object",
                     "properties": {
-                        "code": {"type": "STRING"},
-                        "calculator": {"type": "STRING", "enum": [*CALCULATORS, "none"]},
-                        "finish": {"type": "STRING", "nullable": True},
-                        "material": {"type": "STRING", "nullable": True},
+                        "code": {"type": "string"},
+                        "calculator": {"type": "string", "enum": [*CALCULATORS, "none"]},
+                        "finish": {"type": ["string", "null"]},
+                        "material": {"type": ["string", "null"]},
                         "thickness_mm": {
-                            "type": "ARRAY",
-                            "items": {"type": "INTEGER"},
-                            "nullable": True,
+                            "type": ["array", "null"],
+                            "items": {"type": "integer"},
                         },
                         "kinds": {
-                            "type": "ARRAY",
-                            "items": {"type": "STRING", "enum": [k.value for k in OpeningKind]},
-                            "nullable": True,
+                            "type": ["array", "null"],
+                            "items": {"type": "string", "enum": [k.value for k in OpeningKind]},
                         },
-                        "confidence": {"type": "NUMBER"},
-                        "reason": {"type": "STRING"},
+                        "confidence": {"type": "number"},
+                        "reason": {"type": "string"},
                     },
                     "required": ["code", "calculator", "confidence", "reason"],
                 },
@@ -222,7 +241,7 @@ def _check_boq(raw: dict[str, Any], item: dict[str, Any]) -> BoqSuggestion:
 
 
 def suggest_room_finishes(
-    model: CachedModel, room_names: list[str], items: list[dict[str, Any]]
+    model: JsonModel, room_names: list[str], items: list[dict[str, Any]]
 ) -> list[RoomFinishSuggestion]:
     keys: dict[str, dict[str, str]] = {}
     for item in items:
@@ -239,7 +258,7 @@ def suggest_room_finishes(
 
 
 def _finish_batch(
-    model: CachedModel, names: list[str], keys: dict[str, dict[str, str]]
+    model: JsonModel, names: list[str], keys: dict[str, dict[str, str]]
 ) -> list[RoomFinishSuggestion]:
     listing = "\n".join(
         f"{calc}: {key} = {desc[:120]}"
@@ -247,19 +266,19 @@ def _finish_batch(
         for key, desc in found.items()
     )
     properties: dict[str, Any] = {
-        "name": {"type": "STRING"},
-        "confidence": {"type": "NUMBER"},
-        "reason": {"type": "STRING"},
+        "name": {"type": "string"},
+        "confidence": {"type": "number"},
+        "reason": {"type": "string"},
     }
     for calc, found in keys.items():
-        properties[calc] = {"type": "STRING", "enum": sorted(found), "nullable": True}
+        properties[calc] = {"type": ["string", "null"], "enum": [*sorted(found), None]}
     schema = {
-        "type": "OBJECT",
+        "type": "object",
         "properties": {
             "rooms": {
-                "type": "ARRAY",
+                "type": "array",
                 "items": {
-                    "type": "OBJECT",
+                    "type": "object",
                     "properties": properties,
                     "required": ["name", "confidence", "reason"],
                 },
@@ -290,24 +309,24 @@ def _finish_batch(
     return out
 
 
-def suggest_layer_roles(model: CachedModel, layers: list[str]) -> list[LayerSuggestion]:
+def suggest_layer_roles(model: JsonModel, layers: list[str]) -> list[LayerSuggestion]:
     out: list[LayerSuggestion] = []
     for batch in _batches([layer for layer in layers if layer]):
         out += _layer_batch(model, batch)
     return out
 
 
-def _layer_batch(model: CachedModel, layers: list[str]) -> list[LayerSuggestion]:
+def _layer_batch(model: JsonModel, layers: list[str]) -> list[LayerSuggestion]:
     schema = {
-        "type": "OBJECT",
+        "type": "object",
         "properties": {
             "layers": {
-                "type": "ARRAY",
+                "type": "array",
                 "items": {
-                    "type": "OBJECT",
+                    "type": "object",
                     "properties": {
-                        "name": {"type": "STRING"},
-                        "role": {"type": "STRING", "enum": list(ROLES)},
+                        "name": {"type": "string"},
+                        "role": {"type": "string", "enum": list(ROLES)},
                     },
                     "required": ["name", "role"],
                 },

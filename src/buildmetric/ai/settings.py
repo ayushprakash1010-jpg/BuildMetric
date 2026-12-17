@@ -11,7 +11,11 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-DEFAULT_MODEL = "gemini-flash-latest"
+from buildmetric.ai.client import DEFAULT_MODEL
+
+#: The default before 2026-12-18, saved by every app that had a key: its free tier allows few
+#: requests a day, so a setting that still holds it means the default.
+_OLD_DEFAULT = "gemini-flash-latest"
 
 
 class AISettings(BaseModel):
@@ -45,7 +49,10 @@ def load_settings(data_dir: str | Path) -> AISettings:
     if not path.is_file():
         return AISettings()
     raw = json.loads(path.read_text(encoding="utf-8"))
-    return AISettings.model_validate(raw.get("ai", {}))
+    settings = AISettings.model_validate(raw.get("ai", {}))
+    if settings.model == _OLD_DEFAULT:
+        settings.model = DEFAULT_MODEL
+    return settings
 
 
 def save_settings(data_dir: str | Path, settings: AISettings) -> None:

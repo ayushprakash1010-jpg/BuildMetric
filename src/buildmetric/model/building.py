@@ -176,6 +176,9 @@ class Level(_Strict):
     #: Default height of the columns of this level's storey: from the top of this floor (or of
     #: the footing or pedestal) to the top of the floor above.
     storey_height_mm: PositiveInt | None = None
+    #: A doubt about its default heights (e.g. read by AI from the general notes): the lines
+    #: measured with them are NEEDS_REVIEW with this note until a person clears it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -189,6 +192,9 @@ class OpeningType(_Strict):
     sill_mm: NonNegativeInt = 0
     #: Shutter leaves (2 for a double-leaf door); counted by items with ``per_leaf``.
     leaves: PositiveInt = 1
+    #: A doubt recorded when the type was read (e.g. by AI): every line its size enters is
+    #: NEEDS_REVIEW with this note until a person clears it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @property
@@ -317,6 +323,9 @@ class Room(_Strict):
     finishes: dict[str, str] = Field(default_factory=dict)
     #: calculator name -> manual lines added to that calculator's output for this room.
     extra_lines: dict[str, list[ExtraLine]] = Field(default_factory=dict)
+    #: A doubt recorded when the entry was read (e.g. a name or tag read by AI and accepted):
+    #: its lines are NEEDS_REVIEW with this note until a person clears it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @property
@@ -340,6 +349,9 @@ class Opening(_Strict):
     wall_thickness_mm: PositiveInt | None = None
     #: Floor finish that receives the door-sill strip, if it cannot be inferred from the spaces.
     sill_finish: str | None = None
+    #: A doubt recorded when the entry was read (e.g. a name or tag read by AI and accepted):
+    #: its lines are NEEDS_REVIEW with this note until a person clears it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -354,6 +366,9 @@ class Wall(_Strict):
     height_mm: PositiveInt | None = None
     material: str = "brick"
     count: PositiveInt = 1
+    #: A doubt recorded when the entry was read (e.g. a name or tag read by AI and accepted):
+    #: its lines are NEEDS_REVIEW with this note until a person clears it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -873,6 +888,9 @@ class ExternalFace(_Strict):
     gable_only: bool = False
     #: Opening entries in these faces (each with its whole count), deducted by the rule set.
     openings: list[str] = Field(default_factory=list)
+    #: A doubt recorded when the entry was read (e.g. a name or tag read by AI and accepted):
+    #: its lines are NEEDS_REVIEW with this note until a person clears it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -934,6 +952,9 @@ class BoqItem(_Strict):
     extra_lines: list[ItemExtraLine] = Field(default_factory=list)
     #: Lines from other items' totals (see DerivedLine).
     derived: list[DerivedLine] = Field(default_factory=list)
+    #: A doubt about how the item is measured (e.g. its calculator was chosen by AI and
+    #: accepted): its lines are NEEDS_REVIEW with this note until a person clears it.
+    review_note: str | None = None
 
     @model_validator(mode="after")
     def _check_item(self) -> BoqItem:
@@ -990,7 +1011,9 @@ class BoqItem(_Strict):
     def parts(self) -> list[BoqItem]:
         """What the item measures: itself, then each ``also`` part as an item of the same code,
         description, unit and levels (extra and derived lines stay with the item itself)."""
-        base = self.model_dump(exclude={"also", "extra_lines", "derived", *_SELECTORS})
+        base = self.model_dump(
+            exclude={"also", "extra_lines", "derived", "review_note", *_SELECTORS}
+        )
         return [self] + [
             BoqItem.model_validate({**base, **part.model_dump(exclude_defaults=True)})
             for part in self.also

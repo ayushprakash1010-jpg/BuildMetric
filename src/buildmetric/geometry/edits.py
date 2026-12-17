@@ -67,12 +67,12 @@ _KIND_WORDS = {
 def describe(edit: DrawingEdit) -> str:
     """One line for the audit log and the Edits panel."""
     if isinstance(edit, NameSpace):
-        return f"{len(edit.at)} space(s) named {edit.name}"
+        return f"{len(edit.at)} space(s) named {edit.name}{_to_check(edit)}"
     if isinstance(edit, SpaceKind):
         return f"{len(edit.at)} space(s) made {_KIND_WORDS[edit.kind]}"
     if isinstance(edit, TagOpening):
         like = f" (size as {edit.like})" if edit.like else ""
-        return f"{len(edit.at)} opening(s) tagged {edit.tag}{like}"
+        return f"{len(edit.at)} opening(s) tagged {edit.tag}{like}{_to_check(edit)}"
     if isinstance(edit, RemoveOpening):
         return f"{len(edit.at)} opening(s) removed"
     if isinstance(edit, AddOpening):
@@ -92,6 +92,10 @@ def describe(edit: DrawingEdit) -> str:
     if isinstance(edit, AddBeam):
         return f"beam added{f' ({edit.tag})' if edit.tag else ''}"
     return f"room {edit.name} drawn"
+
+
+def _to_check(edit: NameSpace | TagOpening) -> str:
+    return " (an AI reading, to be checked)" if edit.review_note else ""
 
 
 _STRUCT_ATTR = {"footing": "footings", "column": "columns", "beam": "beams", "slab": "slabs"}
@@ -275,7 +279,8 @@ def _space_edit(g: FloorGeometry, edit: NameSpace | SpaceKind) -> EditResult:
             continue
         if isinstance(edit, NameSpace):
             space.name = edit.name.strip()
-            space.notes.append(f"Named {space.name} by hand ({edit.id}).")
+            space.review_note = edit.review_note
+            space.notes.append(f"Named {space.name} by hand ({edit.id}){_to_check(edit)}.")
         else:
             space.kind = edit.kind
             space.notes.append(f"Marked {_KIND_WORDS[edit.kind]} by hand ({edit.id}).")
@@ -354,7 +359,10 @@ def _opening_edit(g: FloorGeometry, edit: TagOpening | RemoveOpening) -> EditRes
         if isinstance(edit, TagOpening):
             was = op.tag or "no tag"
             op.tag = edit.tag
-            op.notes.append(f"Tagged {edit.tag} by hand ({edit.id}); read as {was}.")
+            op.review_note = edit.review_note
+            op.notes.append(
+                f"Tagged {edit.tag} by hand ({edit.id}){_to_check(edit)}; read as {was}."
+            )
             continue
         g.openings.remove(op)
         for w in g.walls:

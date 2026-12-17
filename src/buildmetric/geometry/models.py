@@ -22,6 +22,9 @@ _PageBox = tuple[_Finite, _Finite, _Finite, _Finite]
 #: Points of the shapes an edit applies to (one click each; several to change several at once).
 _Targets = Annotated[list[_PagePoint], Field(min_length=1, max_length=500)]
 _Name = Annotated[str, Field(min_length=1, max_length=80, pattern=r"\S")]
+#: What is still to be checked about an edit (one accepted from an AI proposal): it goes on the
+#: model entry the edit makes, as its ``review_note``. None: the person's own reading.
+_Note = Annotated[str, Field(min_length=1, max_length=400, pattern=r"\S")]
 _Tag = Annotated[
     str, Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._'/-]*$")
 ]
@@ -40,6 +43,7 @@ class NameSpace(_Edit):
     action: Literal["name_space"] = "name_space"
     at: _Targets
     name: _Name
+    review_note: _Note | None = None
 
 
 class SpaceKind(_Edit):
@@ -60,6 +64,7 @@ class TagOpening(_Edit):
     at: _Targets
     tag: _Tag
     like: _Tag | None = None
+    review_note: _Note | None = None
 
 
 class RemoveOpening(_Edit):
@@ -225,6 +230,8 @@ class SpaceGeom(BaseModel):
     #: room; not_room (a shaft, a void: inside the building, not measured); open (a duct or
     #: light well open to the sky: its walls' faces are external). Set by a person.
     kind: Literal["room", "not_room", "open"] = "room"
+    #: What is still to be checked about its name (see ``NameSpace.review_note``).
+    review_note: str | None = None
     notes: list[str] = Field(default_factory=list)
 
 
@@ -239,6 +246,8 @@ class OpeningGeom(BaseModel):
     wall: str | None
     #: Space ids on either side; one entry for an opening in an external wall.
     spaces: list[str]
+    #: What is still to be checked about its tag (see ``TagOpening.review_note``).
+    review_note: str | None = None
     notes: list[str] = Field(default_factory=list)
 
 

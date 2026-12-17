@@ -16,6 +16,7 @@ from buildmetric.takeoff.brickwork import brickwork
 from buildmetric.takeoff.ceiling import ceiling_plaster
 from buildmetric.takeoff.checks import check_bbs, check_model, check_steel
 from buildmetric.takeoff.context import Context
+from buildmetric.takeoff.doubts import with_doubts
 from buildmetric.takeoff.external import external_paint, external_plaster
 from buildmetric.takeoff.factory import LineFactory
 from buildmetric.takeoff.flooring import flooring
@@ -153,6 +154,7 @@ def _measure(
     lines = sorted(lines, key=lambda ln: (ctx.level_order[ln.level], group_order[ln.group]))
     if ctx.rules.consolidate_identical_lines:
         lines = consolidate(lines, line_places)
+    lines = with_doubts(lines, item, ctx)
 
     if not lines:
         issues.append(

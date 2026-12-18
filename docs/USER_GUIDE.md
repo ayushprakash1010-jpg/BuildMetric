@@ -832,11 +832,87 @@ ask (they may not use the AI helper) or apply changes. Each answer shows what wa
 requests it took; the footer shows the requests of the last 24 hours for the project. One
 question of a project is answered at a time.
 
+### The consultant memory
+
+A design consultant (or a client) draws every project the same way: the same layer names, the
+same door and window tags, the same finishes in rooms of the same name, the same notes. The
+consultant memory keeps what a person checked on one project and proposes it on the next. It is
+BuildMetric's own code: nothing is sent to the AI, it costs nothing and it works with the AI
+helper off. It is on the **Prepare (AI)** tab, under **Consultant memory**.
+
+**Remembering.** Open **Remember from this project**. It lists what stands checked in the
+project, that is, entries with no review note open (typed by hand, read from the drawing, or
+accepted from AI or memory with the note cleared since):
+
+- door and window types (kind, width, height, sill, leaves) by tag;
+- room finishes and plaster, skirting and dado heights, by room name ("Toilet 2" and "TOILET"
+  are the same name);
+- level heights, by level id;
+- the calculator, finish, material, thicknesses and kinds of each BOQ item, by its description
+  and unit (sums of money in it blanked);
+- layer roles a person set on a drawing (**Layers** in the drawing review);
+- values of the general notes a person accepted from Prepare and checked (storey height,
+  skirting height, dado in toilets), with the words they came from.
+
+Each line says where it comes from and whether the consultant has it already (the same, or
+another value). Tick what this consultant always does, choose the consultant or give a new one's
+name, and press **Remember ticked**. Nothing is remembered before that. Remembered again from the
+same project, its new value takes the place of its old one. The project's consultant is then this
+one.
+
+**On the next project.** Upload its drawings, then choose its consultant under **Consultant
+memory** (**Use**). When none is chosen, consultants whose drawings look like this project's are
+suggested (most of its layer names are theirs, or its drawing numbers start with the same
+letters): a person chooses, nothing is chosen for you. The memory then proposes, by code, only
+where the project has nothing yet:
+
+- a type for a tag used by openings but missing from the model, or the sizes a type lacks;
+- a finish or a height for rooms of a remembered name that have none;
+- a level's heights it has none of;
+- the calculator of a BOQ item without one, whose description and unit are the same;
+- a layer's role, where a drawing reads that layer otherwise;
+- a value of the general notes, where this project's notes say it in the same words.
+
+Each proposal says from how many projects it was remembered, and the other values remembered for
+the same thing. **Accept** (or **Accept all**) sets it; a value the project has is never changed.
+A changed entry keeps a **Review note** ("From the consultant memory (…): check …"), so its lines
+stay NEEDS REVIEW until you check the value on this project and clear the note. A new door or
+window type shows the source MEMORY. A layer role is set on the drawing and the drawing read again:
+apply it to its level again. **Reject** keeps a proposal rejected.
+
+What memory proposes is not asked of the AI: Prepare does not send the BOQ items it proposes a
+calculator for, nor the notes it knows word for word, **Suggest finishes (AI)** leaves out the
+room names it proposes finishes for, and **Suggest roles (AI)** the layers whose role it knows.
+
+**The memory pages.** The home page lists the consultants; one opens its conventions with every
+value remembered and the projects each came from (a project you may not open is named "another
+project"). Owners rename a consultant, forget conventions or everything one project gave, and
+delete a consultant; projects keep what they accepted from it. A full backup holds the memory; a
+backup of chosen projects or estimates does not.
+
+With sign-in on, everyone reads the memory; owners and estimators remember, choose and accept;
+reviewers only read.
+
+### An estimate's blocks
+
+An estimate's **Readiness** tab shows each block: whether AI is allowed for its project, its
+drawings read and applied, the check by code (what must be fixed, what to look at), its
+consultant and what its memory proposes, its Prepare and AI check runs, and its requests of the
+last 24 hours. **Prepare every block** and **Check every block with AI** start a run for each block
+whose project allows AI (an owner allows it on that project's Prepare tab); the others are listed
+with why. The runs go one after another, at most 8 requests a minute in all, on the free tier: a
+question already answered for one block (the same item, the same notes) is answered from that for
+the others, not sent again, and when the day's free requests are used up every run waits rather
+than spend a request finding it out again. **What would Prepare ask?** lists the questions,
+sending nothing. Decide each block's proposals on its own Prepare tab. **One consultant for every
+block** chooses the consultant of every block's project.
+
 ### What is kept
 
-The project keeps what the AI answered, each run (checks included), the copilot's conversations, your decisions, and a log of every request (its
-time, kind and size, not its content). They are included in backups. `BUILDMETRIC_AI=off` turns the
-helper off for the whole server.
+The project keeps what the AI answered, each run (checks included), the copilot's conversations,
+your decisions (on AI and memory proposals), and a log of every request (its time, kind and size,
+not its content). They are included in backups. `BUILDMETRIC_AI=off` turns the helper off for the
+whole server; the consultant memory still works.
 
 ## Measurement rules
 
@@ -894,7 +970,9 @@ quantities of each BOQ item.
    and its rule set. Rename, reorder or remove blocks there; removing a block keeps its
    project. The estimate is saved as you go, but only when it is valid: two ids that differ
    only in capitals, an id with `[ ] : * ? / \`, or the same project twice are refused, and
-   the tab lists why until you fix it.
+   the tab lists why until you fix it. The **Readiness** tab shows how far each block is (AI
+   allowed, drawings applied, the check by code, the consultant memory) and prepares or checks
+   every block with AI at once (see "An estimate's blocks" under the AI helper).
 4. Open the **Abstract** tab. Each block is measured from its project with the lines its
    reviewers verified, and the blocks' totals of each item are added up. A block's figure
    opens that block's Takeoff tab with the item open, where you can check and verify its

@@ -7,7 +7,9 @@ browser, and goes on after a stop. The worker writes only the project's ``ai/`` 
 and the drawings change when a person accepts a proposal, never here.
 
 - the day's limit, or a service that stays busy: the run waits (``waiting``, ``resume_at``) and
-  goes on by itself while the app runs. Answers given before are kept and not asked for again;
+  goes on by itself while the app runs. Answers given before are kept and not asked for again.
+  The day's limit is the key's: every other run queued (another block of an estimate) waits for
+  it too, rather than spend a failed request finding it again;
 - a person stops it, or withdraws the project's consent: it ends at the next request;
 - the app was closed meanwhile: the run is shown as interrupted, and a person resumes it.
 
@@ -37,6 +39,9 @@ _OTHER = {
     "prepare": "The AI is preparing this project: check it once that run has ended.",
     "check": "The AI is checking this project: prepare it once that check has ended.",
 }
+_LIMIT_WAIT = (
+    "The day's free requests are used up (another run found it): it goes on by itself after."
+)
 #: After a busy service: wait this long, at most this many times in a run without an answer.
 BUSY_WAIT = timedelta(minutes=10)
 MAX_BUSY = 6
@@ -78,6 +83,8 @@ class Runs:
         self._current: str | None = None
         self._thread: threading.Thread | None = None
         self._last: datetime | None = None
+        #: The day's free requests are used up until then: no run asks before it.
+        self._limit_until: datetime | None = None
 
     def _stamp(self) -> datetime:
         """The time a new run's id is made of, later than the last one's: the latest run is the
@@ -108,10 +115,18 @@ class Runs:
             return None if job is None else job.run.purpose
 
     def start(
-        self, pid: str, by: str | None, purpose: RunPurpose = "prepare", basis: str | None = None
+        self,
+        pid: str,
+        by: str | None,
+        purpose: RunPurpose = "prepare",
+        basis: str | None = None,
+        *,
+        estimate: str | None = None,
+        shared: list[str] | None = None,
     ) -> Run:
         """A new run of everything there is to read (or check) now; ``basis``: what the project
-        was when a check began."""
+        was when a check began; ``estimate`` and ``shared``: started for an estimate's blocks,
+        whose answers to the same questions are taken (``StoreBook``)."""
         client = self._client()
         project = StoreProject(self._store, pid)
         steps = checking.plan_check(project) if purpose == "check" else plan_run(project)
@@ -120,7 +135,8 @@ class Runs:
                 "There is nothing for the AI to check: add BOQ items, or drawings with notes or "
                 "a plan applied to a level, first."
                 if purpose == "check"
-                else "There is nothing for the AI to read: upload drawings or a BOQ first."
+                else "There is nothing for the AI to read: upload drawings or a BOQ first (what "
+                "the consultant memory proposes is not asked)."
             )
         run = Run(
             id=f"{self._stamp().strftime('%Y%m%dT%H%M%S%f')}-{secrets.token_hex(2)}",
@@ -130,6 +146,8 @@ class Runs:
             started=self._now(),
             steps=steps,
             basis=basis,
+            estimate=estimate,
+            shared=[p for p in shared or [] if p != pid],
         )
         return self._queue(pid, run)
 
@@ -144,6 +162,7 @@ class Runs:
                 if pid == self._current:
                     raise RunConflict("The run is going on.")
                 waiting.due, waiting.busy = None, 0
+                self._limit_until = None  # a person asks again (a new key, a new day)
                 self._changed.notify_all()
                 return waiting.run.model_copy(deep=True)
         run, _ = self.latest(pid, purpose)
@@ -190,8 +209,13 @@ class Runs:
                     "A run of this project is going on." if going == run.purpose else _OTHER[going]
                 )
             run.status, run.message, run.resume_at = "queued", "", None
+            job = _Job(run)
+            if self._limit_until is not None and self._limit_until > self._now():
+                job.due = self._limit_until
+                run.status, run.resume_at = "waiting", self._limit_until
+                run.message = _LIMIT_WAIT
             self._store.save_ai_run(pid, run.model_dump(mode="json"))
-            self._jobs[pid] = _Job(run)
+            self._jobs[pid] = job
             if self._thread is None:
                 self._thread = threading.Thread(target=self._work, name="ai-runs", daemon=True)
                 self._thread.start()
@@ -236,7 +260,8 @@ class Runs:
         run = job.run
         project = StoreProject(self._store, pid)
         try:
-            gateway = Gateway(self._client(), StoreBook(self._store, pid), stop=job.stop)
+            book = StoreBook(self._store, pid, run.shared)
+            gateway = Gateway(self._client(), book, stop=job.stop)
         except AIError as exc:
             self._end(pid, run, "failed", f"{exc}.")
             self._drop(pid)
@@ -265,6 +290,7 @@ class Runs:
                 ended = ("failed", f"{exc}.")
             except DailyLimit as exc:
                 self._wait_for(pid, job, step, exc.until, f"{exc}.")
+                self._limit_reached(pid, exc.until)
                 return
             except AIBusy as exc:
                 job.busy += 1
@@ -312,6 +338,19 @@ class Runs:
         with self._changed:
             step.status, job.due = "todo", until
         self._set(pid, job, status="waiting", message=why, resume_at=until)
+
+    def _limit_reached(self, pid: str, until: datetime) -> None:
+        """Every other run queued waits for the day's limit too: one request found it."""
+        with self._changed:
+            self._limit_until = until
+            others = [
+                (p, j) for p, j in self._jobs.items() if p != pid and (j.due or until) <= until
+            ]
+            for _, other in others:
+                other.due = until
+        for p, other in others:
+            with contextlib.suppress(NotFound, OSError):
+                self._set(p, other, status="waiting", message=_LIMIT_WAIT, resume_at=until)
 
     def _set(self, pid: str, job: _Job, **fields: object) -> None:
         with self._changed:

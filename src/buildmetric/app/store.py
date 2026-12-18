@@ -60,6 +60,7 @@ from pydantic import ValidationError
 
 from buildmetric.app.objects import LocalObjects, ObjectInfo, ObjectStore
 from buildmetric.drawing.models import DrawingExtraction
+from buildmetric.model import memory as memory_model
 from buildmetric.model.changes import Baseline
 from buildmetric.model.enums import Status
 from buildmetric.model.estimate import Estimate
@@ -388,6 +389,54 @@ class Store:
             raise ValueError(f"not a conversation id: {cid!r}")
         with _AI_LOCK:
             self._put_json(f"{self._project(pid)}/ai/copilot/{cid}.json", conversation)
+
+    # -- consultant memory (``app/memory.py``) -----------------------------------------------------
+
+    def consultants(self) -> list[dict[str, Any]]:
+        """Every consultant's memory, by name."""
+        found = []
+        for info in self._files("memory"):
+            mid = info.name.removesuffix(".json")
+            record = self.consultant(mid) if info.name.endswith(".json") else None
+            if record is not None and record.get("id") == mid:
+                found.append(record)
+        return sorted(found, key=lambda c: (str(c.get("name", "")).lower(), c["id"]))
+
+    def consultant(self, mid: str) -> dict[str, Any] | None:
+        if not isinstance(mid, str) or not memory_model.ID.fullmatch(mid):
+            return None
+        found = self._json(f"memory/{mid}.json", None)
+        return found if isinstance(found, dict) else None
+
+    def save_consultant(self, record: dict[str, Any]) -> None:
+        mid = str(record.get("id"))
+        if not memory_model.ID.fullmatch(mid):
+            raise ValueError(f"not a consultant id: {mid!r}")
+        self._put_json(f"memory/{mid}.json", record)
+
+    def delete_consultant(self, mid: str) -> None:
+        if self.consultant(mid) is None:
+            raise NotFound(f"consultant {mid}")
+        self._delete(f"memory/{mid}.json")
+
+    def memory_decisions(self, pid: str) -> dict[str, Any]:
+        """Recall key -> what a person decided about it (``accepted`` or ``rejected``)."""
+        return self._json(f"{self._project(pid)}/memory/decisions.json", {})
+
+    def add_memory_decisions(self, pid: str, decisions: dict[str, dict[str, Any]]) -> None:
+        with _AI_LOCK:
+            kept = self.memory_decisions(pid)
+            for key, decision in decisions.items():
+                kept[key] = {**decision, "at": _now(), "by": ACTOR.get()}
+            self._put_json(f"{self._project(pid)}/memory/decisions.json", kept)
+
+    def set_consultant(self, pid: str, mid: str | None) -> None:
+        """The consultant whose memory proposes to this project (None: none)."""
+        meta = self.meta(pid)
+        meta.pop("consultant", None)
+        if mid is not None:
+            meta["consultant"] = {"id": mid, "at": _now(), "by": ACTOR.get()}
+        self._save_meta(pid, meta)
 
     # -- the check before issue ------------------------------------------------------------------
 

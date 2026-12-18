@@ -240,3 +240,66 @@ def test_asking_the_copilot_only_reads():
     # The AI side never reaches the store, the model's files or a drawing.
     ai_side = ast.parse((PACKAGE / "ai" / "copilot.py").read_text(encoding="utf-8"))
     assert _store_calls(ai_side) == set()
+
+
+def test_the_consultant_memory_sends_nothing_and_writes_only_on_a_click():
+    """The consultant memory (Phase 5) is code only: it asks no AI (it works with the AI helper
+    off) and takes of the AI package only text helpers. What it proposes reads the project; the
+    model and the drawings change only in ``accept`` (a person's click, through a route that needs
+    ``project.edit``), a consultant's memory only in ``remember``, ``forget``, ``forget_project``
+    and ``rename``."""
+    path = PACKAGE / "app" / "memory.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    from_ai = {
+        (node.module, alias.name)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("buildmetric.ai")
+        for alias in node.names
+    }
+    assert from_ai == {
+        ("buildmetric.ai.gateway", "without_prices"),
+        ("buildmetric.ai.readers", "notes"),
+    }
+    network = {"urllib", "http", "socket", "ssl", "requests", "httpx"}
+    assert not {name.split(".")[0] for name in _imported_modules(path)} & network
+    called = {
+        getattr(n.func, "attr", getattr(n.func, "id", None))
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call)
+    }
+    assert not called & {"ask", "Gateway", "GeminiClient", "StoreBook", "start", "log_ai_request"}
+    top = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
+    writes = {
+        "save_model",
+        "update_drawing",
+        "add_memory_decisions",
+        "save_consultant",
+        "delete_consultant",
+        "set_consultant",
+        "save_extraction",
+        "audit",
+    }
+    where = {name: _store_calls(node) & writes for name, node in top.items()}
+    assert {name: found for name, found in where.items() if found} == {
+        "remember": {"save_consultant", "set_consultant", "audit"},
+        "forget": {"save_consultant"},
+        "forget_project": {"save_consultant"},
+        "rename": {"save_consultant"},
+        "accept": {"save_model", "add_memory_decisions", "audit"},
+        "reject": {"add_memory_decisions", "audit"},
+        "_apply_layers": {"update_drawing", "audit"},
+    }
+    callers = {
+        name
+        for name, node in top.items()
+        for n in ast.walk(node)
+        if isinstance(n, ast.Call)
+        and getattr(n.func, "id", None) in ("_apply_layers", "read_drawing")
+    }
+    assert callers == {"accept", "_apply_layers"}
+    api = (PACKAGE / "app" / "api.py").read_text(encoding="utf-8")
+    assert api.count("memory.accept(") == 1 and api.count("memory.remember(") == 1
+    assert '"/api/projects/{pid}/memory/decide", dependencies=[need("project.edit")]' in api
+    assert '"/api/projects/{pid}/memory/remember", dependencies=[need("project.edit")]' in api
+    for route in ("", "/forget"):
+        assert f'"/api/memory/{{mid}}{route}", dependencies=[need("settings")]' in api

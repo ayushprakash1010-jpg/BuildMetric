@@ -163,6 +163,10 @@ class Run(_Record):
     basis: str | None = None
     #: Drawing -> the size of its page (points), to show a proposal's place cut out of it.
     pages: dict[str, tuple[float, float]] = Field(default_factory=dict)
+    #: Started for an estimate: the estimate, and the other blocks' projects whose answers are
+    #: taken for the same question (the same question sends nothing a second time).
+    estimate: str | None = None
+    shared: list[str] = Field(default_factory=list)
 
     @property
     def active(self) -> bool:

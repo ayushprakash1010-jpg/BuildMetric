@@ -8,8 +8,8 @@ const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_paint", 
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "prepare", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "check", "changes", "history"];
-const ESTIMATE_TABS = ["blocks", "agreement", "extra", "charges", "progress", "deviation", "materials", "abstract", "changes"];
-const ESTIMATE_TAB_LABELS = { blocks: "Blocks", agreement: "Agreement", extra: "Extra items", charges: "Charges", progress: "Progress", deviation: "Deviation", materials: "Materials", abstract: "Abstract", changes: "Changes" };
+const ESTIMATE_TABS = ["blocks", "readiness", "agreement", "extra", "charges", "progress", "deviation", "materials", "abstract", "changes"];
+const ESTIMATE_TAB_LABELS = { blocks: "Blocks", readiness: "Readiness", agreement: "Agreement", extra: "Extra items", charges: "Charges", progress: "Progress", deviation: "Deviation", materials: "Materials", abstract: "Abstract", changes: "Changes" };
 
 const state = {
   session: null, // {auth: "off"}, or {auth: "required", user, can} (GET /api/auth/session)
@@ -275,8 +275,9 @@ function saveEstimate() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Routing: #/  |  #/settings  |  #/about  |  #/users  |  #/account  |  #/p/<project>/<tab>[/<drawing>]
-// |  #/e/<estimate>/<tab>. Signed out (sign-in on), only the sign-in and About.
+// Routing: #/  |  #/settings  |  #/about  |  #/users  |  #/account  |  #/memory[/<consultant>]
+// |  #/p/<project>/<tab>[/<drawing>]  |  #/e/<estimate>/<tab>. Signed out (sign-in on), only the
+// sign-in and About.
 
 async function route() {
   const parts = location.hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
@@ -326,7 +327,8 @@ async function route() {
       await flush();
       await leaveEstimate();
       setSaveState("");
-      Object.assign(state, { pid: null, meta: null, model: null, problems: [], tab: ["settings", "about", "users", "account"].includes(parts[0]) ? parts[0] : "home" });
+      Object.assign(state, { pid: null, meta: null, model: null, problems: [], tab: ["settings", "about", "users", "account", "memory"].includes(parts[0]) ? parts[0] : "home" });
+      state.memoryId = parts[0] === "memory" ? parts[1] || null : null;
     }
     render();
   } catch (e) {
@@ -410,6 +412,7 @@ function render() {
   state.afterSave = null;
   const views = {
     blocks: viewBlocks,
+    readiness: viewReadiness,
     agreement: viewAgreement,
     extra: viewExtraItems,
     charges: viewCharges,
@@ -420,6 +423,7 @@ function render() {
     // Both a project and an estimate have a Changes tab.
     changes: () => (state.eid ? viewEstimateChanges() : viewProjectChanges()),
     home: viewHome,
+    memory: viewMemory,
     settings: viewSettings,
     about: viewAbout,
     login: viewLogin,
@@ -664,7 +668,7 @@ const noteCol = { label: "Review note", key: "review_note", dropEmpty: true, wid
 // Home and settings
 
 async function viewHome() {
-  const [projects, estimates] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/estimates")]);
+  const [projects, estimates, consultants] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/estimates"), api("GET", "/api/memory")]);
   const name = h("input", { placeholder: "e.g. Hostel block, Phase 2" });
   const building = h("input", { placeholder: "optional" });
   const create = async () => {
@@ -695,6 +699,13 @@ async function viewHome() {
       estimates.length
         ? h("div", { class: "cards" }, estimates.map((e) => h("div", { class: "card", onclick: () => (location.hash = `#/e/${encodeURIComponent(e.id)}/blocks`) }, h("strong", {}, e.name), h("div", { class: "when" }, `Updated ${new Date(e.updated).toLocaleString()} · ${e.blocks} block(s)`))))
         : h("p", { class: "muted" }, "No estimates yet."),
+    ),
+    panel(
+      "Consultant memory",
+      h("p", { class: "hint" }, "What people remembered from checked projects of a design consultant (or a client): door and window types, room finishes and heights, level heights, BOQ items' calculators, layer roles and values of the general notes. On the next project of the same consultant it is proposed on the Prepare tab, by BuildMetric's own code: nothing is sent, and nothing changes until you accept it."),
+      consultants.length
+        ? h("div", { class: "cards" }, consultants.map((c) => h("div", { class: "card", "data-consultant": c.id, onclick: () => (location.hash = `#/memory/${encodeURIComponent(c.id)}`) }, h("strong", {}, c.name), h("div", { class: "when" }, c.broken ? "Cannot be read (edited by hand)" : `${c.conventions} convention(s) from ${c.projects} project(s)`))))
+        : h("p", { class: "muted" }, "Nothing remembered yet: on a checked project's Prepare tab, open \"Remember from this project\"."),
     ),
   ];
 }
@@ -2797,6 +2808,341 @@ function finishSuggestions(suggestions) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Consultant memory: conventions people remembered from checked projects of a design consultant
+// (or a client), proposed on the next project by the server's own code. Nothing is sent to the
+// AI, and nothing changes until a person accepts; everything shown comes from the server.
+
+const MEMORY_KINDS = { layer_role: "Layer roles", opening_type: "Door and window types", room: "Room finishes and heights", level: "Level heights", boq_item: "BOQ items", notes: "General notes" };
+const CANDIDATE_WORDS = { new: "not remembered", same: "remembered: the same", differs: "remembered otherwise", here: "remembered from here" };
+
+/** The Prepare tab's memory panel: the project's consultant, what its memory proposes, and what
+ * this project could teach. ``changed`` is told when the model or a drawing changed. */
+async function memoryPanel(box, seq, changed) {
+  let view;
+  let against = null; // the consultant the candidates are compared with (else the project's)
+  let teachOpen = false;
+  const mayEdit = allowed("project.edit");
+  const load = async () => {
+    view = await api("GET", projectUrl(`/memory${against ? `?consultant=${encodeURIComponent(against)}` : ""}`));
+  };
+  try {
+    await load();
+  } catch (e) {
+    if (seq === renderSeq) setChildren(box, panel("Consultant memory", h("p", { class: "err" }, e.message)));
+    return;
+  }
+  const notice = h("div");
+  const act = async (method, path, body) => {
+    try {
+      await flush();
+      view = await api(method, projectUrl(path), body);
+      return view;
+    } catch (e) {
+      alert(e.message);
+      return null;
+    }
+  };
+  const choose = async (mid) => {
+    if (!(await act("PUT", "/memory/consultant", { consultant: mid }))) return;
+    against = null;
+    setChildren(notice);
+    draw();
+    changed();
+  };
+  const decide = async (recalls, accept) => {
+    const r = await act("POST", "/memory/decide", { keys: recalls.map((x) => x.key), accept });
+    if (!r) return;
+    const d = r.done;
+    if (accept) {
+      if (d.model_changed || d.drawings.length) {
+        await loadProject(state.pid);
+        state.evidence = null;
+        renderProblems();
+      }
+      const refused = Object.entries(d.refused);
+      setChildren(
+        notice,
+        h(
+          "p",
+          { class: "notice" },
+          `${d.accepted.length} accepted. `,
+          d.model_changed ? "The model has them with a review note: their lines stay NEEDS REVIEW until you check each one on this project and clear its note. " : null,
+          d.drawings.length ? "Layer roles are set on the drawing, and it was read again: apply it to its level again to bring what changed into the model. " : null,
+        ),
+        refused.length ? h("ul", { class: "issues" }, refused.map(([key, why]) => h("li", { class: "warn" }, `Not accepted: ${recalls.find((x) => x.key === key)?.text ?? key}: ${why}.`))) : null,
+      );
+    } else setChildren(notice);
+    draw();
+    changed();
+  };
+  const remember = async (keys, mid, name) => {
+    const r = await act("POST", "/memory/remember", { keys, consultant: mid || null, name: mid ? null : name });
+    if (!r) return;
+    against = null;
+    setChildren(notice, h("p", { class: "notice" }, `Remembered ${r.done.remembered} for ${r.done.name}${r.done.already ? ` (${r.done.already} remembered from here already)` : ""}.`));
+    draw();
+  };
+
+  const consultantRow = () => {
+    const c = view.consultant;
+    const select = h("select", { "aria-label": "Consultant of this project" }, h("option", { value: "" }, "— none —"), view.consultants.map((x) => h("option", { value: x.id, selected: c?.id === x.id ? true : null }, `${x.name} (${x.conventions})`)));
+    return h(
+      "div",
+      {},
+      c
+        ? h("p", {}, c.missing ? h("span", { class: "warn" }, "The consultant chosen is no longer in the memory (deleted): it proposes nothing. ") : h("span", {}, "Consultant: ", h("a", { href: `#/memory/${encodeURIComponent(c.id)}` }, h("strong", {}, c.name)), c.by ? h("span", { class: "notes" }, ` (chosen by ${c.by})`) : null, "."))
+        : h("p", { class: "muted" }, "No consultant chosen for this project: memory proposes nothing until one is."),
+      mayEdit && view.consultants.length ? h("div", { class: "row" }, field("Consultant of this project", select), h("button", { onclick: () => choose(select.value || null) }, "Use")) : null,
+      !c && view.suggested.length
+        ? h(
+            "div",
+            { class: "memory-suggested" },
+            h("p", { class: "hint" }, "These consultants' drawings look like this project's. A person chooses; nothing is chosen for you."),
+            h("ul", { class: "issues" }, view.suggested.map((x) => h("li", { "data-consultant": x.id }, h("strong", {}, x.name), `: ${x.why.join("; ")}. `, mayEdit ? h("button", { class: "small primary", onclick: () => choose(x.id) }, `Use ${x.name}`) : null))),
+          )
+        : null,
+    );
+  };
+
+  const recallRow = (x) =>
+    h(
+      "tr",
+      { "data-key": x.key },
+      h("td", {}, h("strong", {}, x.text), h("ul", { class: "issues notes" }, x.reasons.map((r) => h("li", {}, r)))),
+      h("td", { class: "notes" }, x.targets.join(", ")),
+      h(
+        "td",
+        { class: "nowrap" },
+        x.status === "rejected"
+          ? h("span", { class: "muted" }, "rejected")
+          : h("div", { class: "row" }, h("button", { class: "small primary", disabled: !mayEdit, onclick: () => decide([x], true) }, "Accept"), h("button", { class: "small", disabled: !mayEdit, onclick: () => decide([x], false) }, "Reject")),
+      ),
+    );
+
+  const recallsPart = () => {
+    if (!view.consultant || view.consultant.missing) return null;
+    const open = view.recalls.filter((x) => x.status === "proposed");
+    const rejected = view.recalls.filter((x) => x.status === "rejected");
+    return h(
+      "div",
+      { class: "memory-recalls" },
+      h("h3", {}, `Proposed from memory: ${open.length}`),
+      open.length
+        ? [
+            Object.entries(MEMORY_KINDS).map(([kind, title]) => {
+              const found = open.filter((x) => x.kind === kind);
+              return found.length ? [h("h4", {}, title), h("div", { class: "table-wrap", style: "max-height:none" }, table(["Proposal", "Applies to", ""], found.map(recallRow)))] : null;
+            }),
+            open.length > 1 && mayEdit
+              ? h(
+                  "div",
+                  { class: "row", style: "margin-top:8px" },
+                  h(
+                    "button",
+                    {
+                      onclick: () => {
+                        if (confirm(`Accept ${open.length} proposal(s)? Each changed entry keeps a review note: its lines stay NEEDS REVIEW until you check it on this project.`)) decide(open, true);
+                      },
+                    },
+                    `Accept all ${open.length}`,
+                  ),
+                )
+              : null,
+          ]
+        : h("p", { class: "muted" }, "Nothing to propose: where memory has a value, this project has its own."),
+      rejected.length ? h("details", {}, h("summary", {}, `Rejected (${rejected.length})`), h("div", { class: "table-wrap" }, table(["Proposal", "Applies to", ""], rejected.map(recallRow)))) : null,
+    );
+  };
+
+  const teachPart = () => {
+    const ticks = new Map();
+    const chosen = view.against || view.consultant?.id || "";
+    const target = h("select", { "aria-label": "Remember for" }, h("option", { value: "" }, "a new consultant…"), view.consultants.map((x) => h("option", { value: x.id, selected: chosen === x.id ? true : null }, x.name)));
+    const name = h("input", { placeholder: "the new consultant's name", "aria-label": "New consultant's name" });
+    name.hidden = Boolean(target.value);
+    target.addEventListener("change", async () => {
+      against = target.value || null;
+      try {
+        await load();
+        teachOpen = true;
+        draw();
+      } catch (e) {
+        alert(e.message);
+      }
+    });
+    const rows = view.candidates.map((c) => {
+      const tick = h("input", { type: "checkbox", "aria-label": c.text, checked: c.status === "new" || c.status === "same" ? true : null, disabled: c.status === "here" || !mayEdit ? true : null });
+      ticks.set(c.key, tick);
+      return h(
+        "tr",
+        { "data-key": c.key },
+        h("td", {}, tick),
+        h("td", {}, c.text, h("div", { class: "notes" }, c.why)),
+        h("td", { class: c.status === "differs" ? "warn" : "notes" }, CANDIDATE_WORDS[c.status], c.status === "differs" ? `: ${c.remembered}` : c.projects ? ` (${c.projects} project(s))` : ""),
+      );
+    });
+    const send = () => {
+      const keys = view.candidates.filter((c) => ticks.get(c.key).checked && !ticks.get(c.key).disabled).map((c) => c.key);
+      if (!keys.length) return alert("Tick what to remember first.");
+      if (!target.value && !name.value.trim()) return alert("Give the new consultant's name, or choose one.");
+      remember(keys, target.value, name.value.trim());
+    };
+    return h(
+      "details",
+      { class: "memory-teach", open: teachOpen ? true : null, ontoggle: (e) => (teachOpen = e.target.open) },
+      h("summary", {}, `Remember from this project (${view.candidates.length})`),
+      h("p", { class: "hint" }, "What stands checked in this project: entries with no review note open (typed by hand, read from the drawing, or accepted and their note cleared), layer roles a person set, and values of the general notes a person accepted. Tick what this consultant always does: nothing is remembered until you press the button. Remembered again from a project, its new value takes the place of its old one."),
+      view.candidates.length
+        ? [
+            h("div", { class: "table-wrap" }, table(["", "What", "In memory"], rows, { class: "memory-candidates" })),
+            mayEdit ? h("div", { class: "row", style: "margin-top:8px" }, field("Remember for", target), name, h("button", { class: "primary", onclick: send }, "Remember ticked")) : null,
+          ]
+        : h("p", { class: "muted" }, "Nothing checked yet to remember."),
+    );
+  };
+
+  const draw = () => {
+    if (seq !== renderSeq) return;
+    setChildren(
+      box,
+      panel(
+        "Consultant memory",
+        h("p", { class: "hint" }, "What people accepted on earlier projects of this project's design consultant (or client), proposed here by BuildMetric's own code: nothing is sent, and it works with the AI off. A proposal changes nothing until you accept it; then the entry keeps a review note, and its lines stay NEEDS REVIEW until you check it on this project. What memory proposes is not asked of the AI."),
+        consultantRow(),
+        notice,
+        recallsPart(),
+        teachPart(),
+      ),
+    );
+  };
+  draw();
+}
+
+async function viewMemory() {
+  if (!state.memoryId) {
+    const list = await api("GET", "/api/memory");
+    return panel(
+      "Consultant memory",
+      h("p", { class: "hint" }, "Each design consultant's (or client's) conventions, remembered by a person from checked projects. Choose a consultant on a project's Prepare tab to have its memory proposed there."),
+      list.length
+        ? table(["Consultant", "Conventions", "Projects"], list.map((c) => h("tr", {}, h("td", {}, h("a", { href: `#/memory/${encodeURIComponent(c.id)}` }, c.name)), h("td", { class: "num" }, c.broken ? "cannot be read" : c.conventions), h("td", { class: "num" }, c.broken && allowed("settings") ? h("button", { class: "danger", onclick: async () => {
+          if (!confirm(`Delete the record of ${c.name || c.id}? It cannot be read, so nothing of it can be kept.`)) return;
+          try {
+            await api("DELETE", `/api/memory/${encodeURIComponent(c.id)}`);
+          } catch (e) {
+            alert(e.message);
+          }
+          route();
+        } }, "Delete") : c.projects ?? ""))), { num: ["Conventions", "Projects"] })
+        : h("p", { class: "muted" }, "Nothing remembered yet."),
+    );
+  }
+  const mid = state.memoryId;
+  const seq = renderSeq;
+  let c = await api("GET", `/api/memory/${encodeURIComponent(mid)}`);
+  const owner = allowed("settings");
+  const root = h("div");
+  const notice = h("div");
+  const act = async (method, path, body) => {
+    try {
+      return await api(method, `/api/memory/${encodeURIComponent(mid)}${path}`, body);
+    } catch (e) {
+      alert(e.message);
+      return null;
+    }
+  };
+  const forget = async (body, what) => {
+    if (!confirm(`Forget ${what}? Projects keep what they accepted from it, with its review notes.`)) return;
+    const r = await act("POST", "/forget", body);
+    if (!r) return;
+    c = r;
+    setChildren(notice, h("p", { class: "notice" }, `${r.forgotten} convention(s) forgotten.`));
+    draw();
+  };
+  const draw = () => {
+    if (seq !== renderSeq) return;
+    const ticks = new Map();
+    const name = h("input", { value: c.name, "aria-label": "Consultant's name" });
+    const projectLink = (src) => (src.project ? h("a", { href: projectHash(src.project, "prepare") }, src.name) : h("span", { class: "muted" }, src.name));
+    const kinds = c.kinds.map((k) =>
+      k.conventions.length
+        ? [
+            h("h3", {}, `${k.title} (${k.conventions.length})`),
+            h(
+              "div",
+              { class: "table-wrap", style: "max-height:none" },
+              table(
+                [owner ? "" : null, "What", "Remembered", "Projects"].filter((x) => x !== null),
+                k.conventions.map((conv) => {
+                  const tick = h("input", { type: "checkbox", "aria-label": conv.label });
+                  ticks.set(conv.key, tick);
+                  return h(
+                    "tr",
+                    { "data-key": conv.key },
+                    owner ? h("td", {}, tick) : null,
+                    h("td", {}, conv.label),
+                    h("td", {}, conv.variants.map((v) => h("div", {}, h("strong", {}, v.text), h("span", { class: "notes" }, " from ", v.sources.map((src, i) => [i ? ", " : "", projectLink(src)]))))),
+                    h("td", { class: "num" }, conv.projects),
+                  );
+                }),
+                { num: ["Projects"] },
+              ),
+            ),
+          ]
+        : null,
+    );
+    const total = Object.values(c.counts).reduce((a, b) => a + b, 0);
+    setChildren(
+      root,
+      panel(
+        c.name,
+        h("p", { class: "notes" }, `Created ${new Date(c.created).toLocaleString()}${c.by ? ` by ${c.by}` : ""}. ${total} convention(s). Matched to new projects by ${c.layers} layer name(s)${c.prefixes.length ? ` and drawing numbers starting ${c.prefixes.join(", ")}` : ""}.`),
+        c.projects.length ? h("p", {}, "Learnt from: ", c.projects.map((p, i) => [i ? ", " : "", h("a", { href: projectHash(p.id, "prepare") }, p.name)])) : null,
+        owner
+          ? h(
+              "div",
+              { class: "row" },
+              field("Name", name),
+              h("button", { onclick: async () => {
+                const r = await act("PATCH", "", { name: name.value });
+                if (r) {
+                  c = r;
+                  draw();
+                }
+              } }, "Rename"),
+              c.projects.length
+                ? (() => {
+                    const which = h("select", { "aria-label": "Project to forget" }, c.projects.map((p) => h("option", { value: p.id }, p.name)));
+                    return [field("Forget all a project gave", which), h("button", { onclick: () => forget({ project: which.value }, `everything remembered from ${which.selectedOptions[0]?.textContent}`) }, "Forget")];
+                  })()
+                : null,
+              h("button", { class: "danger", onclick: async () => {
+                if (!confirm(`Delete ${c.name}'s memory? Projects keep what they accepted from it; it proposes nothing more.`)) return;
+                if (await act("DELETE", "")) location.hash = "#/memory";
+              } }, "Delete this memory"),
+            )
+          : h("p", { class: "muted" }, "Only an owner can rename, forget or delete."),
+        notice,
+      ),
+      panel(
+        "Conventions",
+        total ? kinds : h("p", { class: "muted" }, "Nothing remembered."),
+        owner && total
+          ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { onclick: () => {
+              const keys = [...ticks].filter(([, t]) => t.checked).map(([key]) => key);
+              if (!keys.length) return alert("Tick what to forget first.");
+              forget({ keys }, `${keys.length} convention(s)`);
+            } }, "Forget ticked"))
+          : null,
+      ),
+      c.log.length ? panel(null, h("details", {}, h("summary", {}, "History"), h("ul", { class: "issues notes" }, c.log.map((line) => h("li", {}, `${new Date(line.at).toLocaleString()}${line.by ? `, ${line.by}` : ""}: ${line.what}`))))) : null,
+    );
+  };
+  draw();
+  return root;
+}
+
+// ---------------------------------------------------------------------------------------------
 // Prepare (AI): what the AI may read of this project, the run in the background, and its
 // proposals for a person to accept or reject. Everything shown here comes from the server.
 
@@ -2828,9 +3174,15 @@ async function viewPrepare() {
   const work = h("div");
   const notice = h("div");
   const review = h("div");
-  const root = h("div", {}, head, work, notice, review);
+  const remembered = h("div");
+  const root = h("div", {}, head, remembered, work, notice, review);
   let view = await api("GET", projectUrl("/ai"));
   if (seq !== renderSeq) return;
+  // The consultant memory works with the AI off: code proposes, nothing is sent.
+  memoryPanel(remembered, seq, () => {
+    plan = null; // what memory proposes is not asked of the AI
+    if (!view.live) drawWork();
+  });
   let plan = null;
   let shown = "";
 
@@ -3001,7 +3353,7 @@ async function viewPrepare() {
           stepTable(plan.steps, false),
           h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: start, disabled: !may }, "Prepare project")),
         ]
-        : h("p", { class: "muted" }, "Nothing to read yet: upload drawings, or a BOQ, first."),
+        : h("p", { class: "muted" }, "Nothing for the AI to read: upload drawings, or a BOQ, first. What the consultant memory proposes is not asked."),
     ));
     if (plan) return drawPlan();
     setChildren(go_, panel("Read the project", h("p", { class: "muted" }, "Looking at the drawings… (nothing is sent)")));
@@ -5397,6 +5749,149 @@ async function viewHistory() {
 // own verified lines); the server adds up the blocks' item totals. Nothing is computed here.
 
 const projectHash = (pid, tab = "project") => `#/p/${encodeURIComponent(pid)}/${tab}`;
+
+// Readiness of an estimate's blocks: AI allowed, drawings, the check by code, the consultant and
+// what its memory proposes, the AI runs. Runs for every block go one after another on the one
+// worker (8 requests a minute in all), and a question asked for one block is not sent again for
+// another. Proposals are decided on each block's own Prepare tab.
+async function viewReadiness() {
+  const seq = renderSeq;
+  let view = await api("GET", estimateUrl("/ai"));
+  if (seq !== renderSeq) return;
+  const root = h("div");
+  const notice = h("div");
+  const planBox = h("div");
+  const may = allowed("estimate.edit");
+  const act = async (method, path, body) => {
+    try {
+      await saveEstimate();
+      view = await api(method, estimateUrl(path), body);
+      draw();
+      return view;
+    } catch (e) {
+      alert(e.message);
+      return null;
+    }
+  };
+  const start = async (purpose) => {
+    setChildren(planBox);
+    const r = await act("POST", `/ai/${purpose}`);
+    if (!r) return;
+    const skipped = Object.entries(r.skipped);
+    setChildren(
+      notice,
+      h("p", { class: "notice" }, r.started.length ? `Started for block(s) ${r.started.join(", ")}: one after another, at most 8 requests a minute in all. A question already answered for another block is answered from that, not sent again. Decide each block's proposals on its Prepare tab.` : "Nothing started."),
+      skipped.length ? h("ul", { class: "issues" }, skipped.map(([b, why]) => h("li", { class: "warn" }, `Block ${b}: ${why.replace(/\.$/, "")}.`))) : null,
+    );
+    poll();
+  };
+  const showPlan = async (purpose) => {
+    setChildren(planBox, h("p", { class: "muted" }, "Looking at the drawings… (nothing is sent)"));
+    try {
+      const plan = await api("GET", estimateUrl(`/ai/plan?purpose=${purpose}`));
+      setChildren(
+        planBox,
+        h("p", {}, `${plan.questions} question(s) at most for every block together (${purpose === "check" ? "checking" : "preparing"}). Questions answered before, for this block or another, are not sent again.`),
+        table(["Block", "Questions", "Steps"], plan.blocks.map((b) => h("tr", {}, h("td", {}, b.id), h("td", { class: "num" }, b.questions), h("td", { class: "notes" }, b.steps.map((x) => x.title).join("; ") || "nothing to ask"))), { num: ["Questions"] }),
+      );
+    } catch (e) {
+      setChildren(planBox, h("p", { class: "err" }, e.message));
+    }
+  };
+  const live = () => view.blocks.some((b) => b.busy);
+  const runCell = (b, run, tab) => {
+    if (!run) return h("td", { class: "muted" }, "not run");
+    const status = run.status === "interrupted" ? "Interrupted" : RUN_WORDS[run.status] || run.status;
+    return h(
+      "td",
+      {},
+      h("a", { href: projectHash(b.project, tab) }, status),
+      h("div", { class: "notes" }, `${run.done} of ${run.steps} step(s)${run.failed ? `, ${run.failed} failed` : ""}`),
+      tab === "prepare" && run.undecided ? h("div", { class: "warn" }, `${run.undecided} to decide`) : null,
+      tab === "check" && run.doubts ? h("div", { class: "notes" }, `${run.doubts} doubt(s)`) : null,
+      run.message ? h("div", { class: "notes" }, run.message) : null,
+    );
+  };
+  const row = (b) => {
+    if (b.missing) return h("tr", { "data-block": b.id }, h("td", {}, b.id), h("td", { class: "err", colspan: 9 }, b.why));
+    const counts = b.check.counts;
+    return h(
+      "tr",
+      { "data-block": b.id },
+      h("td", {}, b.id),
+      h("td", {}, h("a", { href: projectHash(b.project) }, b.name)),
+      h("td", {}, b.consent ? h("span", { class: "badge s-CALCULATED" }, "Allowed") : h("a", { href: projectHash(b.project, "prepare"), title: "An owner allows AI on the project's Prepare tab" }, "not allowed")),
+      h("td", { class: "notes" }, `${b.drawings.read} read, ${b.drawings.applied} applied of ${b.drawings.total}`),
+      h("td", {}, h("a", { href: projectHash(b.project, "check") }, b.check.ready ? "ready" : `${counts.block} to fix`), h("div", { class: "notes" }, `${counts.check} to look at`)),
+      h("td", {}, b.consultant ? h("a", { href: `#/memory/${encodeURIComponent(b.consultant.id)}` }, b.consultant.name || "deleted") : h("span", { class: "muted" }, "none")),
+      h("td", { class: "num" }, b.recalls ? h("a", { href: projectHash(b.project, "prepare") }, b.recalls) : "0"),
+      runCell(b, b.prepare, "prepare"),
+      runCell(b, b.check_run, "check"),
+      h("td", { class: "num" }, b.requests_last_day),
+    );
+  };
+  const draw = () => {
+    if (seq !== renderSeq) return;
+    const off = !view.enabled;
+    const choice = h("select", { "aria-label": "Consultant for every block" }, h("option", { value: "" }, "— none —"), view.consultants.map((c) => h("option", { value: c.id }, c.name)));
+    const est = view.estimate;
+    setChildren(
+      root,
+      panel(
+        "Readiness of the blocks",
+        h("p", { class: "hint" }, "Each block is its own project. An owner allows AI for each project on its Prepare tab, and each block's proposals are decided there. Started here, the blocks' runs go one after another (at most 8 requests a minute in all, the free tier); a question already answered for one block is not sent again for another, and when the day's free requests are used up every run waits. Rates, amounts and the agreement are never sent."),
+        off ? h("p", { class: "demo-note" }, AI_OFF) : null,
+        est.measured
+          ? h("p", {}, "The estimate measures: ", Object.keys(est.issues).length ? Object.entries(est.issues).map(([k, n], i) => [i ? ", " : "", `${n} ${k.toLowerCase()}`]) : "no issues", ". ", h("a", { href: `#/e/${encodeURIComponent(state.eid)}/abstract` }, "Abstract"))
+          : h("p", { class: "warn" }, `The estimate cannot be measured yet: block(s) ${est.blocks.join(", ") || "?"} not complete.`),
+        h("div", { class: "table-wrap" }, table(["Block", "Project", "AI", "Drawings", "Check by code", "Consultant", "Memory", "Prepare", "AI check", "Requests (24 h)"], view.blocks.map(row), { num: ["Memory", "Requests (24 h)"], class: "readiness" })),
+        h("p", { class: "notes" }, `Requests sent for these blocks in the last 24 hours: ${view.requests_last_day}. Model: ${view.model}.`),
+        h(
+          "div",
+          { class: "row", style: "margin-top:8px" },
+          h("button", { class: "primary", disabled: off || !may || live(), onclick: () => start("prepare") }, "Prepare every block"),
+          h("button", { disabled: off || !may || live(), onclick: () => start("check") }, "Check every block with AI"),
+          live() ? h("button", { disabled: !may, onclick: () => act("POST", "/ai/stop") }, "Stop") : null,
+          h("button", { class: "small", onclick: () => showPlan("prepare") }, "What would Prepare ask?"),
+          h("button", { class: "small", onclick: () => showPlan("check") }, "What would the check ask?"),
+        ),
+        planBox,
+        notice,
+      ),
+      may && view.consultants.length
+        ? panel(
+            "One consultant for every block",
+            h("p", { class: "hint" }, "Chooses the consultant whose memory proposes to every block's project. Nothing else changes: what it proposes waits on each block's Prepare tab."),
+            h("div", { class: "row" }, field("Consultant", choice), h("button", { onclick: () => act("PUT", "/consultant", { consultant: choice.value || null }) }, "Use for every block")),
+          )
+        : null,
+    );
+  };
+  // While a run goes on, the runs' states are asked for every three seconds (nothing is measured
+  // for that); once they end, the whole view again.
+  let polling = false;
+  const poll = async () => {
+    if (polling) return;
+    polling = true;
+    while (seq === renderSeq && live()) {
+      await new Promise((r) => setTimeout(r, 3000));
+      if (seq !== renderSeq) break;
+      try {
+        const now = await api("GET", estimateUrl("/ai?light=true"));
+        const runs = Object.fromEntries(now.blocks.map((b) => [b.id, b]));
+        view = { ...view, requests_last_day: now.requests_last_day, blocks: view.blocks.map((b) => (runs[b.id] ? { ...b, ...runs[b.id] } : b)) };
+        if (!live()) view = await api("GET", estimateUrl("/ai"));
+        draw();
+      } catch {
+        // the next one may answer
+      }
+    }
+    polling = false;
+  };
+  draw();
+  poll();
+  return root;
+}
 
 async function viewBlocks() {
   const draft = state.estimateDraft;

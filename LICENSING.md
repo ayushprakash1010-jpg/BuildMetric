@@ -95,8 +95,15 @@ commercial licence from Artifex. Until that is decided, do not give copies away.
   stores. It shows what it would copy and copies nothing without `--yes`: run it only on a data
   folder whose drawings may leave your computer.
 - A backup (`buildmetric storage backup`) holds client drawings, estimates and workbooks; a full
-  one also holds every user account with its password hash, and the audit logs. Keep backups
-  where the data itself may be kept, never in the repository or anywhere shared.
+  one also holds every user account with its password hash, the audit logs and the consultant
+  memory. Keep backups where the data itself may be kept, never in the repository or anywhere
+  shared.
+- The consultant memory (`data/memory/`, or the hosted stores) keeps what people remembered from
+  their projects: BOQ descriptions (sums of money blanked), room names, door and window tags and
+  sizes, layer names, words quoted from general notes, and the names of the projects they came
+  from. Everyone signed in sees a consultant's conventions; the projects are named only to those
+  who may open them. It is derived from client drawings: it stays where they may stay, and it is
+  never sent anywhere (code proposes from it; no AI is asked).
 - The optional AI helper is off for every project until its owner allows it there. Then, when a
   person starts it, it sends Google's Gemini service pictures of parts of the drawings (title blocks
   and names printed there included), the words of general notes, BOQ descriptions, room names and
@@ -105,7 +112,9 @@ commercial licence from Artifex. Until that is decided, do not give copies away.
   the copilot, an overview of the project (levels, rooms, openings, BOQ items with their totals,
   the check's findings) with what the question names (model entries, takeoff lines with their
   dimensions and quantities, rules, drawings as read) and the conversation's last answers, as
-  text only. The project keeps the conversations. Never rates, amounts, an agreement's
+  text only. The project keeps the conversations. Started for an estimate, the blocks' runs take
+  each other's answers to the same question (sending it once), so they send nothing more. Never
+  rates, amounts, an agreement's
   quantities or priced sheets (a scan only once a person confirmed it shows none). With a free
   key, Google may use what is sent to improve its products, and people may read it: allow it for
   a client's drawings only with the written permission of the design consultant or the owner.

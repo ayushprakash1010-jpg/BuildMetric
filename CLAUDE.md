@@ -476,7 +476,41 @@ Built:
     `POST .../copilot/{cid}/decide` (`project.edit`); the **Copilot** drawer (a launcher at the bottom
     right, open across the tabs; cites open the line, item, row or drawing); `tests/test_copilot.py`, guardrail
     `test_asking_the_copilot_only_reads`.
-  Not started: learning (Phase 5).
+- The AI engine, Phase 5 (consultant memory and estimates of several blocks; no AI call of its own,
+  the same model and free tier, never the Batch API):
+  - `model/memory.py` (`Consultant`: `layers` and drawing-number `prefixes` to match by,
+    `conventions` by key, each with every `Variant` value and its `Source` projects, `best()` the
+    commonest, then the latest; a bounded `log`; `Provenance.MEMORY`) kept as `memory/<id>.json`
+    (`Store.consultant(s)`, `save_consultant`, `delete_consultant`; `transfer.ROOTS` has
+    `memory`, so migrate, export and full backups carry it; a selective backup does not);
+  - `app/memory.py` (code only: `tests/test_guardrails.py` allows of `buildmetric.ai` only
+    `without_prices` and the notes reader's `notes_block`): `candidates` (what stands checked:
+    entries without an open review note, layer roles in a drawing's `profile`, notes values a
+    person accepted and checked, quoted), written only by `remember` (a person's ticks; a project
+    remembered again replaces its own source); `recalls` (proposals, only from the project's
+    chosen consultant, `meta["consultant"]`, only where the project has nothing: a type or its
+    missing sizes, room fields by `room_name`, level fields, a BOQ item's mapping by unit and
+    description, a layer read otherwise, notes values whose quote is in this project's notes,
+    which win over a room's or level's remembered value); `accept` (never overwrites; a
+    `review_note` "From the consultant memory (…)", not `FROM_DRAWING`; layer roles into the
+    drawing's `profile`, read again) and `reject` (`projects/<pid>/memory/decisions.json`);
+    `suggest` (layer names, drawing-number prefixes; never chosen by code); `covered`, through
+    `StoreProject.remembered` and `readers.common.remembered`: BOQ items and notes Prepare does
+    not ask, room names and layers the suggestion routes do not send;
+  - routes `GET /api/memory[/{mid}]` (`signed_in`; sources of projects the person may not open
+    named "another project"), `PATCH|DELETE /api/memory/{mid}`, `POST .../forget` (`settings`),
+    `GET /api/projects/{pid}/memory` (`project.read`), `PUT .../memory/consultant`,
+    `POST .../memory/remember|decide` (`project.edit`);
+  - estimates: `GET /api/estimates/{eid}/ai` (each block's consent, drawings, `run_checks`
+    counts, consultant, recalls, runs, requests) and `.../ai/plan` (`estimate.read`);
+    `POST .../ai/prepare|check|stop`, `PUT .../consultant` (`estimate.edit`): a run per block
+    whose project allows AI (`Runs.start(estimate=, shared=)`, `Run.estimate`, `Run.shared`;
+    `StoreBook` takes another block's answer to the same question and keeps a copy with
+    `from_project`), on the one worker; `Runs` holds every queued run on the day's limit one
+    run found (`_limit_until`);
+  - UI: **Consultant memory** on the Prepare tab (works with AI off), the home page's list and
+    `#/memory/<mid>`, the estimate's **Readiness** tab; `tests/test_memory.py`, guardrail
+    `test_the_consultant_memory_sends_nothing_and_writes_only_on_a_click`.
 
 Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
 read from sections or plans (only schedules are read). Phase 10 is built: M10a and M10c–M10i;
@@ -570,7 +604,8 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
 ## Layout
 
 - `src/buildmetric/model/`: building input (`building.py`), estimates of several blocks
-  (`estimate.py`), enums, takeoff and estimate results, stored schema migrations (`migrations.py`).
+  (`estimate.py`), enums, takeoff and estimate results, stored schema migrations (`migrations.py`),
+  a consultant's memory (`memory.py`).
 - `src/buildmetric/rules/`: rule-set schema and YAML presets.
 - `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
   and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
@@ -622,7 +657,8 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
     everything kept with it; `checker.py`: the check before issue (findings by code, the AI's
     doubts merged); `measure.py`: the project's takeoff as the routes and the checker run it;
     `copilot.py`: the copilot's view of a project, its conversations and worker, and applying
-    the changes a person chose;
+    the changes a person chose; `memory.py`: the consultant memory (what a project can teach,
+    what memory proposes, accepting it);
   - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.

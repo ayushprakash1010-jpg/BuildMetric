@@ -69,6 +69,7 @@ from buildmetric.app.auth import (
     session_view,
     user_of,
 )
+from buildmetric.app.checker import readiness as check_readiness
 from buildmetric.app.checker import run_checks
 from buildmetric.app.checker import view as check_view
 from buildmetric.app.copilot import Copilot, CopilotBusy
@@ -105,7 +106,7 @@ from buildmetric.geometry.models import DrawingEdit
 from buildmetric.inputs import describe_errors, validate_model_data
 from buildmetric.model.building import ExternalFace
 from buildmetric.model.changes import Baseline
-from buildmetric.model.enums import Provenance, Severity, Status, Unit
+from buildmetric.model.enums import Provenance, Status, Unit
 from buildmetric.model.estimate import Estimate
 from buildmetric.model.migrations import SchemaVersionError
 from buildmetric.model.results import BlockResult, EstimateResult, Issue, TakeoffResult
@@ -1584,7 +1585,12 @@ def create_app(
 
     @app.get("/api/projects/{pid}/preflight", dependencies=[need("project.read")])
     def preflight(pid: str) -> dict[str, Any]:
-        return _preflight(store, pid)
+        """What stands between the project and a workbook to issue: the check before issue's
+        findings, as the Check tab lists them, counted (``checker.readiness``). Nothing is sent
+        and nothing is changed."""
+        checked = run_checks(store, pid, take_off(store, pid))
+        run, _ = runs.latest(pid, "check")
+        return check_readiness(checked, check_view(store, pid, checked, run))
 
     # -- takeoff -------------------------------------------------------------------------------
 
@@ -3655,64 +3661,6 @@ def _estimate_result_view(result: EstimateResult) -> dict[str, Any]:
         "consumption": None
         if result.consumption is None
         else result.consumption.model_dump(mode="json"),
-    }
-
-
-def _preflight(store: Store, pid: str) -> dict[str, Any]:
-    """What stands between the model and a workbook that can be issued."""
-    blocking: list[str] = []
-    warnings: list[str] = []
-    try:
-        result = _run(store, pid)
-    except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, dict) else {"problems": [str(exc.detail)]}
-        return {
-            "ready": False,
-            "blocking": detail.get("problems", []),
-            "warnings": [],
-            "counts": {},
-        }
-    result, lapsed = apply_review(result, store.review(pid))
-    lines = list(result.all_lines())
-    by_status: dict[str, int] = {}
-    for ln in lines:
-        by_status[ln.status.value] = by_status.get(ln.status.value, 0) + 1
-    missing = by_status.get(Status.MISSING_INFO.value, 0) + by_status.get(
-        Status.UNSUPPORTED.value, 0
-    )
-    if missing:
-        blocking.append(
-            f"{missing} line(s) have no quantity (MISSING INFO): they are left out of the totals."
-        )
-    errors = [i for i in result.issues if i.severity == Severity.ERROR]
-    blocking += [f"{i.code}: {i.message}" for i in errors]
-    review = by_status.get(Status.NEEDS_REVIEW.value, 0)
-    if review:
-        warnings.append(f"{review} line(s) NEED REVIEW and are not verified.")
-    unverified = sum(1 for ln in lines if ln.status != Status.VERIFIED and ln.quantity is not None)
-    if unverified:
-        warnings.append(f"{unverified} of {len(lines)} line(s) are not verified by a reviewer.")
-    if lapsed:
-        warnings.append(
-            f"{lapsed} earlier verification(s) no longer match: those lines changed since."
-        )
-    if result.ruleset.status != "CONFIRMED":
-        warnings.append(
-            f"Rule set {result.ruleset.ref} is {result.ruleset.status}: an engineer has not "
-            "confirmed its measurement conventions."
-        )
-    warnings += [f"{i.code}: {i.message}" for i in result.issues if i.severity == Severity.WARNING][
-        :20
-    ]
-    meta = store.meta(pid)
-    unapplied = [d["filename"] for d in meta["drawings"] if not d.get("level")]
-    if unapplied:
-        warnings.append(f"{len(unapplied)} drawing(s) were not applied to a level.")
-    return {
-        "ready": not blocking,
-        "blocking": blocking,
-        "warnings": warnings,
-        "counts": {"lines": len(lines), **by_status},
     }
 
 

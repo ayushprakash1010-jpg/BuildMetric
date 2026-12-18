@@ -24,7 +24,10 @@ const state = {
   saving: Promise.resolve(),
   timer: null,
   drawingId: null,
-  result: null,
+  result: null, // the takeoff of the model as last saved; dropped by every save (modelChanged)
+  readiness: null, // GET /preflight: the check before issue, counted (the next-step guide)
+  takeoffFilter: { show: "all", text: "" }, // the lines and items the Takeoff tab lists
+  itemFocus: null, // BOQ code of the takeoff item to mark when the Takeoff tab opens
   openItems: new Set(),
   evidence: null, // entity id -> {drawing, page, boxes}; null until loaded
   focus: null, // boxes to highlight when the drawing view opens
@@ -205,6 +208,7 @@ function flush(reason) {
       const q = reason ? `?reason=${encodeURIComponent(reason)}` : "";
       const r = await api("PUT", projectUrl(`/model${q}`), state.model);
       state.problems = r.problems;
+      modelChanged();
       renderProblems();
       setSaveState("Saved");
       // The open view shows values the server computes from the saved model: fetch them again.
@@ -215,6 +219,57 @@ function flush(reason) {
     }
   });
   return state.saving;
+}
+
+// Every save of the model (or a model the server replaced: an apply, an upload, a restore)
+// makes the takeoff shown out of date: it is dropped, and the Takeoff tab measures again.
+let modelSaves = 0;
+
+function modelChanged() {
+  modelSaves++;
+  state.result = null;
+  if (state.readiness) state.readiness.stale = true;
+  refreshReadiness();
+}
+
+/** The takeoff of the model as saved now; kept as state.result unless the model is saved again
+ *  while it runs (that one is of the model before). */
+async function takeoffNow() {
+  await flush();
+  const saves = modelSaves;
+  const r = await api("POST", projectUrl("/takeoff"));
+  if (saves === modelSaves) state.result = r;
+  return r;
+}
+
+// What stands between the project and a workbook to issue, as the server's check before issue
+// counts it (GET /preflight, the findings of the Check tab): the next-step guide shows it. One
+// request at a time; asked for meanwhile, it is asked once more when that one answers.
+let readinessBusy = false;
+let readinessAgain = false;
+
+async function refreshReadiness() {
+  if (!state.pid || needsSignIn()) return;
+  if (readinessBusy) {
+    readinessAgain = true;
+    return;
+  }
+  readinessBusy = true;
+  const pid = state.pid;
+  try {
+    const r = await api("GET", projectUrl("/preflight"));
+    if (state.pid === pid) state.readiness = r;
+  } catch {
+    if (state.pid === pid) state.readiness = null; // the guide says it could not tell
+  } finally {
+    readinessBusy = false;
+  }
+  if (readinessAgain) {
+    readinessAgain = false;
+    refreshReadiness();
+    return;
+  }
+  renderProjectGuide();
 }
 
 /** Saves at once and keeps a version in the history (imports, accepted suggestions...). */
@@ -307,10 +362,13 @@ async function route() {
         await leaveEstimate();
         showLoading();
         await loadProject(parts[1]);
-        state.result = null;
         state.evidence = null;
         state.revisionNotice = null;
         state.selected.clear();
+        // Items to open stay: an estimate's block total or a baseline's line opens them there.
+        state.takeoffFilter = { show: "all", text: "" };
+      } else {
+        refreshReadiness(); // what a tab did (a drawing read again, findings set aside) counts
       }
       state.tab = TABS.includes(parts[2]) ? parts[2] : "project";
       state.drawingId = parts[3] || null;
@@ -353,12 +411,14 @@ async function leaveEstimate() {
 }
 
 async function loadProject(pid) {
+  if (state.pid !== pid) state.readiness = null; // another project's
   state.pid = pid;
   const r = await api("GET", projectUrl());
   state.meta = r.meta;
   state.model = r.model;
   state.problems = r.problems;
   setSaveState("");
+  modelChanged();
 }
 
 function go(tab, extra) {
@@ -493,8 +553,12 @@ function renderProjectGuide() {
   );
   const boq = m.boq_items || [];
   const finishItems = boq.filter((i) => ROOM_CALCULATORS.includes(i.calculator) && i.finish);
-  const missingFinishes = finishItems.length && rooms.some((r) => finishItems.some((i) => !r.finishes?.[i.calculator]));
+  // A room with no finish at all is measured by no finish item. A room without one finish (no
+  // dado in an office) is often right: the check before issue lists the rooms no item measures.
+  const bare = finishItems.length ? rooms.filter((r) => !Object.values(r.finishes || {}).some(Boolean)) : [];
   const unapplied = drawings.filter((d) => d.kind !== "elevation" && !d.applied);
+  // Past the model's own steps, the server's check before issue says what is left (/preflight).
+  const ready = state.readiness;
 
   let text = "";
   let cls = "guide-step";
@@ -514,22 +578,34 @@ function renderProjectGuide() {
   } else if (boq.some((i) => !i.calculator)) {
     text = "Next: Map remaining BOQ items to calculators";
     targets = [["prepare", "Open Prepare (AI)"], ["boq", "Open BOQ items"]];
-  } else if (missingFinishes) {
-    text = "Next: Assign finishes to rooms matching mapped BOQ keys";
+  } else if (bare.length) {
+    text = `Next: Assign finishes to ${bare.length} room(s) that have none`;
     targets = [["prepare", "Open Prepare (AI)"], ["rooms", "Open Rooms"]];
   } else if ((state.problems || []).length) {
     text = `Next: Fix ${state.problems.length} problem(s) above so Takeoff can run`;
     targets = [["check", "Open Check"], ["takeoff", "Open Takeoff"]];
-  } else if (!state.result) {
-    text = "Next: Run Takeoff to compute quantities";
-    targets = [["takeoff", "Open Takeoff"]];
-  } else if (state.result.items.some((it) => it.lines.some((ln) => ln.status === "NEEDS_REVIEW")) || state.meta.ruleset?.status !== "CONFIRMED") {
-    text = "Next: Review NEEDS REVIEW lines, confirm ruleset, and run Check before issue";
+  } else if (!ready || (ready.stale && ready.issue_ready)) {
+    // Never "ready" from an answer about the model before the last save.
+    text = "Checking what is left before issue…";
+    cls = "guide-wait";
+    targets = [["check", "Open Check"]];
+  } else if (!ready.ready) {
+    const n = ready.counts.block || ready.blocking.length;
+    text = `Next: Fix ${n} finding(s) that must be fixed: lines are left out of the totals until then`;
     targets = [["check", "Open Check"], ["takeoff", "Open Takeoff"]];
+  } else if (!ready.issue_ready) {
+    const todo = [];
+    if (!ready.counts.lines) todo.push("measure something (no BOQ item has a line yet)");
+    if (ready.counts.unverified) todo.push(`verify ${ready.counts.unverified} of ${ready.counts.lines} line(s)`);
+    if (ready.ruleset && ready.ruleset.status !== "CONFIRMED") todo.push("confirm the rule set");
+    if (ready.warnings.length) todo.push(`look at ${ready.warnings.length} finding(s) to check`);
+    text = `Next before issue: ${todo.join(", ")}`;
+    targets = [["check", "Open Check"], ["takeoff", "Open Takeoff"]];
+    if (ready.ruleset && ready.ruleset.status !== "CONFIRMED") targets.push(["project", "Open Project (rule set)"]);
   } else {
-    text = "Ready: Export verified Excel workbook on Takeoff";
+    text = "Ready to issue: every line verified, the rule set confirmed, nothing left to check";
     cls = "guide-ready";
-    targets = [["takeoff", "Open Takeoff"]];
+    targets = [["takeoff", "Open Takeoff to export"]];
   }
 
   const actions = targets.filter(([tab]) => tab !== state.tab).map(([tab, label]) =>
@@ -550,9 +626,9 @@ async function applyDrawingToModel(drawingId, level, extra = {}) {
     state.model = r.model;
     state.problems = r.problems;
     state.evidence = null;
-    state.result = null;
-    renderProblems();
     state.meta = (await api("GET", projectUrl())).meta;
+    modelChanged();
+    renderProblems();
     await evidence();
     return r;
   };
@@ -600,10 +676,10 @@ function entriesAt(drawingId, boxes) {
 }
 
 // The takeoff lines measured from these model entries (null until a takeoff has run).
-function linesFrom(ids) {
-  if (!state.result) return null;
+function linesFrom(ids, result = state.result) {
+  if (!result) return null;
   const wanted = new Set(ids);
-  return state.result.items.flatMap((item) => item.lines.filter((ln) => ln.sources.some((src) => wanted.has(src))).map((ln) => ({ item, ln })));
+  return result.items.flatMap((item) => item.lines.filter((ln) => ln.sources.some((src) => wanted.has(src))).map((ln) => ({ item, ln })));
 }
 
 // The tab that lists a model entry, and going there with its row marked.
@@ -627,15 +703,56 @@ function tabOf(id) {
   return "openings";
 }
 
+// Going to the tab open already changes no address: the tab is drawn again, with the row marked.
+function goOrRender(tab) {
+  if (state.tab === tab && !state.drawingId) render();
+  else go(tab);
+}
+
 function showRow(id) {
   state.rowFocus = id;
-  go(tabOf(id));
+  goOrRender(tabOf(id));
 }
 
 function showLines(found) {
   for (const { item } of found) state.openItems.add(item.code);
   state.lineFocus = new Set(found.map(({ ln }) => ln.id));
-  go("takeoff");
+  state.takeoffFilter = { show: "all", text: "" }; // a filter could hide them
+  goOrRender("takeoff");
+}
+
+/** Opens a BOQ item's lines in the Takeoff tab, the item marked and scrolled to. */
+function openItem(code) {
+  state.openItems.add(String(code));
+  state.itemFocus = String(code);
+  state.takeoffFilter = { show: "all", text: "" };
+  goOrRender("takeoff");
+}
+
+// Model entries a finding or an issue can open the row of.
+const ENTRY_LISTS = ["rooms", "beams", "walls", "external_faces", "openings", "footings", "columns", "frame_beams", "slabs", "staircases", "extra_height_areas", "bar_groups"];
+const TYPE_LISTS = ["opening_types", "footing_types", "column_types"];
+const inModel = (id) => ENTRY_LISTS.some((k) => (state.model[k] || []).some((e) => e.id === id))
+  || TYPE_LISTS.some((k) => (state.model[k] || []).some((t) => t.tag === id));
+
+/** Where a finding of the Check tab, or an issue of the takeoff, points: the place on a drawing,
+ *  the BOQ items' lines, the model entry's row (and its place), else the tab that holds it. */
+function jumpButtons({ drawing = null, boxes = [], items = [], targets = [], tab = null }) {
+  const out = [];
+  if (drawing && boxes.length) {
+    out.push(h("button", { class: "small", onclick: () => { state.focus = boxes; go("drawings", drawing); } }, "Show on drawing"));
+  }
+  for (const code of items.slice(0, 3)) {
+    out.push(h("button", { class: "small", title: "Open the item's lines in the Takeoff tab", onclick: () => openItem(code) }, `Item ${code}`));
+  }
+  const ids = drawing ? [] : targets.filter(inModel);
+  if (ids.length) {
+    out.push(h("button", { class: "small", title: "Open its row", onclick: () => showRow(ids[0]) }, `Open ${ids[0]}`));
+    if (ids.some((id) => state.evidence?.[id])) out.push(h("button", { class: "small", title: "Show on the drawing", onclick: () => showOnDrawing(ids) }, "◎"));
+  }
+  const label = document.querySelector(`#tabs a[data-tab="${tab}"]`)?.textContent || tab;
+  if (tab && !out.length && tab !== state.tab) out.push(h("button", { class: "small", onclick: () => go(tab) }, `Open the ${label} tab`));
+  return out;
 }
 
 function evidenceButton(idOf) {
@@ -1130,6 +1247,7 @@ function viewProject() {
       state.model = r.model;
       state.problems = r.problems;
       state.evidence = null;
+      modelChanged();
       render();
     } catch (e) {
       alert(e.message);
@@ -1171,6 +1289,7 @@ function rulesetPanel() {
     try {
       await flush();
       show(await api(method, projectUrl(path), body, isForm));
+      modelChanged(); // the lines' statuses and the rule set of the takeoff shown are not these
     } catch (e) {
       alert(e.message);
     }
@@ -1411,8 +1530,7 @@ function drawingReview(entry, ex) {
   };
   const runTakeoff = async () => {
     try {
-      await flush();
-      state.result = await api("POST", projectUrl("/takeoff"));
+      await takeoffNow();
       drawSelection();
     } catch (e) {
       alert(e.detail?.problems?.length ? `${e.message}:\n${e.detail.problems.slice(0, 8).join("\n")}` : e.message);
@@ -1854,7 +1972,7 @@ function elevationProposalsPanel(entry, ex, view) {
       state.model = r.model;
       state.problems = r.problems;
       state.evidence = null;
-      state.result = null;
+      modelChanged();
       renderProblems();
       await evidence();
       state.meta = (await api("GET", projectUrl())).meta;
@@ -4650,13 +4768,13 @@ async function viewReinforcement() {
   };
   const openLines = async (g) => {
     // The takeoff of the model as it is now (an earlier one may predate these bars).
+    let result;
     try {
-      await flush();
-      state.result = await api("POST", projectUrl("/takeoff"));
+      result = await takeoffNow();
     } catch (e) {
       return alert(e.detail?.problems?.length ? `${e.message}:\n${e.detail.problems.slice(0, 8).join("\n")}` : e.message);
     }
-    const found = linesFrom([g.id]);
+    const found = linesFrom([g.id], result);
     if (!found.length) return alert(`No measurement line weighs bar group ${g.id}: add a reinforcement item (BOQ items, in MT or Kg) for ${g.dia_mm ?? "its"} mm bars, then run the takeoff.`);
     showLines(found);
   };
@@ -4974,7 +5092,7 @@ async function viewReinforcement() {
       h("h3", {}, "Steel items"),
       table(["BOQ no.", "Description", "Unit", "Diameters", "Total", "MT", "Status"], st.items.map((i) => h(
         "tr",
-        { class: "clickable", title: "Open the item in the takeoff", onclick: () => { state.openItems.add(i.code); go("takeoff"); } },
+        { class: "clickable", title: "Open the item in the takeoff", onclick: () => openItem(i.code) },
         h("td", {}, i.code),
         h("td", {}, i.description),
         h("td", {}, i.unit),
@@ -5466,21 +5584,31 @@ function boqSuggestions(suggestions) {
 // Takeoff, review and export
 
 async function viewTakeoff() {
+  const seq = renderSeq;
   const out = h("div");
   const pre = h("div");
+  // The takeoff shown is of the model as saved: an edit not saved yet is saved first, and every
+  // save drops the takeoff of the model before it (modelChanged), so it is measured again.
+  await flush();
   await evidence();
+  if (seq !== renderSeq) return null; // another tab was asked for meanwhile
+  let runs = 0;
   const run = async () => {
-    await flush();
+    const mine = ++runs;
     out.replaceChildren(h("p", { class: "muted" }, "Running…"));
     try {
-      state.result = await api("POST", projectUrl("/takeoff"));
-      out.replaceChildren(...resultView(state.result));
+      const r = await takeoffNow();
+      if (mine !== runs || seq !== renderSeq) return; // a later run, or another tab, has the page
+      out.replaceChildren(...resultView(r));
     } catch (e) {
+      if (mine !== runs || seq !== renderSeq) return;
       state.result = null;
       const problems = e.detail?.problems || [];
       out.replaceChildren(panel("The takeoff cannot run yet", h("p", { class: "err" }, e.message), problems.length ? h("ul", { class: "issues" }, problems.map((p) => h("li", {}, p))) : null));
     }
   };
+  // A save made while this tab shows (the Copilot's changes, another window) measures again.
+  state.afterSave = run;
   const failed = h("p", { class: "err" });
   const fetchFile = async (path, fallback) => {
     failed.textContent = "";
@@ -5502,15 +5630,32 @@ async function viewTakeoff() {
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
   };
   const download = () => fetchFile(`/export.xlsx${exportProfileQuery()}`, "measurement.xlsx");
+  // What the check before issue finds, counted by the server (the Check tab's findings): the
+  // same answer the next-step guide shows.
   const exportCheck = async () => {
     await flush();
-    const p = await api("GET", projectUrl("/preflight"));
+    let p;
+    try {
+      p = await api("GET", projectUrl("/preflight"));
+    } catch (e) {
+      return alert(e.message);
+    }
+    state.readiness = p;
+    renderProjectGuide();
+    const c = p.counts || {};
+    const title = p.issue_ready ? "Ready to issue" : p.ready ? "Can be exported, but not ready to issue yet" : "Not ready to issue";
+    const facts = [
+      c.lines ? `${c.VERIFIED || 0} of ${c.lines} line(s) verified by a reviewer` : "No line is measured yet",
+      p.ruleset ? `rule set ${p.ruleset.ref}: ${p.ruleset.status.replace("_", " ")}` : null,
+      c.seen ? `${c.seen} finding(s) set aside on the Check tab` : null,
+    ].filter(Boolean);
     pre.replaceChildren(panel(
-      p.ready ? "Ready to export" : "Not ready to issue",
+      title,
+      h("p", { class: "notes" }, `${facts.join(" · ")}.`),
       p.blocking.length ? [h("h3", { class: "err" }, "Must be fixed"), h("ul", { class: "issues" }, p.blocking.map((b) => h("li", {}, b)))] : null,
       p.warnings.length ? [h("h3", {}, "Check before issuing"), h("ul", { class: "issues" }, p.warnings.map((w) => h("li", {}, w)))] : null,
       h("div", { class: "row" },
-        h("button", { class: p.ready ? "primary" : null, onclick: () => { pre.replaceChildren(); download(); }, disabled: !p.counts?.lines }, p.ready ? "Download Excel" : "Download anyway (marked as draft lines)"),
+        h("button", { class: p.ready ? "primary" : null, onclick: () => { pre.replaceChildren(); download(); }, disabled: !c.lines }, p.ready ? "Download Excel" : "Download anyway (marked as draft lines)"),
         h("button", { onclick: () => go("check") }, "Open the full check"),
         h("button", { onclick: () => pre.replaceChildren() }, "Close")),
     ));
@@ -5520,7 +5665,7 @@ async function viewTakeoff() {
   return [
     panel(
       "Takeoff",
-      h("p", { class: "hint" }, "Quantities are computed by the takeoff engine from the model, using the rule set. Lines marked NEEDS REVIEW or MISSING INFO say why; MISSING INFO lines are left out of the totals until the input is given. Tick lines you have checked against the drawing and verify them; a verification lapses if the line changes."),
+      h("p", { class: "hint" }, "Quantities are computed by the takeoff engine from the model as saved, using the rule set; they are measured again after every change. Lines marked NEEDS REVIEW or MISSING INFO say why; MISSING INFO lines are left out of the totals until the input is given. Tick lines you have checked against the drawing and verify them; a verification lapses if the line changes."),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: run }, "Run takeoff"), profilePicker(), h("button", { onclick: exportCheck }, "Export Excel…"), h("button", { onclick: () => fetchFile("/markup.pdf", "markup.pdf"), title: "The drawings with every room, wall and opening read from them outlined and labelled with the Refs of the lines that use it" }, "Marked-up drawing (PDF)"), h("a", { class: "button", href: projectUrl("/model.yaml") }, "Download model.yaml")),
       failed,
     ),
@@ -5534,63 +5679,163 @@ async function verifyLines(fingerprints, verified) {
   try {
     await api("POST", projectUrl("/review"), { fingerprints, verified });
     state.selected.clear();
-    state.result = await api("POST", projectUrl("/takeoff"));
+    await takeoffNow();
+    refreshReadiness();
     render();
   } catch (e) {
     alert(e.message);
   }
 }
 
+// The lines the Takeoff tab lists (state.takeoffFilter.show). "Not verified" counts as the check
+// before issue does: a line with a quantity that no reviewer verified.
+const TAKEOFF_SHOWS = {
+  all: ["Every line", () => true],
+  attention: ["To look at (MISSING INFO, NEEDS REVIEW, UNSUPPORTED)", (ln) => ["MISSING_INFO", "NEEDS_REVIEW", "UNSUPPORTED"].includes(ln.status)],
+  unverified: ["Not verified", (ln) => ln.status !== "VERIFIED" && ln.quantity !== null],
+  MISSING_INFO: ["MISSING INFO", (ln) => ln.status === "MISSING_INFO"],
+  NEEDS_REVIEW: ["NEEDS REVIEW", (ln) => ln.status === "NEEDS_REVIEW"],
+  VERIFIED: ["VERIFIED", (ln) => ln.status === "VERIFIED"],
+};
+
 function resultView(r) {
+  const f = state.takeoffFilter;
   const body = h("tbody");
+  const count = h("span", { class: "muted takeoff-count" });
+  const issuesBox = h("div");
   const verifiable = (ln) => ["CALCULATED", "NEEDS_REVIEW"].includes(ln.status) && ln.quantity !== null;
-  for (const item of r.items) {
-    const open = state.openItems.has(item.code);
-    const verifiedCount = item.lines.filter((ln) => ln.status === "VERIFIED").length;
-    body.append(h(
-      "tr",
-      { class: "clickable", onclick: () => { open ? state.openItems.delete(item.code) : state.openItems.add(item.code); render(); } },
-      h("td", {}, open ? "▾ " : "▸ ", item.code),
-      h("td", {}, item.description),
-      h("td", {}, item.unit),
-      h("td", { class: "num total" }, item.total),
-      h("td", {}, Object.entries(item.level_totals).map(([k, v]) => `${k}: ${v}`).join("  ")),
-      h("td", { class: "nowrap" }, badge(item.status), h("span", { class: "prov" }, ` ${verifiedCount}/${item.lines.length} verified`)),
-    ));
-    if (open) {
-      const lineRows = item.lines.map((ln) => h(
+  const allLines = r.items.flatMap((item) => item.lines);
+  const words = () => f.text.trim().toLowerCase();
+  const itemShown = (item) => !words() || `${item.code} ${item.description}`.toLowerCase().includes(words());
+  const lineShown = () => (TAKEOFF_SHOWS[f.show] || TAKEOFF_SHOWS.all)[1];
+
+  const lineRow = (ln) => h(
+    "tr",
+    { class: state.lineFocus?.has(ln.id) ? "focus" : null },
+    h("td", {}, allowed("project.verify") && (verifiable(ln) || ln.status === "VERIFIED")
+      ? h("input", { type: "checkbox", checked: state.selected.has(ln.fingerprint), onchange: (e) => (e.target.checked ? state.selected.add(ln.fingerprint) : state.selected.delete(ln.fingerprint)) })
+      : null),
+    h("td", {}, ln.level),
+    h("td", {}, ln.sources.some((src) => state.evidence?.[src])
+      ? h("a", { title: "Show what it was measured from on the drawing", onclick: () => showOnDrawing(ln.sources.filter((src) => state.evidence?.[src])) }, ln.description || ln.location)
+      : ln.description || h("span", { class: "muted" }, ln.location),
+      LINE_FORMS[ln.form] ? h("span", { class: "prov" }, ` · ${LINE_FORMS[ln.form]}`) : null,
+      ln.derived_from ? h("span", { class: "prov" }, ` · L = total of item ${ln.derived_from.item}${ln.derived_from.group ? ` (${ln.derived_from.group})` : ""}`) : null),
+    ...[ln.nos, ln.length_m, ln.breadth_m, ln.height_m, ln.quantity].map((v) => h("td", { class: "num" }, fmt(v))),
+    h("td", { class: "nowrap" }, badge(ln.status), ln.verified_by ? h("span", { class: "prov", title: "Verified by" }, ` ${ln.verified_by}`) : null),
+    h("td", { class: "nowrap" }, ln.sources.some((src) => state.evidence?.[src]) ? h("button", { class: "small", title: "Show on the drawing", onclick: () => showOnDrawing(ln.sources) }, "◎") : null,
+      ln.bar_dia_mm !== null && ln.bar_dia_mm !== undefined ? [" ", h("button", { class: "small", title: "The bar groups this line weighs, in the Reinforcement tab", onclick: () => showBars({ level: ln.level, dia: ln.bar_dia_mm }) }, "Bars")] : null),
+    h("td", { class: "notes" }, ln.notes.join(" ")),
+  );
+
+  // The items and lines are drawn again in place when a filter changes or an item opens: the
+  // filter keeps the focus while typing.
+  const drawBody = () => {
+    const rows = [];
+    let items = 0;
+    let lines = 0;
+    for (const item of r.items) {
+      if (!itemShown(item)) continue;
+      const shown = item.lines.filter(lineShown());
+      if (f.show !== "all" && !shown.length) continue;
+      items++;
+      lines += shown.length;
+      const code = String(item.code);
+      const open = state.openItems.has(code);
+      const verifiedCount = item.lines.filter((ln) => ln.status === "VERIFIED").length;
+      rows.push(h(
         "tr",
-        { class: state.lineFocus?.has(ln.id) ? "focus" : null },
-        h("td", {}, allowed("project.verify") && (verifiable(ln) || ln.status === "VERIFIED")
-          ? h("input", { type: "checkbox", checked: state.selected.has(ln.fingerprint), onchange: (e) => (e.target.checked ? state.selected.add(ln.fingerprint) : state.selected.delete(ln.fingerprint)) })
-          : null),
-        h("td", {}, ln.level),
-        h("td", {}, ln.sources.some((src) => state.evidence?.[src])
-          ? h("a", { title: "Show what it was measured from on the drawing", onclick: () => showOnDrawing(ln.sources.filter((src) => state.evidence?.[src])) }, ln.description || ln.location)
-          : ln.description || h("span", { class: "muted" }, ln.location),
-          LINE_FORMS[ln.form] ? h("span", { class: "prov" }, ` · ${LINE_FORMS[ln.form]}`) : null,
-          ln.derived_from ? h("span", { class: "prov" }, ` · L = total of item ${ln.derived_from.item}${ln.derived_from.group ? ` (${ln.derived_from.group})` : ""}`) : null),
-        ...[ln.nos, ln.length_m, ln.breadth_m, ln.height_m, ln.quantity].map((v) => h("td", { class: "num" }, fmt(v))),
-        h("td", { class: "nowrap" }, badge(ln.status), ln.verified_by ? h("span", { class: "prov", title: "Verified by" }, ` ${ln.verified_by}`) : null),
-        h("td", { class: "nowrap" }, ln.sources.some((src) => state.evidence?.[src]) ? h("button", { class: "small", title: "Show on the drawing", onclick: () => showOnDrawing(ln.sources) }, "◎") : null,
-          ln.bar_dia_mm !== null && ln.bar_dia_mm !== undefined ? [" ", h("button", { class: "small", title: "The bar groups this line weighs, in the Reinforcement tab", onclick: () => showBars({ level: ln.level, dia: ln.bar_dia_mm }) }, "Bars")] : null),
-        h("td", { class: "notes" }, ln.notes.join(" ")),
+        { class: `clickable${state.itemFocus === code ? " focus" : ""}`, "data-item": code, onclick: () => { open ? state.openItems.delete(code) : state.openItems.add(code); drawBody(); } },
+        h("td", {}, open ? "▾ " : "▸ ", item.code),
+        h("td", {}, item.description),
+        h("td", {}, item.unit),
+        h("td", { class: "num total" }, item.total),
+        h("td", {}, Object.entries(item.level_totals).map(([k, v]) => `${k}: ${v}`).join("  ")),
+        h("td", { class: "nowrap" }, badge(item.status), h("span", { class: "prov" }, ` ${verifiedCount}/${item.lines.length} verified`)),
       ));
-      body.append(h("tr", { class: "sub" }, h("td", { colspan: 6 },
-        h("table", {}, h("thead", {}, h("tr", {}, ["", "Level", "Description", "Nos", "L", "B", "H", "Qty", "Status", "", "Notes"].map((t) => h("th", { class: ["Nos", "L", "B", "H", "Qty"].includes(t) ? "num" : null }, t)))), h("tbody", {}, lineRows)),
+      if (!open) continue;
+      rows.push(h("tr", { class: "sub" }, h("td", { colspan: 6 },
+        f.show !== "all" ? h("p", { class: "notes" }, `${shown.length} of ${item.lines.length} line(s) shown: ${TAKEOFF_SHOWS[f.show][0]}.`) : null,
+        h("table", {}, h("thead", {}, h("tr", {}, ["", "Level", "Description", "Nos", "L", "B", "H", "Qty", "Status", "", "Notes"].map((t) => h("th", { class: ["Nos", "L", "B", "H", "Qty"].includes(t) ? "num" : null }, t)))), h("tbody", {}, shown.map(lineRow))),
         allowed("project.verify") && h("div", { class: "row", style: "margin-top:6px" },
           h("button", { class: "small", onclick: () => verifyLines(item.lines.filter((ln) => state.selected.has(ln.fingerprint)).map((ln) => ln.fingerprint), true) }, "Verify ticked"),
           h("button", { class: "small", onclick: () => verifyLines(item.lines.filter((ln) => ln.status === "CALCULATED" && ln.quantity !== null).map((ln) => ln.fingerprint), true) }, "Verify all CALCULATED lines"),
           h("button", { class: "small", onclick: () => verifyLines(item.lines.filter((ln) => state.selected.has(ln.fingerprint) && ln.status === "VERIFIED").map((ln) => ln.fingerprint), false) }, "Remove verification of ticked")),
       )));
     }
-  }
-  const issues = ["ERROR", "WARNING", "INFO"].flatMap((sev) => r.issues.filter((i) => i.severity === sev));
-  if (state.lineFocus) {
-    // Lines asked for from the drawing: shown, then forgotten.
+    if (!rows.length) rows.push(h("tr", {}, h("td", { colspan: 6, class: "muted" }, "No item has lines that match the filter.")));
+    setChildren(body, rows);
+    const filtered = f.show !== "all" || words();
+    count.textContent = filtered ? `Showing ${items} of ${r.items.length} item(s)${f.show !== "all" ? `, ${lines} of ${allLines.length} line(s)` : ""}.` : "";
+    drawIssues();
+  };
+
+  // The takeoff's issues, with where each points (as the Check tab's findings): an item's lines,
+  // an entry's row. Filtered by words, those about other items only are left out.
+  const issueItems = (i) => [...new Set(i.entities.filter((e) => e.startsWith("boq:")).map((e) => e.slice(4)))]
+    .filter((code) => r.items.some((it) => String(it.code) === code));
+  const drawIssues = () => {
+    const all = ["ERROR", "WARNING", "INFO"].flatMap((sev) => r.issues.filter((i) => i.severity === sev));
+    const shown = words()
+      ? all.filter((i) => {
+        const codes = issueItems(i);
+        return !codes.length || codes.some((code) => itemShown(r.items.find((it) => String(it.code) === code)));
+      })
+      : all;
+    setChildren(issuesBox, panel(
+      `Issues (${r.issues.length})`,
+      shown.length < all.length ? h("p", { class: "notes" }, `${all.length - shown.length} issue(s) about other items are not shown (Item filter).`) : null,
+      shown.length
+        ? table(["", "Code", "Message", ""], shown.map((i) => h(
+          "tr",
+          { "data-code": i.code },
+          h("td", {}, badge(i.severity)),
+          h("td", {}, i.code),
+          h("td", {}, i.message),
+          h("td", { class: "nowrap" }, h("div", { class: "row" }, jumpButtons({
+            items: issueItems(i),
+            targets: i.entities.filter((e) => !e.startsWith("boq:")),
+            tab: i.code === "RULESET_UNCONFIRMED" ? "project" : null,
+          }))),
+        )))
+        : h("p", { class: "muted" }, "No issues."),
+    ));
+  };
+
+  const counted = (key) => allLines.filter(TAKEOFF_SHOWS[key][1]).length;
+  const show = h(
+    "select",
+    {
+      "aria-label": "Lines to show",
+      onchange: () => {
+        f.show = show.value;
+        // The items with lines of the kind asked for are opened, to show those lines.
+        if (f.show !== "all") for (const item of r.items) if (item.lines.some(TAKEOFF_SHOWS[f.show][1])) state.openItems.add(String(item.code));
+        drawBody();
+      },
+    },
+    Object.entries(TAKEOFF_SHOWS).map(([key, [label]]) => h("option", { value: key, selected: key === f.show }, key === "all" ? `${label} (${allLines.length})` : `${label} (${counted(key)})`)),
+  );
+  const text = h("input", {
+    type: "search",
+    "aria-label": "Items to show",
+    placeholder: "BOQ no. or words of the description",
+    value: f.text,
+    style: "width:260px",
+    oninput: () => {
+      f.text = text.value;
+      drawBody();
+    },
+  });
+  const clear = h("button", { class: "small", type: "button", onclick: () => { f.show = "all"; f.text = ""; show.value = "all"; text.value = ""; drawBody(); } }, "Show everything");
+  drawBody();
+
+  if (state.lineFocus || state.itemFocus) {
+    // Lines or an item asked for (from the drawing, the Check tab, an issue): shown, then forgotten.
     setTimeout(() => {
       document.querySelector("#main tr.focus")?.scrollIntoView({ block: "center" });
       state.lineFocus = null;
+      state.itemFocus = null;
     }, 0);
   }
   return [
@@ -5598,15 +5843,11 @@ function resultView(r) {
       "Abstract",
       h("p", { class: "notes" }, `Engine ${r.engine_version} · rule set ${r.ruleset.ref} `, badge(r.ruleset.status === "CONFIRMED" ? "CALCULATED" : "NEEDS_REVIEW"), ` ${r.ruleset.status}`),
       r.verifications_lapsed ? h("p", { class: "err" }, `${r.verifications_lapsed} earlier verification(s) no longer match: those lines changed since they were checked.`) : null,
+      h("div", { class: "row takeoff-filter" }, field("Show", show), field("Item", text), clear, count),
       h("table", {}, h("thead", {}, h("tr", {}, ["BOQ no.", "Description", "Unit", "Quantity", "By level", "Status"].map((t) => h("th", { class: t === "Quantity" ? "num" : null }, t)))), body),
     ),
     r.bbs ? barSchedulePanel(r) : null,
-    panel(
-      `Issues (${r.issues.length})`,
-      issues.length
-        ? table(["", "Code", "Message"], issues.map((i) => h("tr", {}, h("td", {}, badge(i.severity)), h("td", {}, i.code), h("td", {}, i.message))))
-        : h("p", { class: "muted" }, "No issues."),
-    ),
+    issuesBox,
   ].filter(Boolean); // spread into replaceChildren(), which would write a null as "null"
 }
 
@@ -5670,6 +5911,7 @@ async function viewCheck() {
       await flush();
       view = await api(method, projectUrl(path), body);
       draw();
+      refreshReadiness(); // the next-step guide counts what is set aside, as this tab does
       return view;
     } catch (e) {
       alert(e.message);
@@ -5791,8 +6033,6 @@ async function viewCheck() {
       f.boxes.map((b) => s("rect", { class: "ov-highlight", x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1] })),
     );
   };
-  const inModel = (id) => ["rooms", "beams", "walls", "external_faces", "openings", "footings", "columns", "frame_beams", "slabs", "staircases", "extra_height_areas", "bar_groups"].some((k) => (state.model[k] || []).some((e) => e.id === id))
-    || ["opening_types", "footing_types", "column_types"].some((k) => (state.model[k] || []).some((t) => t.tag === id));
   const askCopilotFinding = (f) => {
     const about = f.items?.length ? ` (BOQ item(s) ${f.items.join(", ")})` : "";
     const reason = f.reasons?.length ? ` — ${f.reasons[0]}` : "";
@@ -5804,20 +6044,7 @@ async function viewCheck() {
     if (!copilot.sending) askCopilot(q);
   };
   const jumps = (f) => {
-    const out = [];
-    if (f.drawing && f.boxes.length) {
-      out.push(h("button", { class: "small", onclick: () => { state.focus = f.boxes; go("drawings", f.drawing); } }, "Show on drawing"));
-    }
-    for (const code of f.items.slice(0, 3)) {
-      out.push(h("button", { class: "small", title: "Open the item's lines in the Takeoff tab", onclick: () => { state.openItems.add(code); go("takeoff"); } }, `Item ${code}`));
-    }
-    const ids = f.drawing ? [] : f.targets.filter(inModel);
-    if (ids.length) {
-      out.push(h("button", { class: "small", title: "Open its row", onclick: () => showRow(ids[0]) }, `Open ${ids[0]}`));
-      if (ids.some((id) => state.evidence?.[id])) out.push(h("button", { class: "small", title: "Show on the drawing", onclick: () => showOnDrawing(ids) }, "◎"));
-    }
-    const label = document.querySelector(`#tabs a[data-tab="${f.tab}"]`)?.textContent || f.tab;
-    if (f.tab && !out.length) out.push(h("button", { class: "small", onclick: () => go(f.tab) }, `Open the ${label} tab`));
+    const out = jumpButtons(f);
     if (view.ai.enabled && view.ai.consent && allowed("project.ai") && f.severity !== "info") {
       out.push(h("button", { class: "small", title: "Ask Copilot how to resolve this finding (uses 1 AI request)", onclick: () => askCopilotFinding(f) }, "Ask Copilot"));
     }
@@ -5933,8 +6160,8 @@ async function viewHistory() {
     const r = await api("POST", projectUrl(`/history/${encodeURIComponent(v.id)}/restore`));
     state.model = r.model;
     state.problems = r.problems;
-    state.result = null;
     state.evidence = null;
+    modelChanged();
     render();
   };
   return [
@@ -8228,8 +8455,7 @@ async function decideCopilot(changes, apply) {
       refused.length ? h("ul", { class: "issues" }, refused.map(([key, why]) => h("li", { class: "warn" }, `${changes.find((c) => c.key === key)?.text ?? key}: ${why}.`))) : null,
     );
     if (d.model_changed || d.drawings.length) {
-      await loadProject(state.pid);
-      state.result = null;
+      await loadProject(state.pid); // the takeoff shown is dropped (modelChanged)
       state.evidence = null;
       render(); // the page shows the project as it is now
     }
@@ -8243,10 +8469,7 @@ async function decideCopilot(changes, apply) {
 async function openRef(r) {
   await flush();
   if (r.kind === "line") return openLine(r.ref);
-  if (r.kind === "item") {
-    state.openItems.add(r.ref);
-    return go("takeoff");
-  }
+  if (r.kind === "item") return openItem(r.ref);
   if (r.kind === "level" || r.kind === "rule") return go("project");
   if (r.kind === "drawing") return go("drawings", r.ref);
   if (r.kind === "shape") return go("drawings", r.drawing);
@@ -8255,14 +8478,15 @@ async function openRef(r) {
 }
 
 async function openLine(ref) {
-  if (!state.result) {
+  let result = state.result;
+  if (!result) {
     try {
-      state.result = await api("POST", projectUrl("/takeoff"));
+      result = await takeoffNow();
     } catch (e) {
       return alert(e.message);
     }
   }
-  const found = state.result.items.flatMap((item) => item.lines.filter((ln) => ln.id === ref).map((ln) => ({ item, ln })));
+  const found = result.items.flatMap((item) => item.lines.filter((ln) => ln.id === ref).map((ln) => ({ item, ln })));
   if (!found.length) return alert(`${ref} is not in the takeoff now.`);
   showLines(found);
 }

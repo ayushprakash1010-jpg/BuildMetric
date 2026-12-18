@@ -324,6 +324,92 @@ def test_setting_aside_holds_while_the_finding_stays_the_same(good):
     assert good.seen([unverified]).status_code == 404
 
 
+def test_preflight_is_the_check_before_issue_counted(good):
+    """The Export dialog and the next-step guide read /preflight: the Check tab's findings,
+    counted. Ready to issue only when every line is verified, the rule set is confirmed and
+    nothing is left to check; setting findings aside hides neither unverified lines nor an
+    unconfirmed rule set."""
+
+    def preflight():
+        r = good.client.get(good.url("/preflight"))
+        assert r.status_code == 200, r.text
+        return r.json()
+
+    view, pre = good.check(), preflight()
+    open_ = [f for f in view["findings"] if not f["seen"]]
+    assert pre["ready"] is True and pre["issue_ready"] is False
+    assert pre["blocking"] == []
+    assert pre["warnings"] == [f["text"] for f in open_ if f["severity"] == "check"]
+    assert "9 of 9 line(s) are not verified by a reviewer." in pre["warnings"]
+    # 9 lines, none verified; the counts of the Check tab are kept.
+    assert (pre["counts"]["lines"], pre["counts"]["unverified"]) == (9, 9)
+    assert pre["counts"]["check"] == view["counts"]["check"]
+    assert pre["ruleset"] == {"ref": "india_pwd_default@0.8.0", "status": "DRAFT_UNCONFIRMED"}
+
+    # Every finding to check set aside: nothing is listed, and still not ready to issue.
+    assert good.seen([f for f in open_ if f["severity"] != "block"]).status_code == 200
+    pre = preflight()
+    assert pre["warnings"] == [] and pre["counts"]["seen"] == len(open_)
+    assert pre["ready"] is True and pre["issue_ready"] is False  # 9 unverified, a draft rule set
+
+    lines = good.client.post(good.url("/takeoff")).json()["items"][0]["lines"]
+    verified = {"fingerprints": [ln["fingerprint"] for ln in lines]}
+    assert good.client.post(good.url("/review"), json=verified).status_code == 200
+    assert preflight()["issue_ready"] is False  # the rule set is still a draft
+    who = {"confirmed_by": "A. Engineer, EE", "confirmed_on": "2026-12-18", "checked": True}
+    assert good.client.post(good.url("/ruleset/confirm"), json=who).status_code == 200
+    pre = preflight()
+    assert pre["issue_ready"] is True and pre["ready"] is True
+    assert (pre["counts"]["VERIFIED"], pre["counts"]["unverified"]) == (9, 0)
+    assert pre["ruleset"]["status"] == "CONFIRMED"
+
+    # A line without a quantity must be fixed: neither ready nor ready to issue.
+    model = good.model()
+    model["levels"][0].pop("plaster_height_mm")
+    model["rooms"][0]["finishes"]["wall_plaster"] = "cp12"
+    model["boq_items"].append(
+        {
+            "code": "2",
+            "description": "12 mm cement plaster to walls",
+            "unit": "Sqm",
+            "calculator": "wall_plaster",
+            "finish": "cp12",
+        }
+    )
+    good.put(model)
+    pre = preflight()
+    assert pre["ready"] is False and pre["issue_ready"] is False
+    assert pre["counts"]["MISSING_INFO"] >= 1
+    assert any(b.startswith("Item 2: ") and "MISSING INFO" in b for b in pre["blocking"])
+
+    # An incomplete model: the same, with nothing measured.
+    model["rooms"][0]["name"] = None
+    good.put(model)
+    pre = preflight()
+    assert pre["ready"] is False and pre["issue_ready"] is False
+    assert pre["counts"]["lines"] == 0 and pre["ruleset"] is None
+    assert any(b.startswith("rooms[0] ") for b in pre["blocking"])
+
+
+def test_a_takeoff_issue_about_items_names_them_for_the_jump_to_their_lines(good):
+    """The takeoff's issues name a BOQ item as boq:<code>: the finding lists it among its items
+    (the Check and Takeoff tabs open the item's lines from them), not among its entries."""
+    model = good.model()
+    model["boq_items"].append(
+        {
+            "code": "7",
+            "description": "Skirting in a finish no room has",
+            "unit": "Rmt",
+            "calculator": "skirting",
+            "finish": "nothing-has-it",
+        }
+    )
+    good.put(model)
+    found = of(good.check(), "ITEM_SELECTS_NOTHING")
+    assert len(found) == 1
+    assert found[0]["items"] == ["7"] and found[0]["targets"] == []
+
+
 def test_the_check_runs_with_the_ai_helper_off(good, monkeypatch):
     monkeypatch.setenv("BUILDMETRIC_AI", "off")
     # The same projects (on a memory or hosted store too), on a server with the AI helper off.

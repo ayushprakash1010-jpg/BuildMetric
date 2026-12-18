@@ -2928,7 +2928,12 @@ def test_prepare_inline_apply_finishes_guide_and_check_ask_copilot_journey(
         finishes_panel.get_by_role("button", name="Suggest finishes").click()
         finishes_panel.get_by_role("button", name="Accept ticked suggestions").click()
         page.get_by_text("Assigned finishes to").wait_for(timeout=30000)
-        guide.get_by_text("Next: Run Takeoff to compute quantities").wait_for(timeout=30000)
+        # Past the model's own steps, the guide says what the check before issue finds: lines
+        # to verify, a rule set to confirm (never "Ready", never "Run Takeoff").
+        guide.get_by_text(re.compile(r"^Next before issue: verify \d+ of \d+ line\(s\)")).wait_for(
+            timeout=30000
+        )
+        assert "Ready" not in guide.inner_text()
 
         # Check tab shows Ask Copilot button and opens Copilot drawer with answer.
         page.locator("#tabs a[data-tab=check]").click()
@@ -2941,3 +2946,211 @@ def test_prepare_inline_apply_finishes_guide_and_check_ask_copilot_journey(
     finally:
         context.close()
         gen.close()
+
+
+def _office_model(**extra):
+    """One office, 3600 x 3200 at a 3000 plaster height: floored (item 1) and plastered (item
+    2). Synthetic."""
+    from tests.helpers import item, level, make_model, room
+
+    model = {
+        "levels": [level()],
+        "items": [item("1", "flooring", finish="vit"), item("2", "wall_plaster", finish="cp12")],
+        "rooms": [
+            room(
+                "R1",
+                3600,
+                3200,
+                name="Office",
+                finishes={"flooring": "vit", "wall_plaster": "cp12"},
+            )
+        ],
+    }
+    for key, values in extra.items():
+        model[key] = model.get(key, []) + values
+    return make_model(**model)
+
+
+def _watched_page(browser):
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on(
+        "dialog",
+        lambda d: (d.type == "alert" and errors.append(f"alert: {d.message}"), d.accept()),
+    )
+    return page, errors
+
+
+def test_takeoff_follows_every_save_and_the_guide_follows_the_check(server, browser):
+    """M12a: the Takeoff tab never shows quantities of the model before the last save (no Run
+    takeoff click needed after an edit), and the next-step guide says "Ready to issue" only
+    when the server's check before issue says so: every line verified, the rule set confirmed,
+    nothing left to check."""
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E stale takeoff"})["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", _office_model().model_dump(mode="json"))
+    page, errors = _watched_page(browser)
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    def totals(flooring: str, plaster: str):
+        page.locator("tr[data-item='1'] td.total", has_text=flooring).wait_for(timeout=30000)
+        page.locator("tr[data-item='2'] td.total", has_text=plaster).wait_for(timeout=30000)
+
+    guide = page.locator("#project-guide")
+    try:
+        page.goto(f"{server}/#/p/{pid}/takeoff")
+        # Flooring 1 x 3.600 x 3.200 = 11.520; plaster 2 x 3.600 x 3.000 = 21.600 plus
+        # 2 x 3.200 x 3.000 = 19.200, 40.800.
+        totals("11.520", "40.800")
+        # 3 lines, none verified, a draft rule set: what is left, never "Ready".
+        guide.get_by_text(
+            "Next before issue: verify 3 of 3 line(s), confirm the rule set, "
+            "look at 2 finding(s) to check"
+        ).wait_for(timeout=30000)
+        assert "Ready" not in guide.inner_text()
+
+        # The room edited on its tab and saved; the Takeoff tab opened, Run takeoff not clicked.
+        page.locator("#tabs a[data-tab=rooms]").click()
+        rooms = page.locator("section.panel", has_text="One row per group of identical rooms")
+        cells = rooms.locator("table.edit tbody tr").first.locator("td")
+        cells.nth(4).locator("input").fill("4000")  # L (mm)
+        cells.nth(4).locator("input").press("Tab")
+        cells.nth(7).locator("input").fill("2700")  # Plaster ht
+        cells.nth(7).locator("input").press("Tab")
+        saved()
+        page.locator("#tabs a[data-tab=takeoff]").click()
+        # Flooring 1 x 4.000 x 3.200 = 12.800; plaster 2 x 4.000 x 2.700 = 21.600 plus
+        # 2 x 3.200 x 2.700 = 17.280, 38.880.
+        totals("12.800", "38.880")
+
+        # An edit not saved yet when the Takeoff tab opens: saved first, then measured.
+        page.locator("#tabs a[data-tab=rooms]").click()
+        cells.nth(4).locator("input").fill("3600")
+        cells.nth(4).locator("input").press("Tab")
+        page.locator("#tabs a[data-tab=takeoff]").click()
+        # Flooring 1 x 3.600 x 3.200 = 11.520; plaster 2 x 3.600 x 2.700 = 19.440 plus
+        # 2 x 3.200 x 2.700 = 17.280, 36.720.
+        totals("11.520", "36.720")
+        assert _api(server, f"/api/projects/{pid}")["model"]["rooms"][0]["length_mm"] == 3600
+
+        # Every line verified by a person (through the API, as another reviewer would): the guide
+        # counts it when the page next asks (any tab opened).
+        result = _api(server, f"/api/projects/{pid}/takeoff", "POST")
+        fingerprints = [ln["fingerprint"] for it in result["items"] for ln in it["lines"]]
+        _send(server, f"/api/projects/{pid}/review", "POST", {"fingerprints": fingerprints})
+        page.locator("#tabs a[data-tab=check]").click()
+        guide.get_by_text(
+            "Next before issue: confirm the rule set, look at 1 finding(s) to check"
+        ).wait_for(timeout=30000)
+        assert "Ready" not in guide.inner_text()
+
+        # The rule set confirmed by a named person: now, and only now, ready to issue.
+        who = {"confirmed_by": "A. Engineer, EE", "confirmed_on": "2026-12-18", "checked": True}
+        _send(server, f"/api/projects/{pid}/ruleset/confirm", "POST", who)
+        page.locator("#tabs a[data-tab=takeoff]").click()
+        guide.get_by_text("Ready to issue").wait_for(timeout=30000)
+        page.get_by_role("button", name="Export Excel…").click()
+        page.get_by_role("heading", name="Ready to issue", exact=True).wait_for()
+        page.get_by_text("3 of 3 line(s) verified by a reviewer").wait_for()
+        assert page.get_by_role("button", name="Download Excel").is_enabled()
+
+        # An edit after all that: the verifications of the lines measured from the room lapse
+        # (all 3), and the guide stops saying "Ready" as soon as the edit is saved.
+        page.locator("#tabs a[data-tab=rooms]").click()
+        cells.nth(4).locator("input").fill("3900")
+        cells.nth(4).locator("input").press("Tab")
+        saved()
+        guide.get_by_text(
+            "Next before issue: verify 3 of 3 line(s), look at 2 finding(s) to check"
+        ).wait_for(timeout=30000)
+        assert "Ready" not in guide.inner_text()
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_takeoff_filters_and_jumps_from_issues_and_findings(server, browser):
+    """M12a: the Takeoff tab lists lines by status and items by words, and an issue (or a Check
+    finding) about a BOQ item opens that item's lines, marked."""
+    from tests.helpers import item, level, room
+
+    model = _office_model(
+        levels=[{"id": "FF", "name": "First Floor"}],  # no plaster height: MISSING INFO
+        items=[item("3", "skirting", unit="Rmt", finish="nothing-has-it")],
+        rooms=[
+            room(
+                "R2",
+                3000,
+                3000,
+                level="FF",
+                name="Store",
+                finishes={"flooring": "vit", "wall_plaster": "cp12"},
+            )
+        ],
+    )
+    assert [lv.id for lv in model.levels] == [level()["id"], "FF"]
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E takeoff filters"})["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+    page, errors = _watched_page(browser)
+    guide = page.locator("#project-guide")
+    try:
+        page.goto(f"{server}/#/p/{pid}/takeoff")
+        # Flooring 11.520 (GF) + 1 x 3.000 x 3.000 = 9.000 (FF) = 20.520; plaster 40.800 on GF,
+        # the store's walls MISSING INFO (no plaster height on FF), left out of the total.
+        page.locator("tr[data-item='1'] td.total", has_text="20.520").wait_for(timeout=30000)
+        guide.get_by_text(re.compile(r"^Next: Fix 1 finding\(s\) that must be fixed")).wait_for(
+            timeout=30000
+        )
+        assert "Ready" not in guide.inner_text()
+
+        # MISSING INFO lines only: item 2 opens by itself, with its one such line.
+        page.get_by_label("Lines to show").select_option("MISSING_INFO")
+        assert page.locator("tr[data-item]").evaluate_all(
+            "rows => rows.map(r => r.dataset.item)"
+        ) == ["2"]
+        page.get_by_text("Showing 1 of 3 item(s), 1 of 5 line(s).").wait_for()
+        page.get_by_text("1 of 3 line(s) shown: MISSING INFO.").wait_for()
+        sub = page.locator("tr.sub")
+        assert sub.locator("tbody tr").count() == 1
+        assert "MISSING INFO" in sub.locator("tbody tr").first.inner_text()
+
+        # Items by words; the issues about other items are left out.
+        page.get_by_role("button", name="Show everything").click()
+        page.get_by_label("Items to show").fill("item 3")
+        assert page.locator("tr[data-item]").evaluate_all(
+            "rows => rows.map(r => r.dataset.item)"
+        ) == ["3"]
+        issues = page.locator("section.panel", has_text="Issues (2)")
+        assert issues.locator("tr[data-code=ITEM_SELECTS_NOTHING]").count() == 1
+        assert issues.locator("tr[data-code=RULESET_UNCONFIRMED]").count() == 1  # no item
+        page.get_by_label("Items to show").fill("item 1")
+        issues.get_by_text("1 issue(s) about other items are not shown").wait_for()
+        assert issues.locator("tr[data-code=ITEM_SELECTS_NOTHING]").count() == 0
+
+        # The issue's jump opens the item it is about, marked; the filters are cleared.
+        page.get_by_label("Items to show").fill("")
+        issue = issues.locator("tr[data-code=ITEM_SELECTS_NOTHING]")
+        issue.get_by_role("button", name="Item 3").click()
+        page.locator("tr.focus[data-item='3']").wait_for()
+        assert page.get_by_label("Lines to show").input_value() == "all"
+        rule = page.locator("tr[data-code=RULESET_UNCONFIRMED]")
+        rule.get_by_role("button", name="Open the Project tab").click()
+        page.wait_for_function("() => state.tab === 'project'")
+
+        # The Check tab's finding about the missing lines opens item 2, and the store's row.
+        page.locator("#tabs a[data-tab=check]").click()
+        finding = page.locator("tr[data-code=LINES_MISSING_INFO]")
+        finding.get_by_role("button", name="Item 2").click()
+        page.locator("tr.focus[data-item='2']").wait_for(timeout=30000)
+        assert page.locator("tr[data-item='2'] + tr.sub").count() == 1  # its lines, open
+        page.locator("#tabs a[data-tab=check]").click()
+        finding.get_by_role("button", name="Open R2").click()
+        page.locator("tr.focus input[value=R2]").wait_for(timeout=30000)
+        assert errors == []
+    finally:
+        page.close()

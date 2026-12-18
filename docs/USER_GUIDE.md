@@ -532,8 +532,9 @@ The **Show on the drawing** button next to a room or opening shows where it was 
 
 ## 5. Run the takeoff, verify and export
 
-On the **Takeoff** tab, press **Run takeoff**. Each line shows its working (`Nos`, `L`, `B`,
-`H`) and a status:
+The **Takeoff** tab measures the model as saved: an edit not saved yet is saved first, and every
+save measures again, so the quantities shown always follow the latest change (**Run takeoff**
+measures again by hand). Each line shows its working (`Nos`, `L`, `B`, `H`) and a status:
 
 | Status | Meaning |
 |---|---|
@@ -546,8 +547,22 @@ Tick the lines you have checked against the drawing and press **Verify ticked**.
 still CALCULATED can be verified with **Verify all CALCULATED lines**. If a line changes later
 (a size, a count or a rule), its verification lapses and the line has to be checked again.
 
-**Export Excel…** first lists what is still open: unverified lines, NEEDS REVIEW lines and an
-unconfirmed rule set. Then it writes the workbook, with these sheets:
+**Show** lists only the lines of one kind (to look at: MISSING INFO, NEEDS REVIEW and
+UNSUPPORTED; not verified; or one status), opening the items that have them; **Item** lists the
+items whose number or description has the words typed. Each issue below the abstract has buttons
+to where it points: **Item n** opens that item's lines, marked; **Open R2** opens the entry's
+row; ◎ shows it on the drawing. The **Check** tab's findings have the same buttons.
+
+The strip under the tabs says what to do next. Once the model is complete it follows the check
+before issue (the **Check** tab's findings, counted by the server after each save): it says
+**Ready to issue** only when nothing must be fixed, every line with a quantity is verified, the
+rule set is confirmed and no finding is left to check. Setting a finding aside never hides an
+unverified line or an unconfirmed rule set.
+
+**Export Excel…** first shows the same check: what must be fixed, what to check before issuing,
+how many lines are verified and the rule set's status. It is titled **Ready to issue** only as the
+strip says so; otherwise you can still download the workbook (lines not ready are marked as draft
+lines). Then it writes the workbook, with these sheets:
 
 - Summary
 - Measurement: every line, with formulas that recompute the values

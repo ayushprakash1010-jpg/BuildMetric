@@ -462,15 +462,114 @@ function renderProblems() {
   const box = document.getElementById("problems");
   const problems = state.pid && !needsSignIn() ? state.problems : [];
   box.hidden = problems.length === 0;
-  if (!problems.length) return;
-  box.replaceChildren(
-    h(
-      "details",
-      {},
-      h("summary", {}, `${problems.length} problem(s) to fix before the takeoff can run`),
-      h("ul", {}, problems.map((p) => h("li", {}, p))),
-    ),
+  if (problems.length) {
+    box.replaceChildren(
+      h(
+        "details",
+        {},
+        h("summary", {}, `${problems.length} problem(s) to fix before the takeoff can run`),
+        h("ul", {}, problems.map((p) => h("li", {}, p))),
+      ),
+    );
+  }
+  renderProjectGuide();
+}
+
+function renderProjectGuide() {
+  const box = document.getElementById("project-guide");
+  if (!box) return;
+  if (!state.pid || needsSignIn() || !state.meta || !state.model || (state.tab === "drawings" && state.drawingId)) {
+    box.hidden = true;
+    return;
+  }
+  const m = state.model;
+  const drawings = state.meta.drawings || [];
+  const rooms = m.rooms || [];
+  const hasEntries = Boolean(
+    rooms.length || (m.openings || []).length || (m.walls || []).length
+    || (m.footings || []).length || (m.columns || []).length
+    || (m.frame_beams || []).length || (m.slabs || []).length
+    || (m.external_faces || []).length,
   );
+  const boq = m.boq_items || [];
+  const finishItems = boq.filter((i) => ROOM_CALCULATORS.includes(i.calculator) && i.finish);
+  const missingFinishes = finishItems.length && rooms.some((r) => finishItems.some((i) => !r.finishes?.[i.calculator]));
+  const unapplied = drawings.filter((d) => d.kind !== "elevation" && !d.applied);
+
+  let text = "";
+  let cls = "guide-step";
+  let targets = [];
+  if (!drawings.length && !hasEntries) {
+    text = "Next: Upload CAD or PDF drawings";
+    targets = [["drawings", "Open Drawings"]];
+  } else if (drawings.length && !hasEntries) {
+    text = "Next: Prepare with AI or apply drawings to levels";
+    targets = [["prepare", "Open Prepare (AI)"], ["drawings", "Open Drawings"]];
+  } else if (unapplied.length) {
+    text = `Next: Apply ${unapplied.length} drawing(s) to level(s)`;
+    targets = [["drawings", "Open Drawings"]];
+  } else if (!boq.length) {
+    text = "Next: Import or add BOQ items to measure";
+    targets = [["boq", "Open BOQ items"]];
+  } else if (boq.some((i) => !i.calculator)) {
+    text = "Next: Map remaining BOQ items to calculators";
+    targets = [["prepare", "Open Prepare (AI)"], ["boq", "Open BOQ items"]];
+  } else if (missingFinishes) {
+    text = "Next: Assign finishes to rooms matching mapped BOQ keys";
+    targets = [["prepare", "Open Prepare (AI)"], ["rooms", "Open Rooms"]];
+  } else if ((state.problems || []).length) {
+    text = `Next: Fix ${state.problems.length} problem(s) above so Takeoff can run`;
+    targets = [["check", "Open Check"], ["takeoff", "Open Takeoff"]];
+  } else if (!state.result) {
+    text = "Next: Run Takeoff to compute quantities";
+    targets = [["takeoff", "Open Takeoff"]];
+  } else if (state.result.items.some((it) => it.lines.some((ln) => ln.status === "NEEDS_REVIEW")) || state.meta.ruleset?.status !== "CONFIRMED") {
+    text = "Next: Review NEEDS REVIEW lines, confirm ruleset, and run Check before issue";
+    targets = [["check", "Open Check"], ["takeoff", "Open Takeoff"]];
+  } else {
+    text = "Ready: Export verified Excel workbook on Takeoff";
+    cls = "guide-ready";
+    targets = [["takeoff", "Open Takeoff"]];
+  }
+
+  const actions = targets.filter(([tab]) => tab !== state.tab).map(([tab, label]) =>
+    h("button", { class: "small", type: "button", onclick: () => go(tab) }, label));
+  box.hidden = false;
+  box.replaceChildren(h("span", { class: cls }, text), ...actions);
+}
+
+/** Applies a drawing to a model level, prompting on conflict before replacing. Returns null on cancel/error. */
+async function applyDrawingToModel(drawingId, level, extra = {}) {
+  await flush();
+  const send = async (replace) => {
+    const r = await api("POST", projectUrl(`/drawings/${encodeURIComponent(drawingId)}/apply`), {
+      level,
+      replace,
+      ...extra,
+    });
+    state.model = r.model;
+    state.problems = r.problems;
+    state.evidence = null;
+    state.result = null;
+    renderProblems();
+    state.meta = (await api("GET", projectUrl())).meta;
+    await evidence();
+    return r;
+  };
+  try {
+    return await send(false);
+  } catch (e) {
+    if (e.status === 409 && confirm(`${e.message}\n\nReplace them? The current model is kept in the history.`)) {
+      try {
+        return await send(true);
+      } catch (e2) {
+        alert(e2.message);
+        return null;
+      }
+    }
+    if (e.status !== 409) alert(e.message);
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1515,26 +1614,13 @@ function drawingReview(entry, ex) {
     }
   };
   refreshDiff(false);
-  const apply = async (replace = false) => {
-    await flush();
-    try {
-      const body = { level: level.value.trim(), replace };
-      if (isFramingWithCols && colsLevelSelect.value !== "__auto__") body.columns_level = colsLevelSelect.value;
-      const r = await api("POST", projectUrl(`/drawings/${entry.id}/apply`), body);
-      state.model = r.model;
-      state.problems = r.problems;
-      state.evidence = null;
-      state.result = null;
-      renderProblems();
-      notes.replaceChildren(...r.notes.map((n) => h("li", {}, n)));
-      state.meta = (await api("GET", projectUrl())).meta;
-      await evidence();
-      drawSelection();
-      await refreshDiff(true);
-    } catch (e) {
-      if (e.status === 409 && confirm(`${e.message}\n\nReplace them? The current model is kept in the history.`)) return apply(true);
-      if (e.status !== 409) alert(e.message);
-    }
+  const apply = async () => {
+    const extra = isFramingWithCols && colsLevelSelect.value !== "__auto__" ? { columns_level: colsLevelSelect.value } : {};
+    const r = await applyDrawingToModel(entry.id, level.value.trim(), extra);
+    if (!r) return;
+    notes.replaceChildren(...r.notes.map((n) => h("li", {}, n)));
+    drawSelection();
+    await refreshDiff(true);
   };
   const spaceName = (id) => g?.spaces.find((x) => x.id === id)?.name ?? id;
 
@@ -1553,7 +1639,7 @@ function drawingReview(entry, ex) {
         : "Adds the schedule as opening types, the room labels as rooms (identical rooms grouped) and one opening group per tag. No walls were read, so assign the rooms of each opening by hand."),
       entry.level ? h("p", { class: "notes" }, `Applied to ${entry.level}.${state.revisionNotice?.did === entry.id ? " Revision uploaded: review findings and edits below, then apply again to update the model." : ""}`) : null,
       datalist("dl-levels", (state.model.levels || []).map((l) => l.id)),
-      h("div", { class: "row" }, field(tb.level ? `Level (the title says ${tb.level})` : "Level", level), isFramingWithCols ? field("Framing-plan columns", colsLevelSelect) : null, h("button", { class: "primary", onclick: () => apply(false) }, "Apply to model")),
+      h("div", { class: "row" }, field(tb.level ? `Level (the title says ${tb.level})` : "Level", level), isFramingWithCols ? field("Framing-plan columns", colsLevelSelect) : null, h("button", { class: "primary", onclick: apply }, "Apply to model")),
       notes,
       diffBox,
     ),
@@ -2750,7 +2836,7 @@ function bulkFinishes() {
   return root;
 }
 
-function aiFinishes() {
+function aiFinishes(opts = {}) {
   const out = h("div");
   const ask = async (e) => {
     e.target.disabled = true;
@@ -2758,7 +2844,7 @@ function aiFinishes() {
     try {
       await flush();
       const r = await api("POST", projectUrl("/ai/finishes"));
-      out.replaceChildren(finishSuggestions(r.suggestions));
+      out.replaceChildren(finishSuggestions(r.suggestions, opts));
     } catch (err) {
       out.replaceChildren(h("p", { class: "err" }, err.message));
     } finally {
@@ -2767,7 +2853,7 @@ function aiFinishes() {
   };
   const blocked = aiBlocked();
   return panel(
-    "Suggest finishes (AI)",
+    opts.title || "Suggest finishes (AI)",
     h("p", { class: "hint" }, "Suggests a finish of each kind for each room name, from the BOQ items that have finish keys. Sends the room names and those item descriptions only. Nothing changes until you accept; accepted rooms keep a review note."),
     h("button", { onclick: ask, disabled: Boolean(blocked) }, "Suggest finishes"),
     blocked,
@@ -2775,7 +2861,7 @@ function aiFinishes() {
   );
 }
 
-function finishSuggestions(suggestions) {
+function finishSuggestions(suggestions, opts = {}) {
   if (!suggestions.length) return h("p", { class: "muted" }, "No suggestions. Give BOQ items a calculator and finish key first.");
   const accepted = new Set(suggestions.map((_, i) => i));
   const apply = async () => {
@@ -2789,7 +2875,8 @@ function finishSuggestions(suggestions) {
       }
     }
     await saveWithReason(`AI finish suggestions accepted for ${n} room group(s)`);
-    render();
+    if (opts.onApplied) await opts.onApplied(n);
+    else render();
   };
   return h(
     "div",
@@ -2803,7 +2890,7 @@ function finishSuggestions(suggestions) {
       h("td", { class: "num" }, pct(sug.confidence)),
       h("td", { class: "notes" }, sug.reason, " ", h("span", { class: "prov" }, sug.provenance)),
     )), { num: ["Confidence"] }),
-    h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: apply }, "Accept ticked suggestions")),
+    h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", disabled: !allowed("project.edit"), onclick: apply }, "Accept ticked suggestions")),
   );
 }
 
@@ -3173,19 +3260,50 @@ async function viewPrepare() {
   const head = h("div");
   const work = h("div");
   const notice = h("div");
+  const finishesBox = h("div");
   const review = h("div");
   const remembered = h("div");
-  const root = h("div", {}, head, remembered, work, notice, review);
+  const root = h("div", {}, head, remembered, work, notice, finishesBox, review);
   let view = await api("GET", projectUrl("/ai"));
   if (seq !== renderSeq) return;
+  let finishesKey = "";
+  const refreshFinishes = () => {
+    const rooms = state.model?.rooms || [];
+    const mapped = (state.model?.boq_items || []).filter((i) => ROOM_CALCULATORS.includes(i.calculator) && i.finish);
+    const needFinishes = view.enabled && view.consent && mapped.length > 0
+      && rooms.some((r) => mapped.some((i) => !r.finishes?.[i.calculator]));
+    const next = needFinishes ? `${Boolean(view.consent)}:${rooms.length}:${mapped.map((i) => `${i.code}=${i.finish}`).join(",")}` : "";
+    if (next === finishesKey) return;
+    finishesKey = next;
+    if (!needFinishes) return setChildren(finishesBox);
+    setChildren(
+      finishesBox,
+      aiFinishes({
+        title: "Room finishes (AI)",
+        onApplied: async (n) => {
+          view = await api("GET", projectUrl("/ai"));
+          if (seq !== renderSeq) return;
+          finishesKey = "";
+          refreshFinishes();
+          drawHead();
+          drawWork();
+          drawReview();
+          if (n) setChildren(notice, h("p", { class: "notice" }, `Assigned finishes to ${n} room group(s) with review notes.`));
+        },
+      }),
+    );
+  };
   // The consultant memory works with the AI off: code proposes, nothing is sent.
   memoryPanel(remembered, seq, () => {
     plan = null; // what memory proposes is not asked of the AI
+    shownWork = "";
+    refreshFinishes();
     if (!view.live) drawWork();
   });
   let plan = null;
   let shown = "";
   let shownWork = "";
+  const pendingApply = new Set();
 
   const act = async (method, path, body) => {
     try {
@@ -3219,8 +3337,51 @@ async function viewPrepare() {
     plan = null; // what is left to ask has changed
     shownWork = "";
     drawWork();
+    refreshFinishes();
     const name = (did) => state.meta.drawings.find((x) => x.id === did);
     const link = (did) => h("a", { onclick: () => go("drawings", did) }, `${name(did)?.filename ?? did}, page ${(name(did)?.page ?? 0) + 1}`);
+    for (const did of d.drawings) {
+      if (name(did)?.kind !== "elevation") pendingApply.add(did);
+    }
+    const applyDrawings = [...pendingApply].filter((did) => name(did));
+    const applyRows = applyDrawings.length
+      ? h(
+        "div",
+        { class: "apply-inline" },
+        datalist("dl-prepare-levels", (state.model.levels || []).map((l) => l.id)),
+        applyDrawings.map((did) => {
+          const entry = name(did);
+          const lvl = h("input", {
+            list: "dl-prepare-levels",
+            style: "width:90px",
+            "aria-label": `Level for ${entry?.filename ?? did}`,
+            value: entry?.applied?.level || entry?.level || state.model.levels?.[0]?.id || "GF",
+          });
+          const status = h("span", { class: "notes" });
+          const btn = h("button", {
+            class: "small primary",
+            disabled: !allowed("project.edit"),
+            onclick: async () => {
+              const target = lvl.value.trim() || "GF";
+              btn.disabled = true;
+              const applied = await applyDrawingToModel(did, target);
+              btn.disabled = !allowed("project.edit");
+              if (!applied) return;
+              pendingApply.delete(did);
+              status.textContent = `Applied to ${target} (${applied.notes.length} note(s)).`;
+              view = await api("GET", projectUrl("/ai"));
+              if (seq !== renderSeq) return;
+              plan = null;
+              shownWork = "";
+              drawWork();
+              drawReview();
+              refreshFinishes();
+            },
+          }, "Apply to level");
+          return h("div", { class: "row" }, h("span", {}, `${entry?.filename ?? did} → level:`), lvl, btn, status);
+        }),
+      )
+      : null;
     setChildren(
       notice,
       h(
@@ -3231,6 +3392,7 @@ async function viewPrepare() {
         d.drawings.length ? ["Names, tags, marks and schedule rows are on the drawing now: open it and apply it to its level (again) to bring them into the model: ", d.drawings.map((did, i) => [i ? "; " : "", link(did)]), ". "] : null,
         d.added.length ? ["Pages added: ", d.added.map((did, i) => [i ? "; " : "", link(did)]), ". Prepare again to read them. "] : null,
       ),
+      applyRows,
       d.hints?.length ? h("ul", { class: "issues" }, d.hints.map((x) => h("li", {}, x))) : null,
       d.refused.length ? h("ul", { class: "issues" }, d.refused.map((x) => h("li", { class: "warn" }, `Not accepted: ${x.text}: ${x.why}.`))) : null,
     );
@@ -3305,7 +3467,7 @@ async function viewPrepare() {
       h("td", {}, x.title),
       h("td", { class: "num" }, x.questions),
       withStatus
-        ? h("td", { class: x.status === "failed" ? "err" : null }, STEP_WORDS[x.status], x.message ? h("div", { class: "notes" }, x.message) : null)
+        ? h("td", { class: x.status === "failed" ? "err" : null }, x.status === "running" ? h("strong", {}, STEP_WORDS[x.status]) : STEP_WORDS[x.status], x.message ? h("div", { class: "notes" }, x.message) : null)
         : h("td", {}, x.sends || h("span", { class: "muted" }, x.message || "nothing"), lookCell(x)),
     )),
     { num: ["Questions"] },
@@ -3466,6 +3628,7 @@ async function viewPrepare() {
     if (seq !== renderSeq) return;
     drawHead();
     drawWork();
+    refreshFinishes();
     drawReview();
   };
   draw();
@@ -5630,6 +5793,16 @@ async function viewCheck() {
   };
   const inModel = (id) => ["rooms", "beams", "walls", "external_faces", "openings", "footings", "columns", "frame_beams", "slabs", "staircases", "extra_height_areas", "bar_groups"].some((k) => (state.model[k] || []).some((e) => e.id === id))
     || ["opening_types", "footing_types", "column_types"].some((k) => (state.model[k] || []).some((t) => t.tag === id));
+  const askCopilotFinding = (f) => {
+    const about = f.items?.length ? ` (BOQ item(s) ${f.items.join(", ")})` : "";
+    const reason = f.reasons?.length ? ` — ${f.reasons[0]}` : "";
+    const q = `How should I resolve this check finding${about}: "${f.text}"${reason}?`;
+    copilot.cid = null;
+    copilot.open = true;
+    copilot.notice = null;
+    renderCopilot();
+    if (!copilot.sending) askCopilot(q);
+  };
   const jumps = (f) => {
     const out = [];
     if (f.drawing && f.boxes.length) {
@@ -5645,6 +5818,9 @@ async function viewCheck() {
     }
     const label = document.querySelector(`#tabs a[data-tab="${f.tab}"]`)?.textContent || f.tab;
     if (f.tab && !out.length) out.push(h("button", { class: "small", onclick: () => go(f.tab) }, `Open the ${label} tab`));
+    if (view.ai.enabled && view.ai.consent && allowed("project.ai") && f.severity !== "info") {
+      out.push(h("button", { class: "small", title: "Ask Copilot how to resolve this finding (uses 1 AI request)", onclick: () => askCopilotFinding(f) }, "Ask Copilot"));
+    }
     return out;
   };
   const source = (f) => {
@@ -5674,7 +5850,7 @@ async function viewCheck() {
   );
 
   const drawList = () => {
-    const now = JSON.stringify([view.findings.map((f) => [f.key, Boolean(f.seen)]), view.no_longer.map((f) => f.key), view.checked, view.not_checked]);
+    const now = JSON.stringify([Boolean(view.ai.enabled), Boolean(view.ai.consent), view.findings.map((f) => [f.key, Boolean(f.seen)]), view.no_longer.map((f) => f.key), view.checked, view.not_checked]);
     if (now === shown) return;
     shown = now;
     const open = view.findings.filter((f) => !f.seen);

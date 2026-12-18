@@ -55,6 +55,7 @@ _FIELDS = {
 #: What accepting can set: on which entries, and the field of the model.
 APPLIES: dict[str, tuple[str, str]] = {
     "storey_height_mm": ("levels", "storey_height_mm"),
+    "wall_plaster_height_mm": ("levels", "plaster_height_mm"),
     "skirting_height_mm": ("rooms", "skirting_height_mm"),
     "toilet_dado_height_mm": ("toilets", "dado_height_mm"),
 }

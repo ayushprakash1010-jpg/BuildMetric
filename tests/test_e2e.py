@@ -2834,3 +2834,110 @@ def test_stale_drawing_fetch_after_tab_switch_does_not_404(server, browser, tmp_
         assert errors == []
     finally:
         context.close()
+
+
+def test_prepare_inline_apply_finishes_guide_and_check_ask_copilot_journey(
+    tmp_path_factory, tmp_path, browser, monkeypatch
+):
+    """Workflow improvements end-to-end: inline Apply to level right in Prepare, in-Prepare
+    room finishes panel, #project-guide next-step strip, and Ask Copilot on Check findings."""
+    from tests.ai_fakes import FakeClient, plan_answer, synthetic_plan
+
+    app = create_app(tmp_path_factory.mktemp("workflow-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = FakeClient(
+        plan=plan_answer(
+            [("Z1", "TOILET"), ("Z2", "PANTRY")],
+            [("Q1", "door", "D3"), ("Q2", "window", "W1")],
+        ),
+        boq_mapping={
+            "items": [
+                {
+                    "code": "1",
+                    "calculator": "flooring",
+                    "finish": "tile",
+                    "confidence": 0.95,
+                    "reason": "Floor tile",
+                }
+            ]
+        },
+        room_finishes={
+            "rooms": [
+                {
+                    "name": n,
+                    "flooring": "tile",
+                    "confidence": 0.9,
+                    "reason": "Standard room finish",
+                }
+                for n in ("CORRIDOR", "OFFICE", "PANTRY", "ROOM", "TOILET")
+            ]
+        },
+        copilot={
+            "answer": "Confirm measurement rules on Project and clear AI review notes.",
+            "cites": ["RULESET_UNCONFIRMED"],
+        },
+    )
+    context = browser.new_context(viewport={"width": 1440, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on(
+        "dialog",
+        lambda d: (d.type == "alert" and errors.append(f"alert: {d.message}"), d.accept()),
+    )
+    try:
+        page.goto(base + "/")
+        page.locator("input[placeholder^='e.g.']").fill("Workflow UX demo")
+        page.get_by_role("button", name="Create").click()
+        guide = page.locator("#project-guide")
+        guide.get_by_text("Next: Upload CAD or PDF drawings").wait_for()
+
+        plan = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
+        page.locator("input[type=file]").first.set_input_files(str(plan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.get_by_text("Use in the model").wait_for(timeout=60000)
+
+        pid = page.url.split("/p/")[1].split("/")[0]
+        model = _api(base, f"/api/projects/{pid}")["model"]
+        model["levels"] = [{"id": "GF", "name": "Ground Floor", "plaster_height_mm": 3000}]
+        model["boq_items"] = [
+            {"code": "1", "unit": "Sqm", "description": "Vitrified tile flooring"}
+        ]
+        _send(base, f"/api/projects/{pid}/model", "PUT", model)
+        page.reload()
+
+        page.locator("#tabs a[data-tab=prepare]").click()
+        page.get_by_role("button", name="Allow AI for this project").click()
+        page.get_by_role("button", name="Prepare project").click()
+        page.get_by_role("heading", name="Review: 5 to decide").wait_for(timeout=60000)
+        page.get_by_role("button", name='Accept all 3 "read once"').click()
+        page.get_by_role("heading", name="Review: 2 to decide").wait_for(timeout=30000)
+        page.get_by_role("button", name='Accept all 2 "checked"').click()
+        page.get_by_text("Every proposal is decided.").wait_for(timeout=30000)
+        page.locator(".apply-inline").wait_for(timeout=30000)
+
+        # Apply updated drawing directly from Prepare's acceptance banner.
+        page.locator(".apply-inline").get_by_role("button", name="Apply to level").click()
+        page.get_by_text("Applied to GF").wait_for(timeout=30000)
+
+        # Room finishes (AI) panel now appears right inside Prepare; accept suggestions there.
+        finishes_panel = page.locator(".panel", has_text="Room finishes (AI)")
+        finishes_panel.wait_for(timeout=30000)
+        finishes_panel.get_by_role("button", name="Suggest finishes").click()
+        finishes_panel.get_by_role("button", name="Accept ticked suggestions").click()
+        page.get_by_text("Assigned finishes to").wait_for(timeout=30000)
+        guide.get_by_text("Next: Run Takeoff to compute quantities").wait_for(timeout=30000)
+
+        # Check tab shows Ask Copilot button and opens Copilot drawer with answer.
+        page.locator("#tabs a[data-tab=check]").click()
+        rule_row = page.locator("tr[data-code=RULESET_UNCONFIRMED]")
+        rule_row.wait_for(timeout=30000)
+        rule_row.get_by_role("button", name="Ask Copilot").click()
+        drawer = page.locator("#copilot")
+        drawer.get_by_text("Confirm measurement rules on Project").wait_for(timeout=30000)
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()

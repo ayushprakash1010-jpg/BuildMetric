@@ -51,9 +51,16 @@ from buildmetric.ai import (
 )
 from buildmetric.ai import copilot as copilot_ai
 from buildmetric.ai.check import plan_check
-from buildmetric.ai.client import Client
+from buildmetric.ai.client import Client, pacer_for
+from buildmetric.ai.gateway import CLIENT_DATA_ON_FREE_TIER, blocked
 from buildmetric.ai.prepare import plan_run
 from buildmetric.ai.proposals import Run
+from buildmetric.ai.settings import (
+    ENV_REQUESTS_PER_MINUTE,
+    ENV_TIER,
+    MAX_REQUESTS_PER_MINUTE,
+    AISettings,
+)
 from buildmetric.app import auth as signin
 from buildmetric.app import memory
 from buildmetric.app.auth import (
@@ -439,6 +446,19 @@ class SettingsUpdate(BaseModel):
     model: str | None = None
     api_key: str | None = None
     clear_key: bool = False
+    #: The key's Gemini plan as the owner declares it (BuildMetric cannot see Google's billing).
+    tier: Literal["free", "paid"] | None = None
+    #: A paid key's pace; 0 goes back to the default.
+    requests_per_minute: int | None = Field(None, ge=0, le=MAX_REQUESTS_PER_MINUTE)
+
+
+#: Where the AI settings are given on hosted stores, which do not keep ``settings.json``.
+HOSTED_SETTINGS = (
+    "On hosted stores the AI settings are not kept here: settings.json lives in the server's "
+    "own folder, which a container loses when it restarts. Set GEMINI_API_KEY (and, for a key "
+    f"on a paid Gemini plan, {ENV_TIER}=paid and optionally {ENV_REQUESTS_PER_MINUTE}) in the "
+    "server's environment instead, and restart it."
+)
 
 
 class VerifyLines(BaseModel):
@@ -465,6 +485,13 @@ Role = Literal["owner", "estimator", "reviewer"]
 
 class AiConsent(BaseModel):
     allowed: bool
+
+
+class ClientData(BaseModel):
+    """Whether the project holds a client's real drawings, BOQ or other data (an owner says)."""
+
+    model_config = ConfigDict(extra="forbid")
+    client_data: bool
 
 
 class AiLook(BaseModel):
@@ -601,9 +628,14 @@ def create_app(
     demo_banner: str | None = None,
     ai_enabled: bool | None = None,
     request_log: bool | Callable[[dict[str, Any]], None] | None = None,
+    hosted: bool | None = None,
 ) -> FastAPI:
     """The app over the projects in ``data_dir``; ``store`` keeps them elsewhere (the AI
     settings, ``settings.json``, stay in ``data_dir`` on this computer either way).
+
+    ``hosted``: the projects are on hosted stores (None: as ``BUILDMETRIC_STORE`` says), where
+    ``settings.json`` is not kept: the AI settings are then read from the environment only, and
+    the settings page says so instead of offering to save a key that would be lost.
 
     ``auth``: sign-in required (``auth.py``); otherwise the app is one person's and answers only
     this computer. ``hosts``: the Host names it answers to (``auth.LOCAL_HOSTS`` when None)."""
@@ -617,6 +649,11 @@ def create_app(
     upload_bytes = upload_mb * 1024 * 1024
     banner = (demo_banner.strip() or None) if demo_banner is not None else env_banner
     ai_on = env_ai if ai_enabled is None else ai_enabled
+    on_hosted = (
+        os.environ.get("BUILDMETRIC_STORE", "").strip().lower() == "hosted"
+        if hosted is None
+        else hosted
+    )
     log_cb: Callable[[dict[str, Any]], None] | None
     if request_log is True:
         log_cb = _stdout_request_log
@@ -737,6 +774,7 @@ def create_app(
             "layer_roles": list(ROLES),
             "max_upload_mb": upload_mb,
             "ai_enabled": ai_on,
+            "ai_tier": _tier(),  # the owner's statement of the key's plan, as Settings shows it
         }
 
     @app.get("/api/about", dependencies=[need(PUBLIC)])
@@ -1723,17 +1761,35 @@ def create_app(
 
     # -- AI helper -----------------------------------------------------------------------------
 
+    def _settings() -> Any:
+        """The AI settings: the saved ones, or on hosted stores the environment's alone (a
+        settings.json left in the container's folder is not read: it would be lost anyway)."""
+        if on_hosted:
+            return AISettings()
+        return load_settings(data_dir)
+
+    def _settings_view(current: Any) -> dict[str, Any]:
+        return {
+            **current.public(),
+            "enabled": ai_on,
+            "saved_here": not on_hosted,
+            "hosted_notice": HOSTED_SETTINGS if on_hosted else None,
+        }
+
     @app.get("/api/settings", dependencies=[need("settings")])
     def settings() -> dict[str, Any]:
-        return {
-            "ai": {**load_settings(data_dir).public(), "enabled": ai_on},
-            "data_dir": str(data_dir.resolve()),
-        }
+        return {"ai": _settings_view(_settings()), "data_dir": str(data_dir.resolve())}
 
     @app.put("/api/settings", dependencies=[need("settings")])
     def update_settings(body: SettingsUpdate) -> dict[str, Any]:
         _require_ai()
+        if on_hosted:
+            raise HTTPException(409, HOSTED_SETTINGS)
         current = load_settings(data_dir)
+        if body.tier is not None:
+            current.tier = body.tier
+        if body.requests_per_minute is not None:
+            current.requests_per_minute = body.requests_per_minute or None
         if body.model is not None:
             if not re.fullmatch(r"[A-Za-z0-9._-]{1,60}", body.model):
                 raise HTTPException(400, "model name: letters, digits, '.', '_' or '-'")
@@ -1746,33 +1802,43 @@ def create_app(
                 raise HTTPException(400, "that does not look like an API key")
             current.api_key = key
         save_settings(data_dir, current)
-        return {"ai": {**current.public(), "enabled": ai_on}}
+        return {"ai": _settings_view(current)}
+
+    def _tier() -> str:
+        """The key's plan as its owner declares it: free unless they say paid."""
+        return _settings().effective_tier()
 
     def _client() -> Client:
         """What asks the AI service: a fake in the tests, else Gemini with the saved key."""
         if app.state.ai_model is not None:
             return app.state.ai_model
-        settings = load_settings(data_dir)
+        settings = _settings()
         key = settings.effective_key()
         if not key:
+            where = "in the server's environment (GEMINI_API_KEY)" if on_hosted else "in Settings"
             raise AIError(
-                "No AI key set. Add a Gemini API key in Settings (free from Google AI Studio)"
+                f"No AI key set. Add a Gemini API key {where} (free from Google AI Studio)"
             )
-        return GeminiClient(key, settings.model)
+        tier = settings.effective_tier()
+        return GeminiClient(key, settings.model, pacer=pacer_for(settings.pace()), tier=tier)
 
-    runs = Runs(store, _client)
+    runs = Runs(store, _client, tier=_tier)
     app.state.ai_runs = runs
 
     def _gateway(pid: str) -> Gateway:
-        """The only way a project's content is sent: nothing without its consent."""
+        """The only way a project's content is sent: nothing without its consent, and nothing of
+        a project marked as holding client data on a key declared free tier."""
         _require_ai()
         book = StoreBook(store, pid)
         if not book.allowed():
             raise HTTPException(
                 403, "AI is not allowed for this project: an owner allows it on its Prepare tab."
             )
+        tier = _tier()
+        if blocked(book.client_data(), tier):
+            raise HTTPException(403, f"{CLIENT_DATA_ON_FREE_TIER}.")
         try:
-            return Gateway(_client(), book)
+            return Gateway(_client(), book, tier=tier)
         except AIError as exc:
             raise HTTPException(400, f"{exc}.") from exc
 
@@ -1853,10 +1919,14 @@ def create_app(
         """Whether AI is allowed here, what its latest run did, and what a person decided."""
         consent = store.ai_consent(pid)
         run, live = runs.latest(pid)
+        holds, tier = store.client_data(pid), _tier()
         return {
             "enabled": ai_on,
             "consent": consent,
-            "model": load_settings(data_dir).model,
+            "client_data": holds,
+            "tier": tier,
+            "blocked": CLIENT_DATA_ON_FREE_TIER if blocked(holds is not None, tier) else None,
+            "model": _settings().model,
             "requests_last_day": len(store.ai_requests(pid, _now())),
             "run": None if run is None else view(store, pid, run),
             "live": live,
@@ -1870,6 +1940,16 @@ def create_app(
             store.set_ai_consent(pid, body.allowed)
         if not body.allowed:
             runs.stop(pid, "AI is no longer allowed for this project.")
+        return ai_view(pid)
+
+    @app.put("/api/projects/{pid}/ai/client-data", dependencies=[need("project.ai_consent")])
+    def ai_client_data(pid: str, body: ClientData) -> dict[str, Any]:
+        """Marks the project as holding a client's real data, or not (an owner's statement).
+        Marked, nothing of it is sent on a key declared free tier."""
+        if body.client_data != (store.client_data(pid) is not None):
+            store.set_client_data(pid, body.client_data)
+        if body.client_data and _tier() != "paid":
+            runs.stop(pid, f"{CLIENT_DATA_ON_FREE_TIER}.")
         return ai_view(pid)
 
     @app.put("/api/projects/{pid}/ai/scans/{did}", dependencies=[need("project.ai")])
@@ -1984,7 +2064,7 @@ def create_app(
         out["ai"] = {
             "enabled": ai_on,
             "consent": consent,
-            "model": load_settings(data_dir).model,
+            "model": _settings().model,
             "requests_last_day": len(store.ai_requests(pid, _now())),
             "run": None if run is None else run.model_dump(mode="json", exclude={"doubts"}),
             "live": live,
@@ -2090,7 +2170,12 @@ def create_app(
             "ai": {
                 "enabled": ai_on,
                 "consent": store.ai_consent(pid),
-                "model": load_settings(data_dir).model,
+                "blocked": (
+                    CLIENT_DATA_ON_FREE_TIER
+                    if blocked(store.client_data(pid) is not None, _tier())
+                    else None
+                ),
+                "model": _settings().model,
                 "requests_last_day": len(store.ai_requests(pid, _now())),
             },
             "asking": copilot.asking(pid),
@@ -2297,6 +2382,7 @@ def create_app(
         runs_now = {
             "name": meta["name"],
             "consent": store.ai_consent(pid),
+            "client_data": store.client_data(pid),
             "prepare": _run_summary(pid, prepare_run, prepare_live),
             "check_run": _run_summary(pid, check_run, check_live),
             "busy": runs.busy(pid),
@@ -2350,7 +2436,7 @@ def create_app(
             estimate_state = {"measured": True, "issues": counts}
         return {
             "enabled": ai_on,
-            "model": load_settings(data_dir).model,
+            "model": _settings().model,
             "blocks": blocks,
             "estimate": estimate_state,
             "consultants": [{"id": c["id"], "name": c.get("name")} for c in store.consultants()],
@@ -2400,6 +2486,12 @@ def create_app(
                 if store.ai_consent(pid) is None:
                     skipped[block_id] = (
                         "AI is not allowed for its project: an owner allows it on its Prepare tab"
+                    )
+                    continue
+                if blocked(store.client_data(pid) is not None, _tier()):
+                    skipped[block_id] = (
+                        "its project is marked as holding client data and the AI key is "
+                        "declared free tier: nothing of it is sent"
                     )
                     continue
                 basis = (

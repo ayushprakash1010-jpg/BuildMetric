@@ -265,6 +265,8 @@ body.with-copilot main { margin-right: min(440px, 100vw); }
 .copilot .cp-change { border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; margin: 6px 0; }
 .copilot .cp-change.applied { border-color: #b9dcc0; background: #f1f8f2; }
 .copilot .cp-change.dismissed, .copilot .cp-change.refused { opacity: .7; }
+.copilot .cp-entries { margin: 4px 0 4px 18px; padding: 0; max-height: 180px; overflow: auto; }
+.copilot .cp-entries li { margin: 1px 0; }
 .copilot form { border-top: 1px solid var(--line); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
 .copilot textarea { width: 100%; min-height: 56px; resize: vertical; font: inherit; }
 @media (max-width: 900px) { body.with-copilot main { margin-right: 0; } }

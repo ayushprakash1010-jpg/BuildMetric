@@ -10,7 +10,9 @@
 - ``apply_changes``: what a person's click on a proposed change does. It changes what a person
   would have changed by hand (a field of a model entry; a space's name or an opening's tag on the
   drawing), with a review note beside it, so the lines measured from it stay NEEDS_REVIEW until a
-  person clears the note. A change whose entry changed since it was proposed is refused.
+  person clears the note. A change whose entry changed since it was proposed is refused. A change
+  over a filter (``set_where``) is all or nothing: refused whole when the filter now selects other
+  entries, or any of them changed, else every entry it changes gets its own review note.
 
 Nothing here computes a quantity (``take_off`` runs the engine), and nothing is marked verified.
 """
@@ -946,6 +948,8 @@ class StoreDesk:
         try:
             if op == "set":
                 return self._set(raw, why)
+            if op == "set_where":
+                return self._set_where(raw, why)
             if op in ("name_space", "tag_opening"):
                 return self._on_drawing(raw, op, why)
         except (KeyError, ValueError, TypeError) as exc:  # pragma: no cover - a checker's slip
@@ -1033,6 +1037,88 @@ class StoreDesk:
             warnings=warnings,
         ).keyed()
 
+    def _set_where(self, raw: dict[str, Any], why: str) -> ai.Change | str:
+        """The same field of every entry the filter selects: the filter run here, by code, and
+        each entry checked as a change of its own (``_set``)."""
+        collection = str(raw.get("collection") or "").strip().lower()
+        name = str(raw.get("field") or "").strip()
+        if collection not in ai.EDITABLE:
+            if collection in _KEYS:
+                return f"{collection} are not changed through the copilot: change them on their tab"
+            return f"the model has no {collection!r}" if collection else "name the collection"
+        given = raw.get("where")
+        if not isinstance(given, list) or not given:
+            return "a change of several entries needs a filter saying which ones"
+        try:
+            where = [ai.Where.model_validate(w) for w in given]
+        except (ValidationError, TypeError):
+            return "its filter is not one BuildMetric can run"
+        if len(where) > 3:
+            return "at most 3 filters"
+        fields = set(_CLASSES[collection].model_fields)
+        for w in where:
+            head = w.field.split(".")[0]
+            if head not in fields and not (collection == "rooms" and head == "finishes"):
+                return f"{collection} have no field {w.field}"
+        words = _filter_words(where)
+        matched = select(self._entries(collection), where)
+        plural = _plural(collection)
+        if not matched:
+            return f"no {plural} where {words}: nothing to change"
+        if len(matched) > ai.MAX_BULK:
+            return f"{len(matched)} {plural} where {words}: at most {ai.MAX_BULK} at once"
+        key = _KEYS[collection]
+        made: list[ai.Change] = []
+        skipped: list[ai.SetAside] = []
+        for entry in matched:
+            target = str(entry.get(key))
+            one = self._set(
+                {
+                    "collection": collection,
+                    "target": target,
+                    "field": name,
+                    "value": raw.get("value"),
+                },
+                why,
+            )
+            if isinstance(one, str):
+                skipped.append(ai.SetAside(text=f"{_WORDS[collection]} {target}", why=one))
+            else:
+                made.append(one)
+        if not made:
+            reasons = list(dict.fromkeys(s.why for s in skipped))
+            return f"none of the {len(matched)} {plural} where {words} changes: " + "; ".join(
+                reasons[:3]
+            )
+        warned: dict[str, list[str]] = {}
+        for c in made:
+            for w in c.warnings:
+                warned.setdefault(w, []).append(c.target)
+        warnings = [
+            w
+            if len(on) == len(made)
+            else f"{w} ({', '.join(on[:5])}{'...' if len(on) > 5 else ''})"
+            for w, on in warned.items()
+        ]
+        value = made[0].value
+        return ai.Change(
+            op="set_where",
+            collection=collection,
+            target=f"{plural} where {words}",
+            field=name,
+            value=value,
+            where=where,
+            matched=[str(e.get(key)) for e in matched],
+            entries=[ai.BulkEntry(target=c.target, before=c.before, text=c.text) for c in made],
+            skipped=skipped,
+            text=(
+                f"{len(made)} {plural if len(made) > 1 else _WORDS[collection].lower()} where "
+                f"{words}: {_words(name)} -> {_say(value, name)}"
+            ),
+            why=why,
+            warnings=warnings,
+        ).keyed()
+
     def _on_drawing(self, raw: dict[str, Any], op: str, why: str) -> ai.Change | str:
         target = str(raw.get("target") or "").strip().upper()
         value = str(raw.get("value") or "").strip()
@@ -1091,6 +1177,27 @@ class StoreDesk:
             revision=int(entry.get("revision", 1)),
             at=at,
         ).keyed()
+
+
+def select(entries: list[dict[str, Any]], where: list[ai.Where]) -> list[dict[str, Any]]:
+    """The entries every filter holds for, as a list lookup filters them (``_look_list``)."""
+    return [
+        e
+        for e in entries
+        if isinstance(e, dict)
+        and all(_matches(_get(_compact(e), w.field), w.op, w.value) for w in where)
+    ]
+
+
+def _filter_words(where: list[ai.Where]) -> str:
+    return " and ".join(
+        f"{w.field} {w.op.replace('_', ' ')}{f' {w.value}' if w.value else ''}" for w in where
+    )
+
+
+def _plural(collection: str) -> str:
+    word = _WORDS[collection].lower()
+    return "BOQ items" if collection == "boq_items" else f"{word}s"
 
 
 def _first(exc: Exception) -> str:
@@ -1168,12 +1275,61 @@ def _note(change: ai.Change, question: str) -> str:
     return text.replace("|", "/")[:_NOTE_CHARS]
 
 
+def _bulk_note(change: ai.Change, entry: ai.BulkEntry, question: str) -> str:
+    asked = " ".join(question.split())[:120]
+    name = change.field or ""
+    text = (
+        f"Changed through the copilot, one of {len(change.entries)} {change.target}: "
+        f"{_words(name)} {_say(change.value, name)} (was {_say(entry.before, name)}), "
+        f'asked "{asked}": check it'
+    )
+    return text.replace("|", "/")[:_NOTE_CHARS]
+
+
+def _apply_where(model: dict[str, Any], c: ai.Change, question: str) -> str | None:
+    """Applies a change over a filter to ``model``, whole or not at all: why not, or None."""
+    assert c.collection is not None and c.field is not None
+    key = _KEYS[c.collection]
+    entries = model.get(c.collection) or []
+    now = [str(e.get(key)) for e in select(entries, c.where)]
+    if now != c.matched:
+        return (
+            f"the filter selects {len(now)} {_plural(c.collection)} now, not the "
+            f"{len(c.matched)} proposed: ask again"
+        )
+    by_id = {str(e.get(key)): i for i, e in enumerate(entries) if isinstance(e, dict)}
+    for one in c.entries:
+        at = by_id.get(one.target)
+        if at is None:
+            return f"{one.target} is no longer in the model: ask again"
+        value = _value_now(entries[at], c.field)
+        if value != one.before:
+            return (
+                f"{one.target} is {_say(value, c.field)} now, not "
+                f"{_say(one.before, c.field)}: ask again"
+            )
+    for one in c.entries:
+        at = by_id[one.target]
+        changed = _with(entries[at], c.field, c.value)
+        notes.add(changed, _bulk_note(c, one, question))
+        entries[at] = changed
+    return None
+
+
 def apply_changes(store: Store, pid: str, changes: list[ai.Change], question: str) -> Applied:
-    """Applies the changes a person chose, each only if its entry is as it was when proposed."""
+    """Applies the changes a person chose, each only if its entry is as it was when proposed (a
+    change over a filter: only if every entry it changes is, and the filter selects the same)."""
     out = Applied()
     model = store.model(pid)
     done: list[ai.Change] = []
     for c in changes:
+        if c.op == "set_where" and c.collection is not None and c.field is not None:
+            why = _apply_where(model, c, question)
+            if why is None:
+                done.append(c)
+            else:
+                out.refused[c.key] = why
+            continue
         if c.op != "set" or c.collection is None or c.field is None:
             continue
         key = _KEYS[c.collection]
@@ -1200,10 +1356,13 @@ def apply_changes(store: Store, pid: str, changes: list[ai.Change], question: st
         entries[at] = changed
         done.append(c)
     if done:
-        store.save_model(pid, model, reason=f"Copilot changes applied: {len(done)}")
+        entries = sum(len(c.entries) if c.op == "set_where" else 1 for c in done)
+        store.save_model(pid, model, reason=f"Copilot changes applied: {entries}")
         out.model_changed = True
         out.applied += [c.key for c in done]
-    by_proposal = {_proposal(c).keyed().key: c for c in changes if c.op != "set"}
+    by_proposal = {
+        _proposal(c).keyed().key: c for c in changes if c.op in ("name_space", "tag_opening")
+    }
     if by_proposal:
         accepted = accept(
             store,

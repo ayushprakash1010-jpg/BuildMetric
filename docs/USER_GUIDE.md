@@ -850,6 +850,31 @@ never computes a quantity.
 Allow AI only for drawings you may share in that way. For a client's drawings, get the written
 permission of the design consultant or the owner first.
 
+### The key's tier and a client's real data
+
+Under **Settings**, an owner says which plan the key is on: **Free** (the default) or **Paid:
+billing on** (billing switched on for the key's Google Cloud project). BuildMetric cannot see
+Google's billing, so it goes by what the owner says. Check the plan in Google AI Studio or the
+Google Cloud console before you choose paid. On a free key BuildMetric sends at most 8 requests a
+minute, and when the day's requests are used up it waits until midnight Pacific time. A paid key
+may go faster: set **Requests a minute** (60 if left empty, at most 1000). The model stays
+`gemini-3.5-flash-lite` either way.
+
+On the project's **Prepare (AI)** tab, an owner ticks **This project holds a client's real data**
+for a project made from a real job's drawings or BOQ. While it is ticked and the key is declared
+free, **nothing of the project is sent**. BuildMetric refuses before any request leaves the
+computer, even a question answered before, and says why:
+
+- Prepare is not offered;
+- **Check with AI** and the copilot say why;
+- the AI suggestion buttons are greyed out;
+- a run going on stops;
+- an estimate leaves the project's block out when it prepares or checks its blocks.
+
+To send it, the owner declares the key paid. Declaring paid does not replace the written
+permission above. Unticking the box takes the mark off again. Both are recorded in the project's
+history. The box is not ticked on a new project: tick it before you allow AI for a real job.
+
 What is sent:
 
 - pictures of the parts of a plan with unnamed rooms or untagged openings, twice: as drawn, and
@@ -1017,6 +1042,20 @@ REVIEW until you clear the note. A name or a tag goes onto the drawing, as one a
 Prepare tab does: apply the drawing to its level again to bring it into the model. What cannot be
 changed this way (a name or an id, an entry's whole list) is set aside with the reason; change it
 on its tab.
+
+Ask for one change on many entries the same way: *Set the dado height to 2100 in every room named
+Toilet*, *Set the skirting height to 150 on every GF room*. The AI writes the filter (up to three
+conditions on the entries' fields, such as name contains TOILET, level is GF), never the list.
+BuildMetric runs the filter on the model itself and shows the change as **N rooms where name
+contains TOILET: dado height -> 2100 mm**, with the entries it found, each one a link to its row.
+It checks the value on every entry. An entry the change cannot apply to, such as one already at
+2100, is listed under **Left as they are**. A filter that finds nothing, or more than 200 entries,
+or names a field BuildMetric does not know, is refused, and nothing is written.
+
+**Apply to all N** applies the change to all of them at once, or to none. If any of those entries
+has changed since, or the filter now finds other entries, nothing is applied: ask again. Every
+entry changed gets its own review note ("Changed through the copilot, one of N rooms where …"),
+so its lines stay NEEDS REVIEW until you clear the note.
 
 With sign-in on, owners and estimators ask and apply. Reviewers read the conversations but do not
 ask (they may not use the AI helper) or apply changes. Each answer shows what was sent and how many
@@ -1507,7 +1546,21 @@ To move the projects of a data folder into the stores, stop the app, then:
     uv run --extra hosted buildmetric storage migrate --data data --yes    # copies
 
 It copies only into empty stores, never the sign-in sessions (everyone signs in again) or the AI
-settings and key (`settings.json`), and lists what it leaves. Every object is read back and
+settings and key (`settings.json`), and lists what it leaves.
+
+On hosted stores the AI settings are not kept by the app. `settings.json` would sit in the
+server's own folder, which a container loses when it restarts. So the app ignores that file, and
+**Settings** shows a notice in place of the key form, telling you to set these in the server's
+environment and restart it:
+
+| Variable | What |
+|---|---|
+| `GEMINI_API_KEY` | the key |
+| `BUILDMETRIC_AI_TIER` | `paid` for a key on a paid plan (anything else, or nothing, is free) |
+| `BUILDMETRIC_AI_REQUESTS_PER_MINUTE` | a paid key's pace, 1 to 1000 (default 60) |
+
+**Test connection** still works. On your own computer, a key and a tier saved under **Settings**
+are kept in `settings.json` as before; the same variables are used only for what is not saved. Every object is read back and
 compared, and a record of each (its name, size and SHA-256) is written into the folder's
 `migrations/`. A copy that stopped goes on with `--resume`. The way back, into a new folder:
 

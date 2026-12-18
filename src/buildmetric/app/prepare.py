@@ -162,6 +162,9 @@ class StoreBook:
     def allowed(self) -> bool:
         return self._store.ai_consent(self._pid) is not None
 
+    def client_data(self) -> bool:
+        return self._store.client_data(self._pid) is not None
+
     def answer(self, key: str) -> dict[str, Any] | None:
         found = self._store.ai_answer(self._pid, key)
         if found is not None:

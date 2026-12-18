@@ -76,8 +76,11 @@ class Runs:
         client: Callable[[], Client],
         *,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        tier: Callable[[], str] = lambda: "free",
     ) -> None:
         self._store, self._client, self._now = store, client, now
+        #: The key's plan as its owner declares it, read when a run starts.
+        self._tier = tier
         self._changed = threading.Condition()
         self._jobs: dict[str, _Job] = {}  # by project, oldest first
         self._current: str | None = None
@@ -261,7 +264,7 @@ class Runs:
         project = StoreProject(self._store, pid)
         try:
             book = StoreBook(self._store, pid, run.shared)
-            gateway = Gateway(self._client(), book, stop=job.stop)
+            gateway = Gateway(self._client(), book, stop=job.stop, tier=self._tier())
         except AIError as exc:
             self._end(pid, run, "failed", f"{exc}.")
             self._drop(pid)

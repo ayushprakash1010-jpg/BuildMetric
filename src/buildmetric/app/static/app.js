@@ -1169,18 +1169,32 @@ function newEstimatePanel(projects) {
   );
 }
 
+// The key's tier is the owner's statement: BuildMetric cannot see Google's billing.
+const TIER_NOTE =
+  "BuildMetric cannot see Google's billing, so it takes the owner's word for the tier. Declare paid only if the key's Google Cloud project has billing on: under the free tier's terms Google may use what is sent to improve its products and people may read it, so nothing of a project marked as holding a client's real data is sent on a free key. Paid allows a faster pace; the model stays the same.";
+
 async function viewSettings() {
   const r = await api("GET", "/api/settings");
   const ai = r.ai;
   const aiOff = ai.enabled === false;
+  const here = ai.saved_here !== false; // on hosted stores the environment holds the settings
+  const tierText = `${ai.tier === "paid" ? "paid" : "free"} (${ai.tier_source === "default" ? "the default" : `from ${ai.tier_source}`}), ${ai.requests_per_minute} request(s) a minute`;
+  const tier = h("select", { disabled: aiOff || !here }, h("option", { value: "free" }, "Free (8 a minute)"), h("option", { value: "paid" }, "Paid: billing on"));
+  tier.value = ai.tier === "paid" ? "paid" : "free";
+  const pace = h("input", { type: "number", min: "1", max: "1000", step: "1", value: ai.tier === "paid" ? String(ai.requests_per_minute) : "", placeholder: "60", style: "width:90px", disabled: aiOff || !here || tier.value !== "paid" });
+  tier.addEventListener("change", () => {
+    pace.disabled = tier.value !== "paid";
+  });
   const model = h("input", { value: ai.model, style: "width:220px", disabled: aiOff });
   const key = h("input", { type: "password", placeholder: ai.has_key ? "replace the stored key" : "paste the key", autocomplete: "off", style: "width:320px", disabled: aiOff });
   const status = h("span", { class: "muted" });
   const save = async () => {
-    const body = { model: model.value.trim() };
+    const body = { model: model.value.trim(), tier: tier.value };
+    if (tier.value === "paid") body.requests_per_minute = pace.value.trim() === "" ? 0 : Number(pace.value);
     if (key.value.trim()) body.api_key = key.value.trim();
     try {
-      await api("PUT", "/api/settings", body);
+      const saved = await api("PUT", "/api/settings", body);
+      if (state.info) state.info.ai_tier = saved.ai.tier;
       render();
     } catch (e) {
       toastError(e.message);
@@ -1205,16 +1219,31 @@ async function viewSettings() {
     h("h3", {}, "AI helper (optional)"),
     aiOff ? h("p", { class: "demo-note" }, "The AI helper is turned off on this server.") : null,
     h("p", { class: "hint" }, "The AI helper proposes the names, tags, schedule rows and heights it reads on the drawings, which calculator measures each BOQ item, which finishes each room type gets, and what each drawing layer holds. You accept or reject every proposal; quantities are never computed by AI."),
-    h("p", { class: "hint" }, "Nothing of a project is sent until an owner allows AI for it on its Prepare tab; what is sent is listed there. Quantities, rates and amounts are never sent. Use a key from Google AI Studio. With a free key, Google may use what is sent to improve its products, and people may read it."),
+    h("p", { class: "hint" }, "Nothing of a project is sent until an owner allows AI for it on its Prepare tab; what is sent is listed there. Rates, amounts and priced sheets are never sent (the AI's check sends the quantities BuildMetric computed, to look for doubts in them). Use a key from Google AI Studio. With a free key, Google may use what is sent to improve its products, and people may read it."),
     h(
       "p",
       {},
       "Key: ",
       ai.has_key ? h("strong", {}, `set (${ai.key_hint}, from ${ai.key_source})`) : h("span", { class: "err" }, "not set"),
+      " · Tier: ",
+      h("strong", { id: "ai-tier" }, tierText),
     ),
-    h("div", { class: "row" }, field("Gemini API key", key), field("Model", model), h("button", { class: "primary", onclick: save, disabled: aiOff }, "Save")),
-    h("div", { class: "row", style: "margin-top:10px" }, h("button", { onclick: test, disabled: aiOff || !ai.has_key }, "Test connection"), ai.key_source === "settings" ? h("button", { class: "danger", onclick: clear, disabled: aiOff }, "Remove key") : null, status),
-    h("p", { class: "notes" }, `The key is stored in ${r.data_dir}\\settings.json on this computer (never in the project files you share). The GEMINI_API_KEY environment variable is used when no key is stored.`),
+    here
+      ? h(
+          "div",
+          {},
+          h("div", { class: "row" }, field("Gemini API key", key), field("Model", model), field("Tier of the key", tier), field("Requests a minute (paid)", pace), h("button", { class: "primary", onclick: save, disabled: aiOff }, "Save")),
+          h("p", { class: "notes" }, TIER_NOTE),
+          h("div", { class: "row", style: "margin-top:10px" }, h("button", { onclick: test, disabled: aiOff || !ai.has_key }, "Test connection"), ai.key_source === "settings" ? h("button", { class: "danger", onclick: clear, disabled: aiOff }, "Remove key") : null, status),
+          h("p", { class: "notes" }, `The key is stored in ${r.data_dir}\\settings.json on this computer (never in the project files you share). The GEMINI_API_KEY environment variable is used when no key is stored.`),
+        )
+      : h(
+          "div",
+          {},
+          h("p", { class: "demo-note", id: "hosted-settings" }, ai.hosted_notice),
+          h("p", { class: "notes" }, TIER_NOTE),
+          h("div", { class: "row", style: "margin-top:10px" }, h("button", { onclick: test, disabled: aiOff || !ai.has_key }, "Test connection"), status),
+        ),
   );
 }
 
@@ -3725,7 +3754,13 @@ const STEP_WORDS = { todo: "to do", running: "reading…", done: "done", failed:
 function aiBlocked() {
   if (state.info?.ai_enabled === false) return h("p", { class: "muted" }, AI_OFF);
   if (!state.meta?.ai) return h("p", { class: "muted" }, "AI is not allowed for this project. ", h("a", { onclick: () => go("prepare") }, "Allow it on the Prepare tab"), ".");
+  if (state.meta?.client_data && state.info?.ai_tier !== "paid") return clientDataBlocked();
   return null;
+}
+
+/** A project marked as holding a client's real data, on a key not declared paid: nothing sent. */
+function clientDataBlocked() {
+  return h("p", { class: "warn" }, "This project is marked as holding a client's real data and the AI key is declared free tier: nothing of it is sent. ", h("a", { onclick: () => go("prepare") }, "See its Prepare tab"), ".");
 }
 
 /** Adds a doubt to a model entry, beside those it has: its lines stay NEEDS REVIEW. */
@@ -3793,6 +3828,21 @@ async function viewPrepare() {
     } catch (e) {
       toastError(e.message);
       return null;
+    }
+  };
+
+  const markClientData = async (yes, box) => {
+    if (yes && view.tier !== "paid" && !(await ask("Mark this project as holding a client's real data? On the free-tier key nothing of it is sent, and a run that is going on stops.", { yes: "Mark it" }))) {
+      box.checked = false;
+      return;
+    }
+    if (await act("PUT", "/ai/client-data", { client_data: yes })) {
+      state.meta.client_data = view.client_data || undefined;
+      plan = null;
+      shownWork = "";
+      draw();
+    } else {
+      box.checked = !yes;
     }
   };
 
@@ -3928,6 +3978,16 @@ async function viewPrepare() {
       may
         ? h("button", { class: on ? "danger" : "primary", disabled: off && !on, onclick: () => consent(!on) }, on ? "Withdraw" : "Allow AI for this project")
         : h("p", { class: "muted" }, "Only an owner can change this."),
+      h(
+        "div",
+        { class: "client-data", style: "margin-top:12px" },
+        h("label", {}, h("input", { type: "checkbox", id: "ai-client-data", checked: Boolean(view.client_data), disabled: !may, onchange: (e) => markClientData(e.target.checked, e.target) }), " This project holds a client's real data (the drawings or BOQ of a real job)"),
+        h("p", { class: "notes" },
+          "An owner's statement. Marked, nothing of the project is sent while the AI key is declared free tier (Settings), whose terms let Google use what is sent and people read it; on a key declared paid (billing on) it is sent as before. BuildMetric cannot see Google's billing: the tier is the owner's word. ",
+          `The AI key is declared ${view.tier === "paid" ? "paid" : "free"} tier`,
+          view.client_data ? `; this project was marked ${new Date(view.client_data.at).toLocaleString()}${view.client_data.by ? ` by ${view.client_data.by}` : ""}.` : "."),
+        view.blocked ? h("p", { class: "err", id: "ai-blocked" }, `${view.blocked}.`) : null,
+      ),
     ));
   };
 
@@ -4019,6 +4079,7 @@ async function viewPrepare() {
     const go_ = h("div");
     setChildren(work, view.consent && view.enabled ? go_ : null, last);
     if (!view.consent || !view.enabled) return;
+    if (view.blocked) return setChildren(go_, panel("Read the project", h("p", { class: "muted" }, "Nothing of this project is sent while it is marked as holding client data on a free-tier key (above).")));
     const start = async (e) => {
       e.target.disabled = true;
       setChildren(notice);
@@ -6363,6 +6424,7 @@ async function viewCheck() {
     shownAi = now;
     if (!a.enabled) return setChildren(ai, panel("Check with AI", h("p", { class: "muted" }, AI_OFF)));
     if (!a.consent) return setChildren(ai, panel("Check with AI", aiBlocked() || h("p", { class: "muted" }, "AI is not allowed for this project. ", h("a", { onclick: () => go("prepare") }, "Allow it on the Prepare tab"), ".")));
+    if (a.blocked) return setChildren(ai, panel("Check with AI", clientDataBlocked()));
     const may = allowed("project.ai");
     if (a.live) {
       const done = run.steps.filter((x) => !["todo", "running"].includes(x.status)).length;
@@ -8937,6 +8999,16 @@ function copilotTable(found) {
   return h("div", { class: "cp-table table-wrap" }, table(t.columns, rows), t.more ? h("p", { class: "cp-meta" }, `${t.more} more row(s) not shown.`) : null);
 }
 
+// A change over a filter: the entries BuildMetric found for it (by code), each as it is now and as
+// it would be, and those it leaves as they are. Applied in one decision, or not at all.
+function bulkPreview(c) {
+  const left = c.skipped || [];
+  return h("div", { class: "cp-bulk", "data-bulk": c.key },
+    h("p", { class: "cp-meta" }, `BuildMetric found ${c.matched.length} by the filter; ${c.entries.length} would change, each with a review note. Applied together, or not at all: if any of them changes first, it is refused.`),
+    h("ul", { class: "cp-entries" }, c.entries.map((e) => h("li", {}, h("a", { onclick: () => showRow(e.target) }, e.target), ` ${e.text.replace(/^[^:]*: /, "")}`))),
+    left.length ? h("details", {}, h("summary", { class: "cp-meta" }, `Left as they are (${left.length})`), h("ul", { class: "issues" }, left.map((x) => h("li", {}, `${x.text}: ${x.why}.`)))) : null);
+}
+
 function drawTurn(conversation, turn) {
   const mayEdit = allowed("project.edit");
   const when = turn.at ? new Date(turn.at).toLocaleString() : "";
@@ -8958,10 +9030,11 @@ function drawTurn(conversation, turn) {
         h("div", {}, h("strong", {}, c.text)),
         c.why ? h("div", { class: "cp-meta" }, c.why) : null,
         c.warnings.map((w) => h("div", { class: "warn" }, w)),
+        c.op === "set_where" ? bulkPreview(c) : null,
         h("div", { class: "row" },
           h("span", { class: "cp-meta" }, CHANGE_WORDS[c.status], c.decided?.by ? ` by ${c.decided.by}` : "", c.decided?.why ? `: ${c.decided.why}` : ""),
           c.status === "proposed" && mayEdit ? [
-            h("button", { class: "small primary", type: "button", onclick: () => decideCopilot([c], true) }, "Apply"),
+            h("button", { class: "small primary", type: "button", onclick: () => decideCopilot([c], true) }, c.op === "set_where" ? `Apply to all ${c.entries.length}` : "Apply"),
             h("button", { class: "small", type: "button", onclick: () => decideCopilot([c], false) }, "Dismiss"),
           ] : null)));
     }
@@ -9007,6 +9080,7 @@ function drawCopilot() {
   if (!view) blocked = h("p", { class: "muted" }, "Loading…");
   else if (!ai.enabled) blocked = h("p", { class: "muted" }, AI_OFF);
   else if (!ai.consent) blocked = h("p", { class: "muted" }, "AI is not allowed for this project. ", h("a", { onclick: () => go("prepare") }, "An owner allows it on the Prepare tab"), ".");
+  else if (ai.blocked) blocked = clientDataBlocked();
   else if (!allowed("project.ai")) blocked = h("p", { class: "muted" }, "Your role cannot ask the AI helper; you can read the conversations.");
   appendAll(turns, [
     conversation ? null : h("div", {},

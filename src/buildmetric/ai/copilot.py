@@ -16,7 +16,9 @@ What the AI says is checked by code, never taken on its word:
   not from BuildMetric's data: the AI is told never to work a quantity out;
 - a list it wants shown ("show") is run by code and shown as BuildMetric's own rows;
 - a change it proposes is checked by the ``Desk`` (the entry, the field, the value, and what it is
-  now) and changes nothing: a person applies it, with a review note.
+  now) and changes nothing: a person applies it, with a review note. A change of every entry a
+  filter selects (``set_where``) is expanded by code into the entries it would change, each
+  checked as a change of its own, and shown before it is applied in one decision.
 
 Nothing here computes a quantity, and nothing of an estimate (its agreement, rates or amounts) is
 ever looked up. Sums of money in the question and in what is sent are blanked
@@ -45,6 +47,8 @@ MAX_SHOW = 3
 #: Entries code looks up from the question's own words, at most.
 MAX_NAMED = 6
 MAX_CHANGES = 50
+#: Entries one change over a filter (``set_where``) may change at once.
+MAX_BULK = 200
 #: Earlier turns of the conversation sent with a question, and how much of each.
 HISTORY_TURNS = 3
 HISTORY_CHARS = 600
@@ -55,7 +59,7 @@ SMALL = 20
 
 LookupName = Literal["entry", "item", "line", "list", "rules", "findings", "changes", "drawing"]
 Op = Literal["missing", "present", "is", "is_not", "above", "below", "contains"]
-ChangeOp = Literal["set", "name_space", "tag_opening"]
+ChangeOp = Literal["set", "set_where", "name_space", "tag_opening"]
 RefKind = Literal["entry", "item", "line", "level", "drawing", "shape", "finding", "rule"]
 LOOKUPS: tuple[str, ...] = get_args(LookupName)
 OPS: tuple[str, ...] = get_args(Op)
@@ -176,6 +180,19 @@ class Found(_Record):
 ChangeStatus = Literal["proposed", "applied", "dismissed", "refused"]
 
 
+class SetAside(_Record):
+    text: str
+    why: str
+
+
+class BulkEntry(_Record):
+    """One entry a change over a filter changes: its id, its value now, the change in words."""
+
+    target: str
+    before: Any = None
+    text: str
+
+
 class Change(_Record):
     """A change a person asked for, as the AI understood it and code checked it. Applying it is
     a person's click (``app/copilot.py:apply_changes``)."""
@@ -202,17 +219,24 @@ class Change(_Record):
     status: ChangeStatus = "proposed"
     #: Who applied or dismissed it, when, and why it was refused.
     decided: dict[str, Any] | None = None
+    #: For ``set_where``: the filter; every entry it selected when proposed (``matched``), those
+    #: it changes with their values now (``entries``), and those left as they are, and why.
+    where: list[Where] = Field(default_factory=list)
+    matched: list[str] = Field(default_factory=list)
+    entries: list[BulkEntry] = Field(default_factory=list)
+    skipped: list[SetAside] = Field(default_factory=list)
 
     def keyed(self) -> Change:
         content = [self.op, self.collection, self.target, self.field, self.before, self.value]
         content += [self.drawing, self.revision]
+        if self.op == "set_where":  # a single change keeps the key it always had
+            content += [
+                [w.model_dump(exclude_none=True) for w in self.where],
+                self.matched,
+                [[e.target, e.before] for e in self.entries],
+            ]
         raw = json.dumps(content, sort_keys=True, ensure_ascii=False, default=str)
         return self.model_copy(update={"key": hashlib.sha256(raw.encode()).hexdigest()[:16]})
-
-
-class SetAside(_Record):
-    text: str
-    why: str
 
 
 class Sent(_Record):
@@ -319,31 +343,33 @@ checked. Ops: set {collection, target, field, value}: a field of a model entry (
 levels, rooms, openings, opening_types, walls, external_faces, footing_types, footings, \
 column_types, columns, frame_beams, slabs, bar_groups, boq_items; target its id, a type's tag or \
 an item's code; field as the entry has it, finishes.<kind> for a room's finish; sizes in mm); \
-name_space {drawing, target: S5, value: the name}; tag_opening {drawing, target: O7, value: the \
-tag}. One change for each entry. Never propose a change the person did not ask for.
+set_where {collection, where, field, value}: the same field of every entry of a collection that \
+the filter selects, when the person asks for a group ("every toilet's dado height 2100": rooms \
+where name contains Toilet); where: up to 3 filters as for a list; BuildMetric finds the entries \
+and shows them before anything is changed; name_space {drawing, target: S5, value: the name}; \
+tag_opening {drawing, target: O7, value: the tag}. One change for each entry, or one set_where \
+for a group. Never propose a change the person did not ask for.
 
 Cite in "cites" the ids, tags, item codes and line refs your answer rests on. Write plain text, \
 no markdown, at most 6 sentences."""
 
 _STR = {"type": "string"}
+_WHERE = {
+    "type": "object",
+    "properties": {
+        "field": _STR,
+        "op": {"type": "string", "enum": list(OPS)},
+        "value": _STR,
+    },
+    "required": ["field", "op"],
+}
 _LOOKUP = {
     "type": "object",
     "properties": {
         "lookup": {"type": "string", "enum": list(LOOKUPS)},
         "id": _STR,
         "collection": _STR,
-        "where": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "field": _STR,
-                    "op": {"type": "string", "enum": list(OPS)},
-                    "value": _STR,
-                },
-                "required": ["field", "op"],
-            },
-        },
+        "where": {"type": "array", "items": _WHERE},
         "topic": _STR,
     },
     "required": ["lookup"],
@@ -354,12 +380,13 @@ _CHANGE = {
         "op": {"type": "string", "enum": list(CHANGE_OPS)},
         "collection": _STR,
         "target": _STR,
+        "where": {"type": "array", "items": _WHERE},
         "field": _STR,
         "value": _STR,
         "drawing": _STR,
         "why": _STR,
     },
-    "required": ["op", "target", "value"],
+    "required": ["op", "value"],
 }
 
 
@@ -560,6 +587,12 @@ def _changes(
         words = " ".join(
             str(one.get(k)) for k in ("op", "collection", "target", "field", "value") if one.get(k)
         )
+        if one.get("where") and isinstance(one["where"], list):
+            words += " where " + " and ".join(
+                " ".join(str(w.get(k)) for k in ("field", "op", "value") if w.get(k))
+                for w in one["where"]
+                if isinstance(w, dict)
+            )
         if isinstance(made, str):
             set_aside.append(SetAside(text=words[:200], why=made))
         elif all(made.key != c.key for c in changes):
@@ -617,6 +650,7 @@ def unsupported_figures(answer: str, sent: str, refs: list[Ref]) -> list[str]:
 
 __all__ = [
     "Answer",
+    "BulkEntry",
     "Change",
     "Desk",
     "Found",

@@ -519,6 +519,7 @@ MATRIX = [
     ("GET", "/api/projects/{pid}/ai", None, {OWN, EST, REV}),
     ("GET", "/api/projects/{pid}/ai/plan", None, {OWN, EST, REV}),
     ("PUT", "/api/projects/{pid}/ai/consent", {"allowed": True}, {OWN}),
+    ("PUT", "/api/projects/{pid}/ai/client-data", {"client_data": False}, {OWN}),
     ("POST", "/api/projects/{pid}/ai/finishes", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/ai/prepare", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/ai/stop", None, {OWN, EST}),

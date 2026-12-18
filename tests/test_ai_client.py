@@ -21,7 +21,15 @@ from buildmetric.ai.client import (
     Picture,
     Question,
 )
-from buildmetric.ai.gateway import Gateway, NotAllowed, looks_priced, without_prices
+from buildmetric.ai.gateway import (
+    CLIENT_DATA_ON_FREE_TIER,
+    ClientDataOnFreeTier,
+    Gateway,
+    NotAllowed,
+    blocked,
+    looks_priced,
+    without_prices,
+)
 
 KEY = "synthetic-key-0123456789"
 QUESTION = Question("t", ("What?", Picture(b"png")), {"type": "object"}, system="Be exact.")
@@ -221,11 +229,15 @@ def test_waiting_ends_when_a_person_stops_it(ask):
 
 
 class Book:
-    def __init__(self, allowed=True):
+    def __init__(self, allowed=True, client_data=False):
         self.ok, self.answers, self.entries = allowed, {}, []
+        self.holds = client_data
 
     def allowed(self):
         return self.ok
+
+    def client_data(self):
+        return self.holds
 
     def answer(self, key):
         return self.answers.get(key)
@@ -270,6 +282,43 @@ def test_consent_withdrawn_stops_kept_answers_too(ask):
     book.ok = False
     with pytest.raises(NotAllowed):
         gateway.ask(QUESTION)
+
+
+def test_nothing_of_a_client_data_project_is_sent_on_a_free_key(ask):
+    client, service = ask(_body({"a": 1}))
+    book = Book(client_data=True)
+    with pytest.raises(ClientDataOnFreeTier) as raised:
+        Gateway(client, book).ask(QUESTION)  # the tier left out is free
+    assert str(raised.value) == CLIENT_DATA_ON_FREE_TIER and "nothing was sent" in str(raised.value)
+    assert isinstance(raised.value, NotAllowed)  # a run stops on it as on consent withdrawn
+    assert service.requests == [] and book.entries == [] and book.answers == {}
+    with pytest.raises(ClientDataOnFreeTier):
+        Gateway(client, book, tier="free").ask(QUESTION)
+    assert service.requests == []
+
+
+def test_a_kept_answer_is_not_handed_out_once_the_project_is_marked(ask):
+    client, service = ask(_body({"a": 1}), _body({"b": 2}))
+    book = Book()
+    Gateway(client, book).ask(QUESTION)
+    assert len(service.requests) == 1
+    book.holds = True  # an owner marks the project as holding client data
+    with pytest.raises(ClientDataOnFreeTier):
+        Gateway(client, book).ask(QUESTION)
+    assert len(service.requests) == 1
+    # Declared paid, the kept answer is given again and nothing new is sent for it.
+    paid = Gateway(client, book, tier="paid")
+    assert paid.ask(QUESTION).usage.cached and len(service.requests) == 1
+    other = Question("t", ("Another?",), {"type": "object"})
+    assert paid.ask(other).answer == {"b": 2} and len(service.requests) == 2
+
+
+def test_only_client_data_on_a_key_not_declared_paid_is_blocked():
+    assert blocked(False, "free") is False
+    assert blocked(False, "paid") is False
+    assert blocked(True, "free") is True
+    assert blocked(True, "paid") is False
+    assert blocked(True, "unknown") is True  # anything but paid is taken as free
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,8 @@ The free tier allows few requests a minute and a fixed number a day, and a reque
 counts too. So:
 
 - every request of this process goes through one ``Pacer``: at most ``REQUESTS_PER_MINUTE``
-  starts a minute, whatever asks (a background run, a button);
+  starts a minute, whatever asks (a background run, a button). A key its owner declares paid
+  (``ai/settings.py``) is paced by a faster one of its own (``pacer_for``);
 - "busy" answers (HTTP 503 and the like) are asked again at most ``MAX_TRIES`` times in all, then
   given up as ``AIBusy`` for the caller to resume later;
 - the daily limit (HTTP 429 that says so) is never asked again: ``DailyLimit`` says when the
@@ -180,6 +181,16 @@ class Pacer:
 
 #: Every client of this process shares it: the limits are the key's, not a client's.
 PACER = Pacer()
+_PACERS: dict[int, Pacer] = {REQUESTS_PER_MINUTE: PACER}
+_PACERS_LOCK = threading.Lock()
+
+
+def pacer_for(per_minute: int) -> Pacer:
+    """The process's one pacer of this pace (the free tier's is ``PACER``)."""
+    with _PACERS_LOCK:
+        if per_minute not in _PACERS:
+            _PACERS[per_minute] = Pacer(per_minute)
+        return _PACERS[per_minute]
 
 
 class GeminiClient:
@@ -192,11 +203,13 @@ class GeminiClient:
         timeout: float = TIMEOUT_S,
         max_tries: int = MAX_TRIES,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        tier: str = "free",
     ) -> None:
         if not api_key:
             raise AIError("no API key: add one in Settings")
         self._key = api_key
         self.name = model
+        self.tier = tier
         self._pacer, self._timeout, self._tries, self._now = pacer, timeout, max_tries, now
 
     def ask(
@@ -226,8 +239,9 @@ class GeminiClient:
                 now = self._now()
                 told = wait or _told_wait(text)
                 until = now + timedelta(seconds=told) if told else next_pacific_midnight(now)
+                whose = "the free tier's" if self.tier == "free" else "the key's daily"
                 raise DailyLimit(
-                    "the free tier's requests for today are used up; the service answers again "
+                    f"{whose} requests for today are used up; the service answers again "
                     f"after {until:%d %b %H:%M} UTC",
                     until.replace(microsecond=0),
                 )

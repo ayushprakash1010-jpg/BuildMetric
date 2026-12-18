@@ -495,6 +495,31 @@ Built:
     ref `excavation.lift_stage_mm`, for extra-for-lift items derived by group;
   - no second template profile (waits for a real department sheet). Tests:
     `tests/test_m15_takeoff.py`.
+- Copilot bulk changes, the declared key tier and hosted AI settings (M16; nothing measured):
+  - `set_where` (`ai/copilot.py`: `Change.where` (`Where`, at most 3), `matched`, `entries`
+    (`BulkEntry`: target, before, text), `skipped`; `keyed()` unchanged for single changes): the AI
+    gives the filter, never the list; `app/copilot.py:StoreDesk._set_where` checks the collection
+    and the filter's fields, expands it by code (`select`, the list lookup's `_matches`), refuses
+    none found or more than `MAX_BULK` (200), checks each entry as `_set` does (those that cannot
+    change are `skipped`); `apply_changes` → `_apply_where`, all or nothing: refused when the filter
+    now selects other entries or an entry's value changed, else every entry with its own
+    `review_note` (`_bulk_note`). The drawer's preview (`bulkPreview`, **Apply to all N**);
+    `tests/test_copilot_bulk.py`;
+  - `AISettings.tier` (`free` default | `paid`, the owner's statement: BuildMetric cannot see
+    Google's billing) and `requests_per_minute` (paid only; `pace()`: free always 8, paid as set,
+    else `BUILDMETRIC_AI_REQUESTS_PER_MINUTE`, else 60; `BUILDMETRIC_AI_TIER` when none saved);
+    `client.pacer_for` (one `Pacer` per pace in the process), `GeminiClient(tier=)` (the
+    Pacific-midnight wait kept); the model unchanged;
+  - the client-data gate: `Store.client_data` / `set_client_data` (`meta["client_data"]`
+    {at, by}, audited; not marked by default), `PUT .../ai/client-data` (`project.ai_consent`);
+    `gateway.blocked(client_data, tier)` → `ClientDataOnFreeTier` (a `NotAllowed`) in
+    `Gateway.ask` before the cache and the client (`Book.client_data()`), and a 403 in
+    `api._gateway`; `ai_view`, the copilot view and `/api/info` (`ai_tier`) show it; estimates skip
+    such blocks; the Prepare tab's checkbox; `tests/test_ai_tier.py`;
+  - hosted stores (`create_app(hosted=)`, else `BUILDMETRIC_STORE=hosted`): the AI settings come
+    from the environment only (`settings.json` not read), `PUT /api/settings` is a 409
+    (`HOSTED_SETTINGS`), `GET` gives `saved_here: false` and `hosted_notice`, shown on Settings in
+    place of the key form.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

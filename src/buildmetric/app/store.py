@@ -311,6 +311,24 @@ class Store:
         self._save_meta(pid, meta)
         self.audit(pid, "AI allowed for this project" if allowed else "AI no longer allowed")
 
+    def client_data(self, pid: str) -> dict[str, Any] | None:
+        """Who marked the project as holding a client's real data, and when; None: not marked
+        (its AI requests are then never refused for being on a free-tier key)."""
+        return self.meta(pid).get("client_data")
+
+    def set_client_data(self, pid: str, holds: bool) -> None:
+        meta = self.meta(pid)
+        meta.pop("client_data", None)
+        if holds:
+            meta["client_data"] = {"at": _now(), "by": ACTOR.get()}
+        self._save_meta(pid, meta)
+        self.audit(
+            pid,
+            "Project marked as holding client data"
+            if holds
+            else "Project no longer marked as holding client data",
+        )
+
     def ai_answer(self, pid: str, key: str) -> dict[str, Any] | None:
         return self._json(f"{self._project(pid)}/ai/answers/{key}.json", None)
 

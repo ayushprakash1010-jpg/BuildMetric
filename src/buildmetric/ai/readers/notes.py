@@ -11,7 +11,6 @@ from buildmetric.ai.client import Question
 from buildmetric.ai.gateway import Gateway, without_prices
 from buildmetric.ai.proposals import Proposal, Step
 from buildmetric.ai.readers.common import (
-    NN,
     PRICED,
     SN,
     SYSTEM,
@@ -64,15 +63,18 @@ _WHERE = {
     "rooms": "every room that has none",
     "toilets": "toilets and baths that have none",
 }
-_PROMPT = """These are the notes of a construction drawing. For each field give the value the notes
-state, in millimetres, and the words of the note it comes from, copied exactly (quote). Give null
-for both where the notes do not state it.
+_PROMPT = """These are the notes of a construction drawing. For each field give the value exactly as
+the notes print it (value: the number as written, such as 3300, 3.3 or 10'-0"; do not convert it),
+the unit printed with it (unit: mm, cm, m, or ft-in for feet and inches; null when no unit is
+printed beside it), and the words of the note it comes from, copied exactly (quote). Give null
+for all three where the notes do not state it.
 Fields:
 {fields}
 
 Notes:
 {notes}"""
-_SCHEMA = obj(fields=arr(obj(field=enum(*_FIELDS), value=NN, quote=SN, unsure=B)))
+#: The value is a string: as printed, never converted by the AI (BuildMetric converts it).
+_SCHEMA = obj(fields=arr(obj(field=enum(*_FIELDS), value=SN, unit=SN, quote=SN, unsure=B)))
 
 
 def notes_block(content: PageContent) -> tuple[Span, list[Span]] | None:
@@ -175,11 +177,13 @@ def _proposal(
     raw: dict[str, Any], text: str, box: tuple[float, float, float, float], at: dict[str, Any]
 ) -> Proposal | None:
     name = raw.get("field")
-    mm = checks.to_mm(raw.get("value"), "mm")
-    if name not in _FIELDS or not mm:
+    if name not in _FIELDS or raw.get("value") in (None, ""):
         return None  # not stated
     quote = text_of(raw.get("quote"), 300)
-    found = checks.check_quote(raw.get("value"), quote, text)
+    quoted = checks.check_quote(raw.get("value"), raw.get("unit"), quote, text)
+    mm, found = quoted.mm, quoted.found
+    if not mm:
+        return None  # no length BuildMetric can read
     if raw.get("unsure"):
         found.plain.append("The AI marked it unsure.")
     value = None

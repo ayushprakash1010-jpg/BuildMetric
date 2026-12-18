@@ -9,17 +9,18 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from buildmetric.ai.proposals import Verdict
 from buildmetric.boq import normal_unit
 from buildmetric.drawing.draft_structure import SIZE_TOLERANCE_MM
 from buildmetric.drawing.patterns import kind_for_tag, parse_size, plain_text
 from buildmetric.drawing.pdf import Mark, Span
+from buildmetric.drawing.rebar import IS1786_SIZES
 from buildmetric.drawing.structural_schedule import mark_family, normal_mark
 from buildmetric.geometry.edits import space_at
 from buildmetric.geometry.models import FloorGeometry, OpeningGeom, SpaceGeom
-from buildmetric.model.building import ALLOWED_UNITS
+from buildmetric.model.building import ALLOWED_UNITS, FINISH_CALCULATORS
 from buildmetric.model.enums import OpeningKind
 
 Box = tuple[float, float, float, float]
@@ -286,40 +287,225 @@ def check_row(
     return found
 
 
-def check_quote(value: object, quote: str | None, text: str | None) -> Findings:
-    """A value from the notes: its number must stand in the words quoted, and those in the
-    drawing's text (``text``; None: it has none)."""
+#: A length printed in feet and inches: 10'-0", 10' 6", 10'6", 7'-6 1/2", 10'. Primes are read
+#: as ' and " (``plain_text``); two single quotes ('') are an inch mark.
+_FEET_INCHES = re.compile(
+    r"(?<![\d.])(\d{1,3})\s*'(?!')\s*-?\s*(?:(\d{1,2}(?:\.\d+)?)(?:\s+(\d{1,2})/(\d{1,2}))?\s*(?:\"|''))?"
+)
+#: Inches alone: 6", 4 1/2".
+_INCHES = re.compile(r"(?<![\d.'])(\d{1,3}(?:\.\d+)?)(?:\s+(\d{1,2})/(\d{1,2}))?\s*(?:\"|'')")
+#: Feet and inches in words: 10 ft 6 in, 10 feet.
+_FEET_WORDS = re.compile(
+    r"(?<![\d.])(\d{1,3})\s*(?:ft|feet|foot)\b\.?(?:\s*(\d{1,2}(?:\.\d+)?)\s*(?:in|inch|inches)\b\.?)?",
+    re.IGNORECASE,
+)
+#: A metric number and the unit printed right after it, if any: 3300 MM, 3.3 M, 330 cm, 3300.
+_METRIC = re.compile(
+    r"(?<![\d.])(\d+(?:\.\d+)?)\s*(millimet(?:er|re)s?|centimet(?:er|re)s?|met(?:er|re)s?|mtrs?|mm|cm|m)?(?![\w])",
+    re.IGNORECASE,
+)
+_UNIT_NAMES = {"mm": "mm", "cm": "cm", "m": "m", "mtr": "m", "mtrs": "m"}
+_INCH_MM = Decimal("25.4")
+
+
+def _metric_unit(word: str | None) -> str | None:
+    """mm, cm or m for a unit as printed ("MM", "Mtrs", "metres"); None for none."""
+    if not word:
+        return None
+    w = word.casefold()
+    if w.startswith("millimet"):
+        return "mm"
+    if w.startswith("centimet"):
+        return "cm"
+    if w.startswith("met"):
+        return "m"
+    return _UNIT_NAMES.get(w)
+
+
+def note_unit(unit: object) -> str | None:
+    """The unit the AI says a value is printed in: mm, cm, m or ft-in; None when it gave none
+    or one that is not known."""
+    if not isinstance(unit, str) or not unit.strip():
+        return None
+    u = unit.strip().casefold().replace(" ", "")
+    if u in ("ft-in", "ftin", "ft", "feet", "foot", "in", "inch", "inches", "feet-inches"):
+        return "ft-in"
+    return _metric_unit(u)
+
+
+def _whole_mm(mm: Decimal) -> int | None:
+    whole = int(mm.quantize(Decimal(1), rounding=ROUND_HALF_UP))
+    return whole if whole > 0 else None
+
+
+def _inches(whole: str | None, num: str | None, den: str | None) -> Decimal:
+    inches = Decimal(whole or 0)
+    if num and den and int(den) > 0:
+        inches += Decimal(num) / Decimal(den)
+    return inches
+
+
+@dataclass(frozen=True)
+class Printed:
+    """A length as printed in a text: what it says (``text``), its unit as printed (None: no
+    unit beside it), and the number to convert (metric) or its mm (feet and inches)."""
+
+    text: str
+    unit: str | None
+    number: Decimal | None = None
+    mm: int | None = None
+
+    def in_mm(self, unit: str | None) -> int | None:
+        """Its whole mm, read in its own printed unit, else in ``unit``."""
+        if self.mm is not None:
+            return self.mm
+        use = self.unit or unit
+        if self.number is None or use not in _TO_MM:
+            return None
+        return _whole_mm(self.number * _TO_MM[use])
+
+
+def lengths(text: str) -> list[Printed]:
+    """Every length printed in a text, in order: feet and inches first, then metric numbers."""
+    t = plain_text(text)
+    out: list[Printed] = []
+    taken: list[tuple[int, int]] = []
+
+    def free(m: re.Match[str]) -> bool:
+        return not any(a < m.end() and m.start() < b for a, b in taken)
+
+    for pattern, inches_only in ((_FEET_INCHES, False), (_FEET_WORDS, False), (_INCHES, True)):
+        for m in pattern.finditer(t):
+            if not free(m):
+                continue
+            if inches_only:
+                inches = _inches(m.group(1), m.group(2), m.group(3))
+            elif pattern is _FEET_WORDS:
+                inches = Decimal(m.group(1)) * 12 + Decimal(m.group(2) or 0)
+            else:
+                inches = Decimal(m.group(1)) * 12 + _inches(m.group(2), m.group(3), m.group(4))
+            mm = _whole_mm(inches * _INCH_MM)
+            if mm is not None:
+                out.append(Printed(m.group(0).strip(), "ft-in", mm=mm))
+                taken.append(m.span())
+    for m in _METRIC.finditer(t):
+        if free(m):
+            out.append(Printed(m.group(0).strip(), _metric_unit(m.group(2)), Decimal(m.group(1))))
+    return out
+
+
+def note_length(value: object, unit: object) -> Printed | None:
+    """The length the AI read (``value`` as printed, ``unit`` as printed); None when it is not
+    one. A unit written in the value ("3.3 M", 10'-0") wins over ``unit``."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int | float):
+        value = str(value)
+    if not isinstance(value, str) or not value.strip():
+        return None
+    found = lengths(value)
+    if len(found) != 1:
+        return None
+    one = found[0]
+    if one.unit is None and one.number is not None:
+        said = note_unit(unit)
+        if said == "ft-in":  # a bare number of feet: 10 with the unit ft
+            return Printed(one.text, "ft-in", mm=_whole_mm(one.number * 12 * _INCH_MM))
+        one = Printed(one.text, said, one.number)
+    return one
+
+
+@dataclass
+class Quoted:
+    """A value from the notes in whole mm (None: not read), and what speaks for and against it."""
+
+    mm: int | None
+    found: Findings
+
+
+def check_quote(value: object, unit: object, quote: str | None, text: str | None) -> Quoted:
+    """A value from the notes, as printed and in the unit printed, against the words quoted:
+    the same number (and unit) must stand in them, or one that is the same length in another
+    unit ("3.3 M" for 3300 mm). Then the quote must stand in the drawing's text (``text``; None:
+    it has none). The value in mm is converted here, by code; a number printed without a unit is
+    read in the unit the AI gives, else in mm (as the notes' "all dimensions in mm")."""
     found = Findings()
-    if not quote or not printed(value, [quote]):
-        found.against.append(f"The words it quotes do not say {value}.")
-        return found
+    said = note_length(value, unit)
+    shown = f"{value}" + (f" {unit}" if isinstance(unit, str) and unit.strip() else "")
+    if said is None:
+        found.against.append(f"{shown} is not a length BuildMetric can read.")
+        return Quoted(None, found)
+    claimed = said.in_mm("mm")
+    printed_here = lengths(quote or "")
+    same = [
+        p
+        for p in printed_here
+        if (p.mm is not None and p.mm == said.mm)
+        or (p.number is not None and said.number is not None and p.number == said.number)
+    ]
+    match: Printed | None = None
+    for p in same:
+        if p.unit and said.unit and p.unit != said.unit:
+            continue  # the same number in another unit: not this length
+        match = p
+        break
+    mm: int | None = None
+    if match is not None:
+        mm = match.in_mm(said.unit or "mm")
+        if match.unit is None:
+            found.plain.append(f"No unit is printed beside it: read as {said.unit or 'mm'}.")
+    elif claimed is not None and any(p.unit and p.in_mm(None) == claimed for p in printed_here):
+        mm = claimed
+        other = next(p for p in printed_here if p.unit and p.in_mm(None) == claimed)
+        found.plain.append(f"Printed as {other.text}: {claimed} mm.")
+    if mm is None:
+        other_unit = next((p for p in same if p.unit and said.unit and p.unit != said.unit), None)
+        if other_unit is not None:
+            found.against.append(
+                f"The quote prints {other_unit.text}: in {other_unit.unit}, not {said.unit}."
+            )
+        else:
+            found.against.append(f"The words it quotes do not say {shown}.")
+        return Quoted(claimed, found)
     if text is None:
         found.plain.append("The drawing has no text of its own to check the quote against.")
-    elif " ".join(words(quote)) in " ".join(words(text)):
+    elif " ".join(words(quote or "")) in " ".join(words(text)):
         found.agree.append("The quote stands in the drawing's own text.")
     else:
         found.against.append("The quote is not in the drawing's text.")
-    return found
+    return Quoted(mm, found)
 
 
 # -- BOQ items -----------------------------------------------------------------------------------
 
 _FORMWORK = r"cent(?:er|r)(?:e)?ing|shuttering|form\s?work"
-_CONCRETE = r"concrete|\bR\.?\s?C\.?\s?C\b"
-#: What an item's own words say measures it, most particular first: (words that must all be
-#: there, calculator). A cross-check of the AI's choice, never a choice of its own.
+_CONCRETE = r"concrete|\b[RP]\.?\s?C\.?\s?C\b"
+#: What limits an item, read out before its members are looked for: "excluding the cost of
+#: centering, shuttering, finishing and reinforcement" (a CPWD concrete item names formwork it
+#: does not include), "(excluding landings)" (its stair formwork).
+_EXCLUDED = re.compile(
+    r"\bexclud\w*\b[^.;:()]*?(?=,\s*with\b|\s[-\u2013]\s|[.;:()]|$)", re.IGNORECASE
+)
+#: The members a formwork or concrete item names, the main one first: a combined CPWD item names
+#: several ("lintels, beams, plinth beams, girders, bressumers and cantilevers"; "suspended
+#: floors, roofs, landings, balconies"), and any of them may be what measures it.
+_MEMBERS: tuple[tuple[str, str], ...] = (
+    ("footing", r"\bfootings?\b|\bfoundations?\b|\bbases?\s+of\s+columns?\b"),
+    ("column", r"(?<!of )\bcolumns?\b|\bpillars?\b|\bpiers?\b|\bposts?\b"),
+    ("beam", r"\bbeams?\b|\bgirders?\b|\bbressumers?\b|\bcantilevers?\b"),
+    ("lintel", r"\blintels?\b"),
+    ("stair", r"\bstair"),
+    ("slab", r"suspended floors?|\bslabs?\b|\broofs?\b"),
+    ("landing", r"\blandings?\b"),
+)
+#: Lean concrete: a bed under footings, or a sub-base under floors.
+_LEAN = r"1:4:8|1:5:10|1:3:6|levelling course|\bP\.?\s?C\.?\s?C\b"
+#: A sub-base under floors: no calculator measures it yet, so words of it point nowhere.
+_UNDER_FLOORS = r"\bfloors?\b|\bflooring\b|sub[-\s]?base|\bpaving\b"
+#: What an item's own words say measures it, for the items that are not formwork or concrete,
+#: most particular first: (words that must all be there, calculator). A cross-check of the AI's
+#: choice, never a choice of its own.
 _BY_WORDS: tuple[tuple[tuple[str, ...], str], ...] = (
-    ((r"\bextra\b", _FORMWORK, r"height"), "extra_height_formwork"),
-    ((_FORMWORK, r"\bedges?\b"), "edge_formwork"),
-    ((_FORMWORK, r"\bcolumns?\b|\bpillars?\b"), "column_formwork"),
-    ((_FORMWORK, r"\blintels?\b"), "lintel_formwork"),
-    ((_FORMWORK, r"\bbeams?\b|\bgirders?\b"), "beam_formwork"),
-    ((_FORMWORK, r"\blandings?\b"), "landing_formwork"),
-    ((_FORMWORK, r"\bstair"), "stair_formwork"),
-    ((_FORMWORK, r"suspended floor|\bslabs?\b|\broofs?\b"), "slab_formwork"),
-    ((_FORMWORK, r"\bfootings?\b|\bfoundations?\b"), "footing_formwork"),
-    ((r"thermo.?mechanically|\bT\.?M\.?T\b|steel reinforcement|reinforcement bars|\bFe.?\s?\d{3}",),
-     "reinforcement"),
     ((r"\bfilling\b",), "derived"),
     ((r"\bexcavat",), "excavation"),
     ((r"\bskirting\b",), "skirting"),
@@ -330,36 +516,193 @@ _BY_WORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     ((r"\bdistemper|\bpaint|\bemulsion\b", r"\bwalls?\b"), "wall_paint"),
     ((r"\bbrick\s?work\b|\bbrick masonry\b|\bblock\s?(?:work|masonry)\b",), "brickwork"),
     ((r"\bdoors?\b|\bwindows?\b|\bventilators?\b",), "openings"),
-    ((_CONCRETE, r"1:4:8|1:5:10|1:3:6|levelling course|\bP\.?C\.?C\b"), "footing_pcc"),
-    ((_CONCRETE, r"\bcolumns?\b|\bpillars?\b"), "column_concrete"),
-    ((_CONCRETE, r"\blintels?\b"), "lintel_concrete"),
-    ((_CONCRETE, r"\bstair"), "stair_concrete"),
-    ((_CONCRETE, r"\bfootings?\b|\bfoundations?\b"), "footing_concrete"),
     ((r"\bplaster", r"\bwalls?\b"), "wall_plaster"),
     ((r"\bfloor(?:ing|s)?\b",), "flooring"),
 )  # fmt: skip
+_REINFORCEMENT = (
+    r"thermo.?mechanically|\bT\.?M\.?T\b|steel reinforcement|reinforcement bars|\bFe.?\s?\d{3}"
+)
+
+
+def _has(pattern: str, text: str) -> bool:
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def _suits(calculator: str, unit: str | None) -> bool:
+    return unit in {u.value for u in ALLOWED_UNITS[calculator]}
+
+
+def _members(text: str, suffix: str) -> list[str]:
+    """The ``<member>_<suffix>`` calculators the text names, the main member first."""
+    return [
+        f"{member}_{suffix}"
+        for member, pattern in _MEMBERS
+        if f"{member}_{suffix}" in ALLOWED_UNITS and _has(pattern, text)
+    ]
+
+
+def calculators_by_words(description: str, unit: str | None) -> list[str]:
+    """Every calculator the item's own words name, the main one first, of those its unit suits;
+    empty: the words name none (or only some its unit does not suit). A formwork or concrete
+    item may name several members; any other item names one calculator at most."""
+    known = normal_unit(unit) or unit
+    text = _EXCLUDED.sub(" ", description)
+    if _has(_REINFORCEMENT, text):
+        return ["reinforcement"] if _suits("reinforcement", known) else []
+    named: list[str] = []
+    if _has(_FORMWORK, text):
+        if _has(r"\bextra\b", text) and _has(r"height", text):
+            named = ["extra_height_formwork"]
+        elif _has(r"\bedges?\b", text):
+            named = ["edge_formwork"]
+        else:
+            named = _members(text, "formwork")
+            if not named:
+                return []  # formwork of something no calculator measures
+    if _has(_CONCRETE, text):
+        if _has(_LEAN, text):
+            if _has(_UNDER_FLOORS, text) and not _has(_MEMBERS[0][1], text):
+                return [c for c in named if _suits(c, known)]  # floor PCC: nothing measures it
+            named.append("footing_pcc")
+        else:
+            named += _members(text, "concrete")
+    if named:
+        return [c for c in named if _suits(c, known)]
+    for needed, calculator in _BY_WORDS:
+        if all(_has(p, text) for p in needed):
+            return [calculator] if _suits(calculator, known) else []
+    return []
 
 
 def calculator_by_words(description: str, unit: str | None) -> str | None:
-    """The calculator the item's own words name, where its unit suits it; None: they do not."""
+    """The main calculator the item's own words name, where its unit suits it; None: none."""
+    named = calculators_by_words(description, unit)
+    return named[0] if named else None
+
+
+# -- what else an item's words say ---------------------------------------------------------------
+
+_UP_TO_PLINTH = r"\bup\s*to\s+(?:the\s+)?plinth\b"
+_ABOVE_PLINTH = r"\babove\s+(?:the\s+)?plinth\b"
+#: A list of bar sizes before or after the words that say they are diameters: "8 mm, 10 mm and
+#: 12 mm dia", "dia 16 mm", "of diameter 20 & 25 mm".
+_SIZES = r"\d{1,2}(?:\s*mm)?(?:\s*(?:,|&|\band\b|\bor\b)\s*\d{1,2}(?:\s*mm)?)*"
+_DIA_AFTER = re.compile(rf"({_SIZES})\s*mm\.?\s*(?:\u00d8|\u03c6|\bdia\b|\bdiameter\b)", re.I)
+_DIA_BEFORE = re.compile(
+    rf"(?:\u00d8|\u03c6|\bdia\b\.?|\bdiameter\b)\s*(?:of\s*)?({_SIZES})\s*mm", re.I
+)
+#: Words that give diameters as a range ("up to 12 mm", "above 16 mm", "8 mm to 12 mm"): never
+#: turned into a list of sizes.
+_DIA_RANGE = re.compile(
+    r"\b(?:up\s*to|upto|above|over|below|under|exceeding|more\s+than|less\s+than)\s*\d{1,2}\s*mm"
+    r"|\d{1,2}\s*mm\s*(?:to|-|\u2013)\s*\d{1,2}\s*mm",
+    re.I,
+)
+_PER_LEAF = r"\bper\s+leaf\b|\beach\s+leaf\b|\bleaves\b|\bper\s+shutter\b"
+_FRAME_WIDE = re.compile(
+    r"(\d{2,3})\s*mm\s*wide\s+(?:door\s+|window\s+)?(?:frames?|chowkhats?)\b"
+    r"|\b(?:frames?|chowkhats?)\s+(?:of\s+)?(?:width\s*(?:of\s*)?|wide\s*)(\d{2,3})\s*mm"
+    r"|\b(?:frames?|chowkhats?)\s+(\d{2,3})\s*mm\s*wide\b",
+    re.I,
+)
+_FRAME_SECTION = re.compile(
+    r"\b(?:frames?|chowkhats?)\b[^.;:]{0,30}?(\d{2,3}\s*[x\u00d7]\s*\d{2,3})\s*mm", re.I
+)
+
+
+@dataclass
+class Worded:
+    """What an item's own words say besides its calculator, read by code only: the parts that
+    measure the other members a combined item names, which levels ("up to plinth level"), the
+    bar sizes, leaves, the frame's width. Only what the words say without a doubt is filled in;
+    ``notes`` say what the words leave to a person."""
+
+    also: list[str] = field(default_factory=list)
+    plinth: str | None = None  # "up_to" | "above"
+    diameters: list[int] | None = None
+    per_leaf: bool = False
+    frame_mm: int | None = None
+    notes: list[str] = field(default_factory=list)
+
+
+def _diameters(text: str, out: Worded) -> None:
+    if _DIA_RANGE.search(text):
+        out.notes.append("Its words give the bar sizes as a range: choose its diameters.")
+        return
+    sizes: list[int] = []
+    for pattern in (_DIA_AFTER, _DIA_BEFORE):
+        for found in pattern.finditer(text):
+            sizes += [int(n) for n in re.findall(r"\d+", found.group(1))]
+    if not sizes:
+        return
+    odd = sorted({d for d in sizes if d not in IS1786_SIZES})
+    if odd:
+        listed = ", ".join(f"{d} mm" for d in odd)
+        out.notes.append(f"Its words name {listed}, not an IS 1786 bar size: choose its diameters.")
+        return
+    out.diameters = sorted(set(sizes))
+
+
+def item_words(description: str, unit: str | None, calculator: str | None) -> Worded:
+    """What else the item's words say, for an item measured by ``calculator`` (no request)."""
+    out = Worded()
+    if not calculator:
+        return out
     known = normal_unit(unit) or unit
-    for needed, calculator in _BY_WORDS:
-        if all(re.search(p, description, re.IGNORECASE) for p in needed):
-            units = {u.value for u in ALLOWED_UNITS[calculator]}
-            return calculator if known in units else None
-    return None
+    text = _EXCLUDED.sub(" ", description)
+    named = calculators_by_words(description, unit)
+    if calculator in named:
+        out.also = [
+            c
+            for c in named
+            if c != calculator and c not in FINISH_CALCULATORS and c not in _SELECTED
+        ]
+    up, above = _has(_UP_TO_PLINTH, text), _has(_ABOVE_PLINTH, text)
+    if up != above:
+        out.plinth = "up_to" if up else "above"
+    if calculator == "reinforcement":
+        _diameters(text, out)
+    if calculator == "openings":
+        if known == "Nos" and _has(_PER_LEAF, text):
+            out.per_leaf = True
+        if known == "Sqm":
+            widths = {int(next(g for g in m.groups() if g)) for m in _FRAME_WIDE.finditer(text)}
+            if len(widths) == 1:
+                out.frame_mm = widths.pop()
+            elif widths:
+                out.notes.append("Its words give more than one frame width: choose frame_mm.")
+            elif section := _FRAME_SECTION.search(text):
+                out.notes.append(
+                    f"Its frame is {section.group(1)} mm: give frame_mm (the frame's width) by "
+                    "hand if the shutter is measured inside it."
+                )
+    return out
 
 
-def check_item(calculator: str | None, description: str, unit: str | None) -> Findings:
-    """An item's calculator against its own words."""
+#: Calculators that need a selector (which openings) a part read from words cannot give.
+_SELECTED = frozenset({"openings", "brickwork", "manual", "derived"})
+
+
+def check_item(
+    calculator: str | None, description: str, unit: str | None, also: tuple[str, ...] = ()
+) -> Findings:
+    """An item's calculator and its ``also`` parts against its own words: one of the members the
+    words name must be measured by one of them."""
     found = Findings()
-    said = calculator_by_words(description, unit)
-    if said is None:
+    named = calculators_by_words(description, unit)
+    if not named:
         return found
-    if said == calculator:
-        found.agree.append(f"The item's own words say {said} too.")
+    measured = {c for c in (calculator, *also) if c}
+    if measured & set(named):
+        found.agree.append(
+            f"The item's own words say {', '.join(c for c in named if c in measured)} too."
+        )
+        rest = [c for c in named if c not in measured]
+        if rest and also:
+            found.plain.append(f"Its words also name {', '.join(rest)}, which no part measures.")
     else:
-        found.against.append(f"The item's words point to {said}.")
+        other = f" (or {', '.join(named[1:])})" if len(named) > 1 else ""
+        found.against.append(f"The item's words point to {named[0]}{other}.")
     return found
 
 

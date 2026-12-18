@@ -631,7 +631,10 @@ run each time the tab opens; they cost nothing and send nothing, also with the A
   height. These are only
   ranges of what is usual, not measurement rules: a value outside them may be right;
 - the BOQ items' own words: a description that points to another calculator ("skirting" measured
-  by flooring), or says "per cu.m" for an item in Sqm;
+  by flooring), or says "per cu.m" for an item in Sqm. A combined item ("lintels, beams, plinth
+  beams, girders...") may be measured by any member it names, or by its parts; what an item
+  excludes ("excluding the cost of centering, shuttering...") is not read as what it measures.
+  PCC under floors points to no calculator (none measures a floor sub-base yet);
 - AI proposals still to decide on the Prepare (AI) tab, and what changed since the latest
   baseline.
 
@@ -644,7 +647,21 @@ Findings come in three groups:
 | **For information** | Nothing needs doing; worth a look. |
 
 Each finding has buttons to where it is: **Show on drawing**, **Item 1** (its lines in the
-Takeoff tab), **Open R1** (its row), or the tab that holds it. A finding changes nothing.
+Takeoff tab), **Open R1** (its row), or the tab that holds it. A finding changes nothing by
+itself.
+
+Where the fix is certain and code alone can do it, the finding also offers it, done when you
+press it (with sign-in on, by those who edit the project):
+
+| Finding | Fix |
+|---|---|
+| A drawing read again since it was applied | **Apply again to GF**: as it was applied before. Values set by hand are kept; another drawing's entries on that level are never replaced (then it says so, and you apply it on the Drawings tab). |
+| A drawing not applied, whose title block names a level of the model | **Apply to FF**. |
+| An item's words point to another calculator | **Measure by beam_concrete**, with a review note: its lines stay NEEDS REVIEW until you clear it. Not offered where the calculator needs a finish or a selector the words cannot give (skirting, plaster, openings, brickwork). |
+| A door sill not measured | **Set its sill finish: vitrified**, one button for each flooring finish of the BOQ. |
+| The rule set not confirmed | **Open the rule set to confirm it**: it only opens the panel; a person confirms. |
+
+The project is checked again after each fix.
 
 **Set aside…** asks why the finding is right as it is, and keeps your note and name. A finding set
 aside stays aside only while it is the same: if what it was found on changes, it comes back. With
@@ -767,8 +784,9 @@ asked and sent; nothing goes out before you press the button. The run goes on in
 
 - questions go out at most 8 a minute, and a question answered before is never sent again;
 - a busy service is asked at most three times, then the run waits 10 minutes;
-- when the day's free requests are used up, the run waits until the service answers again. What
-  was read is kept;
+- when the day's free requests are used up, the run waits until the service answers again (the
+  wait it gives, or else midnight in California, Pacific time, when the free day starts again).
+  What was read is kept;
 - if BuildMetric is closed meanwhile, press **Go on with it** later. Nothing is asked twice.
 
 ### The review
@@ -786,12 +804,25 @@ Each proposal shows its place cut out of the drawing. **Show on drawing** opens 
 Accepting does what you would do by hand:
 
 - a room name, a tag, a member's mark or a structural schedule row goes onto the drawing: apply
-  the drawing to its level (again) to bring it into the model. A schedule row's sizes and bars
+  the drawing to its level (again) to bring it into the model. Where the drawing is applied to a
+  level already, **Accept and apply to GF** (and **Accept all and apply**) does both in one click:
+  values set by hand are kept, and if the level has another drawing's entries the drawing is left
+  to the **Apply to level** row below it. A schedule row's sizes and bars
   are read from what the AI copied by BuildMetric's own parser, as if the drawing had printed
   them; bar lengths and weights are worked out by BuildMetric only. If the members of an accepted
   row are not in the model yet, the tab says which layout to apply first;
 - a schedule row, a height from the notes or an item's calculator goes into the model. A height is
-  set only where none is set;
+  set only where none is set. The AI copies a height from the notes as printed, with its unit
+  ("3.3 M", "10'-0\"", "3300 mm"); BuildMetric checks the figure and unit against the quoted words
+  and converts it to mm itself (feet and inches at 25.4 mm an inch, to the nearest mm). A figure
+  printed with no unit is read as mm and says so;
+- an item's calculator comes with what its own words say besides, filled in by BuildMetric with no
+  further question: the parts of a combined item ("lintels, beams..." measured by beam formwork
+  gets a lintel formwork part), its levels ("up to plinth level": the levels whose id or name says
+  foundation or plinth; "above plinth level": the others), its bar diameters (only from a list of
+  sizes such as "8 mm, 10 mm and 12 mm dia"; a range such as "up to 12 mm" is left to you), per
+  leaf ("per leaf", Nos) and the frame width ("in 100 mm wide frames", Sqm). They are in the same
+  review note;
 - a page is added to the drawings: press **Prepare project** again to read it.
 
 Everything accepted keeps a **Review note**, and every line measured from it stays NEEDS REVIEW

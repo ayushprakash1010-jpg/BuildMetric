@@ -11,7 +11,8 @@ counts too. So:
 - "busy" answers (HTTP 503 and the like) are asked again at most ``MAX_TRIES`` times in all, then
   given up as ``AIBusy`` for the caller to resume later;
 - the daily limit (HTTP 429 that says so) is never asked again: ``DailyLimit`` says when the
-  service will answer again.
+  service will answer again: when it says, else at the next midnight in America/Los_Angeles, when
+  the free tier's day starts again (``next_pacific_midnight``).
 
 Requests are sent with ``store: false``: the service is asked not to keep them as a conversation.
 That does not change the terms of the free tier, under which Google may use what is sent to
@@ -30,8 +31,10 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from functools import cache
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 #: The one model BuildMetric asks: fast, and within the free tier's limits.
@@ -220,7 +223,9 @@ class GeminiClient:
                 log(status, seconds, None)
             text = body.decode("utf-8", "replace")
             if status == 429 and _is_daily(text, wait):
-                until = self._now() + timedelta(seconds=wait or _told_wait(text) or 3600)
+                now = self._now()
+                told = wait or _told_wait(text)
+                until = now + timedelta(seconds=told) if told else next_pacific_midnight(now)
                 raise DailyLimit(
                     "the free tier's requests for today are used up; the service answers again "
                     f"after {until:%d %b %H:%M} UTC",
@@ -256,6 +261,50 @@ class GeminiClient:
             return exc.code, body, wait
         except (OSError, http.client.HTTPException):  # unreachable, or no answer in time
             return 0, b"", None
+
+
+PACIFIC = "America/Los_Angeles"
+
+
+@cache
+def _pacific() -> ZoneInfo | None:
+    """The Pacific time zone from the time zone database; None where there is none (Windows
+    without the tzdata package): then ``_pacific_offset`` applies the US rule itself."""
+    try:
+        return ZoneInfo(PACIFIC)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return None
+
+
+def _sunday(year: int, month: int, nth: int) -> date:
+    first = date(year, month, 1)
+    return first + timedelta(days=(6 - first.weekday()) % 7 + 7 * (nth - 1))
+
+
+def _pacific_offset(at: datetime) -> timedelta:
+    """UTC-7 (PDT) from 2:00 on the second Sunday of March to 2:00 on the first Sunday of
+    November (10:00 and 09:00 UTC), else UTC-8 (PST): the US rule since 2007."""
+    utc = at.astimezone(UTC)
+    starts = datetime.combine(_sunday(utc.year, 3, 2), datetime.min.time(), UTC) + timedelta(
+        hours=10
+    )
+    ends = datetime.combine(_sunday(utc.year, 11, 1), datetime.min.time(), UTC) + timedelta(hours=9)
+    return timedelta(hours=-7 if starts <= utc < ends else -8)
+
+
+def next_pacific_midnight(now: datetime) -> datetime:
+    """The next midnight in America/Los_Angeles after ``now``, in UTC: when the free tier's
+    requests of the day are counted again."""
+    zone = _pacific()
+    if zone is not None:
+        local = now.astimezone(zone)
+        midnight = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), zone)
+        return midnight.astimezone(UTC)
+    local = now.astimezone(UTC) + _pacific_offset(now)
+    tomorrow = datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), UTC)
+    # The offset at that midnight (a change of the clocks falls at 2:00, never at midnight).
+    guess = tomorrow + timedelta(hours=8)
+    return tomorrow - _pacific_offset(guess)
 
 
 def _is_daily(text: str, wait: float | None) -> bool:

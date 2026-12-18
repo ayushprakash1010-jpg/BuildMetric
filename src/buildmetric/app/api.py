@@ -73,12 +73,15 @@ from buildmetric.app.checker import readiness as check_readiness
 from buildmetric.app.checker import run_checks
 from buildmetric.app.checker import view as check_view
 from buildmetric.app.copilot import Copilot, CopilotBusy
+from buildmetric.app.fixes import FixRefused, apply_fix
 from buildmetric.app.jobs import RunConflict, Runs
 from buildmetric.app.measure import take_off
 from buildmetric.app.prepare import Accepted, StoreBook, StoreProject, accept, view
 from buildmetric.app.reading import (
     MAX_EDITS,
+    NotAgain,
     NotApplicable,
+    apply_again,
     extract_with_entry,
     read_drawing,
     reading_fields,
@@ -341,6 +344,9 @@ class ApplyDrawing(BaseModel):
     columns_level: str | None = None
     #: Structural drawings: draft bar groups from the schedules' reinforcement.
     bars: bool = True
+    #: Applied again as it was applied before (``reading.apply_again``): its own earlier entries
+    #: replaced, never another drawing's (409); ``replace``, ``columns_level`` and ``bars`` unused.
+    again: bool = False
 
 
 class ScaleChoice(BaseModel):
@@ -472,6 +478,15 @@ class AiLook(BaseModel):
 class AiDecision(BaseModel):
     keys: Annotated[list[str], Field(min_length=1, max_length=2000)]
     accept: bool
+
+
+class CheckFix(BaseModel):
+    """One of the fixes a finding offers, chosen by a person (``checker.Fix``)."""
+
+    model_config = ConfigDict(extra="forbid")
+    key: Annotated[str, Field(min_length=1, max_length=64)]
+    action: Annotated[str, Field(max_length=40)]
+    value: Annotated[str | None, Field(max_length=200)] = None
 
 
 class CheckSeen(BaseModel):
@@ -1388,16 +1403,20 @@ def create_app(
     @app.post("/api/projects/{pid}/drawings/{did}/apply", dependencies=[need("project.edit")])
     def apply_drawing(pid: str, did: str, body: ApplyDrawing) -> dict[str, Any]:
         try:
-            draft = apply_stored_drawing(
-                store,
-                pid,
-                did,
-                body.level,
-                replace=body.replace,
-                columns_level=body.columns_level,
-                bars=body.bars,
+            draft = (
+                apply_again(store, pid, did, body.level)
+                if body.again
+                else apply_stored_drawing(
+                    store,
+                    pid,
+                    did,
+                    body.level,
+                    replace=body.replace,
+                    columns_level=body.columns_level,
+                    bars=body.bars,
+                )
             )
-        except DraftConflict as exc:
+        except (DraftConflict, NotAgain) as exc:
             raise HTTPException(409, str(exc)) from exc
         except NotApplicable as exc:
             raise HTTPException(400, str(exc)) from exc
@@ -2030,6 +2049,25 @@ def create_app(
         else:
             store.audit(pid, "check findings brought back", texts)
         return _check_view(pid)
+
+    @app.post("/api/projects/{pid}/check/fix", dependencies=[need("project.edit")])
+    def check_fix(pid: str, body: CheckFix) -> dict[str, Any]:
+        """Does one fix a finding offers, by code, on a person's click; then checks again."""
+        found = run_checks(store, pid, take_off(store, pid)).findings
+        finding = next((f for f in found if f.key == body.key), None)
+        if finding is None:
+            raise HTTPException(404, "A finding is no longer found: check again.")
+        fix = next(
+            (x for x in finding.fixes if (x.action, x.value) == (body.action, body.value)), None
+        )
+        if fix is None:
+            raise HTTPException(409, "This fix is no longer offered: check again.")
+        try:
+            done = apply_fix(store, pid, finding, fix)
+        except (FixRefused, DraftConflict) as exc:
+            raise HTTPException(409, str(exc)) from exc
+        store.audit(pid, "check fix", [done, finding.text])
+        return {"done": done, **_check_view(pid)}
 
     # -- the copilot -------------------------------------------------------------------------------
 

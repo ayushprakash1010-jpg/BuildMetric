@@ -402,6 +402,26 @@ Built:
   - Home: **How it works** (4 steps, open while empty, folded after), **Sample data** with
     **Load sample project** (opens its Takeoff) and **Load sample estimate** (its Blocks), and
     empty states that name the next action.
+- AI accuracy and workflow fixes (M12c; no new request, no rule or calculator changed):
+  - notes: the AI gives a length as printed with its unit (`mm`, `cm`, `m`, `ft-in`) and the
+    quote; `ai/checks.py:check_quote(value, unit, quote, text)` finds it in the quote
+    (`lengths`: feet-and-inches first, then metric) and converts to whole mm by code
+    (`note_length`, ROUND_HALF_UP, 25.4 mm an inch); the same length in another unit is no
+    conflict; a figure with no unit is read as mm with a note;
+  - BOQ words: `checks.calculators_by_words` (every member a combined CPWD item names, the main
+    one first; `_EXCLUDED` words stripped; floor PCC names none), `check_item(..., also=)` counts
+    the parts; `checks.item_words` (code only: `also` parts, "up to / above plinth", bar
+    `diameters` from a list of IS 1786 sizes, `per_leaf`, `frame_mm`) filled into Prepare's BOQ
+    proposals (`readers/boq.py:_from_words`, levels by id or name) and kept in the review note;
+  - `ai/client.py:next_pacific_midnight`: a 429 daily limit without a wait waits until midnight
+    in America/Los_Angeles (zoneinfo, else the US DST rule in code: no tzdata dependency);
+  - Check fixes: `checker.Fix` on findings (apply a drawing again or to the level its title
+    block names; switch an item to the calculator its words name, never one needing a finish or
+    selector; a sill's finish from the BOQ's flooring finishes; open the rule set), done only by
+    `POST .../check/fix` (`app/fixes.py`, `project.edit`; the checker still only reads);
+    `reading.apply_again` (as applied before; `applied` records a structural drawing's
+    `columns_level` and `bars`; its own entries replaced, another drawing's never: 409), also
+    `ApplyDrawing.again` for Prepare's **Accept and apply to <level>**.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

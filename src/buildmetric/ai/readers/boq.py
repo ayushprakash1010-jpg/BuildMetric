@@ -1,8 +1,11 @@
 """What measures each BOQ item that has no calculator yet. Item numbers, units and descriptions
-are sent; never a quantity, a rate or an amount."""
+are sent; never a quantity, a rate or an amount. What else the item's own words say (the parts of
+a combined item, its levels, bar sizes, leaves, frame width) is filled in by code, with no request
+(``checks.item_words``)."""
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from buildmetric.ai import checks
@@ -23,6 +26,54 @@ def _open_items(project: Project) -> list[dict[str, Any]]:
         and not i.get("calculator")
         and str(i["code"]) not in known
     ]
+
+
+#: A level whose id or name says it is the foundation or the plinth: the levels "up to plinth
+#: level" measures (the others are "above plinth level").
+_BELOW_PLINTH = re.compile(r"\b(?:fdn|found\w*|footings?|plinth|sub-?structure)\b", re.IGNORECASE)
+
+
+def _plinth_levels(project: Project, plinth: str) -> tuple[list[str] | None, str | None]:
+    """The levels an item "up to" or "above plinth level" measures, or a note why not."""
+    levels = [lv for lv in project.model().get("levels") or [] if lv.get("id")]
+    below = [
+        str(lv["id"]) for lv in levels if _BELOW_PLINTH.search(f"{lv['id']} {lv.get('name') or ''}")
+    ]
+    above = [str(lv["id"]) for lv in levels if str(lv["id"]) not in below]
+    words = "up to plinth level" if plinth == "up_to" else "above plinth level"
+    if not below or not above:
+        return None, f"Its words say {words}, but no level's name tells which: choose its levels."
+    return (below if plinth == "up_to" else above), None
+
+
+def _from_words(
+    project: Project, description: str, unit: str | None, calculator: str
+) -> tuple[dict[str, Any], list[str], list[str]]:
+    """The fields the item's words fill in, what they are in words, and notes for a person."""
+    worded = checks.item_words(description, unit, calculator)
+    value: dict[str, Any] = {}
+    said: list[str] = []
+    notes = list(worded.notes)
+    if worded.also:
+        value["also"] = [{"calculator": c} for c in worded.also]
+        said.append(f"also {', '.join(worded.also)}")
+    if worded.plinth:
+        levels, note = _plinth_levels(project, worded.plinth)
+        if levels:
+            value["levels"] = levels
+            said.append(f"levels {', '.join(levels)}")
+        if note:
+            notes.append(note)
+    if worded.diameters:
+        value["diameters"] = worded.diameters
+        said.append(f"bars {', '.join(str(d) for d in worded.diameters)} mm")
+    if worded.per_leaf:
+        value["per_leaf"] = True
+        said.append("per leaf")
+    if worded.frame_mm:
+        value["frame_mm"] = worded.frame_mm
+        said.append(f"inside a {worded.frame_mm} mm frame")
+    return value, said, notes
 
 
 def steps(project: Project) -> list[Step]:
@@ -53,7 +104,13 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
     for s in suggest_boq_mapping(gateway, items):
         item = waiting.pop(s.code)
         description = str(item["description"])
-        found = checks.check_item(s.calculator, description, item.get("unit"))
+        worded, said, notes = (
+            _from_words(project, description, item.get("unit"), s.calculator)
+            if s.calculator
+            else ({}, [], [])
+        )
+        also = tuple(p["calculator"] for p in worded.get("also", []))
+        found = checks.check_item(s.calculator, description, item.get("unit"), also)
         if s.calculator is None:
             if not found.against:
                 elsewhere.append(s.code)
@@ -69,13 +126,17 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
             )
             continue
         found.against += s.notes
+        if said:
+            found.plain.append(f"Read from its words by code: {'; '.join(said)}.")
+        found.plain += notes
         verdict, reasons = checks.settle(found)
         parts = [f"finish {s.finish}" if s.finish else None, s.material, *(s.kinds or [])]
         parts += [f"{t} mm" for t in s.thickness_mm or []]
-        detail = ", ".join(p for p in parts if p)
+        detail = ", ".join(p for p in [*parts, *said] if p)
         value = s.model_dump(
             include={"code", "calculator", "finish", "material", "thickness_mm", "kinds"}
         )
+        value.update(worded)
         out.proposals.append(
             Proposal(
                 kind="boq_item",

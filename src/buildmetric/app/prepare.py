@@ -495,11 +495,21 @@ def _boq_item(model: dict[str, Any], p: Proposal) -> None:
     item.pop("finish", None)
     if calculator in FINISH_CALCULATORS and value.get("finish"):
         item["finish"] = value["finish"]
+    known = {str(lv.get("id")) for lv in model.get("levels") or []}
+    gone = [lv for lv in value.get("levels") or [] if lv not in known]
+    if gone:
+        raise _No(f"level {', '.join(gone)} is no longer in the model")
     for name in ("material", "thickness_mm", "kinds"):
         if value.get(name):
             item[name] = value[name]
+    # Read from the item's own words by code (readers/boq.py): set only where the words say so.
+    worded = [n for n in ("also", "levels", "diameters", "per_leaf", "frame_mm") if value.get(n)]
+    for name in worded:
+        item[name] = value[name]
     doubt = f": {p.reasons[0]}" if p.verdict == "conflict" and p.reasons else ""
     note = f"Calculator chosen by AI: check that {calculator} measures this item{doubt}"
+    if worded:
+        note += f"; {', '.join(worded)} read from its words: check them"
     notes.add(item, note.replace("|", "/"))
 
 

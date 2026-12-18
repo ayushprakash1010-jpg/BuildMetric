@@ -381,6 +381,27 @@ Built:
       or structure were read, or on a calibrated non-elevation scan (`ex.is_raster`) only, adds
       `ocr` crop tool + `Crop OCR proposals` review panel.
 
+- Demo kit and workbook clarity (M12b):
+  - `excel/readiness.py` (`Readiness`, `takeoff_readiness`, `estimate_readiness`), counted from
+    the takeoff alone: lines with a quantity not VERIFIED, NEEDS_REVIEW, MISSING_INFO/UNSUPPORTED,
+    ERROR issues, rule sets not CONFIRMED (and an estimate's priced rows with a review note or an
+    agreement figure not settled). A draft gets a page header on every sheet
+    (`DRAFT: n of m line(s) not verified · ... · rule set <status>`, counts only, <= 255) and
+    **Readiness** / **To issue** rows atop the Summary after the heading (A3 stays the rule-set
+    warning); without one the Summary states facts only, never "verified" or "ready";
+  - `TemplateProfile.include_remarks_in_print` (default False): the Measurement sheet prints
+    through Notes, landscape; else Sl. No. to Unit (`COL_UNIT`), portrait;
+  - `buildmetric/samples/` (packaged, so wheels and containers have it): `plan.py`
+    (`sample_plan_pdf`, a deterministic layered 1:100 plan), `sample_project.yaml` (heights,
+    finishes by room name, BOQ items) and byte copies of `examples/` hostel, annexe, frame and
+    priced estimate (a test keeps them alike); `app/samples.py` (`create_sample_project`: a
+    project, the plan uploaded, read and applied by `reading.apply_drawing`, the route's code,
+    then completed; `create_sample_estimate`: a project per block, the blocks' `model` replaced
+    by `project`); routes `POST /api/samples/project` (`project.create`) and
+    `POST /api/samples/estimate` (`estimate.create`), each given to its maker (`give`);
+  - Home: **How it works** (4 steps, open while empty, folded after), **Sample data** with
+    **Load sample project** (opens its Takeoff) and **Load sample estimate** (its Blocks), and
+    empty states that name the next action.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

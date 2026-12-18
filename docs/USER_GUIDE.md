@@ -24,6 +24,28 @@ person or by sharing your screen, asks nothing more. Before anyone else uses it 
 (`--host` other than this computer, a tunnel, a hosted copy) or is given a copy, read
 `LICENSING.md`.
 
+### The home page and the samples
+
+The home page starts with **How it works**: the four steps (drawings, model, takeoff and check,
+verify and export). It is open while there is no project or estimate yet, and folded away after.
+
+**Sample data** makes a new copy of BuildMetric's samples on each click, so you can try every
+step before you have a drawing of your own. Every value in them is invented (synthetic), and they
+come with BuildMetric itself, so they work in any installation:
+
+- **Load sample project** makes a project of a one-storey block. Its floor plan (a layered PDF at
+  1:100) is uploaded, read and applied to level GF, and the level's heights, the rooms' finishes
+  and thirteen BOQ items are filled in. It opens on the **Takeoff** tab, already measured. The
+  **Check** tab and **Export Excel…** work at once. Three lines need review (doors between two
+  floor finishes), none is verified, and the rule set is not confirmed: do those steps yourself to
+  see a workbook to issue.
+- **Load sample estimate** makes an estimate of three sample blocks (a hostel, an annexe and a
+  frame block), each a new project, priced under a sample agreement. It opens on the estimate's
+  **Blocks** tab.
+
+With sign-in on, owners and estimators can load samples, and the samples are given to whoever
+loaded them. Nothing is verified or confirmed for you, and nothing is sent anywhere.
+
 ## 1. Create a project and upload drawings
 
 On the **Drawings** tab, upload either of these:
@@ -574,6 +596,19 @@ lines). Then it writes the workbook, with these sheets:
 - Trace: every line by its Ref, with the rooms, walls or openings it was measured from, how
   each was obtained (read from the drawing text or geometry, or entered by you), the drawing and
   page it was read from, and the rules applied
+
+A workbook says whether it is a draft. Until every line with a quantity is verified, no line
+needs review or misses information, there is no error, and the rule set is confirmed, every sheet
+prints with a page header such as `DRAFT: 114 of 114 line(s) not verified · 3 line(s) need review
+· rule set DRAFT_UNCONFIRMED`. The top of the Summary then says **Readiness** (the same open
+points) and **To issue** (what is left to do). Without them, the Summary states only the facts,
+for example `12 of 12 line(s) verified by a reviewer · rule set india_pwd_default@0.8.0 CONFIRMED
+by A. Engineer, EE on 2026-12-18`. BuildMetric never marks a workbook verified on its own: the
+verifications are a reviewer's, and the confirmation is the engineer-in-charge's. An estimate's
+workbook counts all its blocks, and the priced items whose review note is not cleared.
+
+The Measurement sheet prints Sl. No. to Unit, in portrait. A template profile with
+`include_remarks_in_print: true` prints the Ref, Status and Notes columns too, in landscape.
 
 **Marked-up drawing (PDF)** gives the drawing pages the model was read from, with every room,
 wall and opening outlined and labelled with its id and the Refs of the lines that use it (the
@@ -1169,7 +1204,9 @@ charge and total is the server's.
   labels (`Sr. No. / Item No. / Particulars`), paper size (`A4`/`A3`), header colours/lines,
   Indian lakh/crore number grouping (`pwd_signoff_lakh`), currency labels (`INR`), renamed
   tabs, and sign-off footers. Custom unconfirmed templates add a warning banner at the top of
-  each sheet so draft layouts are verified against department requirements before issuing.
+  each sheet so draft layouts are verified against department requirements before issuing. A
+  profile's `include_remarks_in_print: true` prints the Measurement sheet's Ref, Status and Notes
+  columns too (landscape); without it, the sheet prints Sl. No. to Unit.
 - **Abstract.** With an agreement or extra items, the **Abstract of cost** comes first: each
   agreement item under its heading with its agreement quantity, rate and amount and its measured
   quantity and amount, the totals, each charge and the totals with the charges; the extra items

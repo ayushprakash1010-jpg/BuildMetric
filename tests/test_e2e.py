@@ -3154,3 +3154,63 @@ def test_takeoff_filters_and_jumps_from_issues_and_findings(server, browser):
         assert errors == []
     finally:
         page.close()
+
+
+def test_samples_from_the_home_page_journey(tmp_path_factory, browser):
+    """M12b: a new install's home page shows how it works and the sample buttons; the sample
+    project opens on its Takeoff measured, the Check lists what is left before issue, and its
+    workbook prints as a DRAFT; the sample estimate opens on its Blocks."""
+    app = create_app(tmp_path_factory.mktemp("samples-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    page, errors = _watched_page(browser)
+    try:
+        page.goto(base + "/")
+        howto = page.locator("[data-howto=open]")
+        howto.get_by_text("Verify and export").wait_for()
+        assert howto.locator("li").count() == 4
+        page.locator("[data-empty=projects]").wait_for()
+        # The selectors the other journeys use on the home page still find one thing each.
+        assert page.locator("input[placeholder^='e.g.']").count() == 1
+        assert page.get_by_role("button", name="Create").count() == 1
+        assert page.get_by_text("Abstract").count() == 0
+
+        page.get_by_role("button", name="Load sample project").click()
+        page.wait_for_url(re.compile(r"/#/p/[^/]+/takeoff$"))
+        # As tests/test_samples.py works them out: the ceiling plaster of every room, 89.214;
+        # the external plaster, 41.42 x 3.45 = 142.899 less 7.575 of openings, 135.324.
+        page.locator("tr[data-item='8'] td.total", has_text="89.214").wait_for(timeout=60000)
+        page.locator("tr[data-item='13'] td.total", has_text="135.324").wait_for()
+        guide = page.locator("#project-guide")
+        guide.get_by_text(re.compile(r"^Next before issue: verify 114 of 114 line\(s\)")).wait_for(
+            timeout=30000
+        )
+        page.get_by_role("button", name="Export Excel…").click()
+        page.get_by_role(
+            "heading", name="Can be exported, but not ready to issue yet", exact=True
+        ).wait_for()
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Download Excel").click()
+        book = openpyxl.load_workbook(io.BytesIO(Path(download.value.path()).read_bytes()))
+        header = book["Measurement"].oddHeader.center.text
+        assert header.startswith("DRAFT: 114 of 114 line(s) not verified")
+        page.locator("#tabs a[data-tab=check]").click()
+        page.get_by_text("114 of 114 line(s) are not verified by a reviewer.").wait_for(
+            timeout=30000
+        )
+
+        # Home again: the steps folded away, the sample listed; then the sample estimate.
+        page.goto(base + "/")
+        page.locator("details[data-howto=folded]").wait_for()
+        page.locator(".card", has_text="Sample project (synthetic)").wait_for()
+        page.get_by_role("button", name="Load sample estimate").click()
+        page.wait_for_url(re.compile(r"/#/e/[^/]+/blocks$"))
+        for block, name in (("HOSTEL", "Hostel"), ("ANNEXE", "Annexe"), ("FRAME", "Frame")):
+            row = page.locator(f"tr[data-block={block}]")
+            link = f"Sample estimate - {name} block (synthetic)"
+            row.get_by_role("link", name=link).wait_for(timeout=30000)
+            row.get_by_text("complete").wait_for()
+        assert errors == []
+    finally:
+        page.close()
+        gen.close()

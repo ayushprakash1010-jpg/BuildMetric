@@ -104,6 +104,12 @@ tr.sub td { background: #fafbfc; }
 .prov { font-size: 10px; color: var(--muted); }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+/* The home page's four steps: open while there is nothing yet, folded away after. */
+.howto-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 8px 0 0; padding: 0; list-style: none; counter-reset: howto; }
+.howto-steps li { counter-increment: howto; display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 12px; }
+.howto-steps li strong::before { content: counter(howto) ". "; color: var(--accent); }
+.howto-steps li span { color: var(--muted); }
+details.howto > summary { cursor: pointer; font-weight: 600; }
 .card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 12px; cursor: pointer; }
 .card:hover { border-color: var(--accent); }
 .card .when { color: var(--muted); font-size: 12px; }

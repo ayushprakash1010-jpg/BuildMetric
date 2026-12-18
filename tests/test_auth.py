@@ -498,6 +498,8 @@ MATRIX = [
     ("GET", "/api/profiles", None, {OWN, EST, REV}),
     ("GET", "/api/projects", None, {OWN, EST, REV}),
     ("GET", "/api/estimates", None, {OWN, EST, REV}),
+    ("POST", "/api/samples/project", None, {OWN, EST}),
+    ("POST", "/api/samples/estimate", None, {OWN, EST}),
     ("POST", "/api/projects", {"name": "Another"}, {OWN, EST}),
     ("GET", "/api/projects/{pid}", None, {OWN, EST, REV}),
     ("GET", "/api/projects/{pid}/model.yaml", None, {OWN, EST, REV}),
@@ -612,6 +614,24 @@ def test_what_each_role_may_do(team):
         )
     # Every action of the table is tried at least once.
     assert set(auth.PERMISSIONS) - {"signed_in"} <= checked | {"signed_in"}
+
+
+def test_a_sample_is_given_to_the_person_who_made_it(team):
+    """The samples are made as any project or estimate: given to the one who made them, and to
+    nobody else."""
+    esha, ravi = team["esha"], team["ravi"]
+    pid = esha.post("/api/samples/project").json()["id"]
+    assert esha.post(f"/api/projects/{pid}/takeoff").status_code == 200
+    sample = esha.post("/api/samples/estimate").json()
+    eid = sample["meta"]["id"]
+    assert esha.post(f"/api/estimates/{eid}/takeoff").status_code == 200
+    assert {p["id"] for p in esha.get("/api/projects").json()} == {pid, *sample["projects"]}
+    # The reviewer may not make one, and sees none of these.
+    assert ravi.post("/api/samples/project").status_code == 403
+    assert ravi.get(f"/api/projects/{pid}").status_code == 404
+    assert ravi.get(f"/api/estimates/{eid}").status_code == 404
+    audit = esha.get(f"/api/projects/{pid}/audit").json()
+    assert {line["by"] for line in audit} == {"esha"}
 
 
 def test_the_permission_table_is_the_plan(team):

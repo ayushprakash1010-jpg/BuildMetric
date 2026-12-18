@@ -225,12 +225,15 @@ def _takeoff(out: Checked, measured: Measured, review: dict[str, Any]) -> None:
     codes = {str(i.item.code) for i in result.items}
     level = {Severity.ERROR: "block", Severity.WARNING: "check", Severity.INFO: "info"}
     for issue in result.issues:
+        # An issue names a BOQ item as "boq:<code>": it is about that item (its lines open from
+        # the finding), not about an entry of the model.
+        about = [e for e in issue.entities if e.startswith("boq:") and e[4:] in codes]
         out.add(
             level[issue.severity],  # type: ignore[arg-type]
             issue.code,
             issue.message,
-            targets=[e for e in issue.entities if e not in codes][:50],
-            items=[e for e in issue.entities if e in codes],
+            targets=[e for e in issue.entities if e not in about][:50],
+            items=list(dict.fromkeys(e[4:] for e in about)),
             tab="project" if issue.code == "RULESET_UNCONFIRMED" else None,
         )
     if unverified:
@@ -781,4 +784,43 @@ def view(
     }
 
 
-__all__ = ["Checked", "Finding", "run_checks", "view"]
+def readiness(checked: Checked, shown: dict[str, Any]) -> dict[str, Any]:
+    """What stands between the project and a workbook to issue, from the check before issue: the
+    findings ``view`` shows (the AI's doubts merged, what a person set aside left out), so the
+    Export dialog and the next-step guide say what the Check tab says.
+
+    ``ready``: nothing must be fixed, so every line is in its total and a workbook can be
+    exported. ``issue_ready``: besides, every line with a quantity is verified by a reviewer, the
+    rule set is confirmed and no finding is left to check. A person's "set aside" never hides an
+    unverified line or an unconfirmed rule set from it. Only counts are made here."""
+    open_ = [f for f in shown["findings"] if not f["seen"]]
+    counts: dict[str, int] = {**shown["counts"], "lines": 0, "unverified": 0}
+    ruleset: dict[str, str] | None = None
+    result = checked.result
+    if result is not None:
+        for line in result.all_lines():
+            counts["lines"] += 1
+            counts[line.status.value] = counts.get(line.status.value, 0) + 1
+            if line.status != Status.VERIFIED and line.quantity is not None:
+                counts["unverified"] += 1
+        ruleset = {"ref": result.ruleset.ref, "status": str(result.ruleset.status)}
+    warnings = [f["text"] for f in open_ if f["severity"] == "check"]
+    issue_ready = bool(
+        shown["ready"]
+        and counts["lines"]
+        and not counts["unverified"]
+        and ruleset is not None
+        and ruleset["status"] == "CONFIRMED"
+        and not warnings
+    )
+    return {
+        "ready": shown["ready"],
+        "issue_ready": issue_ready,
+        "blocking": [f["text"] for f in open_ if f["severity"] == "block"],
+        "warnings": warnings,
+        "counts": counts,
+        "ruleset": ruleset,
+    }
+
+
+__all__ = ["Checked", "Finding", "readiness", "run_checks", "view"]

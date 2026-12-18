@@ -454,7 +454,15 @@ Built:
     person with a note (`check/seen.json`, `project.verify`), never a `block`, and only while the
     finding keeps its key. Routes `GET .../check`, `GET .../check/plan`, `POST .../check/ai`,
     `POST .../check/ai/resume`, `PUT .../check/seen`; the **Check** tab (after Takeoff) with jumps
-    to the drawing, the item's lines and the entry's row, and what was not checked.
+    to the drawing, the item's lines and the entry's row, and what was not checked;
+  - one readiness (M12a): `GET .../preflight` is `checker.readiness` over `run_checks` (the same
+    findings, counted: `ready` = nothing to fix; `issue_ready` = besides, every line with a
+    quantity verified, the rule set CONFIRMED, no open finding to check; set-asides never hide
+    either). The Export dialog and the `#project-guide` strip show it, fetched again after each
+    save (`app.js: modelChanged`, `refreshReadiness`); takeoff issues name items `boq:<code>`, so
+    their findings carry `items`. Every save drops `state.result` and the Takeoff tab measures
+    the saved model again (`takeoffNow`); Takeoff lists lines by status and items by words, and
+    its issues have the Check tab's jumps (`jumpButtons`, `openItem`).
 - The AI engine, Phase 4 (the project copilot; the same model and free tier):
   - `ai/copilot.py` (`answer`: code looks up what the question names (`named`: lines, items,
     entries, a drawing's shapes and room names) and sends it with an overview; the AI answers or

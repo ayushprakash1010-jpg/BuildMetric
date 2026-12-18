@@ -30,8 +30,8 @@ from buildmetric.app.objects import (
 )
 from buildmetric.app.store import _BLOB_KEY
 
-#: The top folders of the store.
-ROOTS = ("auth", "estimates", "projects")
+#: The top folders of a store: accounts, estimates, consultants' memory, projects.
+ROOTS = ("auth", "estimates", "memory", "projects")
 #: Never copied: sign-in sessions (only their hashes are stored, and a copy signs nobody in).
 SESSIONS = "auth/sessions/"
 _NOT_STORED = {

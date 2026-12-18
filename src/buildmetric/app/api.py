@@ -53,7 +53,9 @@ from buildmetric.ai import copilot as copilot_ai
 from buildmetric.ai.check import plan_check
 from buildmetric.ai.client import Client
 from buildmetric.ai.prepare import plan_run
+from buildmetric.ai.proposals import Run
 from buildmetric.app import auth as signin
+from buildmetric.app import memory
 from buildmetric.app.auth import (
     COOKIE,
     LIFETIME,
@@ -488,6 +490,44 @@ class CopilotDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
     keys: Annotated[list[str], Field(min_length=1, max_length=copilot_ai.MAX_CHANGES * 4)]
     apply: bool
+
+
+class MemoryRemember(BaseModel):
+    """What a person ticked to remember from a project: into a consultant's memory, or a new
+    one's by ``name``."""
+
+    model_config = ConfigDict(extra="forbid")
+    keys: Annotated[list[str], Field(min_length=1, max_length=5000)]
+    consultant: str | None = None
+    name: Annotated[str | None, Field(max_length=120)] = None
+
+
+class MemoryDecision(BaseModel):
+    """What the consultant memory proposes that a person accepts, or rejects."""
+
+    model_config = ConfigDict(extra="forbid")
+    keys: Annotated[list[str], Field(min_length=1, max_length=5000)]
+    accept: bool
+
+
+class ConsultantChoice(BaseModel):
+    """The consultant whose memory proposes to a project (None: none)."""
+
+    model_config = ConfigDict(extra="forbid")
+    consultant: str | None
+
+
+class ConsultantName(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: Annotated[str, Field(min_length=1, max_length=120)]
+
+
+class MemoryForget(BaseModel):
+    """Conventions to take out of a consultant's memory, or everything one project gave."""
+
+    model_config = ConfigDict(extra="forbid")
+    keys: Annotated[list[str], Field(max_length=20000)] = []
+    project: str | None = None
 
 
 class SignIn(BaseModel):
@@ -1765,25 +1805,39 @@ def create_app(
     def ai_finishes(pid: str) -> dict[str, Any]:
         model = _gateway(pid)
         current = store.model(pid)
-        names = [r.get("name") for r in current.get("rooms", []) if r.get("name")]
+        known = memory.covered(store, pid, "rooms")  # the consultant memory proposes these
+        names = [
+            r.get("name")
+            for r in current.get("rooms", [])
+            if r.get("name") and memory.room_name(r["name"]) not in known
+        ]
         items = current.get("boq_items", [])
-        try:
-            found = suggest_room_finishes(model, names, items)
-        except AIError as exc:
-            raise HTTPException(502, str(exc)) from exc
-        store.audit(pid, "AI suggestions asked", f"finishes for {len(set(names))} room name(s)")
-        return {"suggestions": [s.model_dump() for s in found]}
+        found = []
+        if names:
+            try:
+                found = suggest_room_finishes(model, names, items)
+            except AIError as exc:
+                raise HTTPException(502, str(exc)) from exc
+            store.audit(pid, "AI suggestions asked", f"finishes for {len(set(names))} room name(s)")
+        return {"suggestions": [s.model_dump() for s in found], "remembered": len(known)}
 
     @app.post("/api/projects/{pid}/drawings/{did}/ai/layers", dependencies=[need("project.ai")])
     def ai_layers(pid: str, did: str) -> dict[str, Any]:
         model = _gateway(pid)
-        layers = sorted(store.extraction(pid, did).layer_profile)
-        try:
-            found = suggest_layer_roles(model, layers)
-        except AIError as exc:
-            raise HTTPException(502, str(exc)) from exc
-        store.audit(pid, "AI suggestions asked", f"roles for {len(layers)} layer name(s)")
-        return {"suggestions": [s.model_dump() for s in found]}
+        known = memory.covered(store, pid, "layers")  # the consultant memory proposes these
+        every = sorted(store.extraction(pid, did).layer_profile)
+        layers = [name for name in every if memory.layer(name) not in known]
+        found = []
+        if layers:
+            try:
+                found = suggest_layer_roles(model, layers)
+            except AIError as exc:
+                raise HTTPException(502, str(exc)) from exc
+            store.audit(pid, "AI suggestions asked", f"roles for {len(layers)} layer name(s)")
+        return {
+            "suggestions": [s.model_dump() for s in found],
+            "remembered": len(every) - len(layers),
+        }
 
     @app.get("/api/projects/{pid}/ai", dependencies=[need("project.read")])
     def ai_view(pid: str) -> dict[str, Any]:
@@ -2064,6 +2118,336 @@ def create_app(
                 "drawings": done.drawings,
             },
         }
+
+    # -- consultant memory (``app/memory.py``: code only, nothing is sent) ---------------------
+
+    def _consultant(mid: str) -> memory.Consultant:
+        found = memory.load(store, mid)
+        if found is None:
+            raise HTTPException(404, "No such consultant in the memory.")
+        return found
+
+    @app.get("/api/memory", dependencies=[need("signed_in")])
+    def memory_list() -> list[dict[str, Any]]:
+        """Every consultant's memory, with how much it holds."""
+        out = []
+        for raw in store.consultants():
+            found = memory.load(store, raw["id"])
+            if found is None:
+                out.append({"id": raw["id"], "name": raw.get("name"), "broken": True})
+                continue
+            sources = {
+                s.project for c in found.conventions.values() for v in c.variants for s in v.sources
+            }
+            out.append(
+                {
+                    "id": found.id,
+                    "name": found.name,
+                    "created": found.created,
+                    "counts": found.counts(),
+                    "conventions": len(found.conventions),
+                    "projects": len(sources),
+                }
+            )
+        return out
+
+    @app.get("/api/memory/{mid}", dependencies=[need("signed_in")])
+    def memory_detail(mid: str, request: Request) -> dict[str, Any]:
+        """A consultant's conventions and where they came from (a project the person may not
+        open is named "another project")."""
+        return memory.consultant_view(_consultant(mid), _opener(gate, request))
+
+    @app.patch("/api/memory/{mid}", dependencies=[need("settings")])
+    def memory_rename(mid: str, body: ConsultantName, request: Request) -> dict[str, Any]:
+        _consultant(mid)
+        try:
+            renamed = memory.rename(store, mid, body.name)
+        except memory.Refused as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return memory.consultant_view(renamed, _opener(gate, request))
+
+    @app.delete("/api/memory/{mid}", dependencies=[need("settings")])
+    def memory_delete(mid: str) -> dict[str, Any]:
+        """Deletes a consultant's memory. Projects that chose it keep what they accepted from it
+        (with its review notes); it proposes nothing more. A record that cannot be read (edited
+        by hand) can be deleted too."""
+        if store.consultant(mid) is None:
+            raise HTTPException(404, "No such consultant in the memory.")
+        store.delete_consultant(mid)
+        return {"deleted": mid}
+
+    @app.post("/api/memory/{mid}/forget", dependencies=[need("settings")])
+    def memory_forget(mid: str, body: MemoryForget, request: Request) -> dict[str, Any]:
+        _consultant(mid)
+        gone = memory.forget(store, mid, body.keys) if body.keys else 0
+        if body.project:
+            gone += memory.forget_project(store, mid, body.project)
+        return {
+            "forgotten": gone,
+            **memory.consultant_view(_consultant(mid), _opener(gate, request)),
+        }
+
+    @app.get("/api/projects/{pid}/memory", dependencies=[need("project.read")])
+    def project_memory(pid: str, consultant: str | None = None) -> dict[str, Any]:
+        """The project's consultant, those whose drawings look alike, what its memory proposes
+        and what this project could teach. Nothing is changed and nothing is sent."""
+        store.meta(pid)
+        return memory.project_view(store, pid, consultant)
+
+    @app.put("/api/projects/{pid}/memory/consultant", dependencies=[need("project.edit")])
+    def project_consultant(pid: str, body: ConsultantChoice) -> dict[str, Any]:
+        meta = store.meta(pid)
+        if body.consultant is not None:
+            chosen = _consultant(body.consultant)
+            store.set_consultant(pid, chosen.id)
+            store.audit(pid, "consultant chosen", chosen.name)
+        elif meta.get("consultant"):
+            store.set_consultant(pid, None)
+            store.audit(pid, "consultant no longer chosen")
+        return memory.project_view(store, pid)
+
+    @app.post("/api/projects/{pid}/memory/remember", dependencies=[need("project.edit")])
+    def project_remember(pid: str, body: MemoryRemember) -> dict[str, Any]:
+        """Writes what a person ticked into a consultant's memory. Nothing is sent."""
+        try:
+            done = memory.remember(store, pid, list(body.keys), mid=body.consultant, name=body.name)
+        except memory.Refused as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {**memory.project_view(store, pid), "done": done.model_dump()}
+
+    @app.post("/api/projects/{pid}/memory/decide", dependencies=[need("project.edit")])
+    def project_memory_decide(pid: str, body: MemoryDecision) -> dict[str, Any]:
+        """Accepts (each changed entry keeps a review note) or rejects what the memory
+        proposes. Nothing is sent."""
+        store.meta(pid)
+        keys = list(dict.fromkeys(body.keys))
+        if body.accept:
+            done = memory.accept(store, pid, keys)
+        else:
+            done = memory.Decided(accepted=[])
+            memory.reject(store, pid, keys)
+        return {**memory.project_view(store, pid), "done": done.model_dump()}
+
+    # -- AI across an estimate's blocks --------------------------------------------------------
+
+    def _block_projects(eid: str) -> list[tuple[str, str | None]]:
+        """Each block and its project (None: a block made from a model file)."""
+        return [(b.id, b.project) for b in _stored_estimate(store, eid).blocks]
+
+    def _run_summary(pid: str, run: Run | None, live: bool) -> dict[str, Any] | None:
+        if run is None:
+            return None
+        decided = store.ai_decisions(pid)
+        return {
+            "id": run.id,
+            "status": "interrupted" if run.active and not live else run.status,
+            "message": run.message,
+            "started": run.started.isoformat(),
+            "ended": run.ended.isoformat() if run.ended else None,
+            "resume_at": run.resume_at.isoformat() if run.resume_at else None,
+            "steps": len(run.steps),
+            "done": sum(1 for x in run.steps if x.status in ("done", "nothing_to_ask")),
+            "failed": sum(1 for x in run.steps if x.status == "failed"),
+            "questions": sum(x.questions for x in run.steps),
+            "undecided": sum(
+                1 for p in run.proposals if p.value is not None and p.key not in decided
+            ),
+            "doubts": len(run.doubts),
+            "estimate": run.estimate,
+        }
+
+    def _block_readiness(block_id: str, pid: str | None, light: bool = False) -> dict[str, Any]:
+        out: dict[str, Any] = {"id": block_id, "project": pid, "name": None, "missing": False}
+        if pid is None:
+            return {**out, "missing": True, "why": "made from a model file: not a project"}
+        try:
+            meta = store.meta(pid)
+        except NotFound:
+            return {**out, "missing": True, "why": f"project {pid} not found"}
+        prepare_run, prepare_live = runs.latest(pid)
+        check_run, check_live = runs.latest(pid, "check")
+        runs_now = {
+            "name": meta["name"],
+            "consent": store.ai_consent(pid),
+            "prepare": _run_summary(pid, prepare_run, prepare_live),
+            "check_run": _run_summary(pid, check_run, check_live),
+            "busy": runs.busy(pid),
+            "requests_last_day": len(store.ai_requests(pid, _now())),
+        }
+        if light:  # while runs go on: their state only, nothing measured
+            return {**out, **runs_now}
+        drawings = meta["drawings"]
+        read = [d for d in drawings if "page" in d]
+        chosen = meta.get("consultant") or {}
+        who = memory.load(store, chosen["id"]) if chosen.get("id") else None
+        proposed = [r for r in memory.recalls(store, pid) if r.status == "proposed"]
+        decided = store.memory_decisions(pid)
+        checked = check_view(store, pid, run_checks(store, pid, take_off(store, pid)), check_run)
+        return {
+            **out,
+            **runs_now,
+            "drawings": {
+                "total": len(drawings),
+                "read": len(read),
+                "applied": sum(1 for d in read if d.get("applied")),
+            },
+            "consultant": None
+            if not chosen
+            else {"id": chosen.get("id"), "name": who.name if who else None},
+            "recalls": sum(1 for r in proposed if r.key not in decided),
+            "check": {"ready": checked["ready"], "counts": checked["counts"]},
+        }
+
+    @app.get("/api/estimates/{eid}/ai", dependencies=[need("estimate.read")])
+    def estimate_ai(eid: str, light: bool = False) -> dict[str, Any]:
+        """Each block's readiness: AI allowed, drawings read and applied, the check by code,
+        its consultant and what the memory proposes, its AI runs (``light``: the runs only, for
+        following them). Nothing is sent."""
+        blocks = [_block_readiness(b, p, light) for b, p in _block_projects(eid)]
+        by_project = {b["project"]: b.get("requests_last_day", 0) for b in blocks if b["project"]}
+        if light:
+            return {"blocks": blocks, "requests_last_day": sum(by_project.values())}
+        try:
+            result = _run_estimate(store, eid)
+        except HTTPException as exc:
+            detail = exc.detail if isinstance(exc.detail, dict) else {}
+            estimate_state: dict[str, Any] = {
+                "measured": False,
+                "blocks": sorted((detail.get("blocks") or {}).keys()),
+            }
+        else:
+            counts: dict[str, int] = {}
+            for issue in result.issues:
+                counts[issue.severity.value] = counts.get(issue.severity.value, 0) + 1
+            estimate_state = {"measured": True, "issues": counts}
+        return {
+            "enabled": ai_on,
+            "model": load_settings(data_dir).model,
+            "blocks": blocks,
+            "estimate": estimate_state,
+            "consultants": [{"id": c["id"], "name": c.get("name")} for c in store.consultants()],
+            "requests_last_day": sum(by_project.values()),
+        }
+
+    @app.get("/api/estimates/{eid}/ai/plan", dependencies=[need("estimate.read")])
+    def estimate_ai_plan(eid: str, purpose: Literal["prepare", "check"] = "prepare") -> dict:
+        """What a run for every block would ask, block by block. Nothing is sent by this; a
+        question asked already for another block is answered from its answer, not sent."""
+        out = []
+        for block_id, pid in _block_projects(eid):
+            if pid is None or pid not in {m["id"] for m in store.list_projects()}:
+                continue
+            project = StoreProject(store, pid)
+            steps = plan_check(project) if purpose == "check" else plan_run(project)
+            out.append(
+                {
+                    "id": block_id,
+                    "project": pid,
+                    "steps": [x.model_dump(mode="json") for x in steps],
+                    "questions": sum(x.questions for x in steps),
+                }
+            )
+        return {"blocks": out, "questions": sum(b["questions"] for b in out)}
+
+    def _start_blocks(eid: str, purpose: Literal["prepare", "check"], who: str | None) -> dict:
+        _require_ai()
+        try:
+            _client()
+        except AIError as exc:
+            raise HTTPException(400, f"{exc}.") from exc
+        blocks = _block_projects(eid)
+        pids = list(dict.fromkeys(p for _, p in blocks if p is not None))
+        started: list[str] = []
+        skipped: dict[str, str] = {}
+        done: set[str] = set()
+        for block_id, pid in blocks:
+            if pid is None:
+                skipped[block_id] = "made from a model file: not a project"
+                continue
+            if pid in done:
+                skipped[block_id] = "its project is another block's too: started once"
+                continue
+            done.add(pid)
+            try:
+                if store.ai_consent(pid) is None:
+                    skipped[block_id] = (
+                        "AI is not allowed for its project: an owner allows it on its Prepare tab"
+                    )
+                    continue
+                basis = (
+                    hashlib.sha256(store.model_bytes(pid)).hexdigest()[:16]
+                    if purpose == "check"
+                    else None
+                )
+                run = runs.start(pid, who, purpose, basis, estimate=eid, shared=pids)
+            except NotFound:
+                skipped[block_id] = f"project {pid} not found"
+                continue
+            except RunConflict as exc:
+                skipped[block_id] = str(exc)
+                continue
+            asked = sum(x.questions for x in run.steps)
+            what = "AI check started" if purpose == "check" else "AI run started"
+            store.audit(pid, what, f"{run.model}: {asked} question(s), for estimate {eid}")
+            started.append(block_id)
+        what = "AI checks started" if purpose == "check" else "AI runs started"
+        store.estimate_audit(
+            eid,
+            f"{what} for the blocks",
+            [f"started: {', '.join(started) or 'none'}"]
+            + [f"{b}: {why}" for b, why in skipped.items()],
+        )
+        return {**estimate_ai(eid), "started": started, "skipped": skipped}
+
+    @app.post("/api/estimates/{eid}/ai/prepare", dependencies=[need("estimate.edit")])
+    def estimate_ai_prepare(eid: str, request: Request) -> dict[str, Any]:
+        """Starts Prepare for every block whose project allows AI, one after another on the one
+        worker (8 requests a minute in all), each taking the others' answers to the same
+        question instead of sending it again."""
+        return _start_blocks(eid, "prepare", by(request))
+
+    @app.post("/api/estimates/{eid}/ai/check", dependencies=[need("estimate.edit")])
+    def estimate_ai_check(eid: str, request: Request) -> dict[str, Any]:
+        """Starts the AI's check for every block whose project allows AI (as Prepare)."""
+        return _start_blocks(eid, "check", by(request))
+
+    @app.post("/api/estimates/{eid}/ai/stop", dependencies=[need("estimate.edit")])
+    def estimate_ai_stop(eid: str) -> dict[str, Any]:
+        for _, pid in _block_projects(eid):
+            if pid is not None:
+                runs.stop(pid)
+        return estimate_ai(eid)
+
+    @app.put("/api/estimates/{eid}/consultant", dependencies=[need("estimate.edit")])
+    def estimate_consultant(eid: str, body: ConsultantChoice) -> dict[str, Any]:
+        """Chooses one consultant for every block's project (None: none). Nothing else
+        changes: what its memory proposes waits on each block's Prepare tab."""
+        chosen = _consultant(body.consultant) if body.consultant is not None else None
+        changed = []
+        for block_id, pid in _block_projects(eid):
+            if pid is None:
+                continue
+            try:
+                meta = store.meta(pid)
+            except NotFound:
+                continue
+            now = (meta.get("consultant") or {}).get("id")
+            if now == (chosen.id if chosen else None):
+                continue
+            store.set_consultant(pid, chosen.id if chosen else None)
+            store.audit(
+                pid,
+                "consultant chosen" if chosen else "consultant no longer chosen",
+                f"{chosen.name if chosen else ''} (for estimate {eid})".strip(),
+            )
+            changed.append(block_id)
+        if changed:
+            store.estimate_audit(
+                eid,
+                "consultant chosen for the blocks",
+                f"{chosen.name if chosen else 'none'}: {', '.join(changed)}",
+            )
+        return estimate_ai(eid)
 
     # -- estimates of several blocks -----------------------------------------------------------
 

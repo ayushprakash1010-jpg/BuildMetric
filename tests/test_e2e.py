@@ -2681,6 +2681,108 @@ def test_copilot_journey(tmp_path_factory, browser):
         gen.close()
 
 
+def test_consultant_memory_and_estimate_readiness_journey(tmp_path_factory, browser):
+    """Phase 5 of the AI engine: what one checked project teaches is remembered for a consultant
+    on its Prepare tab, proposed on the next project once a person chooses that consultant, and
+    applied only when accepted, with review notes; the estimate's Readiness tab shows every block
+    and starts nothing a block does not allow. Nothing reaches a network."""
+    from tests.ai_fakes import FakeClient
+    from tests.test_estimate import BLOCK_B
+
+    app = create_app(tmp_path_factory.mktemp("memory-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = fake = FakeClient()
+    model = BLOCK_B.model_dump(mode="json", exclude_none=True)
+    first = _send(base, "/api/projects", "POST", {"name": "E2E hostel one"})["id"]
+    assert _send(base, f"/api/projects/{first}/model", "PUT", model)["problems"] == []
+    second = _send(base, "/api/projects", "POST", {"name": "E2E hostel two"})["id"]
+    for r in model["rooms"]:
+        r["finishes"] = {}
+    for item in model["boq_items"]:
+        item.pop("calculator"), item.pop("finish", None)
+    _send(base, f"/api/projects/{second}/model", "PUT", model)
+    _send(base, f"/api/projects/{second}/ai/consent", "PUT", {"allowed": True})
+    eid = _send(
+        base,
+        "/api/estimates",
+        "POST",
+        {
+            "info": {"name_of_work": "E2E campus"},
+            "blocks": [
+                {"id": "ONE", "name": "One", "project": first},
+                {"id": "TWO", "name": "Two", "project": second},
+            ],
+        },
+    )["meta"]["id"]
+
+    context = browser.new_context(viewport={"width": 1500, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    # A confirm before accepting everything is expected; an alert would be an error.
+    page.on(
+        "dialog",
+        lambda d: (d.type != "confirm" and errors.append(f"dialog: {d.message}"), d.accept()),
+    )
+    try:
+        page.goto(f"{base}/#/p/{first}/prepare")
+        teach = page.locator("details.memory-teach")
+        teach.locator("summary").click()
+        teach.get_by_text("Rooms named STORE: flooring: kota").wait_for(timeout=30000)
+        teach.get_by_label("New consultant's name").fill("E2E Architects")
+        teach.get_by_role("button", name="Remember ticked").click()
+        page.get_by_text("for E2E Architects.").wait_for(timeout=30000)
+
+        page.goto(f"{base}/#/")
+        page.locator("[data-consultant]").get_by_text("E2E Architects").click()
+        page.wait_for_url("**/#/memory/c-*", timeout=30000)
+        page.get_by_text("Room finishes and heights, by room name (2)").wait_for(timeout=30000)
+        assert "E2E hostel one" in page.inner_text("#main")
+
+        (consultant,) = _api(base, "/api/memory")
+        page.goto(f"{base}/#/p/{second}/prepare")
+        page.get_by_label("Consultant of this project").select_option(value=consultant["id"])
+        page.get_by_role("button", name="Use", exact=True).click()
+        recalls = page.locator(".memory-recalls")
+        recalls.wait_for(timeout=30000)
+        found = _api(base, f"/api/projects/{second}/memory")["recalls"]
+        n = len([r for r in found if r["status"] == "proposed"])
+        assert n == 4  # the floorings of Room and Store, the calculators of items 1 and 2
+        recalls.get_by_text(f"Proposed from memory: {n}").wait_for(timeout=30000)
+        assert _api(base, f"/api/projects/{second}")["model"]["rooms"][1]["finishes"] == {}
+        shot = os.environ.get("BUILDMETRIC_E2E_SHOTS")
+        if shot:
+            page.screenshot(path=f"{shot}/memory.png", full_page=True)
+        recalls.get_by_role("button", name=f"Accept all {n}").click()
+        page.get_by_text(f"{n} accepted.").wait_for(timeout=30000)
+        stored = _api(base, f"/api/projects/{second}")["model"]
+        store_room = next(r for r in stored["rooms"] if r["name"] == "Store")
+        assert store_room["finishes"] == {"flooring": "kota"}
+        assert store_room["review_note"].startswith("From the consultant memory (E2E Architects)")
+        assert {i["calculator"] for i in stored["boq_items"]} == {"flooring"}
+        result = _api(base, f"/api/projects/{second}/takeoff", "POST")
+        assert {ln["status"] for i in result["items"] for ln in i["lines"]} == {"NEEDS_REVIEW"}
+
+        page.goto(f"{base}/#/e/{eid}/readiness")
+        table = page.locator("table.readiness")
+        table.locator("tr[data-block='TWO']").wait_for(timeout=30000)
+        assert "E2E Architects" in table.locator("tr[data-block='ONE']").inner_text()
+        page.get_by_role("button", name="Prepare every block").click()
+        page.get_by_text("Nothing started.").wait_for(timeout=30000)
+        if shot:
+            page.screenshot(path=f"{shot}/readiness.png", full_page=True)
+        warned = page.locator(".notice + ul").inner_text()
+        assert "Block ONE: AI is not allowed for its project" in warned
+        assert "Block TWO: There is nothing for the AI to read" in warned  # memory answered it
+        assert fake.questions == []
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
 def test_stale_drawing_fetch_after_tab_switch_does_not_404(server, browser, tmp_path):
     """Switching off the Drawings tab while a drawing response is still in flight must drop the
     stale view instead of building an <image href=".../drawings/null/page.png"> request."""

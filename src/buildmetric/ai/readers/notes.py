@@ -25,6 +25,7 @@ from buildmetric.ai.readers.common import (
     obj,
     place,
     priced,
+    remembered,
     rows,
     text_of,
     title,
@@ -73,7 +74,7 @@ Notes:
 _SCHEMA = obj(fields=arr(obj(field=enum(*_FIELDS), value=NN, quote=SN, unsure=B)))
 
 
-def _notes(content: PageContent) -> tuple[Span, list[Span]] | None:
+def notes_block(content: PageContent) -> tuple[Span, list[Span]] | None:
     """The notes' heading and the lines under it, down to the first wide gap."""
     for head in content.spans:
         if not head.horizontal or not _HEADING.match(head.text):
@@ -97,8 +98,11 @@ def _notes(content: PageContent) -> tuple[Span, list[Span]] | None:
 
 def steps(project: Project) -> list[Step]:
     out = []
+    known = remembered(project, "notes")
     for entry in project.drawings():
-        found = _notes(project.content(entry["id"]))
+        if entry["id"] in known:
+            continue  # the consultant memory proposes what people accepted of the same notes
+        found = notes_block(project.content(entry["id"]))
         if found is None:
             continue
         out.append(
@@ -127,7 +131,7 @@ class Stated:
 def ask(content: PageContent, gateway: Gateway) -> Stated | None:
     """One question about the notes of the page; None when it has none. Preparing and checking a
     project ask the same question, so its answer is paid for once."""
-    found = _notes(content)
+    found = notes_block(content)
     if found is None:
         return None
     head, spans = found
@@ -149,6 +153,8 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
     entry = entry_of(project, step.drawing)
     if entry is None:
         return Read(message="The drawing was deleted.")
+    if entry["id"] in remembered(project, "notes"):
+        return Read(message="Not asked: the consultant memory proposes the values of these notes.")
     content = project.content(entry["id"])
     if priced(content):
         return Read(message=PRICED)

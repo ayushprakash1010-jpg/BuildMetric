@@ -536,6 +536,20 @@ MATRIX = [
         {"keys": ["x"], "apply": True},
         {OWN, EST},
     ),
+    ("GET", "/api/memory", None, {OWN, EST, REV}),
+    ("GET", "/api/memory/c-0000000000", None, {OWN, EST, REV}),
+    ("PATCH", "/api/memory/c-0000000000", {"name": "Renamed"}, {OWN}),
+    ("DELETE", "/api/memory/c-0000000000", None, {OWN}),
+    ("POST", "/api/memory/c-0000000000/forget", {"keys": ["x"]}, {OWN}),
+    ("GET", "/api/projects/{pid}/memory", None, {OWN, EST, REV}),
+    ("PUT", "/api/projects/{pid}/memory/consultant", {"consultant": None}, {OWN, EST}),
+    (
+        "POST",
+        "/api/projects/{pid}/memory/remember",
+        {"keys": ["x"], "name": "Synthetic Architects"},
+        {OWN, EST},
+    ),
+    ("POST", "/api/projects/{pid}/memory/decide", {"keys": ["x"], "accept": True}, {OWN, EST}),
     ("POST", "/api/projects/{pid}/review", {"fingerprints": []}, {OWN, REV}),
     ("POST", "/api/projects/{pid}/ruleset/withdraw", None, {OWN, REV}),
     (
@@ -554,6 +568,12 @@ MATRIX = [
     ("PUT", "/api/estimates/{eid}", "ESTIMATE", {OWN, EST}),
     ("POST", "/api/estimates/{eid}/agreement/seed", None, {OWN, EST}),
     ("POST", "/api/estimates/{eid}/baselines", {"label": "Tender"}, {OWN, EST}),
+    ("GET", "/api/estimates/{eid}/ai", None, {OWN, EST, REV}),
+    ("GET", "/api/estimates/{eid}/ai/plan", None, {OWN, EST, REV}),
+    ("POST", "/api/estimates/{eid}/ai/prepare", None, {OWN, EST}),
+    ("POST", "/api/estimates/{eid}/ai/check", None, {OWN, EST}),
+    ("POST", "/api/estimates/{eid}/ai/stop", None, {OWN, EST}),
+    ("PUT", "/api/estimates/{eid}/consultant", {"consultant": None}, {OWN, EST}),
     ("GET", "/api/settings", None, {OWN}),
     ("GET", "/api/users", None, {OWN}),
     ("GET", "/api/users/activity", None, {OWN}),
@@ -701,6 +721,41 @@ def test_an_estimate_names_only_projects_its_maker_may_open(team):
 
 
 # -- who did what ------------------------------------------------------------------------------
+
+
+def test_a_consultants_memory_names_only_projects_the_person_may_open(team):
+    """Everyone signed in sees a consultant's conventions (the firm's); the projects they came
+    from are named only to those who may open them."""
+    olive, esha = team["olive"], team["esha"]
+    mine, other = _project(olive, "Given"), _project(olive, "Not given")
+    _grant(olive, EST, projects=[mine])
+    model = olive.get(f"/api/projects/{mine}").json()["model"]
+    model["boq_items"] = [
+        {"code": "1", "description": "Tile flooring", "unit": "Sqm", "calculator": "flooring",
+         "finish": "tile"}
+    ]  # fmt: skip
+    mid = None
+    for pid in (mine, other):
+        assert olive.put(f"/api/projects/{pid}/model", json=model).status_code == 200
+        keys = [c["key"] for c in olive.get(f"/api/projects/{pid}/memory").json()["candidates"]]
+        body = {"keys": keys, "consultant": mid, "name": None if mid else "Synthetic Firm"}
+        mid = olive.post(f"/api/projects/{pid}/memory/remember", json=body).json()["done"][
+            "consultant"
+        ]
+    shown = esha.get(f"/api/memory/{mid}").json()
+    (item,) = next(k for k in shown["kinds"] if k["kind"] == "boq_item")["conventions"]
+    (variant,) = item["variants"]
+    assert sorted((s["name"], s["project"], s["by"]) for s in variant["sources"]) == [
+        ("Given", mine, "olive"),
+        ("another project", None, None),
+    ]
+    assert shown["projects"] == [{"id": mine, "name": "Given"}]
+    assert esha.delete(f"/api/memory/{mid}").status_code == 403  # owners only
+    assert olive.get(f"/api/memory/{mid}").json()["projects"] == [
+        {"id": mine, "name": "Given"},
+        {"id": other, "name": "Not given"},
+    ]
+    assert team["ravi"].get(f"/api/projects/{other}/memory").status_code == 404
 
 
 def test_who_verified_a_line_is_recorded(team):

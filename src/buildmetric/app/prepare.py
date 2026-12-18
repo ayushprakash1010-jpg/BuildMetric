@@ -30,7 +30,7 @@ from buildmetric.ai.readers.common import Measured
 from buildmetric.ai.readers.notes import TOILET
 from buildmetric.app.measure import take_off
 from buildmetric.app.reading import MAX_EDITS, read_drawing
-from buildmetric.app.store import Store
+from buildmetric.app.store import NotFound, Store
 from buildmetric.drawing.models import DrawingExtraction, TranscribedRow
 from buildmetric.drawing.ocr import OcrError, find_reader, read_crop
 from buildmetric.drawing.pdf import PageContent, read_page
@@ -66,6 +66,7 @@ class StoreProject:
         self._store, self._pid = store, pid
         self._pages: dict[tuple[str, int, int], PageContent] = {}
         self._texts: dict[tuple[str, int, Any], str | None] = {}
+        self._covered: dict[str, set[str]] = {}
 
     def model(self) -> dict[str, Any]:
         return self._store.model(self._pid)
@@ -117,6 +118,14 @@ class StoreProject:
     def file(self, did: str) -> AbstractContextManager[Path]:
         return self._store.drawing_file(self._pid, did)
 
+    def remembered(self, kind: str) -> set[str]:
+        """What the project's consultant memory proposes already: the AI is not asked about it."""
+        from buildmetric.app.memory import covered  # memory imports this module
+
+        if kind not in self._covered:
+            self._covered[kind] = covered(self._store, self._pid, kind)
+        return self._covered[kind]
+
     def local_text(self, did: str, box: tuple[float, float, float, float] | None) -> str | None:
         """Read by Tesseract on this computer, if it is installed (nothing is sent)."""
         entry = self._store.drawing_entry(self._pid, did)
@@ -141,16 +150,31 @@ class StoreProject:
 
 
 class StoreBook:
-    """A project's record of its AI use (``ai/gateway.py:Book``)."""
+    """A project's record of its AI use (``ai/gateway.py:Book``). ``shared``: other projects
+    (the other blocks of an estimate) whose answers are taken for the very same question: the
+    question's hash names everything sent, so an answer kept there is one this project would
+    get for what it sends itself. It is then kept here too."""
 
-    def __init__(self, store: Store, pid: str) -> None:
+    def __init__(self, store: Store, pid: str, shared: list[str] | None = None) -> None:
         self._store, self._pid = store, pid
+        self._shared = [p for p in shared or [] if p != pid]
 
     def allowed(self) -> bool:
         return self._store.ai_consent(self._pid) is not None
 
     def answer(self, key: str) -> dict[str, Any] | None:
-        return self._store.ai_answer(self._pid, key)
+        found = self._store.ai_answer(self._pid, key)
+        if found is not None:
+            return found
+        for other in self._shared:
+            try:
+                kept = self._store.ai_answer(other, key)
+            except (NotFound, ValueError):
+                continue  # that project is gone
+            if kept is not None and "answer" in kept:
+                self._store.save_ai_answer(self._pid, key, {**kept, "from_project": other})
+                return kept
+        return None
 
     def keep(self, key: str, record: dict[str, Any]) -> None:
         self._store.save_ai_answer(self._pid, key, record)

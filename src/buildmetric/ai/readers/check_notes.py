@@ -40,7 +40,7 @@ _NAMES = {"levels": "level", "rooms": "room", "slabs": "slab"}
 def steps(project: Project) -> list[Step]:
     out = []
     for entry in project.drawings():
-        found = notes._notes(project.content(entry["id"]))
+        found = notes.notes_block(project.content(entry["id"]))
         if found is None:
             continue
         out.append(

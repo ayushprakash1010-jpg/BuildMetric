@@ -52,6 +52,14 @@ class Project(Protocol):
         check, which reads them and never makes one), or why the takeoff cannot run yet."""
 
 
+def remembered(project: Project, kind: str) -> set[str]:
+    """What the project's consultant memory proposes already (``app/memory.py:covered``), so the
+    AI is not asked about it: BOQ items' codes (``boq``), drawings whose notes are word for word
+    notes remembered (``notes``). A project without a memory (a test's) has none."""
+    found = getattr(project, "remembered", None)
+    return set(found(kind)) if callable(found) else set()
+
+
 @dataclass
 class Measured:
     """Each item: its code, description, unit, calculator, selectors and the engine's totals

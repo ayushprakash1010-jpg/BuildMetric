@@ -8,15 +8,20 @@ from typing import Any
 from buildmetric.ai import checks
 from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.proposals import Proposal, Step
-from buildmetric.ai.readers.common import Project, Read
+from buildmetric.ai.readers.common import Project, Read, remembered
 from buildmetric.ai.tasks import BATCH, suggest_boq_mapping
 
 
 def _open_items(project: Project) -> list[dict[str, Any]]:
+    """Items without a calculator, but those the consultant memory proposes one for."""
+    known = remembered(project, "boq")
     return [
         {k: i.get(k) for k in ("code", "unit", "description")}
         for i in project.model().get("boq_items") or []
-        if i.get("code") and i.get("description") and not i.get("calculator")
+        if i.get("code")
+        and i.get("description")
+        and not i.get("calculator")
+        and str(i["code"]) not in known
     ]
 
 
@@ -24,11 +29,13 @@ def steps(project: Project) -> list[Step]:
     items = _open_items(project)
     if not items:
         return []
+    known = len(remembered(project, "boq"))
     return [
         Step(
             id="boq",
             kind="boq",
-            title=f"BOQ items without a calculator ({len(items)})",
+            title=f"BOQ items without a calculator ({len(items)})"
+            + (f"; {known} more proposed by the consultant memory, not asked" if known else ""),
             questions=-(-len(items) // BATCH),
             sends="their item numbers, units and descriptions (no quantities, rates or amounts)",
         )

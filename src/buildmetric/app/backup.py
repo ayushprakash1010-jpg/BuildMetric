@@ -128,6 +128,7 @@ def _selected_plan(
     skipped = [
         *base_plan.skipped,
         ("auth/", "not included in a selective --project / --estimate backup"),
+        ("memory/", "consultants' memory: not included in a selective backup"),
     ]
     return (
         transfer.Plan(items, skipped),

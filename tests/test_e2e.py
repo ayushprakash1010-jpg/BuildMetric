@@ -2516,6 +2516,96 @@ def test_prepare_a_scanned_structural_sheet_journey(tmp_path_factory, tmp_path, 
         gen.close()
 
 
+def test_check_before_issue_journey(tmp_path_factory, browser):
+    """Phase 3 of the AI engine with a fake model: the Check tab lists what BuildMetric's own
+    checks find (free, nothing sent), a finding is set aside with a note, the AI's check is
+    asked for by a click after what it would send is shown, its doubt comes with code's
+    verdict, and a jump opens the item's lines in the Takeoff tab."""
+    from tests.ai_fakes import FakeClient
+    from tests.test_ai_check import doubt
+    from tests.test_estimate import BLOCK_A
+
+    app = create_app(tmp_path_factory.mktemp("check-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    words = "Skirting of vitrified tiles, 100 mm high"
+    app.state.ai_model = fake = FakeClient(
+        check_items={
+            "doubts": [doubt("1", "calculator", "Skirting", "It reads as skirting.", "skirting")]
+        }
+    )
+    model = BLOCK_A.model_dump(mode="json", exclude_none=True)
+    model["boq_items"][0]["description"] = words
+    model["rooms"][0]["skirting_height_mm"] = 1000  # a slip of the keyboard: 100 was meant
+    pid = _send(base, "/api/projects", "POST", {"name": "E2E check"})["id"]
+    assert _send(base, f"/api/projects/{pid}/model", "PUT", model)["problems"] == []
+
+    context = browser.new_context(viewport={"width": 1400, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    prompts: list[str] = []
+
+    def dialog(d):
+        if d.type == "alert":
+            errors.append(f"alert: {d.message}")
+            d.accept()
+        elif d.type == "prompt":
+            prompts.append(d.message)
+            d.accept("Kept as drawn: a tiled band")
+        else:
+            d.accept()
+
+    page.on("dialog", dialog)
+    try:
+        page.goto(f"{base}/#/p/{pid}/check")
+        page.get_by_text("Nothing must be fixed").wait_for(timeout=30000)
+        slip = page.locator("tr[data-code=VALUE_UNLIKELY]")
+        assert "skirting height 1000 mm is unlikely" in slip.inner_text()
+        assert page.locator("tr[data-code=ITEM_WORDS_POINT_ELSEWHERE]").count() == 1
+        assert page.locator("tr[data-code=RULESET_UNCONFIRMED]").count() == 1
+        page.locator("a", has_text="Allow it on the Prepare tab").wait_for()
+
+        slip.get_by_role("button", name="Set aside…").click()
+        page.get_by_text("Set aside (1)").wait_for(timeout=30000)
+        assert prompts and "Set aside 1 finding(s)?" in prompts[0]
+        found = _api(base, f"/api/projects/{pid}/check")
+        (aside,) = [f for f in found["findings"] if f["seen"]]
+        assert aside["code"] == "VALUE_UNLIKELY"
+        assert aside["seen"]["note"] == "Kept as drawn: a tiled band"
+
+        # The AI is asked only once allowed, and only by a click after the plan is shown.
+        page.locator("a", has_text="Allow it on the Prepare tab").click()
+        page.get_by_role("button", name="Allow AI for this project").click()
+        page.get_by_role("button", name="Withdraw").wait_for(timeout=30000)
+        page.locator("#tabs a[data-tab=check]").click()
+        page.get_by_text("1 question(s) to the AI at most").wait_for(timeout=30000)
+        page.get_by_text("quantities and line statuses BuildMetric computed").first.wait_for()
+        assert fake.questions == []
+
+        page.get_by_role("button", name="Check with AI").click()
+        doubt_row = page.locator("tr[data-code=AI_ITEM]")
+        doubt_row.wait_for(timeout=60000)
+        assert "Item 1: It reads as skirting." in doubt_row.inner_text()
+        assert doubt_row.get_by_text("AI · checked").count() == 1  # the words say skirting too
+        assert [q.task for q in fake.questions] == ["check_items"]
+        sent = fake.sent("check_items")
+        assert '"quantity": "11.520"' in sent  # 1 x 3.600 x 3.200, as BuildMetric computed it
+
+        shot = os.environ.get("BUILDMETRIC_E2E_SHOTS")
+        if shot:
+            page.screenshot(path=f"{shot}/check.png", full_page=True)
+
+        doubt_row.get_by_role("button", name="Item 1").click()
+        page.get_by_text("▾ 1", exact=True).wait_for(timeout=30000)
+        assert page.url.endswith(f"/p/{pid}/takeoff")
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
 def test_stale_drawing_fetch_after_tab_switch_does_not_404(server, browser, tmp_path):
     """Switching off the Drawings tab while a drawing response is still in flight must drop the
     stale view instead of building an <image href=".../drawings/null/page.png"> request."""

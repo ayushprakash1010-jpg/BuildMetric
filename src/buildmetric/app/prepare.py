@@ -18,7 +18,6 @@ Nothing here computes a quantity, and nothing is ever marked verified.
 
 from __future__ import annotations
 
-import re
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
@@ -26,6 +25,9 @@ from typing import Any
 from pydantic import BaseModel, Field, ValidationError
 
 from buildmetric.ai.proposals import Proposal, Run
+from buildmetric.ai.readers.common import Measured
+from buildmetric.ai.readers.notes import TOILET
+from buildmetric.app.measure import take_off
 from buildmetric.app.reading import MAX_EDITS, read_drawing
 from buildmetric.app.store import Store
 from buildmetric.drawing.models import DrawingExtraction, TranscribedRow
@@ -48,8 +50,8 @@ _MEMBERS = {
     "beam": ("frame_beams", "mark"),
     "slab": ("slabs", "mark"),
 }
-#: Rooms a height given for toilets is meant for, by their names.
-_TOILET = re.compile(r"\bTOILETS?\b|\bW\.?\s?C\b|\bBATH|\bLAVATOR|\bURINALS?\b", re.IGNORECASE)
+#: What else says which entries an item measures (sent with it to the AI's check).
+_SELECTS = ("material", "thickness_mm", "tags", "kinds", "frame_mm", "per_leaf", "diameters")
 _SELECTORS = {
     "brickwork": ("material", "thickness_mm"),
     "openings": ("tags", "kinds", "frame_mm", "per_leaf"),
@@ -66,6 +68,35 @@ class StoreProject:
 
     def model(self) -> dict[str, Any]:
         return self._store.model(self._pid)
+
+    def measured(self) -> Measured:
+        """The BOQ items as the takeoff engine measured them (quantities as text: read, never
+        made here), or the problems that keep the takeoff from running."""
+        done = take_off(self._store, self._pid)
+        if done.result is None:
+            return Measured(problems=done.problems or [done.message])
+        items = []
+        for result in done.result.items:
+            item = result.item.model_dump(mode="json")
+            statuses: dict[str, int] = {}
+            for line in result.lines:
+                statuses[line.status.value] = statuses.get(line.status.value, 0) + 1
+            items.append(
+                {
+                    "code": item["code"],
+                    "description": item["description"],
+                    "unit": item["unit"],
+                    "calculator": item["calculator"],
+                    "finish": item.get("finish"),
+                    "levels": item.get("levels"),
+                    "selects": {k: item[k] for k in _SELECTS if item.get(k)},
+                    "also": [part["calculator"] for part in item.get("also") or []],
+                    "quantity": str(result.total),
+                    "by_level": {k: str(v) for k, v in result.level_totals.items()},
+                    "lines": statuses,
+                }
+            )
+        return Measured(items=items)
 
     def drawings(self) -> list[dict[str, Any]]:
         """Those that were read (a drawing whose reading failed has nothing to ask about)."""
@@ -394,7 +425,7 @@ def _height(model: dict[str, Any], p: Proposal) -> None:
     name, mm = value["field"], value["mm"]
     entries = model.get("levels" if value["where"] == "levels" else "rooms") or []
     if value["where"] == "toilets":
-        entries = [e for e in entries if _TOILET.search(str(e.get("name") or ""))]
+        entries = [e for e in entries if TOILET.search(str(e.get("name") or ""))]
     empty = [e for e in entries if e.get(name) is None]
     if not empty:
         what = {"levels": "level", "rooms": "room"}.get(value["where"], "toilet")

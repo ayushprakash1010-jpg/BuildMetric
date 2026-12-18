@@ -16,8 +16,10 @@
         baselines/<id>.json    frozen takeoffs (written once, never changed)
         ai/answers/<sha>.json  what the AI answered, by question (asked once, never again)
         ai/runs/<id>.json      what each run read and proposed
+        ai/checks/<id>.json    what each AI check before issue doubted
         ai/decisions.json      the proposals a person accepted or rejected
         ai/log/<day>.json      every request sent to the AI service, without its content
+        check/seen.json        findings of the check before issue a person set aside
         exports/               generated workbooks
 
     estimates/<estimate id>/
@@ -76,6 +78,8 @@ _HISTORY_RE = re.compile(r"\d{8}T\d{6}-\d{3}-[a-z0-9-]{1,40}")
 _BASELINE_RE = re.compile(r"\d{8}T\d{6}-[a-z0-9-]{1,48}")
 _EXPORT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,120}")
 #: Keys kept in ``blobs``: drawings, what is made from them, and exported workbooks.
+#: Where the runs of each purpose of the AI helper are kept.
+_RUN_FOLDERS = {"prepare": "runs", "check": "checks"}
 _BLOB_KEY = re.compile(r"(?:projects/[^/]+/(?:drawings|exports)|estimates/[^/]+/exports)/")
 #: Snapshots kept per project; the oldest are removed beyond this.
 MAX_SNAPSHOTS = 200
@@ -310,14 +314,15 @@ class Store:
     def save_ai_answer(self, pid: str, key: str, record: dict[str, Any]) -> None:
         self._put_json(f"{self._project(pid)}/ai/answers/{key}.json", record)
 
-    def ai_run(self, pid: str) -> dict[str, Any] | None:
-        """The latest run, if any."""
-        prefix = f"{self._project(pid)}/ai/runs"
+    def ai_run(self, pid: str, purpose: str = "prepare") -> dict[str, Any] | None:
+        """The latest run of this purpose (preparing the project, or checking it), if any."""
+        prefix = f"{self._project(pid)}/ai/{_RUN_FOLDERS[purpose]}"
         runs = sorted(info.name for info in self._files(prefix))
         return self._json(f"{prefix}/{runs[-1]}", None) if runs else None
 
     def save_ai_run(self, pid: str, run: dict[str, Any]) -> None:
-        self._put_json(f"{self._project(pid)}/ai/runs/{run['id']}.json", run)
+        folder = _RUN_FOLDERS[run.get("purpose", "prepare")]
+        self._put_json(f"{self._project(pid)}/ai/{folder}/{run['id']}.json", run)
 
     def ai_decisions(self, pid: str) -> dict[str, Any]:
         """Proposal key -> what a person decided about it."""
@@ -344,6 +349,24 @@ class Store:
             for day in (since, now)
         ]
         return [e for log in logs for e in log if datetime.fromisoformat(e["at"]) > since]
+
+    # -- the check before issue ------------------------------------------------------------------
+
+    def check_seen(self, pid: str) -> dict[str, Any]:
+        """Finding key -> who set it aside, when, and why (a finding with another key, the same
+        thing changed since, is not set aside)."""
+        return self._json(f"{self._project(pid)}/check/seen.json", {})
+
+    def set_check_seen(self, pid: str, records: dict[str, dict[str, Any] | None]) -> None:
+        """Sets findings aside (a record) or brings them back (None)."""
+        with _AI_LOCK:
+            kept = self.check_seen(pid)
+            for key, record in records.items():
+                if record is None:
+                    kept.pop(key, None)
+                else:
+                    kept[key] = {**record, "at": _now(), "by": ACTOR.get()}
+            self._put_json(f"{self._project(pid)}/check/seen.json", kept)
 
     # -- drawings ------------------------------------------------------------------------------
 

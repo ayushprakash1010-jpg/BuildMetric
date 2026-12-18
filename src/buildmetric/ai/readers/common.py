@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from buildmetric.ai.gateway import looks_priced
-from buildmetric.ai.proposals import Proposal
+from buildmetric.ai.proposals import Doubt, Proposal
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.drawing.pdf import PageContent, Span
 
@@ -47,6 +47,19 @@ class Project(Protocol):
         """The text of the page (or of a box of it) read on this computer by Tesseract; None
         when no local OCR program is installed or it read nothing. Nothing is sent."""
 
+    def measured(self) -> Measured:
+        """The BOQ items as the takeoff engine measured them, quantities as text (for the AI's
+        check, which reads them and never makes one), or why the takeoff cannot run yet."""
+
+
+@dataclass
+class Measured:
+    """Each item: its code, description, unit, calculator, selectors and the engine's totals
+    and line statuses, all as text; ``problems`` when the takeoff cannot run."""
+
+    items: list[dict[str, Any]] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+
 
 @dataclass
 class Read:
@@ -55,6 +68,7 @@ class Read:
     proposals: list[Proposal] = field(default_factory=list)
     unread: list[str] = field(default_factory=list)
     message: str = ""
+    doubts: list[Doubt] = field(default_factory=list)
 
 
 def title(entry: dict[str, Any]) -> str:

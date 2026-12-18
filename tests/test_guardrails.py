@@ -172,3 +172,31 @@ def test_the_ai_never_sees_rates_or_changes_the_model():
     jobs = (PACKAGE / "app" / "jobs.py").read_text(encoding="utf-8")
     for write in ("save_model", "update_drawing", "add_drawing", "save_review", "accept("):
         assert write not in jobs, write
+
+
+def test_the_checker_only_reads():
+    """The pre-issue check (Phase 3) finds and reports: it reads the project and changes nothing
+    of it. Setting a finding aside is a person's action, through its own route."""
+    reads = {
+        "ai_decisions",
+        "ai_run",
+        "baseline",
+        "check_seen",
+        "extraction",
+        "list_baselines",
+        "meta",
+        "model",
+        "model_bytes",
+        "review",
+        "ruleset",
+    }
+    for name in ("checker.py", "measure.py"):
+        tree = ast.parse((PACKAGE / "app" / name).read_text(encoding="utf-8"))
+        used = {
+            node.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "store"
+        }
+        assert used <= reads, (name, used - reads)

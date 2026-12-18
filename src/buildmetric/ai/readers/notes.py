@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from buildmetric.ai import checks
@@ -15,6 +16,7 @@ from buildmetric.ai.readers.common import (
     SN,
     SYSTEM,
     B,
+    Box,
     Project,
     Read,
     arr,
@@ -34,6 +36,8 @@ _HEADING = re.compile(r"^\W*(?:GENERAL\s+|IMPORTANT\s+)?NOTES?\b\W*$", re.IGNORE
 _EXCEPT = re.compile(
     r"\bexcept|\bunless\b|\bother than\b|\bonly\b|\bexcluding\b|\bbut\b", re.IGNORECASE
 )
+#: Rooms a height given for toilets is meant for, by their names.
+TOILET = re.compile(r"\bTOILETS?\b|\bW\.?\s?C\b|\bBATH|\bLAVATOR|\bURINALS?\b", re.IGNORECASE)
 _FIELDS = {
     "storey_height_mm": "floor to floor height",
     "skirting_height_mm": "height of skirting",
@@ -110,16 +114,22 @@ def steps(project: Project) -> list[Step]:
     return out
 
 
-def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal]) -> Read:
-    entry = entry_of(project, step.drawing)
-    if entry is None:
-        return Read(message="The drawing was deleted.")
-    content = project.content(entry["id"])
-    if priced(content):
-        return Read(message=PRICED)
+@dataclass
+class Stated:
+    """What the AI read in a drawing's notes: its answer's rows, the notes' own words and where
+    they stand on the page."""
+
+    rows: list[dict[str, Any]]
+    text: str
+    box: Box
+
+
+def ask(content: PageContent, gateway: Gateway) -> Stated | None:
+    """One question about the notes of the page; None when it has none. Preparing and checking a
+    project ask the same question, so its answer is paid for once."""
     found = _notes(content)
     if found is None:
-        return Read(message="The notes are no longer there.")
+        return None
     head, spans = found
     text = "\n".join(s.text for s in spans)
     prompt = _PROMPT.format(
@@ -132,9 +142,22 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
         max(s.x1 for s in (head, *spans)),
         max(s.y1 for s in spans),
     )
+    return Stated(rows(answer, "fields"), text, box)
+
+
+def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal]) -> Read:
+    entry = entry_of(project, step.drawing)
+    if entry is None:
+        return Read(message="The drawing was deleted.")
+    content = project.content(entry["id"])
+    if priced(content):
+        return Read(message=PRICED)
+    stated = ask(content, gateway)
+    if stated is None:
+        return Read(message="The notes are no longer there.")
     out = Read()
-    for raw in rows(answer, "fields"):
-        proposal = _proposal(raw, text, box, place(entry))
+    for raw in stated.rows:
+        proposal = _proposal(raw, stated.text, stated.box, place(entry))
         if proposal is not None and proposal.text not in {p.text for p in out.proposals}:
             out.proposals.append(proposal)
     out.message = f"{len(out.proposals)} value(s) stated in the notes."

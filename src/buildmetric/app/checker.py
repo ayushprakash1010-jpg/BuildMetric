@@ -1,0 +1,784 @@
+"""The check before issue: what stands between a project and a workbook that can be issued, as
+findings for a person to look at, each with where to go to see it.
+
+The checks here are code and cost nothing: the takeoff's own lines and issues, the drawings
+against the model (applied or not, read again since, names, tags and marks left open, room labels
+outside every space, openings read twice, the scale against printed room sizes), values that look
+like a slip of the keyboard, BOQ descriptions whose own words point to another calculator or
+unit, what the AI proposed that nobody decided, and what changed since the latest baseline. They
+run without AI, and with the AI helper turned off. What the AI's check doubts (``ai/check.py``) is
+merged in by ``view``, only from a run a person started.
+
+A finding changes nothing: not the model, not a line, not a drawing. A person may set aside one
+that is to be checked or for information, with a note, while it stays the same; one that must be
+fixed (it keeps lines out of the totals, or the takeoff from running) goes only when it is fixed.
+Nothing here is sent anywhere, and nothing is ever marked verified.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from buildmetric.ai import checks as reading
+from buildmetric.ai.proposals import Doubt, Run
+from buildmetric.app.measure import Measured
+from buildmetric.app.prepare import stale
+from buildmetric.app.review import apply_review
+from buildmetric.app.store import NotFound, Store
+from buildmetric.boq import normal_unit
+from buildmetric.drawing.models import DrawingExtraction
+from buildmetric.model.enums import Severity, Status
+from buildmetric.model.results import TakeoffResult
+from buildmetric.takeoff.changes import compare
+
+Box = tuple[float, float, float, float]
+Level = Literal["block", "check", "info"]
+#: Must be fixed, then to be checked, then for information.
+ORDER: dict[str, int] = {"block": 0, "check": 1, "info": 2}
+#: mm: what a typed or read value can plausibly be (a zero too many or too few, a value in the
+#: wrong field). Not a rule of measurement: a value outside raises a doubt and changes nothing.
+PLAUSIBLE_MM: dict[str, dict[str, tuple[int, int]]] = {
+    "levels": {
+        "plaster_height_mm": (1800, 12000),
+        "brick_height_mm": (1500, 12000),
+        "external_height_mm": (1800, 15000),
+        "storey_height_mm": (2000, 12000),
+    },
+    "rooms": {
+        "length_mm": (300, 60000),
+        "breadth_mm": (300, 60000),
+        "plaster_height_mm": (1000, 12000),
+        "skirting_height_mm": (50, 300),
+        "dado_height_mm": (300, 3600),
+    },
+    "walls": {"thickness_mm": (50, 1000), "height_mm": (300, 12000)},
+    "opening_types": {"width_mm": (300, 6000), "height_mm": (300, 4500), "sill_mm": (0, 3000)},
+    "slabs": {"thickness_mm": (75, 600)},
+}
+_ENTRY = {
+    "levels": "Level",
+    "rooms": "Room",
+    "walls": "Wall",
+    "opening_types": "Type",
+    "slabs": "Slab",
+}
+#: The part of the model a problem is about -> the tab that shows it.
+_TABS = {
+    "levels": "project",
+    "rooms": "rooms",
+    "beams": "rooms",
+    "openings": "openings",
+    "opening_types": "openings",
+    "walls": "walls",
+    "external_faces": "walls",
+    "boq_items": "boq",
+    "footing_types": "structure",
+    "footings": "structure",
+    "column_types": "structure",
+    "columns": "structure",
+    "frame_beams": "structure",
+    "slabs": "structure",
+    "staircases": "structure",
+    "extra_height_areas": "structure",
+    "lintels": "structure",
+    "bar_groups": "reinforcement",
+}
+_PROBLEM = re.compile(r"^(?P<key>[a-z_]+)\[\d+\](?: (?P<id>[^\s>:]+))?")
+#: Problems of an incomplete model listed one by one; the rest are counted.
+MAX_PROBLEMS = 40
+#: Entries named in one finding's text; the rest are counted.
+NAMED = 8
+#: A unit stated in a description, after "per": "per cum", "per running metre".
+_PER = re.compile(r"\bper\s+((?:[a-z]+\.?\s?){1,3})", re.IGNORECASE)
+_MEMBERS = {"footings": "footing", "columns": "column", "beams": "beam", "slabs": "slab"}
+
+
+class Finding(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = ""
+    severity: Level
+    #: Found by BuildMetric's own checks, or doubted by the AI's.
+    source: Literal["code", "ai"] = "code"
+    code: str
+    text: str
+    reasons: list[str] = Field(default_factory=list)
+    #: The AI's doubts: "checked" when BuildMetric's own data says the same, else "read_once".
+    verdict: Literal["checked", "read_once"] | None = None
+    drawing: str | None = None
+    page: int | None = None
+    boxes: list[Box] = Field(default_factory=list)
+    #: Model entries it is about (ids of rooms, openings, walls, members; types' tags); or, on a
+    #: drawing, the shapes it is about (S3, O4).
+    targets: list[str] = Field(default_factory=list)
+    #: BOQ items it is about.
+    items: list[str] = Field(default_factory=list)
+    #: The tab that shows it, when no entry or item says so.
+    tab: str | None = None
+    #: What it was found on: a person's "set aside" holds while this stays the same.
+    basis: Any = None
+
+    def keyed(self) -> Finding:
+        found_on = self.basis if self.basis is not None else self.text
+        content = [self.code, self.source, self.drawing, self.targets, self.items, found_on]
+        raw = json.dumps(content, sort_keys=True, ensure_ascii=False, default=str)
+        return self.model_copy(update={"key": hashlib.sha256(raw.encode()).hexdigest()[:16]})
+
+
+@dataclass
+class Checked:
+    findings: list[Finding] = field(default_factory=list)
+    #: What was checked, and what was not (and why): "nothing found" says what it covers.
+    checked: list[str] = field(default_factory=list)
+    not_checked: list[str] = field(default_factory=list)
+    #: The takeoff with the reviewers' verifications, when it ran.
+    result: TakeoffResult | None = None
+    #: Drawing -> the fingerprint of its reading now.
+    readings: dict[str, str] = field(default_factory=dict)
+
+    def add(self, severity: Level, code: str, text: str, **where: Any) -> None:
+        self.findings.append(Finding(severity=severity, code=code, text=text, **where))
+
+
+def run_checks(store: Store, pid: str, measured: Measured) -> Checked:
+    """Every check by code, now. Nothing is sent and nothing is changed."""
+    out = Checked()
+    model = store.model(pid)
+    _takeoff(out, measured, store.review(pid))
+    _drawings(out, store, pid)
+    _plausible(out, model)
+    _boq_words(out, model)
+    _prepared(out, store, pid)
+    _baseline(out, store, pid)
+    out.findings = [f.keyed() for f in out.findings]
+    return out
+
+
+# -- the takeoff ---------------------------------------------------------------------------------
+
+
+def _problem(problem: str) -> dict[str, Any]:
+    match = _PROBLEM.match(problem)
+    if match is None:
+        return {"tab": "project"}
+    key, eid = match["key"], match["id"]
+    where: dict[str, Any] = {"tab": _TABS.get(key, "project")}
+    if eid and key == "boq_items":
+        where["items"] = [eid]
+    elif eid and key in _TABS and key != "levels":
+        where["targets"] = [eid]
+    return where
+
+
+def _takeoff(out: Checked, measured: Measured, review: dict[str, Any]) -> None:
+    if measured.result is None:
+        problems = measured.problems or [measured.message]
+        for problem in problems[:MAX_PROBLEMS]:
+            out.add("block", "MODEL_INCOMPLETE", problem, **_problem(problem))
+        if len(problems) > MAX_PROBLEMS:
+            more = len(problems) - MAX_PROBLEMS
+            out.add("block", "MODEL_INCOMPLETE", f"And {more} more problem(s) in the model.")
+        out.not_checked.append(
+            f"The quantities, the measurement lines and the takeoff's own checks: the takeoff "
+            f"cannot run until the model is complete ({measured.message})."
+        )
+        return
+    result, lapsed = apply_review(measured.result, review)
+    out.result = result
+    lines = 0
+    unverified = 0
+    for item in result.items:
+        code = str(item.item.code)
+        lines += len(item.lines)
+        unverified += sum(
+            1 for ln in item.lines if ln.status != Status.VERIFIED and ln.quantity is not None
+        )
+        missing = [
+            ln for ln in item.lines if ln.status in (Status.MISSING_INFO, Status.UNSUPPORTED)
+        ]
+        if missing:
+            out.add(
+                "block",
+                "LINES_MISSING_INFO",
+                f"Item {code}: {len(missing)} line(s) have no quantity (MISSING INFO), and are "
+                "left out of its total.",
+                reasons=_notes_of(missing),
+                items=[code],
+                targets=_sources(missing),
+            )
+        doubtful = [ln for ln in item.lines if ln.status == Status.NEEDS_REVIEW]
+        if doubtful:
+            out.add(
+                "check",
+                "LINES_NEED_REVIEW",
+                f"Item {code}: {len(doubtful)} line(s) need review.",
+                reasons=_notes_of(doubtful),
+                items=[code],
+                targets=_sources(doubtful),
+            )
+    codes = {str(i.item.code) for i in result.items}
+    level = {Severity.ERROR: "block", Severity.WARNING: "check", Severity.INFO: "info"}
+    for issue in result.issues:
+        out.add(
+            level[issue.severity],  # type: ignore[arg-type]
+            issue.code,
+            issue.message,
+            targets=[e for e in issue.entities if e not in codes][:50],
+            items=[e for e in issue.entities if e in codes],
+            tab="project" if issue.code == "RULESET_UNCONFIRMED" else None,
+        )
+    if unverified:
+        out.add(
+            "check",
+            "NOT_VERIFIED",
+            f"{unverified} of {lines} line(s) are not verified by a reviewer.",
+            tab="takeoff",
+        )
+    if lapsed:
+        out.add(
+            "check",
+            "VERIFICATIONS_LAPSED",
+            f"{lapsed} earlier verification(s) no longer match: those lines changed since they "
+            "were checked.",
+            tab="takeoff",
+        )
+    out.checked.append(
+        f"The takeoff: {lines} line(s) of {len(result.items)} BOQ item(s), their statuses and "
+        f"verifications, and the takeoff's own checks ({len(result.issues)} issue(s))."
+    )
+
+
+def _notes_of(lines: list[Any]) -> list[str]:
+    """The different reasons the lines give, a few."""
+    seen: dict[str, None] = {}
+    for ln in lines:
+        for note in ln.notes:
+            seen.setdefault(note, None)
+    return list(seen)[:4]
+
+
+def _sources(lines: list[Any]) -> list[str]:
+    return list(dict.fromkeys(s for ln in lines for s in ln.sources))[:50]
+
+
+# -- the drawings --------------------------------------------------------------------------------
+
+
+def _title(entry: dict[str, Any]) -> str:
+    return f"{entry['filename']}, page {entry.get('page', 0) + 1}"
+
+
+def _named(ids: list[str]) -> str:
+    shown = ", ".join(ids[:NAMED])
+    return shown + (f" and {len(ids) - NAMED} more" if len(ids) > NAMED else "")
+
+
+def _has_content(ex: DrawingExtraction) -> bool:
+    if ex.kind == "structural":
+        s = ex.structure
+        members = bool(s and (s.footings or s.columns or s.beams or s.slabs))
+        return members or bool(ex.structural_schedules)
+    g = ex.geometry
+    return bool((g and (g.spaces or g.openings)) or ex.rooms or ex.tags or ex.schedule_rows)
+
+
+def _drawings(out: Checked, store: Store, pid: str) -> None:
+    drawings = store.meta(pid)["drawings"]
+    if not drawings:
+        out.not_checked.append("The drawings: none is uploaded.")
+        return
+    unknown: list[str] = []
+    for entry in drawings:
+        title = _title(entry)
+        did = entry["id"]
+        if "page" not in entry:
+            out.add("check", "DRAWING_NOT_READ", f"{title} could not be read.", drawing=did)
+            out.not_checked.append(f"{title}: it could not be read.")
+            continue
+        try:
+            ex = store.extraction(pid, did)
+        except (NotFound, ValueError):
+            out.not_checked.append(f"{title}: its reading is missing.")
+            continue
+        mark = ex.fingerprint()
+        out.readings[did] = mark
+        if ex.kind == "elevation":
+            out.not_checked.append(
+                f"{title}: an elevation, applied through its proposals (Drawings tab)."
+            )
+            continue
+        where = {"drawing": did, "page": entry.get("page", 0)}
+        applied = entry.get("applied") or {}
+        if not entry.get("level"):
+            if _has_content(ex):
+                out.add(
+                    "check",
+                    "DRAWING_NOT_APPLIED",
+                    f"{title} is not applied to a level: what it shows is not in the model.",
+                    tab="drawings",
+                    **where,
+                )
+            continue
+        if not applied.get("reading"):
+            unknown.append(title)
+        elif applied["reading"] != mark:
+            again = (
+                f"it has revision {entry.get('revision', 1)} now"
+                if applied.get("revision") != entry.get("revision", 1)
+                else "edits, accepted names or schedule rows, or a newer reader"
+            )
+            out.add(
+                "check",
+                "DRAWING_CHANGED_SINCE_APPLIED",
+                f"{title} was read again since it was applied to {entry['level']} ({again}): "
+                "apply it again to bring that into the model.",
+                tab="drawings",
+                basis=[applied["reading"], mark],
+                **where,
+            )
+        if ex.kind == "structural":
+            _members(out, ex, title, where)
+        else:
+            _plan(out, ex, title, where)
+        if ex.is_raster and not (ex.geometry and (ex.geometry.spaces or ex.geometry.openings)):
+            out.not_checked.append(f"{title}: a scan with nothing traced on it.")
+    if unknown:
+        out.not_checked.append(
+            "Whether these changed since they were applied (applied before BuildMetric kept a "
+            f"record; apply them again to check): {_named(unknown)}."
+        )
+    out.checked.append(
+        f"The drawings ({len(drawings)}): applied or not, read again since, names, tags and marks "
+        "left open, room labels outside every space, openings read twice, and the scale against "
+        "printed room sizes."
+    )
+
+
+def _plan(out: Checked, ex: DrawingExtraction, title: str, where: dict[str, Any]) -> None:
+    g = ex.geometry
+    if g is None:
+        if ex.rooms or ex.tags:
+            out.not_checked.append(f"{title}: no walls were read, so its spaces are not known.")
+        return
+    unnamed = [s for s in g.spaces if s.kind == "room" and not s.name]
+    if unnamed:
+        out.add(
+            "check",
+            "SPACES_UNNAMED",
+            f"{len(unnamed)} space(s) on {title} have no name: {_named([s.id for s in unnamed])}.",
+            reasons=[
+                "A room without a name is measured as UNNAMED: its finishes are chosen by hand. "
+                "Name it on the drawing, or mark it not a room."
+            ],
+            boxes=[s.bbox for s in unnamed],
+            targets=[s.id for s in unnamed],
+            **where,
+        )
+    twice = reading.duplicates(g.openings)
+    untagged = [o for o in g.openings if not o.tag and o.id not in twice]
+    if untagged:
+        out.add(
+            "check",
+            "OPENINGS_UNTAGGED",
+            f"{len(untagged)} opening(s) on {title} have no door/window tag: "
+            f"{_named([o.id for o in untagged])}.",
+            reasons=["Without a type its size is unknown, and no deduction is made for it."],
+            boxes=[o.bbox for o in untagged],
+            targets=[o.id for o in untagged],
+            **where,
+        )
+    if twice:
+        pairs = sorted({tuple(sorted((a, b))) for a, b in twice.items()})
+        out.add(
+            "check",
+            "OPENINGS_READ_TWICE",
+            f"{len(pairs)} opening(s) on {title} were read twice at one place: "
+            f"{_named([f'{a} and {b}' for a, b in pairs])}.",
+            reasons=["Remove one of each pair on the drawing if it is one opening."],
+            boxes=[o.bbox for o in g.openings if o.id in twice],
+            targets=sorted(twice),
+            **where,
+        )
+    placed = {i for s in g.spaces for i in s.labels}
+    loose = [label for i, label in enumerate(ex.rooms) if i not in placed]
+    if loose:
+        names = [label.name or label.text for label in loose]
+        out.add(
+            "check",
+            "LABELS_OUTSIDE_SPACES",
+            f"{len(loose)} room label(s) on {title} stand in no closed space: {_named(names)}.",
+            reasons=[
+                "A room the reader did not close: draw its missing side (boundary line) or the "
+                "room on the drawing. Until then it is measured from the label alone."
+            ],
+            boxes=[label.bbox for label in loose],
+            **where,
+        )
+    sizes = [
+        ((ex.rooms[s.label].length_mm, ex.rooms[s.label].breadth_mm), s)
+        for s in g.spaces
+        if s.label is not None and s.label < len(ex.rooms)
+    ]
+    doubt = reading.scale_doubt(sizes, ex.scale.ratio)
+    if doubt:
+        out.add("check", "SCALE_DOUBT", f"{title}: {doubt}", tab="drawings", **where)
+
+
+def _members(out: Checked, ex: DrawingExtraction, title: str, where: dict[str, Any]) -> None:
+    s = ex.structure
+    if s is None:
+        return
+    for key, word in _MEMBERS.items():
+        unmarked = [m for m in getattr(s, key) if not m.tag]
+        if unmarked:
+            out.add(
+                "check",
+                "MEMBERS_UNMARKED",
+                f"{len(unmarked)} {word}(s) on {title} have no mark: "
+                f"{_named([m.id for m in unmarked])}.",
+                reasons=[f"A {word} without a mark gets no type, size or bars from a schedule."],
+                boxes=[m.bbox for m in unmarked],
+                targets=[m.id for m in unmarked],
+                **where,
+            )
+
+
+# -- values like a slip of the keyboard ----------------------------------------------------------
+
+
+def _number(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _plausible(out: Checked, model: dict[str, Any]) -> None:
+    odd = 0
+    for key, fields in PLAUSIBLE_MM.items():
+        for e in model.get(key) or []:
+            if not isinstance(e, dict):
+                continue
+            name = str(e.get("tag") if key == "opening_types" else e.get("id"))
+            for field_name, (low, high) in fields.items():
+                value = _number(e.get(field_name))
+                if value is None or low <= value <= high:
+                    continue
+                odd += 1
+                words = field_name.removesuffix("_mm").replace("_", " ")
+                out.add(
+                    "check",
+                    "VALUE_UNLIKELY",
+                    f"{_ENTRY[key]} {name}: {words} {value} mm is unlikely ({low}-{high} mm is "
+                    "usual): a slip of the keyboard?",
+                    targets=[name],
+                    tab=None if key != "levels" else "project",
+                )
+    levels = {str(lv.get("id")): lv for lv in model.get("levels") or [] if isinstance(lv, dict)}
+    for room in model.get("rooms") or []:
+        if not isinstance(room, dict):
+            continue
+        rid = str(room.get("id"))
+        dado = _number(room.get("dado_height_mm"))
+        skirting = _number(room.get("skirting_height_mm"))
+        plaster = _number(room.get("plaster_height_mm")) or _number(
+            (levels.get(str(room.get("level"))) or {}).get("plaster_height_mm")
+        )
+        if dado and plaster and dado >= plaster:
+            out.add(
+                "check",
+                "VALUE_UNLIKELY",
+                f"Room {rid}: its dado height {dado} mm is not below its plaster height "
+                f"{plaster} mm.",
+                targets=[rid],
+            )
+        if dado and skirting and skirting >= dado:
+            out.add(
+                "check",
+                "VALUE_UNLIKELY",
+                f"Room {rid}: its skirting height {skirting} mm is not below its dado height "
+                f"{dado} mm.",
+                targets=[rid],
+            )
+    types = {str(t.get("tag")): t for t in model.get("opening_types") or [] if isinstance(t, dict)}
+    tall: dict[tuple[str, str], int] = {}
+    for opening in model.get("openings") or []:
+        if not isinstance(opening, dict):
+            continue
+        kind = types.get(str(opening.get("type")))
+        level = levels.get(str(opening.get("level")))
+        if kind is None or level is None:
+            continue
+        top = (_number(kind.get("sill_mm")) or 0) + (_number(kind.get("height_mm")) or 0)
+        plaster = _number(level.get("plaster_height_mm"))
+        if plaster and top > plaster:
+            tall[(str(kind["tag"]), str(level["id"]))] = top
+    for (tag, level_id), top in sorted(tall.items()):
+        out.add(
+            "check",
+            "VALUE_UNLIKELY",
+            f"Type {tag} reaches {top} mm above the floor, higher than the plaster height of "
+            f"level {level_id} ({levels[level_id]['plaster_height_mm']} mm), where it is used.",
+            targets=[tag],
+        )
+    out.checked.append(
+        "Heights, thicknesses and sizes that look like a slip of the keyboard (dado above the "
+        "plaster, skirting above the dado, a door or window above the ceiling)."
+    )
+
+
+# -- the BOQ's own words -------------------------------------------------------------------------
+
+
+def _boq_words(out: Checked, model: dict[str, Any]) -> None:
+    items = [i for i in model.get("boq_items") or [] if isinstance(i, dict)]
+    if not items:
+        out.not_checked.append("The BOQ: no items yet.")
+        return
+    for item in items:
+        code = str(item.get("code"))
+        description = str(item.get("description") or "")
+        calculator = item.get("calculator")
+        unit = item.get("unit")
+        if not calculator or not description:
+            continue  # the model's problems say so
+        measured = {calculator, *(p.get("calculator") for p in item.get("also") or [])}
+        said = reading.calculator_by_words(description, unit)
+        if said and said not in measured:
+            out.add(
+                "check",
+                "ITEM_WORDS_POINT_ELSEWHERE",
+                f"Item {code}: its description points to {said}, and it is measured by "
+                f"{calculator}.",
+                reasons=["Found by BuildMetric's own check of the description's words."],
+                items=[code],
+                basis=[description, calculator, said],
+            )
+        stated = _per_unit(description)
+        if stated and stated != normal_unit(unit):
+            out.add(
+                "check",
+                "ITEM_UNIT_WORDS_DIFFER",
+                f"Item {code}: its description says per {stated}, and its unit is {unit}.",
+                items=[code],
+                basis=[description, unit],
+            )
+    out.checked.append(
+        f"The BOQ items' own words ({len(items)} item(s)): a description that points to another "
+        "calculator, or states another unit."
+    )
+
+
+def _per_unit(description: str) -> str | None:
+    for match in _PER.finditer(description):
+        parts = match.group(1).split()
+        for n in range(len(parts), 0, -1):
+            unit = normal_unit(" ".join(parts[:n]))
+            if unit:
+                return unit
+    return None
+
+
+# -- what the AI proposed, and changes since the baseline ----------------------------------------
+
+
+def _prepared(out: Checked, store: Store, pid: str) -> None:
+    raw = store.ai_run(pid)
+    if raw is None:
+        return
+    run = Run.model_validate(raw)
+    decided = store.ai_decisions(pid)
+    drawings = {d["id"]: d for d in store.meta(pid)["drawings"]}
+    open_ = [
+        p
+        for p in run.proposals
+        if p.key not in decided and stale(p, drawings) is None and p.value is not None
+    ]
+    conflicts = [p for p in open_ if p.verdict == "conflict"]
+    if conflicts:
+        out.add(
+            "check",
+            "AI_CONFLICTS_UNDECIDED",
+            f"{len(conflicts)} proposal(s) of the AI marked Conflict are not decided.",
+            tab="prepare",
+            basis=sorted(p.key for p in conflicts),
+        )
+    if len(open_) > len(conflicts):
+        out.add(
+            "info",
+            "AI_PROPOSALS_UNDECIDED",
+            f"{len(open_) - len(conflicts)} other proposal(s) of the AI are not decided.",
+            tab="prepare",
+            basis=sorted(p.key for p in open_ if p.verdict != "conflict"),
+        )
+
+
+def _baseline(out: Checked, store: Store, pid: str) -> None:
+    if out.result is None:
+        return
+    frozen = next((b for b in store.list_baselines("project", pid) if "broken" not in b), None)
+    if frozen is None:
+        out.not_checked.append("Changes since a baseline: none is frozen yet (Changes tab).")
+        return
+    try:
+        baseline = store.baseline("project", pid, frozen["id"])
+    except ValueError:
+        return
+    if baseline.kind != "project":
+        return
+    changes = compare(baseline, out.result)
+    counts = changes.counts
+    moved = sum(counts.get(k, 0) for k in ("added", "removed", "changed"))
+    lapsed = counts.get("verifications_lapsed", 0)
+    name = f"'{changes.baseline_label}' ({changes.baseline_created_at:%Y-%m-%d})"
+    if moved or counts.get("items_changed", 0) or lapsed:
+        text = (
+            f"Since baseline {name}: {counts.get('items_changed', 0)} item(s) changed; lines "
+            f"{counts.get('added', 0)} added, {counts.get('removed', 0)} removed, "
+            f"{counts.get('changed', 0)} changed."
+        )
+        if lapsed:
+            text += f" {lapsed} line(s) verified then are changed or removed."
+        out.add(
+            "check" if lapsed else "info",
+            "CHANGED_SINCE_BASELINE",
+            text,
+            tab="changes",
+            basis=[frozen["id"], counts],
+        )
+    out.checked.append(f"Changes since the latest baseline, {name}.")
+
+
+# -- the view: code findings, the AI's doubts, and what a person set aside -----------------------
+
+
+def doubt_stale(
+    doubt: Doubt, model: dict[str, Any], checked: Checked, drawings: dict[str, Any]
+) -> str | None:
+    """Why an AI doubt no longer fits the project; None: it does."""
+    if doubt.drawing is not None:
+        entry = drawings.get(doubt.drawing)
+        if entry is None:
+            return "its drawing was deleted"
+        if int(entry.get("revision", 1)) != (doubt.revision or 1):
+            return "the drawing has a new revision since"
+    basis = doubt.basis
+    if doubt.about == "item":
+        item = next(
+            (i for i in model.get("boq_items") or [] if str(i.get("code")) == basis.get("item")),
+            None,
+        )
+        if item is None:
+            return "the item is no longer on the BOQ tab"
+        description = hashlib.sha256(str(item.get("description")).encode()).hexdigest()[:16]
+        now = {
+            "description": description,
+            "unit": item.get("unit"),
+            "calculator": item.get("calculator"),
+            "finish": item.get("finish"),
+            "levels": item.get("levels"),
+        }
+        if any(basis.get(k) != v for k, v in now.items()):
+            return "the item changed since"
+        if "quantity" in basis and checked.result is not None:
+            total = next(
+                (str(i.total) for i in checked.result.items if str(i.item.code) == basis["item"]),
+                None,
+            )
+            if total != basis["quantity"]:
+                return "its quantity changed since"
+    elif doubt.about == "note":
+        values = {}
+        for key in ("levels", "rooms", "slabs"):
+            for e in model.get(key) or []:
+                if str(e.get("id")) in basis.get("values", {}):
+                    values[str(e["id"])] = e
+        field_names = {
+            "storey_height_mm": "storey_height_mm",
+            "skirting_height_mm": "skirting_height_mm",
+            "toilet_dado_height_mm": "dado_height_mm",
+            "other_dado_height_mm": "dado_height_mm",
+            "slab_thickness_mm": "thickness_mm",
+        }
+        for eid, was in basis.get("values", {}).items():
+            e = values.get(eid)
+            if e is None:
+                return f"{eid} is no longer in the model"
+            name = field_names.get(basis.get("field", ""))
+            now_value = (
+                e.get(name)
+                if name
+                else e.get("plaster_height_mm")  # the plaster height of a level or a room
+            )
+            if now_value != was:
+                return f"{eid} has another value now"
+    elif checked.readings.get(str(doubt.drawing)) != basis.get("reading"):
+        return "the drawing was read again since"
+    return None
+
+
+def view(
+    store: Store,
+    pid: str,
+    checked: Checked,
+    run: Run | None,
+) -> dict[str, Any]:
+    """The findings as the app shows them: code's and the AI's, what a person set aside, what
+    was checked and what was not."""
+    model = store.model(pid)
+    drawings = {d["id"]: d for d in store.meta(pid)["drawings"]}
+    findings = list(checked.findings)
+    gone: list[dict[str, Any]] = []
+    for doubt in run.doubts if run else []:
+        finding = Finding(
+            severity="check",
+            source="ai",
+            code=f"AI_{doubt.about.upper()}",
+            text=doubt.text,
+            reasons=doubt.reasons,
+            verdict=doubt.verdict,
+            drawing=doubt.drawing,
+            page=doubt.page,
+            boxes=doubt.boxes,
+            targets=doubt.targets,
+            items=doubt.items,
+            basis=doubt.key,
+        ).keyed()
+        why = doubt_stale(doubt, model, checked, drawings)
+        if why is None:
+            findings.append(finding)
+        else:
+            gone.append({**finding.model_dump(mode="json"), "stale": why})
+    seen = store.check_seen(pid)
+    shown = []
+    for f in sorted(findings, key=lambda f: (ORDER[f.severity], f.source != "code")):
+        record = seen.get(f.key) if f.severity != "block" else None
+        shown.append({**f.model_dump(mode="json"), "seen": record})
+    counts = {level: 0 for level in ORDER}
+    for f in shown:
+        if not f["seen"]:
+            counts[f["severity"]] += 1
+    counts["seen"] = sum(1 for f in shown if f["seen"])
+    sizes = {}
+    for f in shown:
+        if f["drawing"] and f["boxes"] and f["drawing"] not in sizes:
+            try:
+                ex = store.extraction(pid, f["drawing"])
+            except (NotFound, ValueError):
+                continue
+            sizes[f["drawing"]] = (ex.width_pt, ex.height_pt)
+    return {
+        "ready": counts["block"] == 0,
+        "counts": counts,
+        "findings": shown,
+        "no_longer": gone,
+        "checked": checked.checked,
+        "not_checked": checked.not_checked,
+        "pages": sizes,
+    }
+
+
+__all__ = ["Checked", "Finding", "run_checks", "view"]

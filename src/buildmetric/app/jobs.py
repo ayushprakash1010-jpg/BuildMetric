@@ -1,9 +1,10 @@
 """The AI runs of the app, one at a time, in the background.
 
-One worker thread does the steps of a run (``ai/prepare.py``) and writes the run to the project
-after each, so a run shows its progress, survives a closed browser, and goes on after a stop. The
-worker writes only the project's ``ai/`` records: the model and the drawings change when a person
-accepts a proposal, never here.
+A run prepares a project (``ai/prepare.py``: proposals) or checks it before issue (``ai/check.py``:
+doubts); a project has one run at a time, of either purpose. One worker thread does the steps of a
+run and writes the run to the project after each, so a run shows its progress, survives a closed
+browser, and goes on after a stop. The worker writes only the project's ``ai/`` records: the model
+and the drawings change when a person accepts a proposal, never here.
 
 - the day's limit, or a service that stays busy: the run waits (``waiting``, ``resume_at``) and
   goes on by itself while the app runs. Answers given before are kept and not asked for again;
@@ -23,13 +24,19 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from buildmetric.ai import check as checking
 from buildmetric.ai.client import AIBusy, AIError, AIRefused, AIStopped, Client, DailyLimit
 from buildmetric.ai.gateway import Gateway, NotAllowed
 from buildmetric.ai.prepare import carry_out, in_order, plan_run
-from buildmetric.ai.proposals import Run, Step
+from buildmetric.ai.proposals import Run, RunPurpose, Step
 from buildmetric.app.prepare import StoreBook, StoreProject
 from buildmetric.app.store import ACTOR, NotFound, Store
 
+#: Why a run of one purpose cannot start or go on while one of the other goes on.
+_OTHER = {
+    "prepare": "The AI is preparing this project: check it once that run has ended.",
+    "check": "The AI is checking this project: prepare it once that check has ended.",
+}
 #: After a busy service: wait this long, at most this many times in a run without an answer.
 BUSY_WAIT = timedelta(minutes=10)
 MAX_BUSY = 6
@@ -85,44 +92,61 @@ class Runs:
 
     # -- what the routes ask ---------------------------------------------------------------------
 
-    def latest(self, pid: str) -> tuple[Run | None, bool]:
-        """The project's latest run, and whether this app is doing it (or will)."""
+    def latest(self, pid: str, purpose: RunPurpose = "prepare") -> tuple[Run | None, bool]:
+        """The project's latest run of this purpose, and whether this app is doing it (or will)."""
         with self._changed:
             job = self._jobs.get(pid)
-            if job is not None:
+            if job is not None and job.run.purpose == purpose:
                 return job.run.model_copy(deep=True), True
-        raw = self._store.ai_run(pid)
+        raw = self._store.ai_run(pid, purpose)
         return (None if raw is None else Run.model_validate(raw)), False
 
-    def start(self, pid: str, by: str | None) -> Run:
-        """A new run of everything there is to read now."""
+    def busy(self, pid: str) -> RunPurpose | None:
+        """The purpose of the run this app is doing (or will) for the project, if any."""
+        with self._changed:
+            job = self._jobs.get(pid)
+            return None if job is None else job.run.purpose
+
+    def start(
+        self, pid: str, by: str | None, purpose: RunPurpose = "prepare", basis: str | None = None
+    ) -> Run:
+        """A new run of everything there is to read (or check) now; ``basis``: what the project
+        was when a check began."""
         client = self._client()
-        steps = plan_run(StoreProject(self._store, pid))
+        project = StoreProject(self._store, pid)
+        steps = checking.plan_check(project) if purpose == "check" else plan_run(project)
         if not steps:
             raise RunConflict(
-                "There is nothing for the AI to read: upload drawings or a BOQ first."
+                "There is nothing for the AI to check: add BOQ items, or drawings with notes or "
+                "a plan applied to a level, first."
+                if purpose == "check"
+                else "There is nothing for the AI to read: upload drawings or a BOQ first."
             )
         run = Run(
             id=f"{self._stamp().strftime('%Y%m%dT%H%M%S%f')}-{secrets.token_hex(2)}",
             model=client.name,
+            purpose=purpose,
             by=by,
             started=self._now(),
             steps=steps,
+            basis=basis,
         )
         return self._queue(pid, run)
 
-    def resume(self, pid: str) -> Run:
+    def resume(self, pid: str, purpose: RunPurpose = "prepare") -> Run:
         """Goes on with a run that was stopped, failed or interrupted: the steps not done yet."""
         self._client()  # a missing key is said now, not in the background
         with self._changed:
             waiting = self._jobs.get(pid)
             if waiting is not None:
+                if waiting.run.purpose != purpose:
+                    raise RunConflict(_OTHER[waiting.run.purpose])
                 if pid == self._current:
                     raise RunConflict("The run is going on.")
                 waiting.due, waiting.busy = None, 0
                 self._changed.notify_all()
                 return waiting.run.model_copy(deep=True)
-        run, _ = self.latest(pid)
+        run, _ = self.latest(pid, purpose)
         if run is None:
             raise RunConflict("There is no run to resume.")
         for step in run.steps:
@@ -161,7 +185,10 @@ class Runs:
     def _queue(self, pid: str, run: Run) -> Run:
         with self._changed:
             if pid in self._jobs:
-                raise RunConflict("A run of this project is going on.")
+                going = self._jobs[pid].run.purpose
+                raise RunConflict(
+                    "A run of this project is going on." if going == run.purpose else _OTHER[going]
+                )
             run.status, run.message, run.resume_at = "queued", "", None
             self._store.save_ai_run(pid, run.model_dump(mode="json"))
             self._jobs[pid] = _Job(run)
@@ -227,7 +254,10 @@ class Runs:
             self._save(pid, run)
             ended: tuple[str, str] | None = None
             try:
-                done = carry_out(step, project, gateway, run.proposals)
+                if run.purpose == "check":
+                    done = checking.carry_out(step, project, gateway)
+                else:
+                    done = carry_out(step, project, gateway, run.proposals)
                 size = _page_size(project, step)
             except (AIStopped, NotAllowed) as exc:
                 ended = ("stopped", "Stopped." if isinstance(exc, AIStopped) else f"{exc}.")
@@ -262,6 +292,8 @@ class Runs:
                     have = {p.key for p in run.proposals}
                     new = [p for p in done.proposals if p.key not in have]
                     run.proposals = in_order([*run.proposals, *new])
+                    seen = {d.key for d in run.doubts}
+                    run.doubts += [d for d in done.doubts if d.key not in seen]
                     if step.drawing and size:
                         run.pages[step.drawing] = size
             if ended is not None:
@@ -292,7 +324,10 @@ class Runs:
             run.status, run.message = status, message  # type: ignore[assignment]
             run.resume_at, run.ended = None, self._now()
         self._save(pid, run)
-        self._store.audit(pid, f"AI run {status}", f"{len(run.proposals)} proposal(s)")
+        if run.purpose == "check":
+            self._store.audit(pid, f"AI check {status}", f"{len(run.doubts)} doubt(s)")
+        else:
+            self._store.audit(pid, f"AI run {status}", f"{len(run.proposals)} proposal(s)")
 
     def _save(self, pid: str, run: Run) -> None:
         with self._changed:

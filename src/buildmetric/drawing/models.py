@@ -6,6 +6,7 @@ builder (``draft.py``) turns it into building-model entries with CAD provenance.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Annotated, Literal
 
@@ -310,6 +311,11 @@ class DrawingExtraction(BaseModel):
     @property
     def schedule_rows(self) -> list[ScheduleRow]:
         return [row for schedule in self.schedules for row in schedule.rows]
+
+    def fingerprint(self) -> str:
+        """The same for the same reading; another after a new revision, an edit on the drawing,
+        a schedule row accepted, or the reader itself changed."""
+        return hashlib.sha256(self.model_dump_json().encode("utf-8")).hexdigest()[:16]
 
     def tag_counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}

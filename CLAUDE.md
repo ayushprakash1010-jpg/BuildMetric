@@ -97,7 +97,7 @@ Built:
   - extra-line editors and bulk wall heights;
   - rule-set confirmation (an edited rule set has its own id and `based_on`);
   - a marked-up drawing PDF and a Trace sheet;
-- an optional Gemini AI helper that only suggests (the AI engine, Phase 1, below);
+- an optional Gemini AI helper that only suggests (the AI engine, Phases 1-3, below);
 - a benchmark comparison, whole items or one floor (`--floor GF`), and line by line
   (`--report out.md`);
 - estimates of several blocks (M7a-1, command line):
@@ -430,7 +430,32 @@ Built:
     (`StoreProject.local_text`, `LOCAL_PRICED`); rooms and openings only as traced at a person's
     scale (a printed size only checks the traced one); door/window schedules on scans found with
     the grid and read twice; `ai/readers/sheets.py` still refuses other pages without text.
-  Not started: the checker, the copilot, learning (Phases 3-5).
+- The AI engine, Phase 3 (the check before issue; the same model and free tier):
+  - checks by code first, at no cost and with the AI off (`app/checker.py:run_checks`, run on
+    every `GET .../check`, reading only: `tests/test_guardrails.py`): the takeoff's
+    MISSING_INFO / NEEDS_REVIEW lines, issues (ERROR → `block`, WARNING → `check`, INFO →
+    `info`), unverified lines and lapsed verifications; drawings not read or applied, or read again
+    since applied (`entry["applied"]["reading"]` against `DrawingExtraction.fingerprint()`),
+    unnamed spaces, untagged or doubled openings, labels outside spaces, scale doubts, unmarked
+    members; `PLAUSIBLE_MM` (ranges of typing plausibility, not measurement rules) and height
+    relations; BOQ words pointing to another calculator or unit; undecided AI proposals; changes
+    since the latest baseline. `app/measure.py:take_off` is the takeoff the routes and the checker
+    share;
+  - the AI's check is a background run (`Runs`, purpose `check`, stored in `ai/checks/<id>.json`;
+    one run of either purpose per project) planned by `ai/check.py` over
+    `ai/readers/check_items.py` (each item with its calculator, finish, selectors and **the
+    quantities and line statuses BuildMetric computed**, `StoreProject.measured()`, descriptions
+    `without_prices`), `check_notes.py` (Prepare's notes question, answered from the cache, values
+    compared by code with `COMPARED` fields) and `check_names.py` (names and tags of applied plans
+    that no text on them confirms). Each answer is a `Doubt` whose verdict (`checked`,
+    `read_once`) code decides, or that code sets aside; its `basis` makes it stale
+    (`checker.doubt_stale`) when what it was about changes;
+  - `Finding` (key = hash of code, source, place, targets, items, basis or text); set aside by a
+    person with a note (`check/seen.json`, `project.verify`), never a `block`, and only while the
+    finding keeps its key. Routes `GET .../check`, `GET .../check/plan`, `POST .../check/ai`,
+    `POST .../check/ai/resume`, `PUT .../check/seen`; the **Check** tab (after Takeoff) with jumps
+    to the drawing, the item's lines and the entry's row, and what was not checked.
+  Not started: the copilot and learning (Phases 4-5).
 
 Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
 read from sections or plans (only schedules are read). Phase 10 is built: M10a and M10c–M10i;
@@ -445,8 +470,9 @@ M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applie
    `excel/`. AI output is a suggestion with provenance `AI_INFERRED`, and it changes nothing until a
    human accepts it, with a `review_note` that keeps its lines NEEDS_REVIEW. Nothing of a project is
    sent without its owner's consent for that project (off by default) and a person's click, and only
-   through `ai/gateway.py`: parts of drawings, notes, BOQ descriptions, room and layer names; never
-   quantities, agreement rates, amounts or priced sheets. `BUILDMETRIC_AI=off` turns it all off.
+   through `ai/gateway.py`: parts of drawings, notes, BOQ descriptions, room and layer names, and
+   (only for the AI's check, Phase 3) the quantities and line statuses BuildMetric computed; never
+   agreement rates or quantities, amounts or priced sheets. `BUILDMETRIC_AI=off` turns it all off.
    Reading a drawing (`drawing/`, `geometry/`) sends nothing, imports no AI and no network code, and
    proposes model entries only; it never computes a quantity.
 3. **Never set `Status.VERIFIED` in code.** The one exception is `app/review.py:apply_review`. It
@@ -571,7 +597,9 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
     `transfer.py`: copying a project store, checked object by object (`storage migrate|export`);
     `backup.py`: verified ZIP backups and restores (`storage backup|restore`, M10g);
   - `prepare.py` and `jobs.py`: a stored project for the AI's readers, accepting proposals, and the
-    background runs; `reading.py`: reading a stored drawing again with everything kept with it;
+    background runs (preparing and checking); `reading.py`: reading a stored drawing again with
+    everything kept with it; `checker.py`: the check before issue (findings by code, the AI's
+    doubts merged); `measure.py`: the project's takeoff as the routes and the checker run it;
   - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.

@@ -76,16 +76,23 @@ from buildmetric.app.copilot import Copilot, CopilotBusy
 from buildmetric.app.jobs import RunConflict, Runs
 from buildmetric.app.measure import take_off
 from buildmetric.app.prepare import Accepted, StoreBook, StoreProject, accept, view
-from buildmetric.app.reading import MAX_EDITS, extract_with_entry, read_drawing, reading_fields
+from buildmetric.app.reading import (
+    MAX_EDITS,
+    NotApplicable,
+    extract_with_entry,
+    read_drawing,
+    reading_fields,
+)
+from buildmetric.app.reading import apply_drawing as apply_stored_drawing
+from buildmetric.app.reading import entity_ids as _entity_ids
 from buildmetric.app.review import apply_block_reviews, apply_review, fingerprint, record
+from buildmetric.app.samples import create_sample_estimate, create_sample_project
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import BoqImport, BoqRow, read_boq
 from buildmetric.drawing import (
     DraftConflict,
-    apply_extraction,
     render_png,
 )
-from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.dwg import DwgError, dwg_to_pdf, is_dwg
 from buildmetric.drawing.dxf import DxfError, convert_dxf
 from buildmetric.drawing.layers import ROLES
@@ -765,6 +772,14 @@ def create_app(
         store.audit(meta["id"], "project created", meta["name"])
         return meta
 
+    @app.post("/api/samples/project", status_code=201, dependencies=[need("project.create")])
+    def sample_project(request: Request) -> dict[str, Any]:
+        """A new copy of the sample project (synthetic): its plan read and applied, heights,
+        finishes and BOQ items filled in. Nothing is verified and no rule set confirmed."""
+        meta = create_sample_project(store)
+        give(request, "projects", meta["id"])
+        return meta
+
     @app.get("/api/projects/{pid}", dependencies=[need("project.read")])
     def project(pid: str) -> dict[str, Any]:
         model = store.model(pid)
@@ -1372,55 +1387,20 @@ def create_app(
 
     @app.post("/api/projects/{pid}/drawings/{did}/apply", dependencies=[need("project.edit")])
     def apply_drawing(pid: str, did: str, body: ApplyDrawing) -> dict[str, Any]:
-        entry = store.drawing_entry(pid, did)
-        extraction = store.extraction(pid, did)
-        if extraction.kind == "elevation":
-            raise HTTPException(
-                400,
-                "Elevation drawings provide height, step, and gable proposals only: review and "
-                "apply them via the Elevation proposals panel.",
-            )
-        before = {
-            k: [tuple(b) for b in v.get("boxes", [])]
-            for k, v in store.evidence(pid).items()
-            if isinstance(v, dict) and v.get("drawing") == did
-        }
-        apply = apply_structure if extraction.kind == "structural" else apply_extraction
-        extra = (
-            {"columns_level": body.columns_level, "bars": body.bars}
-            if extraction.kind == "structural"
-            else {}
-        )
         try:
-            draft = apply(
-                store.model(pid),
-                extraction,
+            draft = apply_stored_drawing(
+                store,
+                pid,
+                did,
                 body.level,
                 replace=body.replace,
-                previous_evidence=before,
-                **extra,
+                columns_level=body.columns_level,
+                bars=body.bars,
             )
         except DraftConflict as exc:
             raise HTTPException(409, str(exc)) from exc
-        except ValueError as exc:
+        except NotApplicable as exc:
             raise HTTPException(400, str(exc)) from exc
-        store.save_model(
-            pid, draft.model, reason=f"drawing applied to {body.level}: {entry['filename']}"
-        )
-        # What was applied: the check before issue finds a drawing read again since.
-        applied = {
-            "level": body.level,
-            "revision": int(entry.get("revision", 1)),
-            "reading": extraction.fingerprint(),
-            "at": _now().isoformat(timespec="seconds"),
-        }
-        store.update_drawing(pid, did, level=body.level, applied=applied)
-        ids = _entity_ids(draft.model)
-        evidence = {k: v for k, v in store.evidence(pid).items() if k in ids}
-        page = entry.get("page", 0)
-        for key, boxes in draft.evidence.items():
-            evidence[key] = {"drawing": did, "page": page, "boxes": boxes}
-        store.save_evidence(pid, evidence)
         _, problems = validate_model_data(draft.model)
         return {"model": draft.model, "notes": draft.notes, "problems": problems}
 
@@ -2476,6 +2456,16 @@ def create_app(
         )
         return estimate_view(meta["id"])
 
+    @app.post("/api/samples/estimate", status_code=201, dependencies=[need("estimate.create")])
+    def sample_estimate(request: Request) -> dict[str, Any]:
+        """A new copy of the sample estimate (synthetic, priced): a new project for each of its
+        blocks, given to the person who asked, as the estimate is."""
+        meta, projects = create_sample_estimate(store)
+        for pid in projects:
+            give(request, "projects", pid)
+        give(request, "estimates", meta["id"])
+        return {**estimate_view(meta["id"]), "projects": projects}
+
     @app.get("/api/estimates/{eid}", dependencies=[need("estimate.read")])
     def estimate_view(eid: str) -> dict[str, Any]:
         """The estimate, and for each block what stands between it and a takeoff: its project
@@ -3131,26 +3121,6 @@ def _describe(choice: dict[str, Any] | None) -> str:
         f"1:{choice['ratio']:.5g} from two points {choice['paper_mm']:g} mm apart on paper, "
         f"{choice['real_mm']:g} mm in the building"
     )
-
-
-_ENTITY_KEYS = (
-    "rooms",
-    "openings",
-    "walls",
-    "external_faces",
-    "beams",
-    "footings",
-    "columns",
-    "frame_beams",
-    "slabs",
-    "bar_groups",
-)
-_TYPE_KEYS = ("opening_types", "footing_types", "column_types")
-
-
-def _entity_ids(model: dict[str, Any]) -> set[str]:
-    ids = {str(e.get("id")) for key in _ENTITY_KEYS for e in model.get(key, [])}
-    return ids | {str(t.get("tag")) for key in _TYPE_KEYS for t in model.get(key, [])}
 
 
 def _run(store: Store, pid: str) -> TakeoffResult:

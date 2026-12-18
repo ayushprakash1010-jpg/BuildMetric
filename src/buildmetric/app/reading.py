@@ -3,12 +3,16 @@ region, boundary lines and edits)."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from pydantic import TypeAdapter
 
 from buildmetric.app.store import Store
+from buildmetric.drawing import apply_extraction
+from buildmetric.drawing.draft import Draft
+from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.extract import extract_drawing
 from buildmetric.drawing.models import DrawingExtraction, TranscribedRow
 from buildmetric.geometry.models import DrawingEdit
@@ -17,6 +21,34 @@ from buildmetric.geometry.models import DrawingEdit
 MAX_EDITS = 1000
 _EDIT: TypeAdapter[Any] = TypeAdapter(DrawingEdit)
 _UNSET = object()
+
+#: Model lists whose entries have an id, and lists of types (by tag): what evidence is kept for.
+ENTITY_KEYS = (
+    "rooms",
+    "openings",
+    "walls",
+    "external_faces",
+    "beams",
+    "footings",
+    "columns",
+    "frame_beams",
+    "slabs",
+    "bar_groups",
+)
+TYPE_KEYS = ("opening_types", "footing_types", "column_types")
+ELEVATION_APPLY = (
+    "Elevation drawings provide height, step, and gable proposals only: review and apply them "
+    "via the Elevation proposals panel."
+)
+
+
+class NotApplicable(ValueError):
+    """A drawing whose reading is not applied to a level as a whole (an elevation)."""
+
+
+def entity_ids(model: dict[str, Any]) -> set[str]:
+    ids = {str(e.get("id")) for key in ENTITY_KEYS for e in model.get(key, [])}
+    return ids | {str(t.get("tag")) for key in TYPE_KEYS for t in model.get(key, [])}
 
 
 def extract_with_entry(
@@ -93,3 +125,58 @@ def read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]:
     store.drop_render(pid, did)
     entry = store.update_drawing(pid, did, **reading_fields(page, extraction))
     return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
+
+
+def apply_drawing(
+    store: Store,
+    pid: str,
+    did: str,
+    level: str,
+    *,
+    replace: bool = False,
+    columns_level: str | None = None,
+    bars: bool = True,
+) -> Draft:
+    """Applies a stored drawing's reading to a level of the project's model (the draft entries,
+    the drawing marked applied with its reading's fingerprint, and the evidence of each entry);
+    saves the model and returns the draft. Raises ``DraftConflict`` when the level has entries
+    of another drawing (unless ``replace``), ``NotApplicable`` for an elevation."""
+    entry = store.drawing_entry(pid, did)
+    extraction = store.extraction(pid, did)
+    if extraction.kind == "elevation":
+        raise NotApplicable(ELEVATION_APPLY)
+    before = {
+        k: [tuple(b) for b in v.get("boxes", [])]
+        for k, v in store.evidence(pid).items()
+        if isinstance(v, dict) and v.get("drawing") == did
+    }
+    if extraction.kind == "structural":
+        draft = apply_structure(
+            store.model(pid),
+            extraction,
+            level,
+            replace=replace,
+            previous_evidence=before,
+            columns_level=columns_level,
+            bars=bars,
+        )
+    else:
+        draft = apply_extraction(
+            store.model(pid), extraction, level, replace=replace, previous_evidence=before
+        )
+    store.save_model(pid, draft.model, reason=f"drawing applied to {level}: {entry['filename']}")
+    # What was applied: the check before issue finds a drawing read again since.
+    applied = {
+        "level": level,
+        "revision": int(entry.get("revision", 1)),
+        "reading": extraction.fingerprint(),
+        "at": datetime.now().replace(microsecond=0).isoformat(timespec="seconds"),
+    }
+    store.update_drawing(pid, did, level=level, applied=applied)
+    ids = entity_ids(draft.model)
+    evidence = {k: v for k, v in store.evidence(pid).items() if k in ids}
+    page = entry.get("page", 0)
+    for key, boxes in draft.evidence.items():
+        evidence[key] = {"drawing": did, "page": page, "boxes": boxes}
+    store.save_evidence(pid, evidence)
+    return draft

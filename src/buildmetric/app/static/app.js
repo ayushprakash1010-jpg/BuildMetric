@@ -895,7 +895,9 @@ async function viewHome() {
       alert(e.message);
     }
   };
+  const empty = !projects.length && !estimates.length;
   return [
+    howItWorks(empty),
     allowed("project.create")
       ? panel(
           "New project",
@@ -903,18 +905,23 @@ async function viewHome() {
           h("div", { class: "row" }, field("Name of work", name), field("Building", building), h("button", { class: "primary", onclick: create }, "Create")),
         )
       : null,
+    samplePanel(),
     panel(
       "Projects",
       projects.length
         ? h("div", { class: "cards" }, projects.map((p) => h("div", { class: "card", onclick: () => (location.hash = `#/p/${encodeURIComponent(p.id)}/project`) }, h("strong", {}, p.name), h("div", { class: "when" }, `Updated ${new Date(p.updated).toLocaleString()} · ${p.drawings.length} drawing(s)`))))
-        : h("p", { class: "muted" }, signInRequired() && !allowed("users") ? "No projects yet: an owner gives you the projects you may open." : "No projects yet."),
+        : h("p", { class: "muted", "data-empty": "projects" }, allowed("project.create")
+          ? "No projects yet: name the work under New project to start one, or press Load sample project above to see one measured."
+          : signInRequired() && !allowed("users") ? "No projects yet: an owner gives you the projects you may open." : "No projects yet."),
     ),
     allowed("estimate.create") ? newEstimatePanel(projects) : null,
     panel(
       "Estimates",
       estimates.length
         ? h("div", { class: "cards" }, estimates.map((e) => h("div", { class: "card", onclick: () => (location.hash = `#/e/${encodeURIComponent(e.id)}/blocks`) }, h("strong", {}, e.name), h("div", { class: "when" }, `Updated ${new Date(e.updated).toLocaleString()} · ${e.blocks} block(s)`))))
-        : h("p", { class: "muted" }, "No estimates yet."),
+        : h("p", { class: "muted", "data-empty": "estimates" }, allowed("estimate.create")
+          ? "No estimates yet: an estimate adds up projects as its blocks. Start one under New estimate, or press Load sample estimate to see three sample blocks priced."
+          : "No estimates yet."),
     ),
     panel(
       "Consultant memory",
@@ -924,6 +931,49 @@ async function viewHome() {
         : h("p", { class: "muted" }, "Nothing remembered yet: on a checked project's Prepare tab, open \"Remember from this project\"."),
     ),
   ];
+}
+
+// The four steps of a takeoff, on the home page: shown open while there is nothing yet, folded
+// away once there is.
+const HOW_IT_WORKS = [
+  ["Drawings", "Upload a floor plan (a PDF exported from CAD, a DXF or a DWG), check what was read (rooms, walls, doors and windows) and apply it to its level."],
+  ["Model", "Fill in what the drawing does not say: the level heights, the room finishes, and the BOQ items with the calculator that measures each."],
+  ["Takeoff and Check", "Run the takeoff: every quantity has its measurement lines and their source on the drawing. The Check tab lists what must be fixed and what to look at before issue."],
+  ["Verify and export", "A reviewer verifies the lines and the engineer-in-charge confirms the rule set; until both are done, the Excel workbook prints as a DRAFT."],
+];
+
+function howItWorks(open) {
+  const steps = h("ol", { class: "howto-steps" }, HOW_IT_WORKS.map(([title, text]) => h("li", {}, h("strong", {}, title), h("span", {}, text))));
+  if (open) return h("section", { class: "panel howto", "data-howto": "open" }, h("h2", {}, "How it works"), steps);
+  return h("details", { class: "panel howto", "data-howto": "folded" }, h("summary", {}, "How it works"), steps);
+}
+
+// The samples (synthetic data packaged with BuildMetric), made fresh on each click by the
+// server: a project already read from its plan and completed, and a priced estimate of three
+// blocks. Nothing in them is verified or confirmed for you.
+function samplePanel() {
+  const project = allowed("project.create");
+  const estimate = allowed("estimate.create");
+  if (!project && !estimate) return null;
+  const status = h("span", { class: "muted", role: "status" });
+  const buttons = [];
+  const load = (path, open) => async () => {
+    for (const b of buttons) b.disabled = true;
+    status.textContent = "Making the sample…";
+    try {
+      location.hash = open(await api("POST", path));
+    } catch (e) {
+      status.textContent = e.message;
+      for (const b of buttons) b.disabled = false;
+    }
+  };
+  if (project) buttons.push(h("button", { onclick: load("/api/samples/project", (m) => `#/p/${encodeURIComponent(m.id)}/takeoff`) }, "Load sample project"));
+  if (estimate) buttons.push(h("button", { onclick: load("/api/samples/estimate", (r) => `#/e/${encodeURIComponent(r.meta.id)}/blocks`) }, "Load sample estimate"));
+  return panel(
+    "Sample data",
+    h("p", { class: "hint" }, "Synthetic demonstration data, new on each click. The sample project is a one-storey block whose floor plan is read and applied, with its heights, finishes and BOQ items: Takeoff, Check and Export Excel… work at once. The sample estimate adds up three sample blocks under a priced agreement. Nothing is verified or confirmed for you, and nothing is sent anywhere."),
+    h("div", { class: "row" }, ...buttons, status),
+  );
 }
 
 // An estimate starts with its name of work and its first block: one of the projects above.

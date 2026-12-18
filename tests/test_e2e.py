@@ -2514,3 +2514,49 @@ def test_prepare_a_scanned_structural_sheet_journey(tmp_path_factory, tmp_path, 
     finally:
         context.close()
         gen.close()
+
+
+def test_stale_drawing_fetch_after_tab_switch_does_not_404(server, browser, tmp_path):
+    """Switching off the Drawings tab while a drawing response is still in flight must drop the
+    stale view instead of building an <image href=".../drawings/null/page.png"> request."""
+    context = browser.new_context(viewport={"width": 1400, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    requests: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("request", lambda r: requests.append(r.url))
+    try:
+        page.goto(server + "/")
+        page.locator("input[placeholder^='e.g.']").fill("Stale render race")
+        page.get_by_role("button", name="Create").click()
+        page.get_by_text("Upload a vector PDF").wait_for()
+        plan = build_floor_plan(tmp_path / "floor.pdf")
+        page.locator("input[type=file]").first.set_input_files(str(plan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.locator(".viewer svg").wait_for(timeout=60000)
+
+        drawing_id = page.url.split("/drawings/")[1].split("/")[0]
+        held = []
+
+        def hold_drawing(route):
+            held.append(route)
+
+        page.route(f"**/drawings/{drawing_id}", hold_drawing)
+        page.reload()
+        deadline = time.monotonic() + 10.0
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
+        assert held, "expected GET /drawings/<id> after reload"
+
+        page.locator("#tabs a[data-tab=rooms]").click()
+        page.get_by_role("heading", name="Rooms").wait_for(timeout=30000)
+
+        held.pop(0).continue_()
+        page.wait_for_timeout(200)
+        page.unroute(f"**/drawings/{drawing_id}")
+
+        assert not any("/drawings/null" in u for u in requests)
+        assert errors == []
+    finally:
+        context.close()

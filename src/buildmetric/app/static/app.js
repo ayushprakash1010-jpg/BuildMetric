@@ -1133,8 +1133,11 @@ function rulesetPanel() {
 // Drawings
 
 async function viewDrawings() {
+  const seq = renderSeq;
+  const drawingId = state.drawingId;
   const drawings = state.meta.drawings;
   await evidence();
+  if (seq !== renderSeq) return;
   const file = h("input", { type: "file", accept: "application/pdf,.pdf,.dxf,.dwg,image/png,image/jpeg,image/tiff,.png,.jpg,.jpeg,.tif,.tiff" });
   const pages = h("input", { value: "1", style: "width:90px", title: "A page number, a list such as 1,3-5, or all" });
   const status = h("span", { class: "muted" });
@@ -1166,7 +1169,7 @@ async function viewDrawings() {
           ["File", "Page", "Title", "Schedule", "Tags", "Labels", "Rooms", "Walls", "Findings", "Applied to", ""],
           drawings.map((d) => h(
             "tr",
-            { class: d.id === state.drawingId ? "sub" : null },
+            { class: d.id === drawingId ? "sub" : null },
             h("td", {}, h("a", { onclick: () => go("drawings", d.id) }, d.filename), d.revision > 1 ? h("span", { class: "prov", title: `Revision ${d.revision}` }, ` rev ${d.revision}`) : null, d.format === "dxf" ? h("span", { class: "prov" }, " DXF") : d.format === "dwg" ? h("span", { class: "prov", title: d.converter || "DWG converted locally" }, " DWG") : (d.format === "raster" || d.raster) ? h("span", { class: "prov", title: "Scanned PDF or image (assisted mode)" }, " scan") : null, d.kind === "structural" ? h("span", { class: "prov" }, " structural") : d.kind === "elevation" ? h("span", { class: "prov" }, " elevation") : null, d.region ? h("span", { class: "prov", title: "One plan cropped out of the sheet" }, " region") : null),
             h("td", { class: "nowrap" }, d.page === undefined ? "" : `${d.page + 1} of ${d.pages}`),
             h("td", {}, fmt(d.title)),
@@ -1189,8 +1192,9 @@ async function viewDrawings() {
         ))
       : null,
   );
-  if (!state.drawingId) return list;
-  const r = await api("GET", projectUrl(`/drawings/${encodeURIComponent(state.drawingId)}`));
+  if (!drawingId) return list;
+  const r = await api("GET", projectUrl(`/drawings/${encodeURIComponent(drawingId)}`));
+  if (seq !== renderSeq) return;
   return [list, drawingReview(r.entry, r.extraction)];
 }
 
@@ -1265,6 +1269,7 @@ function drawingReview(entry, ex) {
     }
   };
   const view = viewer(ex, {
+    drawingId: entry.id,
     lines,
     onPick: (hit, add) => {
       if (!add) picked = hit ? [hit] : [];
@@ -2255,6 +2260,7 @@ function groupBy(list, key) {
 }
 
 function viewer(ex, opts = {}) {
+  const drawingId = opts.drawingId || state.drawingId;
   const lines = opts.lines ?? null;
   const onPick = opts.onPick || null;
   const onDrawn = opts.onDrawn || (() => {});
@@ -2314,7 +2320,7 @@ function viewer(ex, opts = {}) {
   const svg = s(
     "svg",
     { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "xMidYMid meet" },
-    s("image", { href: `${projectUrl(`/drawings/${encodeURIComponent(state.drawingId)}/page.png`)}`, x: 0, y: 0, width: W, height: H }),
+    drawingId ? s("image", { href: `${projectUrl(`/drawings/${encodeURIComponent(drawingId)}/page.png`)}`, x: 0, y: 0, width: W, height: H }) : null,
     Object.values(layers),
     chosen,
     drawn,
@@ -2328,10 +2334,10 @@ function viewer(ex, opts = {}) {
     const pad = Math.max(10, (x1 - x0) * 0.05, (y1 - y0) * 0.05);
     return { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
   };
-  let vb = state.viewBoxes[state.drawingId] || home();
+  let vb = (drawingId && state.viewBoxes[drawingId]) || home();
   const setVb = () => {
     svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
-    state.viewBoxes[state.drawingId] = vb;
+    if (drawingId) state.viewBoxes[drawingId] = vb;
   };
   setVb();
   const toSvg = (e) => {
@@ -2815,12 +2821,14 @@ function addReviewNote(entry, note) {
 }
 
 async function viewPrepare() {
+  const seq = renderSeq;
   const head = h("div");
   const work = h("div");
   const notice = h("div");
   const review = h("div");
   const root = h("div", {}, head, work, notice, review);
   let view = await api("GET", projectUrl("/ai"));
+  if (seq !== renderSeq) return;
   let plan = null;
   let shown = "";
 
@@ -3081,6 +3089,7 @@ async function viewPrepare() {
   };
 
   const draw = () => {
+    if (seq !== renderSeq) return;
     drawHead();
     drawWork();
     drawReview();
@@ -3088,7 +3097,6 @@ async function viewPrepare() {
   draw();
 
   // While the run goes on, its progress is asked for every two seconds, as long as this tab shows.
-  const seq = renderSeq;
   const poll = async () => {
     if (seq !== renderSeq) return;
     if (view.live) {

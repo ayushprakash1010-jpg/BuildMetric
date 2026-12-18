@@ -82,7 +82,7 @@ def describe(edit: DrawingEdit) -> str:
     if isinstance(edit, AddWall):
         return f"{edit.thickness_mm} mm wall added"
     if isinstance(edit, TagStructure):
-        return f"{len(edit.at)} {edit.element}(s) marked {edit.tag}"
+        return f"{len(edit.at)} {edit.element}(s) marked {edit.tag}{_to_check(edit)}"
     if isinstance(edit, RemoveStructure):
         return f"{len(edit.at)} {edit.element}(s) removed"
     if isinstance(edit, AddFooting):
@@ -94,7 +94,7 @@ def describe(edit: DrawingEdit) -> str:
     return f"room {edit.name} drawn"
 
 
-def _to_check(edit: NameSpace | TagOpening) -> str:
+def _to_check(edit: NameSpace | TagOpening | TagStructure) -> str:
     return " (an AI reading, to be checked)" if edit.review_note else ""
 
 
@@ -130,21 +130,29 @@ def apply_structure_edits(s: StructureGeometry, edits: list[DrawingEdit]) -> lis
     return results
 
 
+def member_at(s: StructureGeometry, element: str, x: float, y: float) -> Any | None:
+    """The footing, column, beam or slab a click at (x, y) picks, as a structural edit does."""
+    items: list[Any] = getattr(s, _STRUCT_ATTR[element])
+    pad = PICK_PT * 2 if element == "beam" else PICK_PT
+    near = [m for m in items if _within(m.bbox, x, y, pad)]
+    return min(near, key=lambda m: _centre_distance(m.bbox, x, y)) if near else None
+
+
 def _struct_target_edit(s: StructureGeometry, edit: TagStructure | RemoveStructure) -> EditResult:
     items: list[Any] = getattr(s, _STRUCT_ATTR[edit.element])
-    pad = PICK_PT * 2 if edit.element == "beam" else PICK_PT
     targets: list[str] = []
     hits = []
     for x, y in edit.at:
-        near = [m for m in items if _within(m.bbox, x, y, pad)]
-        if not near:
+        chosen = member_at(s, edit.element, x, y)
+        if chosen is None:
             continue
-        chosen = min(near, key=lambda m: _centre_distance(m.bbox, x, y))
         targets.append(chosen.id)
         if isinstance(edit, TagStructure):
             was = chosen.tag or "no mark"
             chosen.tag = normal_mark(edit.tag)
-            chosen.notes.append(f"Marked {chosen.tag} by hand ({edit.id}); was {was}.")
+            chosen.review_note = edit.review_note
+            how = "from an AI reading" if edit.review_note else "by hand"
+            chosen.notes.append(f"Marked {chosen.tag} {how} ({edit.id}); was {was}.")
         elif chosen not in hits:
             hits.append(chosen)
     if hits:

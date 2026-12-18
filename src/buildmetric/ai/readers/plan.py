@@ -1,4 +1,8 @@
-"""The names of the spaces and the tags of the openings that the drawing reader left open."""
+"""The names of the spaces and the tags of the openings that the drawing reader left open.
+
+On a scan only what a person traced is asked about (at the scale a person set): its rooms and
+openings are never measured from the picture, and a room's printed size is read to check the
+traced one, never to replace it."""
 
 from __future__ import annotations
 
@@ -10,7 +14,7 @@ from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.pictures import Shape, Tile, letters, plan_pictures, tiles
 from buildmetric.ai.proposals import Proposal, Step
 from buildmetric.ai.readers.common import (
-    PRICED,
+    LOOK,
     SN,
     SYSTEM,
     B,
@@ -18,12 +22,13 @@ from buildmetric.ai.readers.common import (
     Read,
     S,
     arr,
+    blocked,
     entry_of,
     enum,
     in_region,
+    look,
     obj,
     place,
-    priced,
     rows,
     text_of,
     title,
@@ -64,8 +69,8 @@ def steps(project: Project) -> list[Step]:
         if entry.get("kind", "architectural") != "architectural":
             continue
         ex = project.extraction(entry["id"])
-        no_scale = ex.scale.ratio is None and ex.vector_lines >= PLAN_LINES
-        if ex.geometry is None and not ex.is_raster and not no_scale:
+        no_scale = ex.scale.ratio is None and (ex.vector_lines >= PLAN_LINES or ex.is_raster)
+        if ex.geometry is None and not no_scale and not ex.is_raster:
             continue  # a page without a plan (a schedule, notes)
         step = Step(
             id=f"plan:{entry['id']}",
@@ -73,14 +78,27 @@ def steps(project: Project) -> list[Step]:
             title=f"Room names and door/window tags: {title(entry)}",
             drawing=entry["id"],
         )
-        if ex.is_raster:
-            step.message = "A scan: draw its rooms and openings by hand, they are not read by AI."
-        elif ex.geometry is None:
+        if no_scale and ex.is_raster:
+            step.message = (
+                "A scan without a scale: if it is a plan, set the scale on the Drawings tab (two "
+                "points a known distance apart), trace its rooms and openings there, and prepare "
+                "again. Nothing on a scan is measured from the picture."
+            )
+        elif ex.geometry is None and not ex.is_raster:
             step.message = (
                 "It has no scale yet, so its rooms and openings are not known. If it is a plan, "
                 "set the scale on the Drawings tab and prepare again."
             )
+        elif ex.is_raster and not (ex.geometry and (ex.geometry.spaces or ex.geometry.openings)):
+            step.message = (
+                "A scan: if it is a plan, trace its rooms and openings on the Drawings tab (draw "
+                "room, draw wall, draw opening) first. Only what is traced is named and tagged "
+                "here."
+            )
+        elif (seen := look(ex, project.content(entry["id"]), entry)) == "needed":
+            step.look, step.message = seen, LOOK
         else:
+            step.look = seen
             asked = _asked(ex)
             step.questions = len(tiles(asked))
             spaces = sum(1 for s in asked if s.space)
@@ -120,9 +138,10 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
     g = ex.geometry
     if g is None:
         return Read(message=step.message)
+    why = blocked(project, entry, ex)
+    if why:
+        return Read(message=why)
     content = project.content(entry["id"])
-    if priced(content):
-        return Read(message=PRICED)
     spans = in_region(content.spans, ex.region)
     asked = _asked(ex)
     out = Read(message=step.message if not asked else "")
@@ -207,6 +226,10 @@ def _spaces(
         size = text_of(raw.get("size"), 40)
         if size and (printed := parse_size(size)):
             sizes.append((printed, space))
+        elif ex.is_raster and raw.get("is_room") is not False:
+            out.unread.append(
+                f"{space.id}: no size is printed in it, so its traced size is not checked."
+            )
         if raw.get("is_room") is False:
             # Never applied by itself: in trials real rooms were called "not a room".
             doubted.append(space.id)

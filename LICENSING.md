@@ -100,7 +100,7 @@ commercial licence from Artifex. Until that is decided, do not give copies away.
 - The optional AI helper is off for every project until its owner allows it there. Then, when a
   person starts it, it sends Google's Gemini service pictures of parts of the drawings (title blocks
   and names printed there included), the words of general notes, BOQ descriptions, room names and
-  layer names; never quantities, rates, amounts or priced sheets. With a free key, Google may use
-  what is sent to improve its products, and people may read it: allow it for a client's drawings
-  only with the written permission of the design consultant or the owner. `BUILDMETRIC_AI=off`
-  turns it off for a whole server.
+  layer names; never quantities, rates, amounts or priced sheets (a scan only once a person
+  confirmed it shows none). With a free key, Google may use what is sent to improve its products,
+  and people may read it: allow it for a client's drawings only with the written permission of
+  the design consultant or the owner. `BUILDMETRIC_AI=off` turns it off for a whole server.

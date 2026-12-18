@@ -1,4 +1,5 @@
-"""A door and window schedule that the drawing reader found no rows in."""
+"""A door and window schedule that the drawing reader found no rows in: found by its heading,
+or on a scan (no text) with our grid (``tables.py``), where it is read twice."""
 
 from __future__ import annotations
 
@@ -10,21 +11,24 @@ from buildmetric.ai.client import Question
 from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.pictures import crop_picture
 from buildmetric.ai.proposals import Proposal, Step
+from buildmetric.ai.readers import tables
 from buildmetric.ai.readers.common import (
+    LOOK,
     NN,
-    PRICED,
     SYSTEM,
     Project,
     Read,
     S,
     arr,
+    blocked,
     entry_of,
     enum,
+    look,
     obj,
     place,
-    priced,
     rows,
     text_of,
+    textless,
     title,
 )
 from buildmetric.drawing.patterns import is_tag, kind_for_tag, plain_text
@@ -70,20 +74,30 @@ def steps(project: Project) -> list[Step]:
         if entry.get("kind", "architectural") != "architectural":
             continue
         ex = project.extraction(entry["id"])
-        if ex.schedule_rows or ex.is_raster:
-            continue  # read already, or a scan (it has no heading text to find it by)
-        if _table(project.content(entry["id"])) is None:
+        if ex.schedule_rows:
+            continue  # read already
+        content = project.content(entry["id"])
+        scan = ex.is_raster and textless(ex, content)
+        if not scan and _table(content) is None:
             continue
-        out.append(
-            Step(
-                id=f"schedule:{entry['id']}",
-                kind="schedule",
-                title=f"Door and window schedule: {title(entry)}",
-                drawing=entry["id"],
-                questions=1,
-                sends="a picture of the schedule on this page",
-            )
+        step = Step(
+            id=f"schedule:{entry['id']}",
+            kind="schedule",
+            title=f"Door and window schedule: {title(entry)}",
+            drawing=entry["id"],
+            questions=1,
+            sends="a picture of the schedule on this page",
+            look=look(ex, content, entry),
         )
+        if step.look == "needed":
+            step.questions, step.sends, step.message = 0, "", LOOK
+        elif scan:
+            step.questions = 1 + 2 * tables.MAX_TABLES
+            step.sends = (
+                "a picture of the whole sheet with our grid on it, to find a door and window "
+                "schedule; then each one found, twice (a scan has no text to check it against)"
+            )
+        out.append(step)
     return out
 
 
@@ -91,27 +105,60 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
     entry = entry_of(project, step.drawing)
     if entry is None:
         return Read(message="The drawing was deleted.")
+    ex = project.extraction(entry["id"])
+    why = blocked(project, entry, ex)
+    if why:
+        return Read(message=why)
     content = project.content(entry["id"])
-    if priced(content):
-        return Read(message=PRICED)
     box = _table(content)
-    if box is None:
+    out = Read()
+    if box is not None:
+        with project.file(entry["id"]) as path:
+            picture = crop_picture(path, entry.get("page", 0), box)
+        question = Question("schedule", (_PROMPT, picture), _SCHEMA, system=SYSTEM)
+        _read_rows(gateway.ask(question).answer, None, box, content, project, entry, out)
+        return out
+    if not (ex.is_raster and textless(ex, content)):
         return Read(message="The schedule's heading is no longer there.")
-    with project.file(entry["id"]) as path:
-        picture = crop_picture(path, entry.get("page", 0), box)
-    answer = gateway.ask(Question("schedule", (_PROMPT, picture), _SCHEMA, system=SYSTEM)).answer
+    found, out.unread = tables.find(project, entry, gateway, {"door_window_schedule"})
+    if not found:
+        out.message = "The AI found no door and window schedule on the sheet."
+    for table in found:
+        first, second = tables.read(
+            project, entry, gateway, ("schedule", _PROMPT, _SCHEMA), table.box, twice=True
+        )
+        _read_rows(first, second, table.box, content, project, entry, out)
+    return out
+
+
+def _read_rows(
+    answer: Any,
+    again: Any,
+    box: Box,
+    content: PageContent,
+    project: Project,
+    entry: dict[str, Any],
+    out: Read,
+) -> None:
+    """The rows of one reading, checked; ``again``: a second reading to compare it with."""
     unit = str(answer.get("unit")) if isinstance(answer, dict) else ""
     existing = {str(t.get("tag")): t for t in project.model().get("opening_types") or []}
     spans = [s for s in content.spans if box[0] <= s.cx <= box[2] and box[1] <= s.cy <= box[3]]
-    out = Read()
+    second = {_tag(r): _printed(r) for r in rows(again, "rows")} if again is not None else None
     seen: dict[str, dict[str, Any]] = {}
     same = 0
     for raw in rows(answer, "rows"):
-        tag = plain_text(text_of(raw.get("tag"), 20) or "").upper().replace(" ", "")
+        tag = _tag(raw)
         if not is_tag(tag):
             out.unread.append(f"A row whose tag was read as '{tag or '?'}': enter it by hand.")
             continue
         value, found = _row(tag, raw, unit, spans)
+        if second is not None:
+            differ = checks.readings_differ(_printed(raw), second.get(tag))
+            if differ:
+                found.against.append(f"Read twice, differently: {'; '.join(differ)}.")
+            else:
+                found.plain.append("Read twice, from two pictures, alike.")
         if tag in seen:
             if seen[tag] != value:
                 out.unread.append(f"{tag} was read twice with different sizes: check its rows.")
@@ -142,9 +189,18 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
                 **place(entry),
             )
         )
-    out.message = f"{len(seen)} row(s) read" if seen else "The AI found no rows there"
-    out.message += f"; {same} are in the model already." if same else "."
-    return out
+    message = f"{len(seen)} row(s) read" if seen else "The AI found no rows there"
+    message += f"; {same} are in the model already." if same else "."
+    out.message = f"{out.message} {message}".strip()
+
+
+def _tag(raw: dict[str, Any]) -> str:
+    return plain_text(text_of(raw.get("tag"), 20) or "").upper().replace(" ", "")
+
+
+def _printed(raw: dict[str, Any]) -> dict[str, str]:
+    """A row's numbers as read, to compare two readings."""
+    return {k: str(raw[k]) for k in _FIELDS if raw.get(k) is not None}
 
 
 def _row(

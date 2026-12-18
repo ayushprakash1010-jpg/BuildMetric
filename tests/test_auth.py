@@ -521,6 +521,7 @@ MATRIX = [
     ("POST", "/api/projects/{pid}/ai/prepare", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/ai/stop", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/ai/decide", {"keys": ["x"], "accept": True}, {OWN, EST}),
+    ("PUT", "/api/projects/{pid}/ai/scans/D1", {"looked": False}, {OWN, EST}),
     ("POST", "/api/projects/{pid}/review", {"fingerprints": []}, {OWN, REV}),
     ("POST", "/api/projects/{pid}/ruleset/withdraw", None, {OWN, REV}),
     (

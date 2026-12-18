@@ -2,7 +2,7 @@
 
 ``plan_run`` sends nothing: what it returns is shown to the person who starts the run.
 ``carry_out`` does one step. The order matters: a schedule read first tells the plan which tags
-exist."""
+exist, and a structural schedule which marks the members can have."""
 
 from __future__ import annotations
 
@@ -10,13 +10,15 @@ from types import ModuleType
 
 from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.proposals import ORDER, Proposal, Step
-from buildmetric.ai.readers import boq, notes, plan, schedule, sheets
+from buildmetric.ai.readers import boq, members, notes, plan, schedule, sheets, structure
 from buildmetric.ai.readers.common import Project, Read
 
 _READERS: dict[str, ModuleType] = {
     "sheets": sheets,
     "schedule": schedule,
+    "structure": structure,
     "plan": plan,
+    "members": members,
     "notes": notes,
     "boq": boq,
 }

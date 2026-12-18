@@ -70,6 +70,18 @@ class Runs:
         self._jobs: dict[str, _Job] = {}  # by project, oldest first
         self._current: str | None = None
         self._thread: threading.Thread | None = None
+        self._last: datetime | None = None
+
+    def _stamp(self) -> datetime:
+        """The time a new run's id is made of, later than the last one's: the latest run is the
+        one whose id sorts last, also for two runs started within the clock's resolution (an
+        older id, stamped to the second only, still sorts first)."""
+        with self._changed:
+            now = self._now()
+            if self._last is not None and now <= self._last:
+                now = self._last + timedelta(microseconds=1)
+            self._last = now
+            return now
 
     # -- what the routes ask ---------------------------------------------------------------------
 
@@ -90,9 +102,8 @@ class Runs:
             raise RunConflict(
                 "There is nothing for the AI to read: upload drawings or a BOQ first."
             )
-        stamp = self._now().strftime("%Y%m%dT%H%M%S")
         run = Run(
-            id=f"{stamp}-{secrets.token_hex(2)}",
+            id=f"{self._stamp().strftime('%Y%m%dT%H%M%S%f')}-{secrets.token_hex(2)}",
             model=client.name,
             by=by,
             started=self._now(),

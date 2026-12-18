@@ -113,12 +113,14 @@ class AddRoom(_Edit):
 
 
 class TagStructure(_Edit):
-    """Give structural members (footings, columns, beams or slabs) at these points a mark."""
+    """Give structural members (footings, columns, beams or slabs) at these points a mark.
+    ``review_note``: see ``NameSpace.review_note`` (the members drafted carry it)."""
 
     action: Literal["tag_structure"] = "tag_structure"
     element: Literal["footing", "column", "beam", "slab"]
     at: _Targets
     tag: _Tag
+    review_note: _Note | None = None
 
 
 class RemoveStructure(_Edit):
@@ -314,6 +316,8 @@ class FootingGeom(BaseModel):
     tag: str | None = None
     layer: str = ""
     notes: list[str] = Field(default_factory=list)
+    #: What is still to be checked about its mark (see ``TagStructure.review_note``).
+    review_note: str | None = None
 
 
 class ColumnGeom(BaseModel):
@@ -329,6 +333,8 @@ class ColumnGeom(BaseModel):
     #: Found as a small closed square on a wall layer (no column layer has any).
     on_wall_layer: bool = False
     notes: list[str] = Field(default_factory=list)
+    #: What is still to be checked about its mark (see ``TagStructure.review_note``).
+    review_note: str | None = None
 
 
 class SlabOpeningGeom(BaseModel):
@@ -358,6 +364,8 @@ class BeamGeom(BaseModel):
     #: True when read from a single centre line rather than two parallel face lines.
     centreline: bool = False
     notes: list[str] = Field(default_factory=list)
+    #: What is still to be checked about its mark (see ``TagStructure.review_note``).
+    review_note: str | None = None
 
 
 class SlabGeom(BaseModel):
@@ -374,6 +382,8 @@ class SlabGeom(BaseModel):
     rectangular: bool = True
     openings: list[SlabOpeningGeom] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    #: What is still to be checked about its mark (see ``TagStructure.review_note``).
+    review_note: str | None = None
 
 
 class StructureGeometry(BaseModel):

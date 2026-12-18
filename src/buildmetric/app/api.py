@@ -33,7 +33,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -443,6 +443,14 @@ Role = Literal["owner", "estimator", "reviewer"]
 
 class AiConsent(BaseModel):
     allowed: bool
+
+
+class AiLook(BaseModel):
+    """A person looked at a page without text of its own (a scan) and confirms it shows no
+    rates or amounts, so it may be sent; False takes that back."""
+
+    model_config = ConfigDict(extra="forbid")
+    looked: bool
 
 
 class AiDecision(BaseModel):
@@ -1192,11 +1200,16 @@ def create_app(
                     known_ratio=known_ratio,
                     region=region,
                     boundaries=boundaries,
+                    transcribed=[],
                 )
             except (ValueError, RuntimeError) as exc:
                 raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
         updates = {**extra_meta, **reading_fields(target_page, extraction)}
+        # Rows transcribed by AI from the old revision, and a look at an old scan, do not hold
+        # for the new one: the schedule may have changed. Prepare again to read it.
+        dropped_rows = len(entry.get("ai_rows") or [])
+        updates["ai_rows"] = []
         if region_dropped:
             updates["region"] = None
             updates["boundaries"] = []
@@ -1226,6 +1239,7 @@ def create_app(
             "edits_total": len(results),
             "edits_applied": sum(1 for r in results if r.found >= r.of),
             "lost_edits": lost,
+            "ai_rows_dropped": dropped_rows,
         }
         old_rev = len(updated.get("revisions") or [])
         details = [f"rev {old_rev} -> rev {updated['revision']}: {updated['filename']}"]
@@ -1237,6 +1251,10 @@ def create_app(
             )
         if region_dropped:
             details.append("plan region dropped (outside the revised sheet size)")
+        if dropped_rows:
+            details.append(
+                f"{dropped_rows} schedule row(s) transcribed by AI not carried (prepare again)"
+            )
         store.audit(pid, "drawing revision uploaded", details)
         return {
             "entry": updated,
@@ -1751,6 +1769,25 @@ def create_app(
         if not body.allowed:
             runs.stop(pid, "AI is no longer allowed for this project.")
         return ai_view(pid)
+
+    @app.put("/api/projects/{pid}/ai/scans/{did}", dependencies=[need("project.ai")])
+    def ai_scan(pid: str, did: str, body: AiLook, request: Request) -> dict[str, Any]:
+        """Records that a person looked at this revision of a scan for prices. Nothing is sent."""
+        entry = store.drawing_entry(pid, did)
+        page = f"{entry['filename']} page {entry.get('page', 0) + 1}"
+        if body.looked:
+            _require_ai()
+            seen = {
+                "revision": int(entry.get("revision", 1)),
+                "by": by(request),
+                "at": _now().isoformat(timespec="seconds"),
+            }
+            store.update_drawing(pid, did, ai_scan=seen)
+            store.audit(pid, "scan looked at before AI", f"{page}: it shows no rates or amounts")
+        elif entry.get("ai_scan"):
+            store.update_drawing(pid, did, ai_scan=None)
+            store.audit(pid, "scan look taken back", page)
+        return {"entry": store.drawing_entry(pid, did)}
 
     @app.get("/api/projects/{pid}/ai/plan", dependencies=[need("project.read")])
     def ai_plan(pid: str) -> dict[str, Any]:
@@ -2408,6 +2445,8 @@ _COPIED_FIELDS = (
     "dxf",
     "profile",
     "scale",
+    # Schedules are read from the whole page: the rows transcribed on it hold for a copy too.
+    "ai_rows",
 )
 #: The smallest plan region (page points a side, about 7 mm).
 MIN_REGION_PT = 20.0

@@ -2437,3 +2437,80 @@ def test_prepare_with_ai_journey(tmp_path_factory, tmp_path, browser, monkeypatc
     finally:
         context.close()
         gen.close()
+
+
+def test_prepare_a_scanned_structural_sheet_journey(tmp_path_factory, tmp_path, browser):
+    """Phase 2 of the AI engine with a fake model: a scanned structural sheet is not sent until a
+    person looked at it for prices; then its footing schedule is found with our grid, read twice,
+    and a row accepted goes onto the drawing with what to do next."""
+    from tests.ai_fakes import FakeClient
+    from tests.drawing_builder import build_foundation_plan, scanned
+    from tests.test_ai_scans import SCALE, TABLES
+    from tests.test_ai_structure import F1, F2, rows
+
+    app = create_app(tmp_path_factory.mktemp("ai-scan-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = fake = FakeClient(tables=TABLES, structure=[rows(F1, F2), rows(F1, F2)])
+    context = browser.new_context(viewport={"width": 1400, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    confirms: list[str] = []
+
+    def dialog(d):
+        if d.type == "alert":
+            errors.append(f"alert: {d.message}")
+        else:
+            confirms.append(d.message)
+        d.accept()
+
+    page.on("dialog", dialog)
+    try:
+        page.goto(base + "/")
+        page.locator("input[placeholder^='e.g.']").fill("AI scanned foundation")
+        page.get_by_role("button", name="Create").click()
+        page.get_by_text("Upload a vector PDF").wait_for()
+        scan = scanned(build_foundation_plan(tmp_path / "fdn.pdf"), tmp_path / "scan.pdf", dpi=100)
+        page.locator("input[type=file]").first.set_input_files(str(scan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.locator(".viewer svg").wait_for(timeout=60000)
+        pid = page.url.split("/p/")[1].split("/")[0]
+        (entry,) = _api(base, f"/api/projects/{pid}")["meta"]["drawings"]
+        body = json.dumps({"kind": "structural", "scale": SCALE}).encode()
+        request = urllib.request.Request(
+            f"{base}/api/projects/{pid}/drawings/{entry['id']}/read",
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        urllib.request.urlopen(request).close()
+
+        page.reload()
+        page.locator("#tabs a[data-tab=prepare]").click()
+        page.get_by_role("button", name="Allow AI for this project").click()
+        page.get_by_text("Not sent yet: it has no text of its own").wait_for(timeout=30000)
+        assert page.get_by_role("button", name="Look at it").count() == 1
+        page.get_by_role("button", name="It shows no prices: allow it").click()
+        page.get_by_text("A scan: looked at for prices.").wait_for(timeout=30000)
+        assert confirms and "shows no rates or amounts" in confirms[0]
+        page.get_by_text("9 question(s) to the AI at most").wait_for()
+        assert fake.questions == []
+
+        page.get_by_role("button", name="Prepare project").click()
+        page.get_by_role("heading", name="Review: 2 to decide").wait_for(timeout=60000)
+        assert [q.task for q in fake.questions] == ["tables", "structure", "structure"]
+        rows_shown = page.locator("table.ai-proposals tbody tr")
+        rows_shown.filter(has_text="F1: footing").get_by_role("button", name="Accept").click()
+        page.get_by_text("Names, tags, marks and schedule rows are on the drawing now").wait_for(
+            timeout=30000
+        )
+        page.get_by_text("No footing marked F1 is in the model yet").wait_for()
+        (entry,) = _api(base, f"/api/projects/{pid}")["meta"]["drawings"]
+        assert [r["tag"] for r in entry["ai_rows"]] == ["F1"]
+        assert entry["ai_scan"]["revision"] == 1
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()

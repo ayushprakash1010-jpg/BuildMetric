@@ -10,7 +10,7 @@ from pydantic import TypeAdapter
 
 from buildmetric.app.store import Store
 from buildmetric.drawing.extract import extract_drawing
-from buildmetric.drawing.models import DrawingExtraction
+from buildmetric.drawing.models import DrawingExtraction, TranscribedRow
 from buildmetric.geometry.models import DrawingEdit
 
 #: Edits kept with one drawing.
@@ -28,7 +28,10 @@ def extract_with_entry(
     known_ratio: Any = _UNSET,
     region: Any = _UNSET,
     boundaries: Any = _UNSET,
+    transcribed: Any = _UNSET,
 ) -> DrawingExtraction:
+    """Reads the drawing with what is kept with it; an argument given replaces that (a new
+    revision is read without the rows transcribed from the old one)."""
     choice = entry.get("scale") or {}
     manual = choice.get("source") in ("points", "ratio")
     how = (
@@ -39,6 +42,7 @@ def extract_with_entry(
     ratio_val = entry.get("known_ratio") if known_ratio is _UNSET else known_ratio
     region_val = entry.get("region") if region is _UNSET else region
     bounds_val = entry.get("boundaries") if boundaries is _UNSET else boundaries
+    rows_val = entry.get("ai_rows") if transcribed is _UNSET else transcribed
     return extract_drawing(
         path,
         page,
@@ -51,6 +55,7 @@ def extract_with_entry(
         region=tuple(region_val) if region_val else None,
         edits=[_EDIT.validate_python(e) for e in entry.get("edits") or []],
         kind=entry.get("kind", "architectural"),
+        transcribed=[TranscribedRow.model_validate(r) for r in rows_val or []],
     )
 
 

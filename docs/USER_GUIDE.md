@@ -642,6 +642,10 @@ What is sent:
 - pictures of the parts of a plan with unnamed rooms or untagged openings, twice: as drawn, and
   with the reader's own marks;
 - a picture of a door and window schedule the reader could not read;
+- on a structural drawing, a picture of each footing, column, beam or slab schedule the reader did
+  not read in full, and pictures of members found without a mark, with our labels on them;
+- of a sheet with no text to read (a scan, or a schedule drawn as lines), a picture of the whole
+  sheet with a lettered grid on it, to find its schedules; then each schedule found, twice;
 - a picture of each other page of an uploaded PDF that is not in the project yet, its title block
   included;
 - the words of the general notes;
@@ -649,8 +653,15 @@ What is sent:
   buttons below, room names and layer names.
 
 Never sent: quantities, rates and amounts. A page whose text has rate and amount columns is never
-sent, nor is another page without text of its own (a scan), because it cannot be checked for
-prices. Sums of money inside a description are blanked.
+sent. Sums of money inside a description are blanked.
+
+A drawing without text of its own (a scan, or text drawn as lines) cannot be checked for prices
+by BuildMetric. Its steps say **Not sent yet**: press **Look at it**, look at the whole page, and
+if it shows no rates or amounts press **It shows no prices: allow it**. That holds for this
+revision only: a new revision must be looked at again, and **Take back** withdraws it. If
+Tesseract is installed (see *Text drawn as lines*), the page is also read on this computer first,
+and it is not sent if its text looks like rates and amounts. Another page of an uploaded PDF that
+has no text is still never sent.
 
 ### A run
 
@@ -677,19 +688,35 @@ Each proposal shows its place cut out of the drawing. **Show on drawing** opens 
 
 Accepting does what you would do by hand:
 
-- a room name or a tag goes onto the drawing: apply the drawing to its level (again) to bring it
-  into the model;
+- a room name, a tag, a member's mark or a structural schedule row goes onto the drawing: apply
+  the drawing to its level (again) to bring it into the model. A schedule row's sizes and bars
+  are read from what the AI copied by BuildMetric's own parser, as if the drawing had printed
+  them; bar lengths and weights are worked out by BuildMetric only. If the members of an accepted
+  row are not in the model yet, the tab says which layout to apply first;
 - a schedule row, a height from the notes or an item's calculator goes into the model. A height is
   set only where none is set;
 - a page is added to the drawings: press **Prepare project** again to read it.
 
 Everything accepted keeps a **Review note**, and every line measured from it stays NEEDS REVIEW
-until you clear that note in its table (Project, Rooms, Openings or BOQ items). Clear it once you
-have checked the value on the drawing.
+until you clear that note in its table (Project, Rooms, Openings, Structure or BOQ items). Clear it
+once you have checked the value on the drawing. A footing or column type, footing, column, beam or
+slab drafted from an accepted row or mark has the note too, and so do the bar groups of that
+member.
 
 *Not a room*, *looks like a window* and *may not be an opening* are advice only: nothing changes.
-What the AI did not answer is listed under **Not read: enter these by hand**. Plans that are scans
-and structural drawings are not read by AI.
+What the AI did not answer is listed under **Not read: enter these by hand**.
+
+Rows accepted from a structural schedule belong to the revision they were read from. When you
+upload a new revision they are not carried over (the revision panel says how many); press
+**Prepare project** again to read the new one.
+
+### Scans
+
+Nothing on a scan is measured from the picture. Set its scale on the Drawings tab (two points a
+known distance apart) and trace its rooms, walls and openings there (**draw room**, **draw
+wall**, **draw opening**; on a structural scan, **draw footing**, **draw column**, **draw beam**).
+Only what you traced is named, tagged or marked by the AI. A size printed in a room is used only
+to check the size you traced; a traced room with no printed size is listed under **Not read**.
 
 ### The three buttons
 

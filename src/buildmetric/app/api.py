@@ -49,6 +49,7 @@ from buildmetric.ai import (
     suggest_layer_roles,
     suggest_room_finishes,
 )
+from buildmetric.ai import copilot as copilot_ai
 from buildmetric.ai.check import plan_check
 from buildmetric.ai.client import Client
 from buildmetric.ai.prepare import plan_run
@@ -68,6 +69,7 @@ from buildmetric.app.auth import (
 )
 from buildmetric.app.checker import run_checks
 from buildmetric.app.checker import view as check_view
+from buildmetric.app.copilot import Copilot, CopilotBusy
 from buildmetric.app.jobs import RunConflict, Runs
 from buildmetric.app.measure import take_off
 from buildmetric.app.prepare import Accepted, StoreBook, StoreProject, accept, view
@@ -470,6 +472,22 @@ class CheckSeen(BaseModel):
     keys: Annotated[list[str], Field(min_length=1, max_length=2000)]
     seen: bool
     note: Annotated[str | None, Field(max_length=400)] = None
+
+
+class CopilotAsk(BaseModel):
+    """A question to the copilot, in a conversation or to start one."""
+
+    model_config = ConfigDict(extra="forbid")
+    question: Annotated[str, Field(min_length=1, max_length=copilot_ai.MAX_QUESTION)]
+    conversation: Annotated[str | None, Field(max_length=60)] = None
+
+
+class CopilotDecision(BaseModel):
+    """Changes the copilot proposed that a person applies, or dismisses."""
+
+    model_config = ConfigDict(extra="forbid")
+    keys: Annotated[list[str], Field(min_length=1, max_length=copilot_ai.MAX_CHANGES * 4)]
+    apply: bool
 
 
 class SignIn(BaseModel):
@@ -1972,6 +1990,80 @@ def create_app(
         else:
             store.audit(pid, "check findings brought back", texts)
         return _check_view(pid)
+
+    # -- the copilot -------------------------------------------------------------------------------
+
+    copilot = Copilot(store)
+    app.state.copilot = copilot
+
+    def _copilot_view(pid: str, cid: str | None = None) -> dict[str, Any]:
+        """The conversations, the one asked for, and what the AI helper may do here."""
+        conversation = None
+        if cid is not None:
+            try:
+                conversation = copilot.conversation(pid, cid)
+            except NotFound as exc:
+                raise HTTPException(404, "No such conversation.") from exc
+        return {
+            "ai": {
+                "enabled": ai_on,
+                "consent": store.ai_consent(pid),
+                "model": load_settings(data_dir).model,
+                "requests_last_day": len(store.ai_requests(pid, _now())),
+            },
+            "asking": copilot.asking(pid),
+            "conversations": copilot.conversations(pid),
+            "conversation": conversation,
+        }
+
+    @app.get("/api/projects/{pid}/copilot", dependencies=[need("project.read")])
+    def copilot_list(pid: str) -> dict[str, Any]:
+        """The project's conversations with the copilot. Nothing is sent by this."""
+        store.meta(pid)
+        return _copilot_view(pid)
+
+    @app.get("/api/projects/{pid}/copilot/{cid}", dependencies=[need("project.read")])
+    def copilot_open(pid: str, cid: str) -> dict[str, Any]:
+        store.meta(pid)
+        return _copilot_view(pid, cid)
+
+    @app.post("/api/projects/{pid}/copilot", dependencies=[need("project.ai")])
+    def copilot_ask(pid: str, body: CopilotAsk, request: Request) -> dict[str, Any]:
+        """Asks the copilot; it answers in the background (poll the conversation). What it
+        proposes changes nothing until a person applies it."""
+        gateway = _gateway(pid)
+        question = " ".join(body.question.split())
+        if not question:
+            raise HTTPException(400, "Ask a question.")
+        try:
+            conversation = copilot.ask(pid, body.conversation, question, by(request), gateway)
+        except CopilotBusy as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except NotFound as exc:
+            raise HTTPException(404, "No such conversation.") from exc
+        store.audit(pid, "Copilot asked", question[:200])
+        return _copilot_view(pid, conversation["id"])
+
+    @app.post("/api/projects/{pid}/copilot/{cid}/decide", dependencies=[need("project.edit")])
+    def copilot_decide(
+        pid: str, cid: str, body: CopilotDecision, request: Request
+    ) -> dict[str, Any]:
+        """Applies or dismisses changes the copilot proposed (a person's click). Nothing is
+        sent by this."""
+        store.meta(pid)
+        try:
+            done = copilot.decide(pid, cid, list(dict.fromkeys(body.keys)), body.apply, by(request))
+        except NotFound as exc:
+            raise HTTPException(404, "A change is not in this conversation: reload.") from exc
+        return {
+            **_copilot_view(pid, cid),
+            "done": {
+                "applied": done.applied,
+                "refused": done.refused,
+                "model_changed": done.model_changed,
+                "drawings": done.drawings,
+            },
+        }
 
     # -- estimates of several blocks -----------------------------------------------------------
 

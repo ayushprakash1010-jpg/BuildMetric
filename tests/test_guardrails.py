@@ -200,3 +200,43 @@ def test_the_checker_only_reads():
             and node.value.id == "store"
         }
         assert used <= reads, (name, used - reads)
+
+
+def _store_calls(node: ast.AST) -> set[str]:
+    """What a piece of code calls on a store (``store.x`` or ``self._store.x``)."""
+    out = set()
+    for n in ast.walk(node):
+        if not isinstance(n, ast.Attribute):
+            continue
+        owner = n.value
+        named = isinstance(owner, ast.Name) and owner.id == "store"
+        if named or (isinstance(owner, ast.Attribute) and owner.attr == "_store"):
+            out.add(n.attr)
+    return out
+
+
+def test_asking_the_copilot_only_reads():
+    """The copilot (Phase 4) answers by reading the project; what it proposes changes nothing.
+    Only ``apply_changes`` writes, called only from ``Copilot.decide`` (a person's click, through
+    a route that needs ``project.edit``); the worker keeps only the conversation."""
+    tree = ast.parse((PACKAGE / "app" / "copilot.py").read_text(encoding="utf-8"))
+    top = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef | ast.FunctionDef)}
+    reads = {"baseline", "evidence", "extraction", "list_baselines", "meta", "model", "ruleset"}
+    assert _store_calls(top["StoreDesk"]) <= reads, _store_calls(top["StoreDesk"]) - reads
+    methods = {n.name: n for n in top["Copilot"].body if isinstance(n, ast.FunctionDef)}
+    kept = {"copilot_conversation", "copilot_conversations", "save_copilot_conversation"}
+    for name in ("_work", "ask", "conversation", "conversations"):
+        assert _store_calls(methods[name]) <= kept | {"audit"}, name
+    callers = {
+        name
+        for name, node in {**{k: v for k, v in top.items() if k != "Copilot"}, **methods}.items()
+        for n in ast.walk(node)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "apply_changes"
+    }
+    assert callers == {"decide"}
+    api = (PACKAGE / "app" / "api.py").read_text(encoding="utf-8")
+    assert api.count("copilot.decide(") == 1
+    assert '"/api/projects/{pid}/copilot/{cid}/decide", dependencies=[need("project.edit")]' in api
+    # The AI side never reaches the store, the model's files or a drawing.
+    ai_side = ast.parse((PACKAGE / "ai" / "copilot.py").read_text(encoding="utf-8"))
+    assert _store_calls(ai_side) == set()

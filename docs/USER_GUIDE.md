@@ -691,7 +691,12 @@ What is sent:
 - only when you press **Check with AI** on the Check tab (see *Checking with AI* below): each BOQ
   item's number, unit and description, the calculator, finish and selectors that measure it, and
   **the quantities and line statuses BuildMetric computed for it** (by level); and parts of applied
-  plans with the room names and tags no text on them confirms.
+  plans with the room names and tags no text on them confirms;
+- only when you ask the **Copilot** a question (see *The copilot* below): an overview of the
+  project (levels, rooms, opening types, BOQ items with their totals and statuses, the counts of
+  the check's findings, the drawings), what your question names (an entry, an item, a line with
+  its dimensions and quantity, the rules it used, a drawing's spaces and openings as read) and the
+  conversation's last three questions and answers. Text only: never a picture.
 
 Never sent: rates, amounts, an agreement's quantities, or a page whose text has rate and amount
 columns. Preparing a project sends no quantity at all. Sums of money inside a description are
@@ -792,9 +797,44 @@ description, a calculator that measures the item already, a name printed in anot
 aside, and the step says which. When what a doubt was about changes (the item, its quantity, the
 model value, the drawing), it moves under **AI doubts that no longer fit**.
 
+### The copilot
+
+The **Copilot** button at the bottom right of a project's pages opens a drawer beside the page;
+it stays open as you move between the tabs. Ask about the open project in plain words:
+
+- *Why is ML-00012 NEEDS REVIEW?*, *How was item 3 calculated?*, *Why wasn't opening GF-D1
+  deducted?*: BuildMetric looks up what the question names (a line, an item, a room, an opening, a
+  level, a drawing's S5 or O7) and sends it with an overview of the project. Most questions take
+  one request; when the AI needs more (a list of rooms, the rules on skirting) BuildMetric looks
+  it up and asks once more, two requests at most. A question asked before, on the same data, is
+  answered again without sending anything.
+- *Which rooms have no skirting?*: the AI names the list, and BuildMetric filters the model itself
+  and shows its own rows under the answer. Click a row to open it.
+- The buttons under an answer open what it rests on: the line in the Takeoff tab, the item's
+  lines, the entry's row, the drawing. An entry the AI named that BuildMetric did not send is left
+  out and said so.
+- A figure in the answer that stands nowhere in what was sent is pointed out in orange: the AI is
+  told never to work a quantity out, and every quantity is BuildMetric's.
+
+Ask for a change too: *Set the plaster height to 3000 on GF*, *Make the store 5800 long*, *Name
+space S5 STORE*, *Tag opening O7 D3*. BuildMetric checks each change (the entry, the field, the
+value, sizes in mm) and shows it under the answer as **Proposed**, with a warning when a value is
+unusual. Nothing changes until someone who may edit the project presses **Apply** (or **Apply
+all**); **Dismiss** drops it. A change whose entry has changed since is not applied: ask again.
+An applied field gets a **Review note** ("Changed through the copilot …"), so its lines stay NEEDS
+REVIEW until you clear the note. A name or a tag goes onto the drawing, as one accepted on the
+Prepare tab does: apply the drawing to its level again to bring it into the model. What cannot be
+changed this way (a name or an id, an entry's whole list) is set aside with the reason; change it
+on its tab.
+
+With sign-in on, owners and estimators ask and apply. Reviewers read the conversations but do not
+ask (they may not use the AI helper) or apply changes. Each answer shows what was sent and how many
+requests it took; the footer shows the requests of the last 24 hours for the project. One
+question of a project is answered at a time.
+
 ### What is kept
 
-The project keeps what the AI answered, each run (checks included), your decisions, and a log of every request (its
+The project keeps what the AI answered, each run (checks included), the copilot's conversations, your decisions, and a log of every request (its
 time, kind and size, not its content). They are included in backups. `BUILDMETRIC_AI=off` turns the
 helper off for the whole server.
 

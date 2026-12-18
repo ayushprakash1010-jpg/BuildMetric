@@ -97,7 +97,7 @@ Built:
   - extra-line editors and bulk wall heights;
   - rule-set confirmation (an edited rule set has its own id and `based_on`);
   - a marked-up drawing PDF and a Trace sheet;
-- an optional Gemini AI helper that only suggests (the AI engine, Phases 1-3, below);
+- an optional Gemini AI helper that only suggests (the AI engine, Phases 1-4, below);
 - a benchmark comparison, whole items or one floor (`--floor GF`), and line by line
   (`--report out.md`);
 - estimates of several blocks (M7a-1, command line):
@@ -455,7 +455,28 @@ Built:
     finding keeps its key. Routes `GET .../check`, `GET .../check/plan`, `POST .../check/ai`,
     `POST .../check/ai/resume`, `PUT .../check/seen`; the **Check** tab (after Takeoff) with jumps
     to the drawing, the item's lines and the entry's row, and what was not checked.
-  Not started: the copilot and learning (Phases 4-5).
+- The AI engine, Phase 4 (the project copilot; the same model and free tier):
+  - `ai/copilot.py` (`answer`: code looks up what the question names (`named`: lines, items,
+    entries, a drawing's shapes and room names) and sends it with an overview; the AI answers or
+    names up to `MAX_LOOKUPS` lookups (entry, item, line, list, rules, findings, changes,
+    drawing), which code runs before asking once more: two requests at most, `without_prices` on
+    every part, no picture). Code checks the answer: cites only of what was sent
+    (`cites_dropped`), figures not in what was sent (`unsupported_figures`), lists the AI wants
+    shown run by code (`shown`), changes checked by the `Desk` (`set` of a scalar field of an
+    `EDITABLE` entry, `finishes.<kind>`, `name_space`, `tag_opening`) and never applied;
+  - `app/copilot.py`: `StoreDesk` (the project read once per question: model, the reviewed
+    takeoff, `run_checks`, the rule set without `amounts.*`, readings, the latest baseline;
+    nothing of an estimate), `Copilot` (one worker thread; conversations in
+    `projects/<pid>/ai/copilot/<id>.json` through `Store.copilot_conversation(s)`; a turn left
+    `asking` by a restart shows `interrupted`) and `apply_changes` (only from `Copilot.decide`:
+    a field only if it is as proposed, with a `review_note`; names and tags through
+    `prepare.accept(note=, reason=)` as drawing edits whose note starts with `notes.FROM_DRAWING`);
+  - routes `GET .../copilot`, `GET .../copilot/{cid}` (`project.read`), `POST .../copilot`
+    (`project.ai`, consent, 409 while one question of the project is answered) and
+    `POST .../copilot/{cid}/decide` (`project.edit`); the **Copilot** drawer (a launcher at the bottom
+    right, open across the tabs; cites open the line, item, row or drawing); `tests/test_copilot.py`, guardrail
+    `test_asking_the_copilot_only_reads`.
+  Not started: learning (Phase 5).
 
 Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
 read from sections or plans (only schedules are read). Phase 10 is built: M10a and M10c–M10i;
@@ -600,6 +621,8 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
     background runs (preparing and checking); `reading.py`: reading a stored drawing again with
     everything kept with it; `checker.py`: the check before issue (findings by code, the AI's
     doubts merged); `measure.py`: the project's takeoff as the routes and the checker run it;
+    `copilot.py`: the copilot's view of a project, its conversations and worker, and applying
+    the changes a person chose;
   - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.

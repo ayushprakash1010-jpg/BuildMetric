@@ -77,9 +77,11 @@ _DRAWING_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")
 _HISTORY_RE = re.compile(r"\d{8}T\d{6}-\d{3}-[a-z0-9-]{1,40}")
 _BASELINE_RE = re.compile(r"\d{8}T\d{6}-[a-z0-9-]{1,48}")
 _EXPORT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,120}")
-#: Keys kept in ``blobs``: drawings, what is made from them, and exported workbooks.
 #: Where the runs of each purpose of the AI helper are kept.
 _RUN_FOLDERS = {"prepare": "runs", "check": "checks"}
+#: A copilot conversation's id: when it was started, and a few random letters.
+_CONVERSATION = re.compile(r"\d{8}T\d{12}-[0-9a-f]{6}")
+#: Keys kept in ``blobs``: drawings, what is made from them, and exported workbooks.
 _BLOB_KEY = re.compile(r"(?:projects/[^/]+/(?:drawings|exports)|estimates/[^/]+/exports)/")
 #: Snapshots kept per project; the oldest are removed beyond this.
 MAX_SNAPSHOTS = 200
@@ -349,6 +351,43 @@ class Store:
             for day in (since, now)
         ]
         return [e for log in logs for e in log if datetime.fromisoformat(e["at"]) > since]
+
+    # -- the copilot's conversations -------------------------------------------------------------
+
+    def copilot_conversations(self, pid: str, limit: int = 30) -> list[dict[str, Any]]:
+        """The latest conversations first, each in brief (id, title, who started it, when, and
+        how many questions it holds)."""
+        prefix = f"{self._project(pid)}/ai/copilot"
+        names = sorted((info.name for info in self._files(prefix)), reverse=True)[:limit]
+        out = []
+        for name in names:
+            found = self._json(f"{prefix}/{name}", None)
+            if not isinstance(found, dict):
+                continue
+            turns = found.get("turns") or []
+            out.append(
+                {
+                    "id": found.get("id"),
+                    "title": found.get("title"),
+                    "started": found.get("started"),
+                    "by": found.get("by"),
+                    "questions": len(turns),
+                    "last": (turns[-1].get("at") if turns else found.get("started")),
+                }
+            )
+        return out
+
+    def copilot_conversation(self, pid: str, cid: str) -> dict[str, Any] | None:
+        if not _CONVERSATION.fullmatch(cid):
+            return None
+        return self._json(f"{self._project(pid)}/ai/copilot/{cid}.json", None)
+
+    def save_copilot_conversation(self, pid: str, conversation: dict[str, Any]) -> None:
+        cid = str(conversation.get("id"))
+        if not _CONVERSATION.fullmatch(cid):
+            raise ValueError(f"not a conversation id: {cid!r}")
+        with _AI_LOCK:
+            self._put_json(f"{self._project(pid)}/ai/copilot/{cid}.json", conversation)
 
     # -- the check before issue ------------------------------------------------------------------
 

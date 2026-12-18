@@ -30,6 +30,7 @@ CalculatorName = Literal[
     "wall_plaster",
     "wall_paint",
     "ceiling_plaster",
+    "ceiling_paint",
     "external_plaster",
     "external_paint",
     "brickwork",
@@ -54,6 +55,7 @@ CalculatorName = Literal[
     "reinforcement",
     "manual",
     "derived",
+    "same_as",
 ]
 
 #: Calculators that measure footings; they select footing types by ``tags`` (None: all).
@@ -96,6 +98,7 @@ ROOM_CALCULATORS: tuple[str, ...] = (
     "wall_plaster",
     "wall_paint",
     "ceiling_plaster",
+    "ceiling_paint",
 )
 
 _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
@@ -105,6 +108,7 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "wall_plaster": frozenset({Unit.SQM}),
     "wall_paint": frozenset({Unit.SQM}),
     "ceiling_plaster": frozenset({Unit.SQM}),
+    "ceiling_paint": frozenset({Unit.SQM}),
     "external_plaster": frozenset({Unit.SQM}),
     "external_paint": frozenset({Unit.SQM}),
     "brickwork": frozenset({Unit.CUM, Unit.SQM}),
@@ -133,6 +137,8 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "manual": frozenset(Unit),
     #: Lines from other items' totals, in this item's unit (the same unit as theirs).
     "derived": frozenset(Unit),
+    #: The lines of another item (``same_as``), in its unit.
+    "same_as": frozenset(Unit),
 }
 #: Calculator -> units it can produce.
 ALLOWED_UNITS = _ALLOWED_UNITS
@@ -268,10 +274,20 @@ class ItemExtraLine(ExtraLine):
     group: str | None = None
 
 
+#: The unit changes a derived line may make, by its ``thickness_mm`` as B: an area times a
+#: thickness is a volume (a floor's sub-base from the flooring), a length times a width an area
+#: (a damp-proof course from the walls' length). No other unit is ever converted.
+DERIVED_UNIT_CHANGES: frozenset[tuple[Unit, Unit]] = frozenset(
+    {(Unit.SQM, Unit.CUM), (Unit.RMT, Unit.SQM)}
+)
+
+
 class DerivedLine(_Strict):
     """A line whose L is the total of another BOQ item, or of one group of its lines: filling
     as the excavation less the concrete placed in it, an "extra for" item on the quantity of
-    the item it is extra to. ``factor`` is the line's Nos: -1 to deduct, 0.25 for a share."""
+    the item it is extra to. ``factor`` is the line's Nos: -1 to deduct, 0.25 for a share.
+    ``thickness_mm`` is the line's B, and only where it changes the unit (see
+    ``DERIVED_UNIT_CHANGES``): Nos x L (the total, in m2) x B (the thickness, in m) = m3."""
 
     description: str
     level: str
@@ -282,6 +298,8 @@ class DerivedLine(_Strict):
     #: A group of this item's lines that the derived line belongs to.
     group: str | None = None
     note: str | None = None
+    #: B of the line (mm), turning the total's unit into this item's: Sqm -> Cum, Rmt -> Sqm.
+    thickness_mm: PositiveInt | None = None
 
     @model_validator(mode="after")
     def _factor_not_zero(self) -> DerivedLine:
@@ -957,6 +975,9 @@ class BoqItem(_Strict):
     extra_lines: list[ItemExtraLine] = Field(default_factory=list)
     #: Lines from other items' totals (see DerivedLine).
     derived: list[DerivedLine] = Field(default_factory=list)
+    #: calculator same_as: the item whose lines this item measures too, line for line (a
+    #: primer or putty under a paint, a ceiling paint over the ceiling plaster), in its unit.
+    same_as: BoqCode | None = None
     #: A doubt about how the item is measured (e.g. its calculator was chosen by AI and
     #: accepted): its lines are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
@@ -1002,10 +1023,23 @@ class BoqItem(_Strict):
             raise ValueError(f"BOQ item {self.code}: a manual item needs 'extra_lines'")
         if self.calculator == "derived" and not self.derived:
             raise ValueError(f"BOQ item {self.code}: a derived item needs 'derived' lines")
-        if any(part.calculator in ("manual", "derived") for part in self.also):
+        if self.calculator == "same_as":
+            if self.same_as is None:
+                raise ValueError(
+                    f"BOQ item {self.code}: a same_as item needs 'same_as', the item whose lines "
+                    "it measures"
+                )
+            if self.also:
+                raise ValueError(
+                    f"BOQ item {self.code}: a same_as item measures as its item does; it has no "
+                    "'also' parts"
+                )
+        elif self.same_as is not None:
+            raise ValueError(f"BOQ item {self.code}: 'same_as' applies to calculator same_as only")
+        if any(part.calculator in ("manual", "derived", "same_as") for part in self.also):
             raise ValueError(
-                f"BOQ item {self.code}: a part cannot be manual or derived; give the item "
-                "extra or derived lines"
+                f"BOQ item {self.code}: a part cannot be manual, derived or same_as; give the "
+                "item extra or derived lines"
             )
         if self.levels is not None and len(set(self.levels)) != len(self.levels):
             raise ValueError(f"BOQ item {self.code}: a level is listed twice in 'levels'")
@@ -1202,14 +1236,46 @@ class ProjectModel(_Strict):
                         f"BOQ item {item.code}: derived line '{line.description}' is from the "
                         "item itself"
                     )
-                elif source.unit != item.unit:
+                elif line.thickness_mm is None and source.unit != item.unit:
+                    change = (source.unit, item.unit) in DERIVED_UNIT_CHANGES
                     problems.append(
                         f"BOQ item {item.code}: derived line '{line.description}' is from item "
                         f"{source.code} in {source.unit.value}, not {item.unit.value}"
+                        + (" (give its thickness_mm to turn one into the other)" if change else "")
+                    )
+                elif line.thickness_mm is not None and (
+                    (source.unit, item.unit) not in DERIVED_UNIT_CHANGES
+                ):
+                    problems.append(
+                        f"BOQ item {item.code}: derived line '{line.description}' has a "
+                        f"thickness_mm, which turns only Sqm into Cum or Rmt into Sqm; item "
+                        f"{source.code} is in {source.unit.value} and this item in "
+                        f"{item.unit.value}"
+                    )
+            if item.same_as is not None:
+                source = items.get(item.same_as)
+                if source is None:
+                    problems.append(
+                        f"BOQ item {item.code}: same_as names unknown item '{item.same_as}'"
+                    )
+                elif source.code == item.code:
+                    problems.append(f"BOQ item {item.code}: same_as names the item itself")
+                elif source.unit != item.unit:
+                    problems.append(
+                        f"BOQ item {item.code}: same_as item {source.code} is in "
+                        f"{source.unit.value}, not {item.unit.value}"
+                    )
+                elif any(p.calculator == "reinforcement" for p in source.parts()):
+                    problems.append(
+                        f"BOQ item {item.code}: same_as item {source.code} weighs reinforcement, "
+                        "which is billed once (by the bar bending schedule's diameters)"
                     )
         cycle = _derivation_cycle(self.boq_items)
         if cycle:
-            problems.append("BOQ items derive from one another in a circle: " + " -> ".join(cycle))
+            problems.append(
+                "BOQ items derive from one another (or measure as one another) in a circle: "
+                + " -> ".join(cycle)
+            )
 
         if problems:
             raise ValueError("invalid building model:\n  - " + "\n  - ".join(problems))
@@ -1217,9 +1283,10 @@ class ProjectModel(_Strict):
 
 
 def _derivation_cycle(items: list[BoqItem]) -> list[str]:
-    """Item codes of a circle of derived lines (a -> b -> a), or [] when there is none. Only
-    items that exist are followed (an unknown item is reported on its own)."""
-    deps = {i.code: [d.from_item for d in i.derived if d.from_item != i.code] for i in items}
+    """Item codes of a circle of derived lines and same_as items (a -> b -> a), or [] when
+    there is none. Only items that exist are followed (an unknown item is reported on its
+    own)."""
+    deps = {i.code: [c for c in item_sources(i) if c != i.code] for i in items}
     state: dict[str, int] = {}  # 1: on the current path, 2: done
     path: list[str] = []
 
@@ -1241,6 +1308,15 @@ def _derivation_cycle(items: list[BoqItem]) -> list[str]:
         if state.get(code) is None and (found := visit(code)):
             return found
     return []
+
+
+def item_sources(item: BoqItem) -> list[str]:
+    """The items an item is measured from: those its derived lines take totals of, and the item
+    it measures the same as."""
+    return [
+        *(d.from_item for d in item.derived),
+        *([item.same_as] if item.same_as is not None else []),
+    ]
 
 
 def _require_unique(problems: list[str], what: str, values: list[str]) -> None:

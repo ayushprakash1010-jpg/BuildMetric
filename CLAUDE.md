@@ -3,7 +3,8 @@
 Design reference: `docs/BUILDMETRIC_TECHNICAL_PLAN.md` (v0.1); user guide: `docs/USER_GUIDE.md`.
 Built:
 - the takeoff engine and Excel output: flooring, skirting, wall plaster and paint, dado tiles,
-  ceiling plaster (with beam sides), external plaster, brickwork, and door/window shutters,
+  ceiling plaster and ceiling paint (with beam sides), external plaster, brickwork, and
+  door/window shutters,
   frames and counts; one BOQ item can measure with several calculators (`also` parts);
 - line forms beyond Nos x L x B x H (`LineForm`: perimeter, u_section, two_sides, frustum,
   circle_area, circumference), each with its own Excel formula; derived lines (L = another
@@ -467,6 +468,33 @@ Built:
     finding, never added; pairs that cannot be set over one another are in `not_checked`.
   - Not read, waiting on sample drawings (no heuristics): staircases, lintels, chajjas,
     parapets, L-/T-shaped columns, shear walls.
+- Takeoff calculators, `same_as`, unit-changing derived lines and lifts (M15; preset 0.9.0, every
+  existing rule unchanged, so earlier takeoffs measure alike):
+  - `ceiling_paint` (`ROOM_CALCULATORS`, Sqm): `takeoff/ceiling.py` for both ceiling items, each
+    reading its own block (`RULE_BLOCK`: `ceiling`, `ceiling_paint`); `RuleSet.ceiling_paint`
+    (`CeilingRules`, optional, so `same_rules` leaves it out of older rule sets; preset a DRAFT
+    mirror of the plaster's beam sides, cited "confirm with engineer"); `BEAM_NOT_MEASURED` /
+    `BEAM_SIDES_NOT_MEASURED` know it; words in `ai/checks._BY_WORDS` (after `wall_paint`, so
+    "walls and ceilings" stays wall paint), `ai/tasks` guide, app.js lists and a typical item;
+  - `same_as` (calculator and `BoqItem.same_as`): the source item's result lines copied by
+    `LineFactory.same` (quantity worked out again at the item's places, note "As item X.",
+    its own `levels`, extra and derived lines); `model/building.item_sources` gives
+    `_in_dependency_order` and `_derivation_cycle` both dependencies; refused: unknown, itself,
+    another unit, a reinforcement source, `also` parts, `same_as` on another calculator; no
+    finish, so never `ITEMS_OVERLAP`; `checker._measured_by` follows the chain for the words
+    check; `fixes._ONLY` drops it on a switch; the BOQ tab's **Same as** column;
+  - `DerivedLine.thickness_mm` (B of the line, `mm_to_m`, through `line_quantity`), only for
+    `DERIVED_UNIT_CHANGES` (Sqm -> Cum, Rmt -> Sqm) and required for them; the workbook writes
+    it as B (`PRODUCT(D:G)`); the derived-lines editor's **Thickness (mm)**. Floor PCC,
+    filling, anti-termite, DPC and roof waterproofing are documented as derived or manual items
+    (no `floor_pcc` calculator; floor PCC words still name none); parapets, chajjas, railings and
+    strip footings stay extra or manual lines (their junction rules await the engineer);
+  - `ExcavationRules.lift_stage_mm` (default None, no rule, the preset leaves it out with the
+    CPWD note in a comment): `footings.lifts` splits each depth from the ground down, the last
+    the rest, lines `..., lift n (a to b m)` in `lift_group(n)` ("Footings, lift n") with rule
+    ref `excavation.lift_stage_mm`, for extra-for-lift items derived by group;
+  - no second template profile (waits for a real department sheet). Tests:
+    `tests/test_m15_takeoff.py`.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

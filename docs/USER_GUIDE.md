@@ -399,8 +399,11 @@ The banner at the top lists what is still missing.
   structural drawings: the room, the length, the depth below the slab, and the sides exposed
   (2, or 1 for a beam along a wall face). Where the rule set says so, their sides are measured
   with the room's ceiling plaster: Nos = sides × beams × rooms of the row, × length × depth.
-  Their soffits are inside the room's L × B already. A beam in a room with no ceiling plaster
-  finish is reported.
+  Their soffits are inside the room's L × B already. A **ceiling paint** finish (`ceiling_paint`:
+  distemper, whitewash, emulsion on the ceiling) measures the same way, its beam sides by its
+  own rule (`ceiling_paint.measure_beam_sides`, a draft in the supplied rule set that mirrors the
+  plaster's: confirm it with the engineer). A beam in a room with neither a ceiling plaster nor
+  a ceiling paint finish is reported.
 - **Openings and Walls**: check the host wall, the rooms on either side and the wall thickness.
   In the opening types, set **Leaves** to 2 for a double door: items that count leaves use it.
   Walls are measured as brickwork unless you say otherwise. **Set the height or material of
@@ -476,6 +479,18 @@ The banner at the top lists what is still missing.
 
     The filling of the trenches is a derived item: the excavation, less the PCC bed, less the
     footing concrete (group `Footings`). Enter the foundation as a level of its own.
+
+    **Lifts** (optional): where the contract pays an "extra for every additional lift" (CPWD:
+    lifts of 1.5 m), set `excavation.lift_stage_mm` (for example `1500`) in your rule set, with
+    its source (for example "CPWD extra for every additional lift of 1.5 m - confirm clause
+    with engineer"). Each footing's excavation is then one line per stage from the ground down,
+    `Footing (FA), lift 1 (0 to 1.5 m)`, `lift 2 (1.5 to 3 m)`, `lift 3 (3 to 3.4 m)`, in the
+    groups `Footings, lift 1`, `Footings, lift 2`, ... Their depths add up to the footing's
+    depth exactly, and with `round_at: item_total` their volumes to the whole volume; with
+    `round_at: line` each lift is rounded as every line is. The extra-for-lift item is then
+    derived from those groups: factor 1 on lift 2, 2 on lift 3, and so on. The supplied rule
+    set leaves it out: one line per footing, as before (a derived line from group `Footings`
+    finds no such group once lifts are set, and says so).
   - **The frame** (columns, frame beams and slabs) is read from structural drawings too, or
     entered in the **Structure** tab or the model file (see `examples/sample_frame.yaml`):
     - a column schedule, `column_types` (width × depth, or a diameter), and `columns`: a count
@@ -598,6 +613,36 @@ The banner at the top lists what is still missing.
   not derive from one another in a circle. In the workbook the L cell refers to the other
   item's total cell. If that total has lines to review or missing, the derived line is marked
   NEEDS REVIEW; if the group does not exist, MISSING INFO.
+  - **Thickness (mm)** on a derived line is its B, and is allowed only where it changes the
+    unit: a total in Sqm into this item's Cum (m² × m), or a total in Rmt into Sqm (m × m).
+    Any other change is refused, and so is a thickness on a line whose unit does not change.
+    In the workbook B is the thickness and the quantity is `PRODUCT(D:G)` as on every line.
+- **Same as another item** (calculator `same_as`, the **Same as** column): the item measures
+  the lines of the item it names again, line for line, in the same unit: a primer or putty
+  under a paint, a ceiling paint over the ceiling plaster's rooms when the BOQ says so. Each
+  copied line keeps its dimensions, entities and status, and notes "As item 9.". Its
+  **Levels**, extra and derived lines apply as on any item. It is not a second item claiming
+  the same rooms, so no overlap is reported. The item it names must exist, be another item, in
+  the same unit, and not a reinforcement item (steel is billed once by its diameters); items
+  may not copy or derive from one another in a circle.
+- **Common items made from these** (every one a draft until the engineer confirms how the
+  contract measures it):
+  - *PCC 1:4:8 under floors* (sub-base): a derived item in Cum from the flooring item, factor
+    1, **Thickness** the bed's (75 mm: 23.040 m² × 0.075 = 1.728 m³). Floors laid without
+    that flooring (a store, a plinth protection) need their own lines.
+  - *Filling under floors / plinth filling*: as the sub-base, the thickness the filling's depth.
+  - *Anti-termite treatment*: a derived item in Sqm from the flooring (or the plinth area as
+    an extra line), no thickness; the treatment to the trenches as extra lines.
+  - *Damp-proof course*: a derived item in Sqm from an item in Rmt giving the walls' length at
+    plinth (a manual item, or extra lines), **Thickness** the wall's width. Doorways the DPC
+    does not run through are deducted by hand (negative extra lines).
+  - *Roof waterproofing*: extra lines with the roof's plan area (or a derived line, where the
+    engineer accepts another item's total as that area); the upturns at the parapet as extra
+    lines.
+  - *Parapets, chajjas, railings and grills, strip footings*: extra or manual lines (parapets
+    also as external faces; chajjas as slabs). Their corner and junction rules (centre-line
+    lengths of strip footings, parapet corners, chajja returns) are not built in: they wait on
+    the engineer, so each line says how it was worked out.
 - **Levels** of an item: an item measures every level unless its **Levels** column names some,
   such as the work up to plinth level in one item and above it in another. Enter the
   foundation and plinth as levels of their own for this. Extra and derived lines keep the
@@ -655,7 +700,7 @@ needs review or misses information, there is no error, and the rule set is confi
 prints with a page header such as `DRAFT: 114 of 114 line(s) not verified · 3 line(s) need review
 · rule set DRAFT_UNCONFIRMED`. The top of the Summary then says **Readiness** (the same open
 points) and **To issue** (what is left to do). Without them, the Summary states only the facts,
-for example `12 of 12 line(s) verified by a reviewer · rule set india_pwd_default@0.8.0 CONFIRMED
+for example `12 of 12 line(s) verified by a reviewer · rule set india_pwd_default@0.9.0 CONFIRMED
 by A. Engineer, EE on 2026-12-18`. BuildMetric never marks a workbook verified on its own: the
 verifications are a reviewer's, and the confirmation is the engineer-in-charge's. An estimate's
 workbook counts all its blocks, and the priced items whose review note is not cleared.
@@ -1070,11 +1115,13 @@ Rules such as these live in a rule set:
 - skirting at openings;
 - which openings in wall tiles are deducted, and whether their jambs are tiled;
 - which kinds of door or window frame have a sill member;
-- whether beam sides are measured with the ceiling plaster;
+- whether beam sides are measured with the ceiling plaster, and with the ceiling paint;
 - which openings are deducted from external plaster, by how much, and how deep their reveals
   are;
 - the working space round footing excavation, which member a column-beam-slab junction is
   measured with, and which faces of a member are formed (for the structural items to come);
+- whether footing excavation is measured in lifts, and how deep each lift is (left out of the
+  supplied rule set);
 - rounding: to how many decimals, and where. `round_at: line` (the default) rounds each line
   and adds up the rounded lines; `round_at: item_total` leaves the lines unrounded, as many
   sheets do for excavation and concrete, and rounds only the item total.
@@ -1521,13 +1568,14 @@ error to fix, not an empty list.
 - Automatic wall/opening takeoff from section drawings (elevation drawings propose exterior wall
   heights, stepped bays, gable peaks, and level datums for explicit confirmation before
   applying).
-- Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster (with
-  beam sides), external plaster & external paint, brickwork, door and window shutters, frames and fittings, and
+- Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster and
+  ceiling paint (with beam sides), external plaster & external paint, brickwork, door and window shutters, frames and fittings, and
   footings (excavation, PCC bed, concrete, formwork), the frame (columns, beams, slabs and
   lintels, concrete and formwork), and reinforcement (bar bending schedule and steel items).
   Footings, columns, frame beams and slabs, and the reinforcement written in their schedules,
   are read from structural drawings; lintels, staircases, edges and the extra for height are
-  entered in the Structure tab or the model file. Others are entered as manual items.
+  entered in the Structure tab or the model file. Others are entered as manual items, derived
+  items (with a thickness where the unit changes) or items the same as another.
 - Spaces that walls do not close are found only where an edge layer or a boundary line you
   draw closes them (see Boundary lines in section 2).
 - Beams are not read from drawings: enter them from the structural drawings under **Beams

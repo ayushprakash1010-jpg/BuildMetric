@@ -56,7 +56,7 @@ def test_a_draft_says_so_on_every_printed_page_and_atop_the_summary(tmp_path):
     summary = book["Summary"]
     # The heading and its rule-set warning stay where they were (A3); the readiness lines come
     # after them, before the facts.
-    assert summary["A3"].value.startswith("Rule set india_pwd_default@0.8.0 is DRAFT")
+    assert summary["A3"].value.startswith("Rule set india_pwd_default@0.9.0 is DRAFT")
     assert (summary["A5"].value, summary["A6"].value, summary["A8"].value) == (
         "Readiness",
         "To issue",
@@ -64,7 +64,7 @@ def test_a_draft_says_so_on_every_printed_page_and_atop_the_summary(tmp_path):
     )
     assert summary["B5"].value == (
         "DRAFT, not ready to issue: 1 of 1 line(s) not verified · rule set "
-        "india_pwd_default@0.8.0 DRAFT_UNCONFIRMED"
+        "india_pwd_default@0.9.0 DRAFT_UNCONFIRMED"
     )
     assert summary["B6"].value == (
         "Before issue: have a reviewer verify every line, have the engineer-in-charge confirm "
@@ -82,7 +82,7 @@ def test_verified_lines_under_a_confirmed_rule_set_make_no_draft(tmp_path):
     assert summary["A4"].value == "Readiness"
     # Facts only: who verified is the review's, who confirmed the rule set is named.
     assert summary["B4"].value == (
-        "1 of 1 line(s) verified by a reviewer · rule set india_pwd_default@0.8.0 CONFIRMED by "
+        "1 of 1 line(s) verified by a reviewer · rule set india_pwd_default@0.9.0 CONFIRMED by "
         "A. Engineer, EE on 2026-12-18 · no line needs review or misses information · no error"
     )
     assert "To issue" not in _facts(summary)
@@ -108,7 +108,7 @@ def test_one_open_point_is_enough_for_a_draft(tmp_path):
 def test_the_header_names_no_rule_set_and_stays_within_excels_limit():
     ready = takeoff_readiness(takeoff(MODEL))
     many = tuple(
-        (f"rule_set_{i:03d}_with_a_long_name@0.8.0", "DRAFT_UNCONFIRMED", None, None)
+        (f"rule_set_{i:03d}_with_a_long_name@0.9.0", "DRAFT_UNCONFIRMED", None, None)
         for i in range(30)
     )
     every = replace(

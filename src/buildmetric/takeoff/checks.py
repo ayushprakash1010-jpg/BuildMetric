@@ -280,26 +280,32 @@ def check_model(ctx: Context) -> list[Issue]:
             )
     for beam in model.beams:
         room = ctx.rooms[beam.room]
-        if not room.finishes.get("ceiling_plaster"):
+        if not (room.finishes.get("ceiling_plaster") or room.finishes.get("ceiling_paint")):
             issues.append(
                 Issue(
                     severity=Severity.WARNING,
                     code="BEAM_NOT_MEASURED",
                     message=f"Beam {beam.id} is in room {room.id}, which has no ceiling_plaster "
-                    "finish, so its sides are not measured.",
+                    "(or ceiling_paint) finish, so its sides are not measured.",
                     entities=[beam.id, room.id],
                 )
             )
-        elif rules.ceiling is not None and not rules.ceiling.measure_beam_sides:
-            issues.append(
-                Issue(
-                    severity=Severity.INFO,
-                    code="BEAM_SIDES_NOT_MEASURED",
-                    message=f"Beam {beam.id}: the rule set does not measure beam sides with the "
-                    "ceiling (ceiling.measure_beam_sides is false).",
-                    entities=[beam.id],
+            continue
+        for calculator, block, what in (
+            ("ceiling_plaster", rules.ceiling, "ceiling"),
+            ("ceiling_paint", rules.ceiling_paint, "ceiling_paint"),
+        ):
+            if room.finishes.get(calculator) and block is not None and not block.measure_beam_sides:
+                with_what = "ceiling" if what == "ceiling" else "ceiling paint"
+                issues.append(
+                    Issue(
+                        severity=Severity.INFO,
+                        code="BEAM_SIDES_NOT_MEASURED",
+                        message=f"Beam {beam.id}: the rule set does not measure beam sides with "
+                        f"the {with_what} ({what}.measure_beam_sides is false).",
+                        entities=[beam.id],
+                    )
                 )
-            )
 
     issues += _footing_checks(ctx, parts)
     issues += _frame_checks(ctx, parts)

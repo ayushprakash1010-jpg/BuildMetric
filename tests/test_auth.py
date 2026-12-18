@@ -818,7 +818,7 @@ def test_every_audit_line_says_who_when_signed_in(team):
         ("project created", "esha"),
     ]
     # The rule set says who vouches for it; the audit line, who recorded it.
-    assert audit[0]["detail"] == ["india_pwd_default@0.8.0 by A. Engineer, EE on 2026-12-09"]
+    assert audit[0]["detail"] == ["india_pwd_default@0.9.0 by A. Engineer, EE on 2026-12-09"]
 
 
 def test_audit_lines_are_as_before_with_sign_in_off(tmp_path):

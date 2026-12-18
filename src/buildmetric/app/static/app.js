@@ -3,8 +3,8 @@
 // Text from drawings, BOQ files and AI answers is untrusted: it is only ever inserted as text
 // nodes, never as HTML.
 
-const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster"];
-const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_paint", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "reinforcement", "manual", "derived"];
+const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster", "ceiling_paint"];
+const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_paint", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "reinforcement", "manual", "derived", "same_as"];
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "prepare", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "check", "changes", "history"];
@@ -5557,6 +5557,7 @@ const TYPICAL_ITEMS = [
   { description: "12 mm cement plaster to walls", unit: "Sqm", calculator: "wall_plaster", finish: "plaster12" },
   { description: "Acrylic emulsion paint to walls", unit: "Sqm", calculator: "wall_paint", finish: "emulsion" },
   { description: "6 mm cement plaster to ceiling", unit: "Sqm", calculator: "ceiling_plaster", finish: "plaster6" },
+  { description: "Distempering ceilings", unit: "Sqm", calculator: "ceiling_paint", finish: "distemper" },
   { description: "Cement plaster to external walls", unit: "Sqm", calculator: "external_plaster", finish: "external" },
   { description: "Weatherproof exterior paint to external walls", unit: "Sqm", calculator: "external_paint", finish: "ext_paint" },
   { description: "Brickwork in superstructure", unit: "Cum", calculator: "brickwork", material: "brick", thickness_mm: [230] },
@@ -5619,6 +5620,16 @@ function viewBoq() {
         { label: "Kinds", key: "kinds", parse: (v) => wordList(v.toLowerCase()), dropEmpty: true, width: 90, help: `Door/window items: kinds of opening (${KINDS.join(", ")})` },
         { label: "Frame (mm)", key: "frame_mm", type: "int", num: true, dropEmpty: true, width: 60, help: "Door/window items in Sqm: measure the shutter inside a frame this wide" },
         { label: "Diameters (mm)", key: "diameters", type: "intlist", dropEmpty: true, width: 80, help: "Reinforcement items (MT or Kg): the bar diameters this item weighs from the bar bending schedule, e.g. 10, 12; empty: every diameter" },
+        {
+          label: "Same as",
+          key: "same_as",
+          type: "select",
+          options: (row) => (m.boq_items || []).filter((i) => i !== row && i.code !== null).map((i) => [String(i.code), `${i.code} – ${(i.description ?? "").slice(0, 40)}`]),
+          placeholder: "—",
+          dropEmpty: true,
+          width: 120,
+          help: "Calculator same_as: this item measures the lines of that item again, line for line, in the same unit (a primer or putty under a paint, a ceiling paint over the ceiling plaster)",
+        },
         {
           label: "Count",
           type: "select",
@@ -5697,6 +5708,7 @@ function derivedEditor(item) {
     { label: "From item", key: "from_item", type: "select", options: others, required: true, width: 160 },
     { label: "From group", key: "from_group", dropEmpty: true, width: 100, help: "One group of that item's lines; empty for its whole total" },
     { label: "Factor", key: "factor", num: true, width: 60, help: "The line's Nos: -1 to deduct, 0.25 for a share", parse: (v) => (v === "" ? null : /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v) },
+    { label: "Thickness (mm)", key: "thickness_mm", type: "int", num: true, dropEmpty: true, width: 70, help: "The line's B, only where it changes the unit: an item in Sqm into this item's Cum (a sub-base under the flooring), or one in Rmt into Sqm" },
     { label: "Group", key: "group", dropEmpty: true, width: 90 },
     { label: "Note", key: "note", dropEmpty: true, width: 140 },
   ], {

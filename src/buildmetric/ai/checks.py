@@ -502,6 +502,7 @@ _MEMBERS: tuple[tuple[str, str], ...] = (
 _LEAN = r"1:4:8|1:5:10|1:3:6|levelling course|\bP\.?\s?C\.?\s?C\b"
 #: A sub-base under floors: no calculator measures it yet, so words of it point nowhere.
 _UNDER_FLOORS = r"\bfloors?\b|\bflooring\b|sub[-\s]?base|\bpaving\b"
+_CEILING_PAINT = r"\bdistemper|\bpaint|\bemulsion\b|\bwhite\s?wash|\bcolou?r\s?wash"
 #: What an item's own words say measures it, for the items that are not formwork or concrete,
 #: most particular first: (words that must all be there, calculator). A cross-check of the AI's
 #: choice, never a choice of its own.
@@ -514,6 +515,7 @@ _BY_WORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     ((r"\bplaster", r"\bceilings?\b|\bsoffits?\b"), "ceiling_plaster"),
     ((r"\bpaint|\bweather", r"\bexterior\b|\bexternal\b|\bouter\b"), "external_paint"),
     ((r"\bdistemper|\bpaint|\bemulsion\b", r"\bwalls?\b"), "wall_paint"),
+    ((_CEILING_PAINT, r"\bceilings?\b|\bsoffits?\b"), "ceiling_paint"),
     ((r"\bbrick\s?work\b|\bbrick masonry\b|\bblock\s?(?:work|masonry)\b",), "brickwork"),
     ((r"\bdoors?\b|\bwindows?\b|\bventilators?\b",), "openings"),
     ((r"\bplaster", r"\bwalls?\b"), "wall_plaster"),
@@ -680,7 +682,7 @@ def item_words(description: str, unit: str | None, calculator: str | None) -> Wo
 
 
 #: Calculators that need a selector (which openings) a part read from words cannot give.
-_SELECTED = frozenset({"openings", "brickwork", "manual", "derived"})
+_SELECTED = frozenset({"openings", "brickwork", "manual", "derived", "same_as"})
 
 
 def check_item(

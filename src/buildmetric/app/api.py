@@ -49,6 +49,7 @@ from buildmetric.ai import (
     suggest_layer_roles,
     suggest_room_finishes,
 )
+from buildmetric.ai.check import plan_check
 from buildmetric.ai.client import Client
 from buildmetric.ai.prepare import plan_run
 from buildmetric.app import auth as signin
@@ -65,7 +66,10 @@ from buildmetric.app.auth import (
     session_view,
     user_of,
 )
+from buildmetric.app.checker import run_checks
+from buildmetric.app.checker import view as check_view
 from buildmetric.app.jobs import RunConflict, Runs
+from buildmetric.app.measure import take_off
 from buildmetric.app.prepare import Accepted, StoreBook, StoreProject, accept, view
 from buildmetric.app.reading import MAX_EDITS, extract_with_entry, read_drawing, reading_fields
 from buildmetric.app.review import apply_block_reviews, apply_review, fingerprint, record
@@ -103,7 +107,7 @@ from buildmetric.model.migrations import SchemaVersionError
 from buildmetric.model.results import BlockResult, EstimateResult, Issue, TakeoffResult
 from buildmetric.rules import RuleSet, list_presets, load_ruleset
 from buildmetric.rules.ruleset import AmountRules
-from buildmetric.takeoff import combine_blocks, run_takeoff
+from buildmetric.takeoff import combine_blocks
 from buildmetric.takeoff.amounts import amount_rules_of, imported_amount
 from buildmetric.takeoff.changes import compare, freeze
 
@@ -456,6 +460,16 @@ class AiLook(BaseModel):
 class AiDecision(BaseModel):
     keys: Annotated[list[str], Field(min_length=1, max_length=2000)]
     accept: bool
+
+
+class CheckSeen(BaseModel):
+    """Findings of the check before issue a person sets aside (``seen``), with why; or brings
+    back."""
+
+    model_config = ConfigDict(extra="forbid")
+    keys: Annotated[list[str], Field(min_length=1, max_length=2000)]
+    seen: bool
+    note: Annotated[str | None, Field(max_length=400)] = None
 
 
 class SignIn(BaseModel):
@@ -1334,7 +1348,14 @@ def create_app(
         store.save_model(
             pid, draft.model, reason=f"drawing applied to {body.level}: {entry['filename']}"
         )
-        store.update_drawing(pid, did, level=body.level)
+        # What was applied: the check before issue finds a drawing read again since.
+        applied = {
+            "level": body.level,
+            "revision": int(entry.get("revision", 1)),
+            "reading": extraction.fingerprint(),
+            "at": _now().isoformat(timespec="seconds"),
+        }
+        store.update_drawing(pid, did, level=body.level, applied=applied)
         ids = _entity_ids(draft.model)
         evidence = {k: v for k, v in store.evidence(pid).items() if k in ids}
         page = entry.get("page", 0)
@@ -1850,6 +1871,107 @@ def create_app(
             pid, {key: {"decision": decision, "text": known[key].text} for key in keys}
         )
         return {**ai_view(pid), "done": done.model_dump(mode="json")}
+
+    # -- the check before issue ---------------------------------------------------------------
+
+    def _check_view(pid: str) -> dict[str, Any]:
+        checked = run_checks(store, pid, take_off(store, pid))
+        run, live = runs.latest(pid, "check")
+        out = check_view(store, pid, checked, run)
+        consent = store.ai_consent(pid)
+        only_ai = (
+            "BOQ descriptions against what measures them, the general notes against the "
+            "model, and names and tags that no text on a drawing confirms: only the AI's "
+            "check reads these"
+        )
+        if not ai_on:
+            out["not_checked"].append(f"{only_ai}, and the AI helper is off on this server.")
+        elif consent is None:
+            out["not_checked"].append(f"{only_ai}, and AI is not allowed for this project.")
+        elif run is None:
+            out["not_checked"].append(f"{only_ai} (not asked yet).")
+        elif out["no_longer"]:
+            out["not_checked"].append(
+                f"{len(out['no_longer'])} doubt(s) of the AI's check no longer fit the project "
+                "(it changed since): check with AI again to look at it as it is now."
+            )
+        if run is not None:
+            failed = [x.title for x in run.steps if x.status == "failed"]
+            left = [x.title for x in run.steps if x.status == "todo" and not live]
+            for title in failed + left:
+                out["not_checked"].append(f"{title}: not read by the AI's last check.")
+        out["ai"] = {
+            "enabled": ai_on,
+            "consent": consent,
+            "model": load_settings(data_dir).model,
+            "requests_last_day": len(store.ai_requests(pid, _now())),
+            "run": None if run is None else run.model_dump(mode="json", exclude={"doubts"}),
+            "live": live,
+            "busy": runs.busy(pid),
+        }
+        return out
+
+    @app.get("/api/projects/{pid}/check", dependencies=[need("project.read")])
+    def check_project(pid: str) -> dict[str, Any]:
+        """The check before issue, by code now, with the AI's latest doubts. Nothing is sent and
+        nothing is changed."""
+        return _check_view(pid)
+
+    @app.get("/api/projects/{pid}/check/plan", dependencies=[need("project.read")])
+    def check_plan(pid: str) -> dict[str, Any]:
+        """What the AI's check would ask and send. Nothing is sent by this."""
+        steps = plan_check(StoreProject(store, pid))
+        return {
+            "steps": [step.model_dump(mode="json") for step in steps],
+            "questions": sum(step.questions for step in steps),
+        }
+
+    @app.post("/api/projects/{pid}/check/ai", dependencies=[need("project.ai")])
+    def check_with_ai(pid: str, request: Request) -> dict[str, Any]:
+        _gateway(pid)
+        basis = hashlib.sha256(store.model_bytes(pid)).hexdigest()[:16]
+        try:
+            run = runs.start(pid, by(request), "check", basis)
+        except RunConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        asked = sum(step.questions for step in run.steps)
+        store.audit(pid, "AI check started", f"{run.model}: {asked} question(s)")
+        return _check_view(pid)
+
+    @app.post("/api/projects/{pid}/check/ai/resume", dependencies=[need("project.ai")])
+    def check_resume(pid: str) -> dict[str, Any]:
+        _gateway(pid)
+        try:
+            runs.resume(pid, "check")
+        except RunConflict as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return _check_view(pid)
+
+    @app.put("/api/projects/{pid}/check/seen", dependencies=[need("project.verify")])
+    def check_seen(pid: str, body: CheckSeen) -> dict[str, Any]:
+        """Sets findings aside, or brings them back. A finding that must be fixed is not set
+        aside; nothing else changes."""
+        shown = {f["key"]: f for f in _check_view(pid)["findings"]}
+        keys = list(dict.fromkeys(body.keys))
+        if not all(key in shown for key in keys):
+            raise HTTPException(404, "A finding is no longer found: check again.")
+        blocking = [key for key in keys if shown[key]["severity"] == "block"]
+        if body.seen and blocking:
+            raise HTTPException(400, "A finding that must be fixed cannot be set aside: fix it.")
+        note = (body.note or "").strip() or None
+        store.set_check_seen(
+            pid,
+            {
+                key: ({"text": shown[key]["text"], "note": note} if body.seen else None)
+                for key in keys
+            },
+        )
+        texts = [shown[key]["text"] for key in keys][:50]
+        if body.seen:
+            store.audit(pid, "check findings set aside", [*texts, *([note] if note else [])])
+        else:
+            store.audit(pid, "check findings brought back", texts)
+        return _check_view(pid)
 
     # -- estimates of several blocks -----------------------------------------------------------
 
@@ -2550,12 +2672,10 @@ def _entity_ids(model: dict[str, Any]) -> set[str]:
 
 
 def _run(store: Store, pid: str) -> TakeoffResult:
-    data = store.model_bytes(pid)
-    model, problems = validate_model_data(yaml.safe_load(data))
-    if model is None:
-        raise HTTPException(422, {"message": "the model is not complete", "problems": problems})
-    rules, _ = store.ruleset(pid, _preset(store, pid))
-    return run_takeoff(model, rules, input_sha256=hashlib.sha256(data).hexdigest())
+    measured = take_off(store, pid)
+    if measured.result is None:
+        raise HTTPException(422, {"message": measured.message, "problems": measured.problems})
+    return measured.result
 
 
 def _where(store: Store, pid: str) -> dict[str, str]:

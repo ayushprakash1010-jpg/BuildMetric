@@ -1,4 +1,6 @@
-"""What the AI proposes, for a person to accept or reject (``ai/prepare.py`` makes them).
+"""What the AI proposes, for a person to accept or reject (``ai/prepare.py`` makes them), and
+what its check before issue doubts (``ai/check.py``): a ``Doubt`` only points, it has nothing to
+accept.
 
 Every proposal says how far it was checked, and code decides that, never the model:
 
@@ -68,15 +70,61 @@ class Proposal(_Record):
         return self.model_copy(update={"key": hashlib.sha256(raw).hexdigest()[:16]})
 
 
+class Doubt(_Record):
+    """Something the AI's check finds doubtful, for a person to look at. Accepting it is not
+    possible: a person fixes what needs fixing. Its verdict, decided by code: ``checked`` when
+    BuildMetric's own data says the same (the item's own words, the drawing's own text),
+    ``read_once`` when only the AI says so. A doubt the code finds unfounded is set aside, and
+    said so in its step."""
+
+    key: str = ""
+    #: A BOQ item against what measures it, the notes against the model, a name or tag on a
+    #: drawing against what is printed there.
+    about: Literal["item", "note", "name", "tag"]
+    text: str
+    verdict: Literal["checked", "read_once"] = "read_once"
+    reasons: list[str] = Field(default_factory=list)
+    drawing: str | None = None
+    page: int | None = None
+    revision: int | None = None
+    boxes: list[Box] = Field(default_factory=list)
+    #: The model's ids of what it is about (rooms, levels), or the drawing's (S3, O4).
+    targets: list[str] = Field(default_factory=list)
+    #: The BOQ items it is about.
+    items: list[str] = Field(default_factory=list)
+    #: What it was raised on, as it was then: once any of it changed, it no longer fits.
+    basis: dict[str, Any] = Field(default_factory=dict)
+
+    def keyed(self) -> Doubt:
+        content = [self.about, self.drawing, self.revision, self.targets, self.items, self.basis]
+        content.append(self.text)
+        raw = json.dumps(content, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        return self.model_copy(update={"key": hashlib.sha256(raw).hexdigest()[:16]})
+
+
 StepStatus = Literal["todo", "running", "done", "failed", "nothing_to_ask"]
 
 
 class Step(_Record):
     """One thing to read: a file's pages, a drawing's plan, its schedule, its notes, the BOQ; a
-    structural drawing's schedules (``structure``) and its members' marks (``members``)."""
+    structural drawing's schedules (``structure``) and its members' marks (``members``). A check
+    reads the BOQ items against what measures them (``check_items``), the notes against the
+    model (``check_notes``) and the names and tags of a plan against the picture
+    (``check_names``)."""
 
     id: str
-    kind: Literal["sheets", "schedule", "structure", "plan", "members", "notes", "boq"]
+    kind: Literal[
+        "sheets",
+        "schedule",
+        "structure",
+        "plan",
+        "members",
+        "notes",
+        "boq",
+        "check_items",
+        "check_notes",
+        "check_names",
+    ]
     title: str
     drawing: str | None = None
     #: Questions it takes (each one request, when its answer is not kept already).
@@ -93,11 +141,14 @@ class Step(_Record):
 
 
 RunStatus = Literal["queued", "running", "waiting", "done", "stopped", "failed"]
+RunPurpose = Literal["prepare", "check"]
 
 
 class Run(_Record):
     id: str
     model: str
+    #: Preparing the project (proposals) or checking it before issue (doubts).
+    purpose: RunPurpose = "prepare"
     by: str | None = None
     started: datetime = Field(default_factory=lambda: datetime.now(UTC))
     ended: datetime | None = None
@@ -107,6 +158,9 @@ class Run(_Record):
     resume_at: datetime | None = None
     steps: list[Step] = Field(default_factory=list)
     proposals: list[Proposal] = Field(default_factory=list)
+    doubts: list[Doubt] = Field(default_factory=list)
+    #: What the project was when a check began (its model's hash): the doubts are of that.
+    basis: str | None = None
     #: Drawing -> the size of its page (points), to show a proposal's place cut out of it.
     pages: dict[str, tuple[float, float]] = Field(default_factory=dict)
 

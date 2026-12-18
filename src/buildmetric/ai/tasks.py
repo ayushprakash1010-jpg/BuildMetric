@@ -59,10 +59,8 @@ class LayerSuggestion(BaseModel):
     provenance: str = Provenance.AI_INFERRED.value
 
 
-_BOQ_PROMPT = """You help a billing engineer on Indian public-works projects. Map each bill of
-quantities (BOQ) item to the BuildMetric calculator that measures it.
-
-Calculators:
+#: What each calculator measures, for the AI (mapping BOQ items, and checking them).
+CALCULATOR_GUIDE = """\
 - flooring: floor finishes (tiles, stone, kota, IPS), measured in Sqm; includes door sills.
 - skirting: skirting along walls, Sqm or Rmt.
 - dado: wall tiles or other dado on walls up to a dado height (toilets, kitchens), Sqm.
@@ -84,7 +82,13 @@ Calculators:
 - extra_height_formwork: extra for centering and shuttering at a greater height, Sqm.
 - reinforcement: steel reinforcement bars by weight, MT or Kg.
 - derived: filling, or another item worked out from other items' totals.
-- none: not measured by any of these (plumbing, electrical, waterproofing, sanitary ware, ...).
+- none: not measured by any of these (plumbing, electrical, waterproofing, sanitary ware, ...)."""
+
+_BOQ_PROMPT = """You help a billing engineer on Indian public-works projects. Map each bill of
+quantities (BOQ) item to the BuildMetric calculator that measures it.
+
+Calculators:
+{guide}
 
 For flooring, skirting, dado, wall_plaster, wall_paint, ceiling_plaster, external_plaster and
 external_paint also give a short
@@ -98,7 +102,7 @@ quotes the words that decided it.
 {used}
 Items (code | unit | description):
 {items}
-"""
+""".replace("{guide}", CALCULATOR_GUIDE)
 
 _FINISH_PROMPT = """You help a billing engineer on Indian public-works projects. For each room name
 below, choose which finish of each kind the room most likely gets, using only the finish keys

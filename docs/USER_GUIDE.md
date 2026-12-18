@@ -565,6 +565,43 @@ wall and opening outlined and labelled with its id and the Refs of the lines tha
 Ref column of the Measurement sheet). Grey labels saying "no line" mark what no BOQ item
 measures. The marks are on their own layer, "BuildMetric markup", which a PDF viewer can hide.
 
+### Check before issue
+
+The **Check** tab (after Takeoff) lists what to look at before the workbook goes out. Its checks
+run each time the tab opens; they cost nothing and send nothing, also with the AI helper off:
+
+- the takeoff: MISSING INFO and NEEDS REVIEW lines (with the notes that say why), the takeoff's
+  own issues, lines not verified yet and verifications that lapsed;
+- the drawings against the model: a drawing not read or not applied, one read again since it was
+  applied (a new revision, a name you gave a room, an accepted schedule row), spaces without a
+  name, openings without a tag or read twice, room labels standing in no closed space, a doubtful
+  scale, footings, columns, beams and slabs without a mark;
+- values that look like a slip of the keyboard: a skirting of 1000 mm, a dado above the plaster
+  height, a skirting above the dado, a door or window that reaches above its level's plaster
+  height. These are only
+  ranges of what is usual, not measurement rules: a value outside them may be right;
+- the BOQ items' own words: a description that points to another calculator ("skirting" measured
+  by flooring), or says "per cu.m" for an item in Sqm;
+- AI proposals still to decide on the Prepare (AI) tab, and what changed since the latest
+  baseline.
+
+Findings come in three groups:
+
+| Group | Meaning |
+|---|---|
+| **Must be fixed** | Lines are left out of the totals, or the takeoff cannot run, until it is fixed. It cannot be set aside. |
+| **Check before issuing** | Look at it: fix it where it points, or set it aside with a note if it is right as it is. |
+| **For information** | Nothing needs doing; worth a look. |
+
+Each finding has buttons to where it is: **Show on drawing**, **Item 1** (its lines in the
+Takeoff tab), **Open R1** (its row), or the tab that holds it. A finding changes nothing.
+
+**Set aside…** asks why the finding is right as it is, and keeps your note and name. A finding set
+aside stays aside only while it is the same: if what it was found on changes, it comes back. With
+sign-in on, owners and reviewers set findings aside. **What was not checked** lists what the
+checks could not look at (a drawing applied before BuildMetric kept a record, an elevation, the
+AI's part when it was not asked), so that "nothing found" is never read as "all is right".
+
 ## 6. History
 
 The **History** tab keeps earlier versions of the project: before every import, before every
@@ -650,10 +687,15 @@ What is sent:
   included;
 - the words of the general notes;
 - the number, unit and description of BOQ items without a calculator; and, from the three
-  buttons below, room names and layer names.
+  buttons below, room names and layer names;
+- only when you press **Check with AI** on the Check tab (see *Checking with AI* below): each BOQ
+  item's number, unit and description, the calculator, finish and selectors that measure it, and
+  **the quantities and line statuses BuildMetric computed for it** (by level); and parts of applied
+  plans with the room names and tags no text on them confirms.
 
-Never sent: quantities, rates and amounts. A page whose text has rate and amount columns is never
-sent. Sums of money inside a description are blanked.
+Never sent: rates, amounts, an agreement's quantities, or a page whose text has rate and amount
+columns. Preparing a project sends no quantity at all. Sums of money inside a description are
+blanked.
 
 A drawing without text of its own (a scan, or text drawn as lines) cannot be checked for prices
 by BuildMetric. Its steps say **Not sent yet**: press **Look at it**, look at the whole page, and
@@ -727,9 +769,32 @@ not: you see its effect when the drawing is read again):
 - **Suggest finishes (AI)** (Rooms tab): finishes from the room names.
 - **Suggest roles (AI)** (drawing review, Layers): the role of each CAD layer.
 
+### Checking with AI
+
+On the **Check** tab, **Check with AI** asks the AI about what only reading words and pictures
+can tell. It first lists what would be asked and sent; nothing goes out before you press it. It
+runs in the background as a run of Prepare does (one run at a time for a project), and it
+changes nothing in the project. With sign-in on, owners and estimators can start it. It asks:
+
+- whether each BOQ item's description fits what measures it: the calculator, the finish, the
+  levels, the unit, the quantity BuildMetric computed (20 items a question);
+- whether the general notes agree with the model: storey height, skirting, dado and plaster
+  heights, slab thickness. This is the question Prepare asked of the notes, so it is not sent
+  again if the project was prepared;
+- whether a room name or a tag that no text on the plan confirms (a name you gave, an accepted
+  one) is what the drawing shows.
+
+Each doubt is labelled by BuildMetric's own checks, never by the AI's confidence: **AI ·
+checked** when BuildMetric's own data says the same (the item's words point to that calculator,
+the note's value is quoted from the page, the name is printed in that room), **AI · read once**
+when only the AI says so. A doubt BuildMetric's data contradicts (words that are not in the
+description, a calculator that measures the item already, a name printed in another room) is set
+aside, and the step says which. When what a doubt was about changes (the item, its quantity, the
+model value, the drawing), it moves under **AI doubts that no longer fit**.
+
 ### What is kept
 
-The project keeps what the AI answered, each run, your decisions, and a log of every request (its
+The project keeps what the AI answered, each run (checks included), your decisions, and a log of every request (its
 time, kind and size, not its content). They are included in backups. `BUILDMETRIC_AI=off` turns the
 helper off for the whole server.
 

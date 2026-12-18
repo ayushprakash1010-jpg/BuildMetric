@@ -522,6 +522,11 @@ MATRIX = [
     ("POST", "/api/projects/{pid}/ai/stop", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/ai/decide", {"keys": ["x"], "accept": True}, {OWN, EST}),
     ("PUT", "/api/projects/{pid}/ai/scans/D1", {"looked": False}, {OWN, EST}),
+    ("GET", "/api/projects/{pid}/check", None, {OWN, EST, REV}),
+    ("GET", "/api/projects/{pid}/check/plan", None, {OWN, EST, REV}),
+    ("POST", "/api/projects/{pid}/check/ai", None, {OWN, EST}),
+    ("POST", "/api/projects/{pid}/check/ai/resume", None, {OWN, EST}),
+    ("PUT", "/api/projects/{pid}/check/seen", {"keys": ["x"], "seen": True}, {OWN, REV}),
     ("POST", "/api/projects/{pid}/review", {"fingerprints": []}, {OWN, REV}),
     ("POST", "/api/projects/{pid}/ruleset/withdraw", None, {OWN, REV}),
     (

@@ -46,6 +46,35 @@ come with BuildMetric itself, so they work in any installation:
 With sign-in on, owners and estimators can load samples, and the samples are given to whoever
 loaded them. Nothing is verified or confirmed for you, and nothing is sent anywhere.
 
+### A project's tabs
+
+A project's tabs are grouped in four stages, in the order of the work, and **More**. The bar at
+the top shows the stages; the row under it, the tabs of the stage open:
+
+| Stage | Tabs |
+|---|---|
+| **1 Drawings** | Drawings |
+| **2 BOQ** | BOQ items, Prepare (AI) |
+| **3 Model** | Rooms, Openings, Walls, Structure, Reinforcement |
+| **4 Takeoff & Check** | Takeoff, Check |
+| **More** | Project settings (levels, the rule set, the model file), Changes, History |
+
+**Prepare (AI)** is in the BOQ stage because it reads both what came before it, the drawings and
+the BOQ, and what it proposes is then reviewed in the Model stage. A stage's link opens the tab of
+it you had open last. Each tab keeps its own address (`#/p/<project>/rooms` and so on), so links
+and bookmarks still open it.
+
+Messages appear for a few seconds at the bottom left (an error stays longer; × closes it). A
+question, such as "Delete this drawing?", is asked beside the button you pressed: answer it there,
+or press Escape to cancel. Nothing waits on a browser popup.
+
+**Undo last change** (top right) goes back to the newest version History keeps (see *History*):
+it names the change and the time, and asks first. History keeps a version before every import,
+drawing applied, accepted suggestion and restore, and one every 10 minutes while you edit, so
+Undo may take back several edits made in those 10 minutes. The model as it was is kept as a
+version too: **Undo last change** again brings it back. Lines you verified whose values change
+are no longer verified, as after any restore. The undo is in the activity list.
+
 ## 1. Create a project and upload drawings
 
 On the **Drawings** tab, upload either of these:
@@ -336,7 +365,14 @@ The banner at the top lists what is still missing.
     schedule** panel gives the totals by diameter.
 - **Rooms**: the finishes of each room. A finish is a short key, such as `vitrified` or `cp12`,
   that links the room to a BOQ item with the same calculator and key. Use **Set a finish for
-  every room** to fill a whole group at once. An L-shaped room is entered as its bounding
+  every room** to fill a whole group at once, or **Finishes by room name**: a row for each room
+  name, a column for each kind of finish. Choosing a finish in a cell sets it for every room of
+  that name. Where they have none, the cell shows in grey what the consultant memory proposes
+  (choose the consultant on the Prepare tab; nothing is sent), or else what the AI suggested when
+  you pressed **Ask the AI for the empty cells** (one request: the room names and the finish keys
+  and descriptions of the BOQ items). **Accept n** at the head of a column sets that column's grey
+  cells, each room with a review note. A finish a room has is never replaced by a proposal: a
+  different one is shown beside it ("memory says kota"), and stays a suggestion. An L-shaped room is entered as its bounding
   rectangle with **cut-outs**. Check the cut-outs the reader proposes.
 
   A room with wall tiles (a `dado` finish) needs its **Dado ht**, and a room with skirting its
@@ -675,6 +711,7 @@ The **History** tab keeps earlier versions of the project: before every import, 
 drawing applied, before every accepted suggestion, and every 10 minutes while you edit. Press
 **View** to look at a version, or **Restore** to go back to it. The current state is saved
 first, so a restore can itself be undone. The activity list shows what was changed, and when.
+**Undo last change** at the top restores the newest version in one step (see *A project's tabs*).
 
 ## 7. Baselines and changes
 
@@ -852,7 +889,8 @@ They need the same permission, and what you accept keeps a review note too (a la
 not: you see its effect when the drawing is read again):
 
 - **Suggest for all items** (BOQ items tab): which calculator measures each BOQ item.
-- **Suggest finishes (AI)** (Rooms tab): finishes from the room names.
+- **Ask the AI for the empty cells** (Rooms tab, *Finishes by room name*; or **Suggest finishes**
+  on the Prepare tab): finishes from the room names. Only finishes a room does not have are set.
 - **Suggest roles (AI)** (drawing review, Layers): the role of each CAD layer.
 
 ### Checking with AI

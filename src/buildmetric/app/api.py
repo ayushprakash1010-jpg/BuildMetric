@@ -949,9 +949,12 @@ def create_app(
         return store.history_model(pid, hid)
 
     @app.post("/api/projects/{pid}/history/{hid}/restore", dependencies=[need("project.edit")])
-    def restore(pid: str, hid: str) -> dict[str, Any]:
+    def restore(pid: str, hid: str, undo: bool = False) -> dict[str, Any]:
+        """Restores a kept version; the model now is kept as a version first. ``undo``: the
+        "Undo last change" button's (the newest version), said so in the audit log."""
         model = store.history_model(pid, hid)
-        store.save_model(pid, model, reason=f"restored version {hid[:15]}")
+        said = "undo: back to" if undo else "restored"
+        store.save_model(pid, model, reason=f"{said} version {hid[:15]}")
         _, problems = validate_model_data(model)
         return {"model": model, "problems": problems}
 

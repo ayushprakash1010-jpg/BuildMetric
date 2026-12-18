@@ -422,6 +422,25 @@ Built:
     `reading.apply_again` (as applied before; `applied` records a structural drawing's
     `columns_level` and `bars`; its own entries replaced, another drawing's never: 409), also
     `ApplyDrawing.again` for Prepare's **Accept and apply to <level>**.
+- UX simplification, feedback and undo (M13; no route but `?undo=` added, nothing measured):
+  - the project's 13 tabs in four stages and More (`STAGES` in `app.js`, `#tabs a[data-stage]`
+    and `#subtabs a[data-tab]` in `index.html`; `tests/test_frontend_m13.py` keeps them alike):
+    Drawings; BOQ (BOQ items, Prepare (AI)); Model (Rooms, Openings, Walls, Structure,
+    Reinforcement); Takeoff & Check; More (Project settings, Changes, History). `#/p/<id>/<tab>`
+    addresses are unchanged; a stage link opens its tab last open (`state.stageTab`); the
+    browser tests open tabs with `test_e2e.open_tab`;
+  - no `alert()`, `confirm()` or `prompt()` (a test fails on one): `toast(message, kind)` and
+    `toastError` (`#toasts`; an error is also `console.error`, so the browser tests still fail on
+    one), `ask(message, {yes, danger, input})` asked beside the button pressed (else `#asks`),
+    Escape or a new question answers no; `test_e2e.answer(page)` answers it;
+  - **Finishes by room name** on the Rooms tab (`finishGrid`): room names by `ROOM_CALCULATORS`;
+    grey proposals from the consultant memory (`GET .../memory` recalls, accepted through
+    `POST .../memory/decide`) or else the AI (`POST .../ai/finishes`), accepted a column at a
+    time, only into empty cells, with a review note; a value set is never replaced (the AI
+    suggestions panel no longer overwrites a room's finishes either);
+  - **Undo last change** (`#undo-button`, `project.edit`): restores History's newest version
+    through `POST .../history/{hid}/restore?undo=true` (audited `undo: back to version …`; the
+    model before is kept, so undo again brings it back; verifications lapse as after a restore).
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

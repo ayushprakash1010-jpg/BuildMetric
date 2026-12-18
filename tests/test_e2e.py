@@ -2643,11 +2643,16 @@ def test_copilot_journey(tmp_path_factory, browser):
         drawer = page.locator("#copilot")
         drawer.get_by_text("Ask about this project in plain words").wait_for(timeout=30000)
         assert fake.questions == []  # opening it sends nothing
-        drawer.locator("textarea").fill("How was ML-00001 worked out?")
+        drawer.locator("textarea").fill(
+            "How was ML-00001 worked out on GF with room dimensions, height, and summary please?"
+        )
         drawer.get_by_role("button", name="Ask").click()
         drawer.get_by_text("ML-00001 is room A-R1").wait_for(timeout=30000)
         assert "Sent:" in drawer.inner_text() and "1 request(s)" in drawer.inner_text()
         assert '"quantity":"11.520"' in fake.sent("copilot")
+        # Long conversation titles must not push the header Close button off-screen.
+        close_box = drawer.get_by_title("Close").bounding_box()
+        assert close_box is not None and close_box["x"] + close_box["width"] <= 1500
 
         drawer.get_by_role("button", name="ML-00001", exact=True).click()
         page.wait_for_url(f"**/p/{pid}/takeoff", timeout=30000)
@@ -2675,6 +2680,8 @@ def test_copilot_journey(tmp_path_factory, browser):
         # 1 x 3.7 x 3.2 = 11.840 sqm, by the engine; NEEDS_REVIEW until the note is cleared.
         assert line["quantity"] == "11.840" and line["status"] == "NEEDS_REVIEW"
         assert fake.asked("copilot") == 2 and fake.asked("copilot_more") == 0
+        drawer.get_by_title("Close").click()
+        assert not drawer.is_visible()
         assert errors == []
     finally:
         context.close()

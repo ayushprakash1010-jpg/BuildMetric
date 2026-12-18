@@ -3185,6 +3185,7 @@ async function viewPrepare() {
   });
   let plan = null;
   let shown = "";
+  let shownWork = "";
 
   const act = async (method, path, body) => {
     try {
@@ -3203,6 +3204,7 @@ async function viewPrepare() {
     if (await act("PUT", "/ai/consent", { allowed: yes })) {
       state.meta.ai = view.consent || undefined;
       plan = null;
+      shownWork = "";
       draw();
     }
   };
@@ -3215,6 +3217,7 @@ async function viewPrepare() {
     state.evidence = null;
     renderProblems();
     plan = null; // what is left to ask has changed
+    shownWork = "";
     drawWork();
     const name = (did) => state.meta.drawings.find((x) => x.id === did);
     const link = (did) => h("a", { onclick: () => go("drawings", did) }, `${name(did)?.filename ?? did}, page ${(name(did)?.page ?? 0) + 1}`);
@@ -3273,6 +3276,7 @@ async function viewPrepare() {
       await api("PUT", projectUrl(`/ai/scans/${encodeURIComponent(did)}`), { looked: yes });
       await loadProject(state.pid);
       plan = null;
+      shownWork = "";
       drawWork();
     } catch (e) {
       alert(e.message);
@@ -3309,6 +3313,20 @@ async function viewPrepare() {
 
   const drawWork = () => {
     const run = view.run;
+    const now = JSON.stringify([
+      Boolean(view.consent),
+      Boolean(view.enabled),
+      view.live,
+      view.requests_last_day,
+      run?.id,
+      run?.status,
+      run?.message,
+      run?.resume_at,
+      run?.steps?.map((x) => [x.id, x.status, x.message, x.look]),
+      plan,
+    ]);
+    if (now === shownWork) return;
+    shownWork = now;
     const may = allowed("project.ai") && view.enabled && view.consent;
     if (view.live) {
       const done = run.steps.filter((x) => !["todo", "running"].includes(x.status)).length;
@@ -3344,6 +3362,7 @@ async function viewPrepare() {
       setChildren(notice);
       if (!(await act("POST", "/ai/prepare"))) e.target.disabled = false;
       plan = null;
+      shownWork = "";
     };
     const drawPlan = () => setChildren(go_, panel(
       "Read the project",
@@ -3461,6 +3480,7 @@ async function viewPrepare() {
         if (seq !== renderSeq) return;
         if (was && !view.live) {
           plan = null;
+          shownWork = "";
           drawHead();
         }
         drawWork();
@@ -5479,6 +5499,8 @@ async function viewCheck() {
   await evidence();
   let plan = null;
   let shown = "";
+  let shownHead = "";
+  let shownAi = "";
 
   const act = async (method, path, body) => {
     try {
@@ -5494,6 +5516,9 @@ async function viewCheck() {
 
   const drawHead = () => {
     const c = view.counts;
+    const now = JSON.stringify([view.ready, c]);
+    if (now === shownHead) return;
+    shownHead = now;
     setChildren(head, panel(
       "Check before issue",
       h("p", { class: "hint" }, "BuildMetric's own checks run each time this tab opens: the takeoff's lines and issues, the drawings against the model, values that look like a slip of the keyboard, the BOQ's own words. They cost nothing and send nothing. The AI can also look at what only reading words and pictures can (below). A finding changes nothing: fix it where it points, or set it aside with a note."),
@@ -5502,7 +5527,7 @@ async function viewCheck() {
         ` ${c.check} to check, ${c.info} for information${c.seen ? `, ${c.seen} set aside` : ""}. `,
         view.ready ? "Verify the lines and confirm the rule set before you issue the workbook." : "Lines are left out of the totals until these are fixed."),
       h("div", { class: "row" },
-        h("button", { onclick: async () => { plan = null; await act("GET", "/check"); } }, "Check again"),
+        h("button", { onclick: async () => { plan = null; shownAi = ""; await act("GET", "/check"); } }, "Check again"),
         h("button", { onclick: () => go("takeoff") }, "Takeoff and export")),
     ));
   };
@@ -5510,6 +5535,20 @@ async function viewCheck() {
   const drawAi = () => {
     const a = view.ai;
     const run = a.run;
+    const now = JSON.stringify([
+      a.enabled,
+      Boolean(a.consent),
+      a.live,
+      a.requests_last_day,
+      run?.id,
+      run?.status,
+      run?.message,
+      run?.resume_at,
+      run?.steps?.map((x) => [x.id, x.status, x.message, x.look]),
+      plan,
+    ]);
+    if (now === shownAi) return;
+    shownAi = now;
     if (!a.enabled) return setChildren(ai, panel("Check with AI", h("p", { class: "muted" }, AI_OFF)));
     if (!a.consent) return setChildren(ai, panel("Check with AI", aiBlocked() || h("p", { class: "muted" }, "AI is not allowed for this project. ", h("a", { onclick: () => go("prepare") }, "Allow it on the Prepare tab"), ".")));
     const may = allowed("project.ai");
@@ -5537,6 +5576,7 @@ async function viewCheck() {
       e.target.disabled = true;
       if (!(await act("POST", "/check/ai"))) e.target.disabled = false;
       plan = null;
+      shownAi = "";
     };
     const steps = (p) => h("div", { class: "table-wrap", style: "max-height:30vh" }, table(
       ["What is checked", "Questions", "What is sent"],
@@ -5678,7 +5718,7 @@ async function viewCheck() {
         const was = view.ai.live;
         view = await api("GET", projectUrl("/check"));
         if (seq !== renderSeq) return;
-        if (was && !view.ai.live) plan = null;
+        if (was && !view.ai.live) { plan = null; shownAi = ""; }
         draw();
       } catch {
         // The next one may answer.
@@ -5830,8 +5870,12 @@ async function viewReadiness() {
       h("td", { class: "num" }, b.requests_last_day),
     );
   };
+  let shownReadiness = "";
   const draw = () => {
     if (seq !== renderSeq) return;
+    const now = JSON.stringify([view.enabled, view.requests_last_day, view.model, view.estimate, view.blocks, view.consultants]);
+    if (now === shownReadiness) return;
+    shownReadiness = now;
     const off = !view.enabled;
     const choice = h("select", { "aria-label": "Consultant for every block" }, h("option", { value: "" }, "— none —"), view.consultants.map((c) => h("option", { value: c.id }, c.name)));
     const est = view.estimate;
@@ -7930,6 +7974,13 @@ function placeCopilot() {
   if (bar) document.documentElement.style.setProperty("--topbar-height", `${bar.offsetHeight}px`);
 }
 window.addEventListener("resize", placeCopilot);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && copilot.open && !document.getElementById("copilot")?.hidden && document.activeElement?.tagName !== "SELECT") {
+    copilot.open = false;
+    renderCopilot();
+    document.getElementById("copilot-toggle")?.focus();
+  }
+});
 
 function toggleCopilot() {
   copilot.open = !copilot.open;
@@ -8113,7 +8164,11 @@ function drawCopilot() {
     }
   } },
   h("option", { value: "" }, "New conversation"),
-  (view?.conversations || []).map((c) => h("option", { value: c.id, selected: c.id === copilot.cid ? true : null }, `${c.title} (${c.questions})`)));
+  (view?.conversations || []).map((c) => h(
+    "option",
+    { value: c.id, title: `${c.title} (${c.questions})`, selected: c.id === copilot.cid ? true : null },
+    `${c.title.length > 48 ? `${c.title.slice(0, 45)}…` : c.title} (${c.questions})`,
+  )));
   const head = h("header", {}, h("h2", {}, "Copilot"), select, h("button", { class: "small", type: "button", title: "Close", onclick: toggleCopilot }, "×"));
   const turns = h("div", { class: "cp-turns" });
   const ai = view?.ai;

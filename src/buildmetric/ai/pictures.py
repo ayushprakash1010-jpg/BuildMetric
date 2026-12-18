@@ -65,9 +65,66 @@ def tiles(shapes: list[Shape]) -> list[Tile]:
 
 def letters(texts: list[str]) -> tuple[str, str]:
     """Letters for our space and opening labels that no tag on the drawing starts with."""
-    used = {t[0] for t in texts if re.fullmatch(r"[A-Z]\d{1,3}", t)}
-    free = [c for c in "ZQYXJKUA" if c not in used]
-    return free[0], free[1]
+    first, second, *_ = free_letters(texts, 2)
+    return first, second
+
+
+def free_letters(texts: list[str], n: int) -> list[str]:
+    """``n`` letters for our labels that no tag or mark on the drawing starts with."""
+    used = {t[0] for t in texts if re.fullmatch(r"[A-Z]{1,2}\d{1,3}", t)}
+    free = [c for c in "ZQYXJKUAVHGN" if c not in used]
+    return free[:n]
+
+
+#: The grid drawn on a sheet to find its tables: columns A.. and rows 1..
+GRID_COLUMNS = "ABCDEFGH"
+GRID_ROWS = 6
+_GRID = (0.0, 0.35, 0.85)
+
+
+def grid_cell(name: str, size: tuple[float, float]) -> Box | None:
+    """The page box (points) of a cell of the grid, "C4"; None for a name not on the grid."""
+    m = re.fullmatch(r"\s*([A-Za-z])\s*(\d{1,2})\s*", name or "")
+    if m is None or m.group(1).upper() not in GRID_COLUMNS:
+        return None
+    col, row = GRID_COLUMNS.index(m.group(1).upper()), int(m.group(2)) - 1
+    if not 0 <= row < GRID_ROWS:
+        return None
+    w, h = size[0] / len(GRID_COLUMNS), size[1] / GRID_ROWS
+    return (col * w, row * h, (col + 1) * w, (row + 1) * h)
+
+
+def grid_picture(path: str | Path, page: int) -> Picture:
+    """The whole sheet with our grid on it, each cell named in its corner: the answer names
+    cells, so no position is ever taken from the model."""
+    doc, pg = open_page(path, page)
+    try:
+        zoom = min(SHEET_PX / max(pg.rect.width, pg.rect.height), MAX_ZOOM)
+        clean = pg.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        width, height = pg.rect.width, pg.rect.height
+    finally:
+        doc.close()
+    marked = pymupdf.open()
+    try:
+        sheet = marked.new_page(width=width, height=height)
+        sheet.insert_image(sheet.rect, pixmap=clean)
+        size = max(7.0, min(width, height) / 60)
+        for letter in GRID_COLUMNS:
+            for row in range(GRID_ROWS):
+                box = grid_cell(f"{letter}{row + 1}", (width, height))
+                assert box is not None
+                sheet.draw_rect(pymupdf.Rect(box), color=_GRID, width=0.8)
+                label = f"{letter}{row + 1}"
+                w = pymupdf.get_text_length(label, fontsize=size) + 3
+                corner = pymupdf.Rect(box[0] + 1, box[1] + 1, box[0] + 1 + w, box[1] + size + 3)
+                sheet.draw_rect(corner, color=_GRID, fill=(1, 1, 1), width=0.5)
+                sheet.insert_text(
+                    (box[0] + 2.5, box[1] + size + 0.5), label, fontsize=size, color=_GRID
+                )
+        out = sheet.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+        return Picture(out.tobytes("png"), what="whole sheet, our grid on it")
+    finally:
+        marked.close()
 
 
 def page_picture(path: str | Path, page: int, *, max_px: int = SHEET_PX) -> Picture:

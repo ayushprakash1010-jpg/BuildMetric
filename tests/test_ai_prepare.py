@@ -611,3 +611,16 @@ def test_a_backup_holds_the_ai_records(make, tmp_path, monkeypatch):
     assert restored.ai_consent(app.pid) == app.store.ai_consent(app.pid)
     now = datetime.now(UTC)
     assert len(restored.ai_requests(app.pid, now)) == 1
+
+
+def test_the_latest_run_is_the_one_started_last_within_the_same_tick():
+    """Run ids sort as the runs were started, though the clock did not move between them; an id
+    stamped to the second only (before microseconds) sorts before a later one of that second."""
+    tick = datetime(2026, 12, 18, 10, 10, 10, tzinfo=UTC)
+    runs = jobs.Runs(
+        Store(docs=MemoryObjects(), blobs=MemoryObjects()), FakeClient, now=lambda: tick
+    )
+    first, second, third = (runs._stamp().strftime("%Y%m%dT%H%M%S%f") for _ in range(3))
+    assert first == "20261218T101010000000"
+    assert first < second < third == "20261218T101010000002"
+    assert f"{first}-0000" > "20261218T101010-ffff"

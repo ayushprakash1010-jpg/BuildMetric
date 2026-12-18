@@ -4,8 +4,11 @@ proposal does.
 Accepting changes what a person would have changed by hand, with a review note beside it, so the
 lines measured from it stay NEEDS_REVIEW until a person clears the note:
 
-- a room's name or an opening's tag: an edit on the drawing, which is then read again; it reaches
-  the model when the drawing is applied to its level, as always;
+- a room's name, an opening's tag or a structural member's mark: an edit on the drawing, which is
+  then read again; it reaches the model when the drawing is applied to its level, as always;
+- a structural schedule row (its cells as printed): kept with the drawing and parsed at every
+  reading like the rows found on it, so applying the drawing drafts the types, beam and slab
+  sizes and bar groups from it, with its note;
 - a door/window type, a height from the notes, a BOQ item's calculator: an entry of the model;
 - a sheet: another page of the same file added to the drawings.
 
@@ -20,21 +23,31 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from buildmetric.ai.proposals import Proposal, Run
 from buildmetric.app.reading import MAX_EDITS, read_drawing
 from buildmetric.app.store import Store
-from buildmetric.drawing.models import DrawingExtraction
+from buildmetric.drawing.models import DrawingExtraction, TranscribedRow
+from buildmetric.drawing.ocr import OcrError, find_reader, read_crop
 from buildmetric.drawing.pdf import PageContent, read_page
-from buildmetric.geometry.edits import opening_at, space_at
-from buildmetric.geometry.models import NameSpace, TagOpening
+from buildmetric.geometry.edits import member_at, opening_at, space_at
+from buildmetric.geometry.models import NameSpace, TagOpening, TagStructure
 from buildmetric.model import notes
 from buildmetric.model.building import FINISH_CALCULATORS
 from buildmetric.model.enums import Provenance
 
 #: Longest note a drawing edit keeps.
 _NOTE_CHARS = 400
+#: Schedule rows transcribed by AI kept with one drawing.
+MAX_AI_ROWS = 500
+#: Schedule kind -> the model's members of it, and what names their schedule row.
+_MEMBERS = {
+    "footing": ("footings", "type"),
+    "column": ("columns", "type"),
+    "beam": ("frame_beams", "mark"),
+    "slab": ("slabs", "mark"),
+}
 #: Rooms a height given for toilets is meant for, by their names.
 _TOILET = re.compile(r"\bTOILETS?\b|\bW\.?\s?C\b|\bBATH|\bLAVATOR|\bURINALS?\b", re.IGNORECASE)
 _SELECTORS = {
@@ -49,6 +62,7 @@ class StoreProject:
     def __init__(self, store: Store, pid: str) -> None:
         self._store, self._pid = store, pid
         self._pages: dict[tuple[str, int, int], PageContent] = {}
+        self._texts: dict[tuple[str, int, Any], str | None] = {}
 
     def model(self) -> dict[str, Any]:
         return self._store.model(self._pid)
@@ -70,6 +84,28 @@ class StoreProject:
 
     def file(self, did: str) -> AbstractContextManager[Path]:
         return self._store.drawing_file(self._pid, did)
+
+    def local_text(self, did: str, box: tuple[float, float, float, float] | None) -> str | None:
+        """Read by Tesseract on this computer, if it is installed (nothing is sent)."""
+        entry = self._store.drawing_entry(self._pid, did)
+        key = (did, int(entry.get("revision", 1)), box)
+        if key not in self._texts:
+            self._texts[key] = self._read_locally(did, int(entry.get("page", 0)), box)
+        return self._texts[key]
+
+    def _read_locally(
+        self, did: str, page: int, box: tuple[float, float, float, float] | None
+    ) -> str | None:
+        reader = find_reader()
+        if reader is None:
+            return None
+        content = self.content(did)
+        with self.file(did) as path:
+            try:
+                found = read_crop(path, page, box or (0, 0, content.width, content.height), reader)
+            except (OcrError, ValueError, RuntimeError, OSError):
+                return None  # not read: the person's look is all there is
+        return found.raw_text or "\n".join(line.text for line in found.lines) or None
 
 
 class StoreBook:
@@ -106,6 +142,8 @@ class Accepted(BaseModel):
     drawings: list[str] = Field(default_factory=list)
     added: list[str] = Field(default_factory=list)
     model_changed: bool = False
+    #: What a person should do next, in words (members not in the model yet).
+    hints: list[str] = Field(default_factory=list)
 
 
 class _No(ValueError):
@@ -144,6 +182,7 @@ def accept(store: Store, pid: str, proposals: list[Proposal]) -> Accepted:
     model = store.model(pid)
     in_model: list[Proposal] = []
     on_drawing: dict[str, list[Proposal]] = {}
+    rows_on: dict[str, list[Proposal]] = {}
 
     def refuse(p: Proposal, why: str) -> None:
         out.refused.append(Refused(key=p.key, text=p.text, why=why))
@@ -152,8 +191,10 @@ def accept(store: Store, pid: str, proposals: list[Proposal]) -> Accepted:
         why = "there is nothing to accept in it" if p.value is None else stale(p, drawings)
         if why:
             refuse(p, why)
-        elif p.kind in ("space_name", "opening_tag"):
+        elif p.kind in ("space_name", "opening_tag", "structure_tag"):
             on_drawing.setdefault(str(p.drawing), []).append(p)
+        elif p.kind == "structure_row":
+            rows_on.setdefault(str(p.drawing), []).append(p)
         elif p.kind == "sheet":
             try:
                 out.added.append(_add_sheet(store, pid, p))
@@ -172,6 +213,8 @@ def accept(store: Store, pid: str, proposals: list[Proposal]) -> Accepted:
         out.accepted += [p.key for p in in_model]
     for did, found in on_drawing.items():
         _edit_drawing(store, pid, did, found, out, refuse)
+    for did, found in rows_on.items():
+        _add_rows(store, pid, did, found, out, refuse)
     if out.accepted:
         texts = [p.text for p in proposals if p.key in out.accepted]
         store.audit(pid, "AI proposals accepted", texts[:50])
@@ -187,7 +230,8 @@ def _edit_drawing(
     """The names and tags as edits of the drawing, which is then read once."""
     entry = store.drawing_entry(pid, did)
     before = list(entry.get("edits") or [])
-    geometry = store.extraction(pid, did).geometry
+    reading = store.extraction(pid, did)
+    geometry, structure = reading.geometry, reading.structure
     numbers = [int(e["id"][1:]) for e in before if str(e.get("id", ""))[1:].isdigit()]
     last = max(numbers, default=0)
     added: list[dict[str, Any]] = []
@@ -195,11 +239,20 @@ def _edit_drawing(
     for p in proposals:
         value = p.value or {}
         x, y = value["at"]
-        edit: NameSpace | TagOpening
+        edit: NameSpace | TagOpening | TagStructure
         if len(before) + len(added) >= MAX_EDITS:
             refuse(p, f"a drawing keeps at most {MAX_EDITS} edits")
             continue
-        if p.kind == "space_name":
+        if p.kind == "structure_tag":
+            element = value["element"]
+            member = member_at(structure, element, x, y) if structure else None
+            if member is None or member.tag:
+                refuse(p, f"it is marked {member.tag} now" if member else f"no {element} is there")
+                continue
+            edit = TagStructure(
+                element=element, at=[(x, y)], tag=value["tag"], review_note=_note(p, "mark")
+            )
+        elif p.kind == "space_name":
             space = space_at(geometry, x, y) if geometry else None
             if space is None or space.name:
                 refuse(p, f"it is named {space.name} now" if space else "no space is there now")
@@ -238,6 +291,66 @@ def _note(p: Proposal, what: str) -> str:
     doubt = f": {p.reasons[0]}" if p.verdict == "conflict" and p.reasons else ""
     text = f"{notes.FROM_DRAWING}: check the {what}{doubt}"
     return text.replace("|", "/")[:_NOTE_CHARS]
+
+
+def _add_rows(
+    store: Store, pid: str, did: str, proposals: list[Proposal], out: Accepted, refuse: Any
+) -> None:
+    """Schedule rows kept with the drawing (one for each schedule, mark and floors), which is
+    then read once with them."""
+    entry = store.drawing_entry(pid, did)
+    before = list(entry.get("ai_rows") or [])
+    kept = list(before)
+    applied: list[Proposal] = []
+    for p in proposals:
+        value = dict(p.value or {})
+        what = f"{value.get('schedule')} schedule row {value.get('tag')}"
+        try:
+            row = TranscribedRow.model_validate({**value, "review_note": _note(p, what)})
+        except ValidationError:
+            refuse(p, "its row is not one BuildMetric can keep")
+            continue
+        same = (row.schedule, row.tag, row.levels)
+        kept = [r for r in kept if (r["schedule"], r["tag"], r.get("levels")) != same]
+        if len(kept) >= MAX_AI_ROWS:
+            refuse(p, f"a drawing keeps at most {MAX_AI_ROWS} transcribed rows")
+            continue
+        kept.append(row.model_dump(mode="json"))
+        applied.append(p)
+    if not applied:
+        return
+    store.update_drawing(pid, did, ai_rows=kept)
+    try:
+        read_drawing(store, pid, did, entry.get("page", 0))
+    except (ValueError, RuntimeError) as exc:
+        store.update_drawing(pid, did, ai_rows=before)
+        for p in applied:
+            refuse(p, f"the drawing could not be read with it: {exc}")
+        return
+    out.drawings.append(did)
+    out.accepted += [p.key for p in applied]
+    out.hints += _hints(store.model(pid), applied, entry)
+
+
+def _hints(model: dict[str, Any], rows: list[Proposal], entry: dict[str, Any]) -> list[str]:
+    """What applying the drawing will not reach yet: marks no member of the model has."""
+    out = []
+    missing: dict[str, list[str]] = {}
+    for p in rows:
+        value = p.value or {}
+        key, by = _MEMBERS[value["schedule"]]
+        if not any(m.get(by) == value["tag"] for m in model.get(key) or []):
+            missing.setdefault(value["schedule"], []).append(value["tag"])
+    for kind, marks in missing.items():
+        typed = (
+            "its type is drafted when it is applied, and " if kind in ("footing", "column") else ""
+        )
+        out.append(
+            f"No {kind} marked {', '.join(sorted(set(marks)))} is in the model yet: {typed}its "
+            f"bars are drafted only for {kind}s on the model. Apply the layout that shows them to "
+            f"its level, then apply {entry['filename']} again."
+        )
+    return out
 
 
 def _add_sheet(store: Store, pid: str, p: Proposal) -> str:

@@ -21,6 +21,12 @@ SYSTEM = (
 )
 
 PRICED = "Not sent: this page has rate and amount columns, and priced sheets never go to the AI."
+LOOK = (
+    "Not sent yet: it has no text of its own (a scan, or text drawn as lines), so BuildMetric "
+    "cannot check it for rates and amounts. Look at it, and confirm here that it shows none."
+)
+LOCAL_PRICED = "Not sent: read on this computer (Tesseract), its text looks like rates and amounts."
+Box = tuple[float, float, float, float]
 
 
 class Project(Protocol):
@@ -36,6 +42,10 @@ class Project(Protocol):
         """The drawing's page as the PDF reader gives it: its own texts and lines."""
 
     def file(self, did: str) -> AbstractContextManager[Path]: ...
+
+    def local_text(self, did: str, box: Box | None) -> str | None:
+        """The text of the page (or of a box of it) read on this computer by Tesseract; None
+        when no local OCR program is installed or it read nothing. Nothing is sent."""
 
 
 @dataclass
@@ -58,6 +68,40 @@ def entry_of(project: Project, did: str | None) -> dict[str, Any] | None:
 
 def priced(content: PageContent) -> bool:
     return looks_priced("\n".join(s.text for s in content.spans))
+
+
+def textless(ex: DrawingExtraction, content: PageContent) -> bool:
+    """A page with no text of its own to check for prices: a scan, or text drawn as lines that
+    no local OCR read."""
+    return not content.spans and not any(hit.text for hit in ex.stroke_text)
+
+
+def looked(entry: dict[str, Any]) -> bool:
+    """Whether a person confirmed that this revision of the page shows no rates or amounts."""
+    seen = entry.get("ai_scan") or {}
+    return seen.get("revision") == int(entry.get("revision", 1))
+
+
+def look(ex: DrawingExtraction, content: PageContent, entry: dict[str, Any]) -> str | None:
+    """For a step: "needed" or "done" for a page without text, else None."""
+    if not textless(ex, content):
+        return None
+    return "done" if looked(entry) else "needed"
+
+
+def blocked(project: Project, entry: dict[str, Any], ex: DrawingExtraction) -> str | None:
+    """Why nothing of this page may be sent; None: it may. A page with rate and amount columns
+    never; a page without text only once a person looked at it, and then not if Tesseract on
+    this computer reads prices on it."""
+    content = project.content(entry["id"])
+    if priced(content):
+        return PRICED
+    if not textless(ex, content):
+        return None
+    if not looked(entry):
+        return LOOK
+    text = project.local_text(entry["id"], None)
+    return LOCAL_PRICED if text and looks_priced(text) else None
 
 
 def place(entry: dict[str, Any]) -> dict[str, Any]:

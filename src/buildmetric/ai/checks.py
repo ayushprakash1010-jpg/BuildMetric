@@ -13,8 +13,10 @@ from decimal import Decimal, InvalidOperation
 
 from buildmetric.ai.proposals import Verdict
 from buildmetric.boq import normal_unit
+from buildmetric.drawing.draft_structure import SIZE_TOLERANCE_MM
 from buildmetric.drawing.patterns import kind_for_tag, parse_size, plain_text
 from buildmetric.drawing.pdf import Mark, Span
+from buildmetric.drawing.structural_schedule import mark_family, normal_mark
 from buildmetric.geometry.edits import space_at
 from buildmetric.geometry.models import FloorGeometry, OpeningGeom, SpaceGeom
 from buildmetric.model.building import ALLOWED_UNITS
@@ -359,3 +361,155 @@ def check_item(calculator: str | None, description: str, unit: str | None) -> Fi
     else:
         found.against.append(f"The item's words point to {said}.")
     return found
+
+
+# -- structural schedules and members ------------------------------------------------------------
+
+#: mm a side: what a reading of each size can plausibly be (is this number read right?), not a
+#: rule of measurement.
+STRUCT_RANGES: dict[str, dict[str, tuple[int, int]]] = {
+    "footing": {
+        "length_mm": (300, 10000),
+        "breadth_mm": (300, 10000),
+        "depth_mm": (100, 3000),
+        "total_depth_mm": (100, 3000),
+    },
+    "column": {"width_mm": (100, 3000), "depth_mm": (100, 3000), "diameter_mm": (100, 3000)},
+    "beam": {"width_mm": (75, 2000), "depth_mm": (100, 3000), "slab_thickness_mm": (50, 600)},
+    "slab": {"thickness_mm": (50, 600)},
+}
+_WORDS = {
+    "length_mm": "length",
+    "breadth_mm": "breadth",
+    "depth_mm": "depth",
+    "total_depth_mm": "overall depth",
+    "width_mm": "width",
+    "diameter_mm": "diameter",
+    "slab_thickness_mm": "slab thickness",
+    "thickness_mm": "thickness",
+}
+
+
+def numbers_of(texts: list[str]) -> list[str]:
+    return [n for t in texts for n in re.findall(r"\d+(?:\.\d+)?", t)]
+
+
+def check_printed(mark: str, texts: list[str], spans: list[Span], *, by_line: bool) -> Findings:
+    """A transcribed row's numbers against the PDF's own text: on the mark's line, or (a schedule
+    with the marks across) anywhere in the table."""
+    found = Findings()
+    wanted = numbers_of(texts)
+    marks = [s for s in spans if normal_mark(s.text) == mark]
+    if not marks:
+        found.plain.append(f"{mark} is not in the drawing's text (it may be drawn as lines).")
+        return found
+    if not wanted:
+        return found
+    if by_line:
+        missing = set(wanted)
+        for row in marks:
+            line = [s.text for s in spans if abs(s.cy - row.cy) <= 1.2 * max(row.height, 1.0)]
+            missing = min(missing, {n for n in wanted if not printed(n, line)}, key=len)
+    else:
+        every = [s.text for s in spans]
+        missing = {n for n in wanted if not printed(n, every)}
+    where = f"{mark}'s line" if by_line else "the table"
+    if missing:
+        found.against.append(f"Not on {where} in the drawing's text: {', '.join(sorted(missing))}.")
+    else:
+        found.agree.append(f"The drawing's own text has these numbers on {where}.")
+    return found
+
+
+def check_sizes(kind: str, sizes: dict[str, int | None], found: Findings) -> None:
+    """Sizes no member of this kind has: most likely misread (or a unit misread)."""
+    for name, (low, high) in STRUCT_RANGES[kind].items():
+        value = sizes.get(name)
+        if value is not None and not low <= value <= high:
+            found.against.append(f"A {_WORDS[name]} of {value} mm is unlikely for a {kind}.")
+
+
+def check_drawn(
+    kind: str, mark: str, sizes: dict[str, int | None], drawn: list[tuple[list[int], str]]
+) -> Findings:
+    """A row's size against the members drawn with its mark (``drawn``: sizes in the order
+    ``drawn_sizes`` gives them, and where), with the drafting's own tolerance."""
+    found = Findings()
+    wanted = drawn_sizes(kind, sizes)
+    if not wanted:
+        return found
+    for size, where in drawn:
+        if len(size) != len(wanted):
+            continue
+        shown = " x ".join(map(str, size))
+        if all(abs(a - b) <= SIZE_TOLERANCE_MM for a, b in zip(size, wanted, strict=True)):
+            found.agree.append(f"{mark} is drawn {shown} on {where}, as the row says.")
+        else:
+            said = " x ".join(map(str, wanted))
+            found.against.append(f"{mark} is drawn {shown} on {where}; the row says {said}.")
+    return found
+
+
+def drawn_sizes(kind: str, sizes: dict[str, int | None]) -> list[int]:
+    """What a plan shows of a member's size: a footing's or column's sides (smaller first) or a
+    column's diameter, a beam's width, a slab's thickness. Empty when not read."""
+    if kind == "footing":
+        pair = (sizes.get("length_mm"), sizes.get("breadth_mm"))
+    elif kind == "column":
+        if sizes.get("diameter_mm"):
+            return [int(sizes["diameter_mm"] or 0)]
+        pair = (sizes.get("width_mm"), sizes.get("depth_mm"))
+    elif kind == "beam":
+        return [sizes["width_mm"]] if sizes.get("width_mm") else []
+    else:
+        return [sizes["thickness_mm"]] if sizes.get("thickness_mm") else []
+    return sorted(pair) if None not in pair else []  # type: ignore[type-var,return-value]
+
+
+def check_member(
+    element: str,
+    mark: str,
+    size: list[int],
+    scheduled: dict[str, list[int]] | None,
+    beside: list[Span],
+    taken: set[Box],
+) -> Findings:
+    """A mark read at a member: its family, the schedules (``scheduled``: mark -> the size its
+    row gives, as ``drawn_sizes``; None: there is no such schedule), the text beside it."""
+    found = Findings()
+    family = mark_family(mark)
+    if family is not None and family != element:
+        found.against.append(f"{mark} reads as a {family} mark, and this is a {element}.")
+    if scheduled is None:
+        found.plain.append(f"There is no {element} schedule to check it against.")
+    elif mark not in scheduled:
+        found.against.append(f"{mark} is not in the {element} schedules.")
+    elif scheduled[mark] and size and len(scheduled[mark]) == len(size):
+        shown, said = " x ".join(map(str, size)), " x ".join(map(str, scheduled[mark]))
+        if all(abs(a - b) <= SIZE_TOLERANCE_MM for a, b in zip(size, scheduled[mark], strict=True)):
+            found.plain.append(f"Its drawn size, {shown}, suits {mark} ({said}).")
+        else:
+            found.against.append(f"It is drawn {shown}, and {mark} is {said} in the schedule.")
+    free = [s for s in beside if (s.x0, s.y0, s.x1, s.y1) not in taken]
+    if free:
+        found.agree.append(f"The drawing's own text says {mark} beside it.")
+    elif beside:
+        found.against.append(f"The {mark} written near it belongs to another {element}.")
+    return found
+
+
+def readings_differ(first: dict[str, str], second: dict[str, str] | None) -> list[str]:
+    """Where two readings of one row differ (field: first / second); a scan has no text to check
+    a number against, so it is read twice."""
+    if second is None:
+        return ["The second reading has no such row."]
+    out = []
+    for name in sorted(set(first) | set(second)):
+        a, b = first.get(name), second.get(name)
+        if _plain(a) != _plain(b):
+            out.append(f"{name.replace('_', ' ')} '{a or '-'}' / '{b or '-'}'")
+    return out
+
+
+def _plain(text: str | None) -> str:
+    return re.sub(r"\s+", "", plain_text(text or "")).upper().replace("×", "X")

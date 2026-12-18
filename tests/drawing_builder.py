@@ -762,10 +762,15 @@ def build_foundation_plan(
     column_schedule: str = "rows",
     conflict: bool = False,
     column_layer: bool = True,
+    footing_heading: str = "FOOTING SCHEDULE",
+    footing_strokes: bool = False,
+    unmarked: tuple[str, ...] = (),
 ) -> Path:
     """``column_schedule``: "rows" (one row per mark) or "across" (marks across the top, floor
     ranges down the side). ``conflict`` draws F2 1900 wide (its schedule says 1800).
-    ``column_layer`` False draws the columns on the wall layer instead (no column layer)."""
+    ``column_layer`` False draws the columns on the wall layer instead (no column layer).
+    ``footing_heading``: the footing schedule's heading; ``footing_strokes`` draws that schedule
+    as lines (an SHX font, no text); the footings of the marks in ``unmarked`` have no mark."""
     doc = pymupdf.open()
     page = doc.new_page(width=1190, height=842)
     foot = doc.add_ocg("S-FOOT")
@@ -788,7 +793,8 @@ def build_foundation_plan(
             if mark == "F1":
                 rect(cx, cy, length + 200, breadth + 200, foot, dashes="[3 2] 0")  # PCC, hidden
                 rect(cx, cy, 500, 500, foot)  # the top of the slope
-            page.insert_text(pt(cx - 650, cy + 650), mark, fontsize=6, oc=text)
+            if mark not in unmarked:
+                page.insert_text(pt(cx - 650, cy + 650), mark, fontsize=6, oc=text)
     for mark, (size, footing) in FOUNDATION_COLUMNS.items():
         for cx, cy in FOUNDATION_FOOTINGS[footing][1]:
             if isinstance(size, tuple):
@@ -807,7 +813,14 @@ def build_foundation_plan(
     page.insert_text((900, 800), "SCALE 1:100", fontsize=8, oc=text)
 
     # Footing schedule: MARK, SIZE (L X B), D (overall), d (edge), reinforcement.
-    page.insert_text((760, 100), "FOOTING SCHEDULE", fontsize=9, oc=text)
+    def write(at, cell, size):
+        if footing_strokes:
+            if any(c.upper() in STROKE_FONT for c in cell):  # a dash draws nothing
+                draw_strokes(page, cell, at[0], at[1], size * 0.7, oc=text)
+        else:
+            page.insert_text(at, cell, fontsize=size, oc=text)
+
+    write((760, 100), footing_heading, 9)
     for x, head in (
         (760, "MARK"),
         (800, "SIZE (L X B)"),
@@ -815,14 +828,14 @@ def build_foundation_plan(
         (910, "d"),
         (940, "REINFORCEMENT"),
     ):
-        page.insert_text((x, 120), head, fontsize=7, oc=text)
+        write((x, 120), head, 7)
     rows = [
         ("F1", "1500 X 1500", "550", "300", "12 @ 150 C/C"),
         ("F2", "2000 X 1800", "450", "-", "16 @ 150 C/C"),
     ]
     for i, row in enumerate(rows):
         for x, cell in zip((760, 800, 880, 910, 940), row, strict=True):
-            page.insert_text((x, 140 + 16 * i), cell, fontsize=7, oc=text)
+            write((x, 140 + 16 * i), cell, 7)
 
     page.insert_text((760, 220), "COLUMN SCHEDULE", fontsize=9, oc=text)
     if column_schedule == "rows":

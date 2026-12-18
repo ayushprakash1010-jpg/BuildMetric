@@ -467,6 +467,9 @@ class Footing(_Strict):
     #: Depth of the excavation, from the ground to the bottom of the PCC bed (of the footing,
     #: without a bed). None: not known, so the excavation is MISSING_INFO.
     excavation_depth_mm: PositiveInt | None = None
+    #: A doubt recorded when it was read from a drawing (its mark read by AI): its lines are
+    #: NEEDS_REVIEW with this note until a person verifies them or clears it.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @property
@@ -520,6 +523,8 @@ class Column(_Strict):
     slab_thickness_mm: NonNegativeInt | None = None
     #: Printed description; defaults to "Column (<type>) <size>".
     label: str | None = None
+    #: See Footing.review_note.
+    review_note: str | None = None
     provenance: Provenance = Provenance.USER_INPUT
 
 

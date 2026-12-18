@@ -1851,6 +1851,7 @@ function revisionPanel(entry) {
           { class: "revision-summary", style: "margin-bottom:8px" },
           h("p", { class: "notes" }, `Carried over: ${notice.kind}, scale (${notice.scale}), ${notice.profile_layers} layer override(s), ${notice.boundaries} boundary line(s), ${notice.edits_applied} of ${notice.edits_total} edit(s)${notice.level ? `, level ${notice.level}` : ""}.`),
           notice.region_dropped ? h("p", { class: "warn-text" }, "Plan region was cleared because it fell outside the revised sheet size.") : null,
+          notice.ai_rows_dropped ? h("p", { class: "warn-text" }, `${notice.ai_rows_dropped} schedule row(s) transcribed by AI were not carried to this revision: its schedule may differ. Prepare again (Prepare tab) to read them.`) : null,
           notice.lost_edits.length
             ? h(
                 "div",
@@ -2862,9 +2863,10 @@ async function viewPrepare() {
         { class: "notice" },
         `${d.accepted.length} accepted. `,
         d.model_changed ? "The model has them with a review note; their lines stay NEEDS REVIEW until you clear the note. " : null,
-        d.drawings.length ? ["Names and tags are on the drawing now: open it and apply it to its level (again) to bring them into the model: ", d.drawings.map((did, i) => [i ? "; " : "", link(did)]), ". "] : null,
+        d.drawings.length ? ["Names, tags, marks and schedule rows are on the drawing now: open it and apply it to its level (again) to bring them into the model: ", d.drawings.map((did, i) => [i ? "; " : "", link(did)]), ". "] : null,
         d.added.length ? ["Pages added: ", d.added.map((did, i) => [i ? "; " : "", link(did)]), ". Prepare again to read them. "] : null,
       ),
+      d.hints?.length ? h("ul", { class: "issues" }, d.hints.map((x) => h("li", {}, x))) : null,
       d.refused.length ? h("ul", { class: "issues" }, d.refused.map((x) => h("li", { class: "warn" }, `Not accepted: ${x.text}: ${x.why}.`))) : null,
     );
   };
@@ -2875,7 +2877,7 @@ async function viewPrepare() {
     const on = Boolean(view.consent);
     setChildren(head, panel(
       "Prepare with AI",
-      h("p", { class: "hint" }, "Upload the drawings (Drawings tab) and the BOQ (BOQ items tab), then press Prepare. The AI proposes the room names, door and window tags, schedule rows, heights from the notes and the calculator of each BOQ item that BuildMetric could not read by itself. You accept or reject every proposal; quantities are never computed by AI."),
+      h("p", { class: "hint" }, "Upload the drawings (Drawings tab) and the BOQ (BOQ items tab), then press Prepare. The AI proposes what BuildMetric could not read by itself: room names, door and window tags and schedule rows, structural schedule rows with their bars, the marks of footings, columns, beams and slabs, heights from the notes and the calculator of each BOQ item. You accept or reject every proposal; quantities, bar lengths and weights are never computed by AI."),
       off ? h("p", { class: "demo-note" }, AI_OFF) : null,
       h(
         "details",
@@ -2883,7 +2885,8 @@ async function viewPrepare() {
         h("summary", {}, "What is sent, and to whom"),
         h("ul", { class: "issues" },
           h("li", {}, "Sent to Google's Gemini service: pictures of parts of the plans and schedules and of other pages of the same file (title blocks and any names printed there included), the words of the general notes, and the BOQ items' numbers, units and descriptions."),
-          h("li", {}, "Never sent: quantities, rates, amounts, or a page whose text has rate and amount columns. A page without text of its own (a scan) cannot be checked for prices, so it is not sent either."),
+          h("li", {}, "Never sent: quantities, rates, amounts, or a page whose text has rate and amount columns."),
+          h("li", {}, "A page without text of its own (a scan) cannot be checked for prices by BuildMetric: it is sent only after a person looks at it and confirms below that it shows no rates or amounts (again for each new revision). If Tesseract is installed on this computer, the scan is also read here first and not sent if its text looks priced. Other pages of a file that are not in the project are never sent as scans."),
           h("li", {}, h("strong", {}, "With a free Gemini key, Google may use what is sent to improve its products, and people may read it."), " Allow AI only for drawings you may share in that way: ask the design consultant or the owner first."),
         ),
       ),
@@ -2900,6 +2903,33 @@ async function viewPrepare() {
     ));
   };
 
+  // A scan is sent only once a person looked at it for prices (and again for each revision).
+  const looked = async (did, yes) => {
+    try {
+      await flush();
+      await api("PUT", projectUrl(`/ai/scans/${encodeURIComponent(did)}`), { looked: yes });
+      await loadProject(state.pid);
+      plan = null;
+      drawWork();
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  const lookCell = (x) => {
+    if (x.look === "needed") {
+      return h("div", { class: "row" },
+        h("button", { class: "small", onclick: () => go("drawings", x.drawing) }, "Look at it"),
+        h("button", { class: "small primary", disabled: !allowed("project.ai"), onclick: () => {
+          if (confirm("You looked at the whole page, and it shows no rates or amounts? It may then be sent to the AI service.")) looked(x.drawing, true);
+        } }, "It shows no prices: allow it"));
+    }
+    if (x.look === "done") {
+      const d = state.meta.drawings.find((e) => e.id === x.drawing);
+      const who = d?.ai_scan?.by ? ` by ${d.ai_scan.by}` : "";
+      return h("div", { class: "notes" }, `A scan: looked at for prices${who}. `, h("a", { onclick: () => looked(x.drawing, false) }, "Take back"));
+    }
+    return null;
+  };
   const stepTable = (steps, withStatus) => h("div", { class: "table-wrap", style: "max-height:40vh" }, table(
     withStatus ? ["Step", "Questions", "Status"] : ["What is read", "Questions", "What is sent"],
     steps.map((x) => h(
@@ -2909,7 +2939,7 @@ async function viewPrepare() {
       h("td", { class: "num" }, x.questions),
       withStatus
         ? h("td", { class: x.status === "failed" ? "err" : null }, STEP_WORDS[x.status], x.message ? h("div", { class: "notes" }, x.message) : null)
-        : h("td", {}, x.sends || h("span", { class: "muted" }, x.message || "nothing")),
+        : h("td", {}, x.sends || h("span", { class: "muted" }, x.message || "nothing"), lookCell(x)),
     )),
     { num: ["Questions"] },
   ));
@@ -3507,6 +3537,7 @@ async function viewStructure() {
         { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
         { label: "Excavation depth (mm)", key: "excavation_depth_mm", type: "int", num: true, dropEmpty: true, width: 95 },
         { label: "Label", key: "label", dropEmpty: true, width: 140 },
+        noteCol,
         provCol,
         barsCol,
       ], {
@@ -3546,6 +3577,7 @@ async function viewStructure() {
         { label: "Height (mm)", key: "height_mm", type: "int", num: true, dropEmpty: true, placeholder: "level's", width: 80 },
         { label: "Slab thk (mm)", key: "slab_thickness_mm", type: "int", num: true, dropEmpty: true, width: 80 },
         { label: "Label", key: "label", dropEmpty: true, width: 140 },
+        noteCol,
         provCol,
         barsCol,
       ], {

@@ -22,7 +22,17 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 Verdict = Literal["checked", "read_once", "conflict"]
-Kind = Literal["sheet", "space_name", "opening_tag", "opening_type", "note", "boq_item", "advice"]
+Kind = Literal[
+    "sheet",
+    "space_name",
+    "opening_tag",
+    "opening_type",
+    "structure_row",
+    "structure_tag",
+    "note",
+    "boq_item",
+    "advice",
+]
 Box = tuple[float, float, float, float]
 #: Conflicts first, then what only the AI read.
 ORDER: dict[str, int] = {"conflict": 0, "read_once": 1, "checked": 2}
@@ -62,10 +72,11 @@ StepStatus = Literal["todo", "running", "done", "failed", "nothing_to_ask"]
 
 
 class Step(_Record):
-    """One thing to read: a file's pages, a drawing's plan, its schedule, its notes, the BOQ."""
+    """One thing to read: a file's pages, a drawing's plan, its schedule, its notes, the BOQ; a
+    structural drawing's schedules (``structure``) and its members' marks (``members``)."""
 
     id: str
-    kind: Literal["sheets", "schedule", "plan", "notes", "boq"]
+    kind: Literal["sheets", "schedule", "structure", "plan", "members", "notes", "boq"]
     title: str
     drawing: str | None = None
     #: Questions it takes (each one request, when its answer is not kept already).
@@ -76,6 +87,9 @@ class Step(_Record):
     message: str = ""
     #: What was asked about and not answered: never dropped in silence.
     unread: list[str] = Field(default_factory=list)
+    #: A page without text of its own (a scan) is sent only after a person looked at it and
+    #: confirmed it shows no rates or amounts: "needed" until then, then "done".
+    look: Literal["needed", "done"] | None = None
 
 
 RunStatus = Literal["queued", "running", "waiting", "done", "stopped", "failed"]

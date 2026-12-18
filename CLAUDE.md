@@ -407,7 +407,30 @@ Built:
     quantity; `REVIEW_NOTES_OPEN`). A note that starts with `notes.FROM_DRAWING` is renewed by
     applying the drawing again, and stays cleared once a person cleared it;
   - tests use `tests/ai_fakes.py` (`FakeClient` as `app.state.ai_model`); none calls the service.
-  Not started: scans and structural drawings, the checker, the copilot, learning (Phases 2-5).
+- The AI engine, Phase 2 (structural schedules, bars and scans; the same model and free tier):
+  - `ai/readers/structure.py`: structural schedules the reader did not read in full (an unusual
+    heading, rows with doubts), or could not see (a page without text, or 3+ unread stroke rows):
+    found with our lettered grid (`ai/readers/tables.py`, `pictures.grid_picture`) and read twice
+    from two pictures. The AI copies cells and bar notation as printed; BuildMetric parses them
+    (`structural_schedule.row_from_cells`, `rebar.parse_reinforcement`) and checks them
+    (`ai/checks.py`: the PDF's text on the row's line, `STRUCT_RANGES` (reading plausibility, not
+    rules), IS 1786 sizes, members drawn with the mark within `SIZE_TOLERANCE_MM`, the model, the
+    two readings, foot marks);
+  - accepted rows are drawing state (`entry["ai_rows"]`, `TranscribedRow`, at most 500), parsed at
+    every reading (`with_transcribed`: they replace the reader's rows of that kind and mark) and
+    drafted by applying the drawing: types `AI_INFERRED` with the row's `review_note` (cleared
+    stays cleared while the values stay), bars with `TRANSCRIBED_BARS_NOTE`; dropped on a new
+    revision (`ai_rows_dropped`), copied with a drawing; hints when the members are not in the model;
+  - `ai/readers/members.py`: marks of members without one, accepted as `TagStructure` edits with a
+    `review_note`, carried to the member geometry and to `Footing`/`Column` entries;
+    `takeoff/doubts.py` keeps their lines and their members' bar groups NEEDS_REVIEW;
+  - scans: a page with no text of its own (`common.textless`) is sent only after a person confirmed
+    for that revision that it shows no rates or amounts (`entry["ai_scan"]`,
+    `PUT .../ai/scans/{did}`, `project.ai`), and never when local Tesseract reads prices on it
+    (`StoreProject.local_text`, `LOCAL_PRICED`); rooms and openings only as traced at a person's
+    scale (a printed size only checks the traced one); door/window schedules on scans found with
+    the grid and read twice; `ai/readers/sheets.py` still refuses other pages without text.
+  Not started: the checker, the copilot, learning (Phases 3-5).
 
 Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
 read from sections or plans (only schedules are read). Phase 10 is built: M10a and M10c–M10i;

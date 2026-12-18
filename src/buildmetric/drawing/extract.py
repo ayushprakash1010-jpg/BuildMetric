@@ -17,6 +17,7 @@ from buildmetric.drawing.models import (
     ScaleEstimate,
     StrokeTextHit,
     StructuralSchedule,
+    TranscribedRow,
 )
 from buildmetric.drawing.ocr import ENV as OCR_ENV
 from buildmetric.drawing.ocr import OcrError, TextReader, find_reader, read_stroke_text
@@ -24,7 +25,7 @@ from buildmetric.drawing.pdf import Segment, Span, read_page
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, calibrate
 from buildmetric.drawing.schedule import find_schedules
 from buildmetric.drawing.strokes import find_stroke_text
-from buildmetric.drawing.structural_schedule import find_structural_schedules
+from buildmetric.drawing.structural_schedule import find_structural_schedules, with_transcribed
 from buildmetric.drawing.titleblock import read_title_block
 from buildmetric.drawing.unlayered import is_unlayered, sort_lines
 from buildmetric.geometry.edits import apply_edits, apply_structure_edits
@@ -84,6 +85,7 @@ def extract_drawing(
     region: Box | None = None,
     ocr: TextReader | Literal["auto"] | None = "auto",
     edits: list[DrawingEdit] | None = None,
+    transcribed: list[TranscribedRow] | None = None,
     kind: DrawingKind = "architectural",
 ) -> DrawingExtraction:
     """Reads one page.
@@ -107,6 +109,8 @@ def extract_drawing(
 
     ``edits`` are changes a person made on the drawing (``geometry/edits.py``): walls drawn or
     removed change the wall faces before they are read; the rest are applied to the reading.
+    ``transcribed`` are structural schedule rows a person accepted from an AI transcription
+    (kept with the drawing): they are parsed here like the rows found on the page.
     """
     edits = edits or []
     path = Path(path)
@@ -151,6 +155,9 @@ def extract_drawing(
             s.bbox for s in [*schedules, *(structural if kind == "structural" else [])]
         )
     ]
+    # Rows a person accepted from an AI transcription: read as if found here, after the tables
+    # found were kept out of the plan (a transcribed table's box is only where it was asked).
+    structural = with_transcribed(structural, transcribed or [])
     if region is not None:
         spans = [s for s in sheet if _inside(s.cx, s.cy, region)]
         segments = _clip(content.segments, region)

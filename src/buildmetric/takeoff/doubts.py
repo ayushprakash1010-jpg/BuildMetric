@@ -7,7 +7,7 @@ line). The quantity never changes: a doubt is about what to check, not about the
 it is applied after identical lines are merged.
 
 Footing and column types, frame beams, slabs and bar groups do the same in their own
-calculators.
+calculators; footings and columns (a mark read by AI) are done here, and the bars cut to them.
 """
 
 from __future__ import annotations
@@ -58,9 +58,17 @@ def _noted_entries(ctx: Context) -> dict[str, list[str]]:
     """Entry id -> the notes of the entry, and for an opening those of its type."""
     out: dict[str, list[str]] = {}
     model = ctx.model
-    for entry in (*model.rooms, *model.walls, *model.external_faces):
+    for entry in (*model.rooms, *model.walls, *model.external_faces, *model.footings):
         if entry.review_note:
             out.setdefault(entry.id, []).append(f"{entry.id}: {entry.review_note}")
+    for column in model.columns:
+        if column.review_note:
+            out.setdefault(column.id, []).append(f"{column.id}: {column.review_note}")
+    members = {m.id: m.review_note for m in (*model.footings, *model.columns) if m.review_note}
+    for group in model.bar_groups:
+        note = members.get(group.member or "")
+        if note:
+            out.setdefault(group.id, []).append(f"{group.member}: {note}")
     for op in model.openings:
         if op.review_note:
             out.setdefault(op.id, []).append(f"{op.id}: {op.review_note}")
@@ -88,6 +96,8 @@ def noted(ctx: Context) -> dict[str, list[str]]:
         "opening": [o.id for o in model.openings if o.review_note],
         "wall": [w.id for w in model.walls if w.review_note],
         "external face": [f.id for f in model.external_faces if f.review_note],
+        "footing": [f.id for f in model.footings if f.review_note],
+        "column": [c.id for c in model.columns if c.review_note],
         "BOQ item": [f"boq:{i.code}" for i in model.boq_items if i.review_note],
     }
     return {kind: ids for kind, ids in kinds.items() if ids}

@@ -146,6 +146,51 @@ def test_a_long_wait_without_words_is_the_daily_limit_too(ask):
     assert caught.value.until == datetime(2026, 1, 5, 10, 0, tzinfo=UTC)  # 7200 s = 2 h
 
 
+def test_the_daily_limit_without_a_wait_lasts_until_midnight_in_california(ask):
+    """The free tier's day is counted in Pacific time: without a wait in the answer, it is asked
+    again at the next midnight in America/Los_Angeles, not after a guessed hour."""
+    client, service = ask(_error(429, "You exceeded your quota: requests per day."))
+    with pytest.raises(DailyLimit) as caught:
+        client.ask(QUESTION)
+    # NOW is 5 Jan 2026 08:00 UTC = 5 Jan 00:00 PST (UTC-8): the next midnight is 6 Jan
+    # 00:00 PST = 6 Jan 08:00 UTC, 24 h on.
+    assert caught.value.until == datetime(2026, 1, 6, 8, 0, tzinfo=UTC)
+    assert "06 Jan 08:00 UTC" in str(caught.value)
+    assert len(service.requests) == 1
+
+
+# (now, the next Pacific midnight), both in UTC: winter (PST, UTC-8) and summer (PDT, UTC-7),
+# and the days the clocks change (2:00 on 8 March and 1 November 2026).
+PACIFIC_MIDNIGHTS = [
+    (datetime(2026, 1, 5, 7, 59, tzinfo=UTC), datetime(2026, 1, 5, 8, 0, tzinfo=UTC)),
+    (datetime(2026, 1, 5, 8, 0, tzinfo=UTC), datetime(2026, 1, 6, 8, 0, tzinfo=UTC)),
+    (datetime(2026, 7, 1, 12, 0, tzinfo=UTC), datetime(2026, 7, 2, 7, 0, tzinfo=UTC)),
+    (datetime(2026, 7, 1, 6, 30, tzinfo=UTC), datetime(2026, 7, 1, 7, 0, tzinfo=UTC)),
+    # 7 Mar 20:00 PST: midnight of 8 Mar is still PST (the clocks go forward at 2:00).
+    (datetime(2026, 3, 8, 4, 0, tzinfo=UTC), datetime(2026, 3, 8, 8, 0, tzinfo=UTC)),
+    # 8 Mar 12:00 PDT: the next midnight, of 9 Mar, is PDT.
+    (datetime(2026, 3, 8, 19, 0, tzinfo=UTC), datetime(2026, 3, 9, 7, 0, tzinfo=UTC)),
+    # 31 Oct 20:00 PDT: midnight of 1 Nov is still PDT (the clocks go back at 2:00).
+    (datetime(2026, 11, 1, 3, 0, tzinfo=UTC), datetime(2026, 11, 1, 7, 0, tzinfo=UTC)),
+    # 1 Nov 12:00 PST: the next midnight, of 2 Nov, is PST.
+    (datetime(2026, 11, 1, 20, 0, tzinfo=UTC), datetime(2026, 11, 2, 8, 0, tzinfo=UTC)),
+]
+
+
+@pytest.mark.parametrize(("now", "midnight"), PACIFIC_MIDNIGHTS)
+def test_the_next_pacific_midnight_without_the_time_zone_database(monkeypatch, now, midnight):
+    # As on Windows without the tzdata package: the US rule, applied by BuildMetric itself.
+    monkeypatch.setattr(ai_client, "_pacific", lambda: None)
+    assert ai_client.next_pacific_midnight(now) == midnight
+
+
+@pytest.mark.parametrize(("now", "midnight"), PACIFIC_MIDNIGHTS)
+def test_the_next_pacific_midnight_with_the_time_zone_database(now, midnight):
+    if ai_client._pacific() is None:
+        pytest.skip("no time zone database here (Windows without tzdata)")
+    assert ai_client.next_pacific_midnight(now) == midnight
+
+
 @pytest.mark.parametrize(("code", "kind"), [(403, AIRefused), (404, AIRefused), (400, AIError)])
 def test_a_refusal_is_not_repeated_and_never_quotes_the_service(ask, code, kind):
     client, service = ask(_error(code, f"bad key {KEY}"))

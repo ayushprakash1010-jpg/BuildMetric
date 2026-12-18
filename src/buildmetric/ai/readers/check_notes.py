@@ -75,12 +75,15 @@ def read(step: Step, project: Project, gateway: Gateway) -> Read:
     others: list[str] = []
     for raw in stated.rows:
         name = raw.get("field")
-        mm = checks.to_mm(raw.get("value"), "mm")
-        if name not in notes._FIELDS or not mm:
+        if name not in notes._FIELDS or raw.get("value") in (None, ""):
             continue  # not stated
         what = notes._FIELDS[name]
         quote = text_of(raw.get("quote"), 300)
-        found = checks.check_quote(raw.get("value"), quote, stated.text)
+        quoted = checks.check_quote(raw.get("value"), raw.get("unit"), quote, stated.text)
+        mm, found = quoted.mm, quoted.found
+        if not mm:
+            aside.append(f"{what} ({found.against[0].rstrip('.')})")
+            continue
         if found.against:
             aside.append(f"{what} ({found.against[0].rstrip('.')})")
             continue

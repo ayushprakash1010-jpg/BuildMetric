@@ -11,7 +11,7 @@ from pydantic import TypeAdapter
 
 from buildmetric.app.store import Store
 from buildmetric.drawing import apply_extraction
-from buildmetric.drawing.draft import Draft
+from buildmetric.drawing.draft import DRAWING_PROVENANCE, Draft
 from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.extract import extract_drawing
 from buildmetric.drawing.models import DrawingExtraction, TranscribedRow
@@ -127,6 +127,48 @@ def read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]:
     return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
 
 
+class NotAgain(ValueError):
+    """A drawing that cannot be applied again as before by code (how it was applied is not
+    recorded): a person applies it on the Drawings tab."""
+
+
+def only_from(store: Store, pid: str, did: str, levels: set[str]) -> bool:
+    """Every entry read from a drawing on these levels was read from this one (its evidence)."""
+    evidence = store.evidence(pid)
+    for entries in store.model(pid).values():
+        for e in entries if isinstance(entries, list) else []:
+            if not isinstance(e, dict) or e.get("level") not in levels:
+                continue
+            if e.get("provenance") in DRAWING_PROVENANCE:
+                ev = evidence.get(str(e.get("id")))
+                if not (isinstance(ev, dict) and ev.get("drawing") == did):
+                    return False
+    return True
+
+
+def apply_again(store: Store, pid: str, did: str, level: str) -> Draft:
+    """Applies a drawing to ``level`` as it was applied before (a structural drawing's columns
+    level and bars as recorded): its own earlier entries are replaced, values set by hand kept as
+    always; another drawing's never (``DraftConflict``)."""
+    entry = store.drawing_entry(pid, did)
+    applied = entry.get("applied") or {}
+    if store.extraction(pid, did).kind == "structural" and applied and "bars" not in applied:
+        raise NotAgain(
+            "how this structural drawing was applied is not recorded: apply it on the Drawings tab"
+        )
+    columns = applied.get("columns_level")
+    levels = {level, *([columns] if columns else [])}
+    return apply_drawing(
+        store,
+        pid,
+        did,
+        level,
+        replace=only_from(store, pid, did, levels),
+        columns_level=columns,
+        bars=applied.get("bars", True),
+    )
+
+
 def apply_drawing(
     store: Store,
     pid: str,
@@ -172,6 +214,9 @@ def apply_drawing(
         "reading": extraction.fingerprint(),
         "at": datetime.now().replace(microsecond=0).isoformat(timespec="seconds"),
     }
+    if extraction.kind == "structural":
+        # How it was applied, so that applying it again (the Check tab's fix) does the same.
+        applied.update(columns_level=columns_level, bars=bars)
     store.update_drawing(pid, did, level=level, applied=applied)
     ids = entity_ids(draft.model)
     evidence = {k: v for k, v in store.evidence(pid).items() if k in ids}

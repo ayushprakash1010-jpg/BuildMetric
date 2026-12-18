@@ -497,6 +497,52 @@ def test_boq_items_without_a_calculator(make):
     assert item["review_note"].startswith("Calculator chosen by AI")
 
 
+def test_what_else_a_boq_items_words_say_is_filled_in_by_code(make):
+    app = make(
+        boq_mapping=_boq(
+            {"code": "1", "calculator": "beam_formwork"},
+            {"code": "2", "calculator": "reinforcement"},
+            {"code": "3", "calculator": "column_concrete"},
+        )
+    )
+    shuttering = "Centering and shuttering for lintels, beams, plinth beams and girders"
+    items = [
+        {"code": "1", "unit": "Sqm", "description": shuttering + ". All work up to plinth level"},
+        {"code": "2", "unit": "MT", "description": "TMT bars Fe 500D of 8 mm and 12 mm dia"},
+        {"code": "3", "unit": "Cum", "description": "RCC in columns, above plinth level"},
+    ]
+    levels = [{"id": "FDN", "name": "Foundation"}, {"id": "GF", "name": "Ground floor"}]
+    app.model(levels=levels, boq_items=items)
+    view = app.prepare()
+    assert app.fake.asked("boq_mapping") == 1  # the words cost no request of their own
+    found = {p["value"]["code"]: p for p in _of(view, "boq_item")}
+    one = found["1"]
+    assert one["verdict"] == "checked"
+    assert one["value"]["also"] == [{"calculator": "lintel_formwork"}]
+    assert one["value"]["levels"] == ["FDN"]
+    assert "Read from its words by code: also lintel_formwork; levels FDN." in one["reasons"]
+    assert found["2"]["value"]["diameters"] == [8, 12]
+    assert found["3"]["value"]["levels"] == ["GF"]
+    app.decide(list(found.values()))
+    by_code = {i["code"]: i for i in app.model()["boq_items"]}
+    assert by_code["1"]["also"] == [{"calculator": "lintel_formwork"}]
+    assert by_code["1"]["levels"] == ["FDN"]
+    assert by_code["1"]["review_note"].endswith("also, levels read from its words: check them")
+    assert by_code["2"]["diameters"] == [8, 12]
+    assert by_code["3"]["levels"] == ["GF"]
+
+
+def test_levels_from_words_need_levels_that_say_which(make):
+    app = make(boq_mapping=_boq({"code": "1", "calculator": "column_concrete"}))
+    app.model(
+        levels=[{"id": "GF", "name": "Ground floor"}, {"id": "FF", "name": "First floor"}],
+        boq_items=[{"code": "1", "unit": "Cum", "description": "RCC in columns up to plinth"}],
+    )
+    (one,) = _of(app.prepare(), "boq_item")
+    assert "levels" not in one["value"]
+    assert any("no level's name tells which" in r for r in one["reasons"])
+
+
 # -- the other pages of a file ------------------------------------------------------------------
 
 

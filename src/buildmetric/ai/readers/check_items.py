@@ -187,12 +187,13 @@ def _doubt(
             return f"item {code}: it names no calculator BuildMetric has"
         if other == item["calculator"] or other in (item.get("also") or []):
             return f"item {code}: it suggests a calculator that measures the item already"
-        said = checks.calculator_by_words(description, item["unit"])
-        if said == other:
+        named = checks.calculators_by_words(description, item["unit"])
+        if other in named:
             found.agree.append(f"The item's own words point to {other} too.")
-        elif said == item["calculator"]:
+        elif item["calculator"] in named:
             found.plain.append(
-                f"BuildMetric's own word check finds {said}, as measured now, fits its words."
+                f"BuildMetric's own word check finds {item['calculator']}, as measured now, fits "
+                "its words."
             )
         if item["unit"] not in {u.value for u in ALLOWED_UNITS[other]}:
             found.plain.append(f"Its unit {item['unit']} does not suit {other}.")

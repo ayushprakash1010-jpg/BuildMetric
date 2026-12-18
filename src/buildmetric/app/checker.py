@@ -9,7 +9,10 @@ unit, what the AI proposed that nobody decided, and what changed since the lates
 run without AI, and with the AI helper turned off. What the AI's check doubts (``ai/check.py``) is
 merged in by ``view``, only from a run a person started.
 
-A finding changes nothing: not the model, not a line, not a drawing. A person may set aside one
+A finding changes nothing: not the model, not a line, not a drawing. Where a fix is certain and
+done by code alone (apply a drawing again, measure an item by what its words name, set a door
+sill's finish, open the rule set), the finding offers it (``Finding.fixes``); a person's click
+does it, through ``app/fixes.py``. A person may set aside one
 that is to be checked or for information, with a note, while it stays the same; one that must be
 fixed (it keeps lines out of the totals, or the takeoff from running) goes only when it is fixed.
 Nothing here is sent anywhere, and nothing is ever marked verified.
@@ -33,6 +36,7 @@ from buildmetric.app.review import apply_review
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import normal_unit
 from buildmetric.drawing.models import DrawingExtraction
+from buildmetric.model.building import FINISH_CALCULATORS
 from buildmetric.model.enums import Severity, Status
 from buildmetric.model.results import TakeoffResult
 from buildmetric.takeoff.changes import compare
@@ -99,6 +103,24 @@ _PER = re.compile(r"\bper\s+((?:[a-z]+\.?\s?){1,3})", re.IGNORECASE)
 _MEMBERS = {"footings": "footing", "columns": "column", "beams": "beam", "slabs": "slab"}
 
 
+#: Calculators an item can be switched to with no more said: none of these needs a finish or a
+#: selector that the words alone cannot give.
+NEEDS_MORE = frozenset({*FINISH_CALCULATORS, "openings", "brickwork", "manual", "derived"})
+#: Sill finishes offered on one finding: the flooring finishes of the BOQ, at most.
+MAX_SILL_FINISHES = 4
+
+
+class Fix(BaseModel):
+    """A fix done by code on a person's click (``app/fixes.py``), never by itself."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["apply_drawing", "switch_calculator", "set_sill_finish", "open_ruleset"]
+    label: str
+    #: The level to apply to, the calculator to switch to, the finish to set.
+    value: str | None = None
+
+
 class Finding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -123,6 +145,8 @@ class Finding(BaseModel):
     tab: str | None = None
     #: What it was found on: a person's "set aside" holds while this stays the same.
     basis: Any = None
+    #: Fixes a person can have done in one click (see ``Fix``).
+    fixes: list[Fix] = Field(default_factory=list)
 
     def keyed(self) -> Finding:
         found_on = self.basis if self.basis is not None else self.text
@@ -151,7 +175,8 @@ def run_checks(store: Store, pid: str, measured: Measured) -> Checked:
     out = Checked()
     model = store.model(pid)
     _takeoff(out, measured, store.review(pid))
-    _drawings(out, store, pid)
+    _issue_fixes(out, model)
+    _drawings(out, store, pid, model)
     _plausible(out, model)
     _boq_words(out, model)
     _prepared(out, store, pid)
@@ -291,7 +316,40 @@ def _has_content(ex: DrawingExtraction) -> bool:
     return bool((g and (g.spaces or g.openings)) or ex.rooms or ex.tags or ex.schedule_rows)
 
 
-def _drawings(out: Checked, store: Store, pid: str) -> None:
+def _issue_fixes(out: Checked, model: dict[str, Any]) -> None:
+    """The fixes of the takeoff's issues: the rule set to confirm, a door sill's finish."""
+    floors: list[str] = []
+    for item in model.get("boq_items") or []:
+        for part in (item, *(item.get("also") or [])):
+            if part.get("calculator") == "flooring" and part.get("finish"):
+                floors.append(str(part["finish"]))
+    floors = list(dict.fromkeys(floors))
+    for f in out.findings:
+        if f.code == "RULESET_UNCONFIRMED":
+            f.fixes = [Fix(action="open_ruleset", label="Open the rule set to confirm it")]
+        elif f.code == "SILL_NOT_MEASURED" and len(f.targets) == 1:
+            f.fixes = [
+                Fix(action="set_sill_finish", label=f"Set its sill finish: {finish}", value=finish)
+                for finish in floors[:MAX_SILL_FINISHES]
+            ]
+
+
+def _level_named(model: dict[str, Any], text: str | None) -> str | None:
+    """The one level whose id or name is ``text`` (a title block's level), ignoring case."""
+    if not text:
+        return None
+    said = " ".join(text.split()).casefold()
+    found = [
+        str(lv["id"])
+        for lv in model.get("levels") or []
+        if lv.get("id")
+        and said
+        in {str(lv["id"]).casefold(), " ".join(str(lv.get("name") or "").split()).casefold()}
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> None:
     drawings = store.meta(pid)["drawings"]
     if not drawings:
         out.not_checked.append("The drawings: none is uploaded.")
@@ -320,11 +378,16 @@ def _drawings(out: Checked, store: Store, pid: str) -> None:
         applied = entry.get("applied") or {}
         if not entry.get("level"):
             if _has_content(ex):
+                level = _level_named(model, entry.get("suggested_level"))
+                once = ex.kind != "structural"  # a framing plan's columns level is a choice
                 out.add(
                     "check",
                     "DRAWING_NOT_APPLIED",
                     f"{title} is not applied to a level: what it shows is not in the model.",
                     tab="drawings",
+                    fixes=[Fix(action="apply_drawing", label=f"Apply to {level}", value=level)]
+                    if level and once
+                    else [],
                     **where,
                 )
             continue
@@ -336,13 +399,19 @@ def _drawings(out: Checked, store: Store, pid: str) -> None:
                 if applied.get("revision") != entry.get("revision", 1)
                 else "edits, accepted names or schedule rows, or a newer reader"
             )
+            # A structural drawing is applied again as it was only if that was recorded.
+            same = ex.kind != "structural" or "bars" in applied
+            level = entry["level"]
             out.add(
                 "check",
                 "DRAWING_CHANGED_SINCE_APPLIED",
-                f"{title} was read again since it was applied to {entry['level']} ({again}): "
+                f"{title} was read again since it was applied to {level} ({again}): "
                 "apply it again to bring that into the model.",
                 tab="drawings",
                 basis=[applied["reading"], mark],
+                fixes=[Fix(action="apply_drawing", label=f"Apply again to {level}", value=level)]
+                if same
+                else [],
                 **where,
             )
         if ex.kind == "structural":
@@ -549,8 +618,10 @@ def _boq_words(out: Checked, model: dict[str, Any]) -> None:
         if not calculator or not description:
             continue  # the model's problems say so
         measured = {calculator, *(p.get("calculator") for p in item.get("also") or [])}
-        said = reading.calculator_by_words(description, unit)
-        if said and said not in measured:
+        # A combined item names several members: one of them measured is enough.
+        named = reading.calculators_by_words(description, unit)
+        said = named[0] if named and not measured & set(named) else None
+        if said:
             out.add(
                 "check",
                 "ITEM_WORDS_POINT_ELSEWHERE",
@@ -559,6 +630,9 @@ def _boq_words(out: Checked, model: dict[str, Any]) -> None:
                 reasons=["Found by BuildMetric's own check of the description's words."],
                 items=[code],
                 basis=[description, calculator, said],
+                fixes=[]
+                if said in NEEDS_MORE
+                else [Fix(action="switch_calculator", label=f"Measure by {said}", value=said)],
             )
         stated = _per_unit(description)
         if stated and stated != normal_unit(unit):

@@ -421,6 +421,28 @@ async function loadProject(pid) {
   modelChanged();
 }
 
+/** Scrolls to an element once the tab that has it is drawn (it may still be loading). */
+function scrollWhenShown(id, tries = 40) {
+  const el = document.getElementById(id);
+  if (el && !el.querySelector(":scope > p.muted")) {
+    el.scrollIntoView({ block: "start" });
+    el.querySelector("input")?.focus();
+    return;
+  }
+  if (tries > 0) setTimeout(() => scrollWhenShown(id, tries - 1), 100);
+}
+
+/** The project as the server has it now, after a change made there (a fix, an apply). */
+async function reloadProject() {
+  const r = await api("GET", projectUrl());
+  state.meta = r.meta;
+  state.model = r.model;
+  state.problems = r.problems;
+  state.evidence = null;
+  modelChanged();
+  renderProblems();
+}
+
 function go(tab, extra) {
   location.hash = `#/p/${encodeURIComponent(state.pid)}/${tab}${extra ? `/${encodeURIComponent(extra)}` : ""}`;
 }
@@ -1334,7 +1356,7 @@ function viewProject() {
 
 function rulesetPanel() {
   const title = () => h("h2", {}, "Measurement rules");
-  const box = h("section", { class: "panel" }, title(), h("p", { class: "muted" }, "Loading…"));
+  const box = h("section", { class: "panel", id: "ruleset-panel" }, title(), h("p", { class: "muted" }, "Loading…"));
   const act = async (method, path, body, isForm = false) => {
     try {
       await flush();
@@ -3495,10 +3517,28 @@ async function viewPrepare() {
     }
   };
 
-  const decide = async (proposals, accept) => {
+  // applyAgain: each drawing the accepted names and tags went onto is applied again to the level it
+  // is applied to (its own earlier entries replaced, never another drawing's); one the server
+  // refuses (409) is left to the inline row below.
+  const decide = async (proposals, accept, applyAgain = false) => {
     const r = await act("POST", "/ai/decide", { keys: proposals.map((p) => p.key), accept });
     if (!r || !accept) return;
     const d = r.done;
+    const appliedNow = [];
+    const notAgain = [];
+    if (applyAgain) {
+      for (const did of d.drawings) {
+        const level = appliedLevel(did);
+        if (!level) continue;
+        try {
+          await api("POST", projectUrl(`/drawings/${encodeURIComponent(did)}/apply`), { level, again: true });
+          appliedNow.push([did, level]);
+        } catch (e) {
+          if (e.status !== 409) alert(e.message);
+          notAgain.push(e.message);
+        }
+      }
+    }
     await loadProject(state.pid);
     state.evidence = null;
     renderProblems();
@@ -3511,6 +3551,7 @@ async function viewPrepare() {
     for (const did of d.drawings) {
       if (name(did)?.kind !== "elevation") pendingApply.add(did);
     }
+    for (const [did] of appliedNow) pendingApply.delete(did);
     const applyDrawings = [...pendingApply].filter((did) => name(did));
     const applyRows = applyDrawings.length
       ? h(
@@ -3557,7 +3598,9 @@ async function viewPrepare() {
         { class: "notice" },
         `${d.accepted.length} accepted. `,
         d.model_changed ? "The model has them with a review note; their lines stay NEEDS REVIEW until you clear the note. " : null,
-        d.drawings.length ? ["Names, tags, marks and schedule rows are on the drawing now: open it and apply it to its level (again) to bring them into the model: ", d.drawings.map((did, i) => [i ? "; " : "", link(did)]), ". "] : null,
+        appliedNow.length ? ["Applied again: ", appliedNow.map(([did, level], i) => [i ? "; " : "", link(did), ` to ${level}`]), ". "] : null,
+        d.drawings.length > appliedNow.length ? ["Names, tags, marks and schedule rows are on the drawing now: open it and apply it to its level (again) to bring them into the model: ", d.drawings.filter((did) => !appliedNow.some(([x]) => x === did)).map((did, i) => [i ? "; " : "", link(did)]), ". "] : null,
+        notAgain.length ? h("span", { class: "warn" }, `Not applied in one click: ${notAgain.join("; ")}. `) : null,
         d.added.length ? ["Pages added: ", d.added.map((did, i) => [i ? "; " : "", link(did)]), ". Prepare again to read them. "] : null,
       ),
       applyRows,
@@ -3739,6 +3782,13 @@ async function viewPrepare() {
       } }, "Show on drawing")
       : null;
   };
+  // Proposals that become edits on a drawing, and the level that drawing is applied to (if it is).
+  const ON_DRAWING = new Set(["space_name", "opening_tag", "structure_tag", "structure_row"]);
+  const appliedLevel = (did) => {
+    const e = state.meta.drawings.find((x) => x.id === did);
+    return e && e.kind !== "elevation" ? e.applied?.level || e.level || null : null;
+  };
+  const againLevel = (p) => (ON_DRAWING.has(p.kind) && p.drawing ? appliedLevel(p.drawing) : null);
   const row = (p) => h(
     "tr",
     { "data-key": p.key },
@@ -3749,6 +3799,7 @@ async function viewPrepare() {
         ? h("span", { class: "muted" }, "accepted")
         : h("div", { class: "row" },
           p.value && !p.stale ? h("button", { class: "small primary", disabled: !allowed("project.ai"), onclick: () => decide([p], true) }, "Accept") : null,
+          p.value && !p.stale && againLevel(p) ? h("button", { class: "small", "data-again": againLevel(p), disabled: !allowed("project.ai") || !allowed("project.edit"), title: "Accept, then apply the drawing again to its level (values set by hand are kept)", onclick: () => decide([p], true, true) }, `Accept and apply to ${againLevel(p)}`) : null,
           p.decision ? h("span", { class: "muted" }, p.value ? "rejected" : "seen") : h("button", { class: "small", disabled: !allowed("project.ai"), onclick: () => decide([p], false) }, p.value ? "Reject" : "Seen"),
           where(p))),
   );
@@ -3774,7 +3825,12 @@ async function viewPrepare() {
         verdict !== "conflict" && usable.length > 1
           ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { disabled: !allowed("project.ai"), onclick: () => {
             if (confirm(`Accept ${usable.length} proposal(s)? Their lines stay NEEDS REVIEW until you clear each note.`)) decide(usable, true);
-          } }, `Accept all ${usable.length} "${label.toLowerCase()}"`))
+          } }, `Accept all ${usable.length} "${label.toLowerCase()}"`),
+          usable.some(againLevel) && allowed("project.edit")
+            ? h("button", { disabled: !allowed("project.ai"), onclick: () => {
+              if (confirm(`Accept ${usable.length} proposal(s) and apply their drawings again to their levels? Their lines stay NEEDS REVIEW until you clear each note.`)) decide(usable, true, true);
+            } }, `Accept all and apply`)
+            : null)
           : null,
       ];
     });
@@ -6093,8 +6149,32 @@ async function viewCheck() {
     renderCopilot();
     if (!copilot.sending) askCopilot(q);
   };
+  // A fix done by code on this click (the server checks it is still offered, then checks again).
+  const fix = async (f, x) => {
+    if (x.action === "open_ruleset") {
+      go("project");
+      scrollWhenShown("ruleset-panel");
+      return;
+    }
+    try {
+      await flush();
+      const r = await api("POST", projectUrl("/check/fix"), { key: f.key, action: x.action, value: x.value });
+      await reloadProject();
+      view = r;
+      draw();
+    } catch (e) {
+      if (e.status === 409 && x.action === "apply_drawing" && f.drawing) {
+        alert(`${e.message}\n\nOpening the drawing: apply it there.`);
+        go("drawings", f.drawing);
+      } else {
+        alert(e.message);
+      }
+    }
+  };
+  const fixButtons = (f) => (f.fixes || []).filter((x) => allowed(x.action === "open_ruleset" ? "project.confirm" : "project.edit")).map((x) =>
+    h("button", { class: "small primary", "data-fix": x.action, title: x.action === "switch_calculator" ? "Its lines stay to be reviewed (a review note) until you clear it" : null, onclick: () => fix(f, x) }, x.label));
   const jumps = (f) => {
-    const out = jumpButtons(f);
+    const out = [...fixButtons(f), ...jumpButtons(f)];
     if (view.ai.enabled && view.ai.consent && allowed("project.ai") && f.severity !== "info") {
       out.push(h("button", { class: "small", title: "Ask Copilot how to resolve this finding (uses 1 AI request)", onclick: () => askCopilotFinding(f) }, "Ask Copilot"));
     }

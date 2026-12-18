@@ -56,6 +56,11 @@ main { padding: 16px; }
 .problems { background: #fff4e5; border-bottom: 1px solid #f0d7b0; padding: 8px 16px; font-size: 13px; }
 .problems summary { cursor: pointer; font-weight: 600; color: var(--warn); }
 .problems ul { margin: 6px 0 0; padding-left: 20px; max-height: 180px; overflow: auto; }
+.project-guide { background: #f8fafc; border-bottom: 1px solid var(--line); padding: 6px 16px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.project-guide[hidden] { display: none; }
+.project-guide .guide-step { color: var(--ink); font-weight: 600; }
+.project-guide .guide-ready { color: var(--ok); font-weight: 600; }
+.apply-inline { margin-top: 8px; padding: 8px 10px; background: #f8fafc; border: 1px solid var(--line); border-radius: 4px; display: flex; flex-direction: column; gap: 6px; }
 .demo-banner { background: #fff4e5; border-bottom: 1px solid #f0d7b0; color: #663d00; padding: 7px 16px; font-size: 13px; }
 .demo-banner[hidden] { display: none; }
 .demo-note { background: #fff4e5; border: 1px solid #f0d7b0; color: #663d00; border-radius: 4px; padding: 6px 10px; margin: 6px 0 10px; font-size: 13px; max-width: 90ch; }

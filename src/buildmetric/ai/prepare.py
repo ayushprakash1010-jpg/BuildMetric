@@ -13,14 +13,16 @@ from buildmetric.ai.proposals import ORDER, Proposal, Step
 from buildmetric.ai.readers import boq, members, notes, plan, schedule, sheets, structure
 from buildmetric.ai.readers.common import Project, Read
 
+# Text-only steps (`notes`, `boq`) run before vision tiles (`plan`, `members`) while keeping
+# `schedule` before `plan` and `structure` before `members`.
 _READERS: dict[str, ModuleType] = {
     "sheets": sheets,
     "schedule": schedule,
     "structure": structure,
-    "plan": plan,
-    "members": members,
     "notes": notes,
     "boq": boq,
+    "plan": plan,
+    "members": members,
 }
 
 

@@ -408,6 +408,57 @@ def test_heights_in_the_notes_are_quoted_and_set_only_where_empty(make, tmp_path
     assert "no toilet yet" in done["refused"][0]["why"]
 
 
+def test_wall_plaster_height_in_notes_applies_to_empty_levels(make, tmp_path):
+    notes = [*NOTES, (100, 163, "5. INTERNAL WALL PLASTER 3000 MM HIGH.", 7)]
+    app = make(
+        notes={
+            "fields": [
+                _field("wall_plaster_height_mm", 3000, "INTERNAL WALL PLASTER 3000 MM HIGH.")
+            ]
+        }
+    )
+    app.upload(page_of(tmp_path / "notes.pdf", notes))
+    app.model(
+        levels=[
+            {"id": "GF", "name": "Ground Floor", "plaster_height_mm": 3200},
+            {"id": "FF", "name": "First Floor"},
+        ]
+    )
+    view = app.prepare()
+    (plaster,) = _of(view, "note")
+    assert plaster["verdict"] == "checked"
+    assert plaster["value"] == {"where": "levels", "field": "plaster_height_mm", "mm": 3000}
+    app.decide([plaster])
+    ground, first = app.model()["levels"]
+    assert (ground["plaster_height_mm"], ground.get("review_note")) == (3200, None)
+    assert first["plaster_height_mm"] == 3000
+    assert "plaster height 3000 mm in the general notes" in first["review_note"]
+
+
+def test_text_steps_run_before_vision_tiles_when_vision_is_busy(make, tmp_path, monkeypatch):
+    """Cheap text steps (notes, boq) run before vision tiles (plan, members) so useful
+    proposals arrive immediately even if image vision hits a transient 503 busy pause."""
+    app = make(
+        notes={"fields": [_field("storey_height_mm", 3300, "FLOOR TO FLOOR HEIGHT 3300 MM.")]},
+        boq_mapping=_boq({"code": "1", "calculator": "flooring", "finish": "tile"}),
+        plan=lambda _q: AIBusy("busy"),
+    )
+    app.upload(page_of(tmp_path / "notes.pdf", NOTES))
+    app.upload(synthetic_plan(tmp_path / "gf.pdf", monkeypatch))
+    app.model(boq_items=[{"code": "1", "unit": "Sqm", "description": "Tile flooring"}])
+    plan = app.client.get(app.url("/ai/plan")).json()
+    kinds = [s["kind"] for s in plan["steps"]]
+    assert kinds.index("notes") < kinds.index("plan")
+    assert kinds.index("boq") < kinds.index("plan")
+    view = app.prepare()
+    assert (view["run"]["status"], view["live"]) == ("waiting", True)
+    assert _step(view, "notes")["status"] == "done"
+    assert _step(view, "boq")["status"] == "done"
+    assert _step(view, "plan")["status"] == "todo"
+    assert {p["kind"] for p in view["run"]["proposals"]} == {"note", "boq_item"}
+    app.client.post(app.url("/ai/stop"))
+
+
 # -- the BOQ ----------------------------------------------------------------------------------
 
 

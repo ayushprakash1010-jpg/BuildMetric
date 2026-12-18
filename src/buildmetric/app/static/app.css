@@ -204,3 +204,29 @@ tr.lapsed td { background: #ffe699; }
 table.ai-proposals td { padding: 8px 6px; }
 td.ai-crop-cell { width: 210px; }
 svg.ai-crop { width: 200px; height: 120px; display: block; background: #e9edf1; border: 1px solid var(--line); border-radius: 4px; }
+
+/* The copilot: a drawer beside the page, open across the tabs. */
+/* The launcher floats at the bottom right, so the top bar keeps its width at every size. */
+.copilot-toggle { position: fixed; right: 16px; bottom: 16px; z-index: 9; background: var(--accent); color: #fff; border: 0; border-radius: 18px; padding: 8px 16px; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+.copilot-toggle:hover { background: #174a78; }
+.copilot-toggle[hidden] { display: none; }
+.copilot { position: fixed; top: var(--topbar-height, 48px); right: 0; bottom: 0; width: min(440px, 100vw); background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; z-index: 9; box-shadow: -2px 0 8px rgba(0,0,0,.06); }
+.copilot[hidden] { display: none; }
+body.with-copilot main { margin-right: min(440px, 100vw); }
+.copilot header { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.copilot header h2 { margin: 0; font-size: 16px; flex: 1; }
+.copilot .cp-turns { flex: 1; overflow-y: auto; padding: 8px 12px; }
+.copilot .cp-turn { border-bottom: 1px solid var(--line); padding: 8px 0 12px; }
+.copilot .cp-q { font-weight: 600; margin: 0 0 6px; white-space: pre-wrap; }
+.copilot .cp-a { margin: 0 0 6px; white-space: pre-wrap; }
+.copilot .cp-meta { color: var(--muted); font-size: 12px; margin: 4px 0; }
+.copilot .cp-cites { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.copilot .cp-cites button { font-size: 12px; padding: 1px 6px; }
+.copilot .cp-table { max-height: 30vh; overflow: auto; margin: 6px 0; font-size: 12px; }
+.copilot .cp-table table { width: 100%; }
+.copilot .cp-change { border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; margin: 6px 0; }
+.copilot .cp-change.applied { border-color: #b9dcc0; background: #f1f8f2; }
+.copilot .cp-change.dismissed, .copilot .cp-change.refused { opacity: .7; }
+.copilot form { border-top: 1px solid var(--line); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+.copilot textarea { width: 100%; min-height: 56px; resize: vertical; font: inherit; }
+@media (max-width: 900px) { body.with-copilot main { margin-right: 0; } }

@@ -100,8 +100,12 @@ commercial licence from Artifex. Until that is decided, do not give copies away.
 - The optional AI helper is off for every project until its owner allows it there. Then, when a
   person starts it, it sends Google's Gemini service pictures of parts of the drawings (title blocks
   and names printed there included), the words of general notes, BOQ descriptions, room names and
-  layer names; and, only when a person asks the AI to check the project, each BOQ item with the
-  quantities and line statuses BuildMetric computed for it. Never rates, amounts, an agreement's
+  layer names; only when a person asks the AI to check the project, each BOQ item with the
+  quantities and line statuses BuildMetric computed for it; and, for each question a person asks
+  the copilot, an overview of the project (levels, rooms, openings, BOQ items with their totals,
+  the check's findings) with what the question names (model entries, takeoff lines with their
+  dimensions and quantities, rules, drawings as read) and the conversation's last answers, as
+  text only. The project keeps the conversations. Never rates, amounts, an agreement's
   quantities or priced sheets (a scan only once a person confirmed it shows none). With a free
   key, Google may use what is sent to improve its products, and people may read it: allow it for
   a client's drawings only with the written permission of the design consultant or the owner.

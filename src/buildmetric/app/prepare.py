@@ -18,6 +18,7 @@ Nothing here computes a quantity, and nothing is ever marked verified.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
@@ -206,8 +207,16 @@ def view(store: Store, pid: str, run: Run) -> dict[str, Any]:
     return out
 
 
-def accept(store: Store, pid: str, proposals: list[Proposal]) -> Accepted:
-    """Applies the proposals a person accepted."""
+def accept(
+    store: Store,
+    pid: str,
+    proposals: list[Proposal],
+    *,
+    note: Callable[[Proposal, str], str] | None = None,
+    reason: str = "AI proposals accepted",
+) -> Accepted:
+    """Applies the proposals a person accepted. ``note`` words the review note of a name or tag
+    put on a drawing (the copilot's say it was asked of it); ``reason`` is the audit line's."""
     out = Accepted()
     drawings = {d["id"]: d for d in store.meta(pid)["drawings"]}
     model = store.model(pid)
@@ -243,12 +252,12 @@ def accept(store: Store, pid: str, proposals: list[Proposal]) -> Accepted:
         out.model_changed = True
         out.accepted += [p.key for p in in_model]
     for did, found in on_drawing.items():
-        _edit_drawing(store, pid, did, found, out, refuse)
+        _edit_drawing(store, pid, did, found, out, refuse, note or _note)
     for did, found in rows_on.items():
         _add_rows(store, pid, did, found, out, refuse)
     if out.accepted:
         texts = [p.text for p in proposals if p.key in out.accepted]
-        store.audit(pid, "AI proposals accepted", texts[:50])
+        store.audit(pid, reason, texts[:50])
     return out
 
 
@@ -256,7 +265,13 @@ def accept(store: Store, pid: str, proposals: list[Proposal]) -> Accepted:
 
 
 def _edit_drawing(
-    store: Store, pid: str, did: str, proposals: list[Proposal], out: Accepted, refuse: Any
+    store: Store,
+    pid: str,
+    did: str,
+    proposals: list[Proposal],
+    out: Accepted,
+    refuse: Any,
+    note: Callable[[Proposal, str], str],
 ) -> None:
     """The names and tags as edits of the drawing, which is then read once."""
     entry = store.drawing_entry(pid, did)
@@ -281,14 +296,14 @@ def _edit_drawing(
                 refuse(p, f"it is marked {member.tag} now" if member else f"no {element} is there")
                 continue
             edit = TagStructure(
-                element=element, at=[(x, y)], tag=value["tag"], review_note=_note(p, "mark")
+                element=element, at=[(x, y)], tag=value["tag"], review_note=note(p, "mark")
             )
         elif p.kind == "space_name":
             space = space_at(geometry, x, y) if geometry else None
             if space is None or space.name:
                 refuse(p, f"it is named {space.name} now" if space else "no space is there now")
                 continue
-            edit = NameSpace(at=[(x, y)], name=value["name"], review_note=_note(p, "name"))
+            edit = NameSpace(at=[(x, y)], name=value["name"], review_note=note(p, "name"))
         else:
             opening = opening_at(geometry, x, y) if geometry else None
             if opening is None or opening.tag:
@@ -296,7 +311,7 @@ def _edit_drawing(
                     p, f"it is tagged {opening.tag} now" if opening else "no opening is there now"
                 )
                 continue
-            edit = TagOpening(at=[(x, y)], tag=value["tag"], review_note=_note(p, "tag"))
+            edit = TagOpening(at=[(x, y)], tag=value["tag"], review_note=note(p, "tag"))
         last += 1
         edit.id = f"E{last}"
         added.append(edit.model_dump(mode="json"))

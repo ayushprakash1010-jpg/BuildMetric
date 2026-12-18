@@ -2606,6 +2606,81 @@ def test_check_before_issue_journey(tmp_path_factory, browser):
         gen.close()
 
 
+def test_copilot_journey(tmp_path_factory, browser):
+    """Phase 4 of the AI engine with a fake model: the Copilot drawer answers from BuildMetric's
+    data with cites that open the line, stays open across the tabs, and a change it proposes
+    changes nothing until Apply is clicked, then keeps its lines NEEDS_REVIEW."""
+    from tests.ai_fakes import FakeClient
+    from tests.test_estimate import BLOCK_A
+
+    app = create_app(tmp_path_factory.mktemp("copilot-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    change = {"op": "set", "collection": "rooms", "target": "A-R1", "field": "length_mm"}
+    app.state.ai_model = fake = FakeClient(
+        copilot=[
+            {
+                "answer": "ML-00001 is room A-R1: 1 x 3.6 x 3.2 = 11.520 sqm.",
+                "cites": ["ML-00001", "A-R1"],
+            },
+            {"answer": "Proposed below.", "changes": [{**change, "value": "3700"}]},
+        ]
+    )
+    model = BLOCK_A.model_dump(mode="json", exclude_none=True)
+    pid = _send(base, "/api/projects", "POST", {"name": "E2E copilot"})["id"]
+    assert _send(base, f"/api/projects/{pid}/model", "PUT", model)["problems"] == []
+    _send(base, f"/api/projects/{pid}/ai/consent", "PUT", {"allowed": True})
+
+    context = browser.new_context(viewport={"width": 1500, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("dialog", lambda d: (errors.append(f"dialog: {d.message}"), d.accept()))
+    try:
+        page.goto(f"{base}/#/p/{pid}/project")
+        page.locator("#copilot-toggle").click()
+        drawer = page.locator("#copilot")
+        drawer.get_by_text("Ask about this project in plain words").wait_for(timeout=30000)
+        assert fake.questions == []  # opening it sends nothing
+        drawer.locator("textarea").fill("How was ML-00001 worked out?")
+        drawer.get_by_role("button", name="Ask").click()
+        drawer.get_by_text("ML-00001 is room A-R1").wait_for(timeout=30000)
+        assert "Sent:" in drawer.inner_text() and "1 request(s)" in drawer.inner_text()
+        assert '"quantity":"11.520"' in fake.sent("copilot")
+
+        drawer.get_by_role("button", name="ML-00001", exact=True).click()
+        page.wait_for_url(f"**/p/{pid}/takeoff", timeout=30000)
+        assert drawer.is_visible()  # the drawer stays open across the tabs
+
+        drawer.locator("textarea").fill("Make A-R1 3700 long")
+        drawer.get_by_role("button", name="Ask").click()
+        proposed = drawer.locator("[data-change]")
+        proposed.wait_for(timeout=30000)
+        assert "Room A-R1: length 3600 mm -> 3700 mm" in proposed.inner_text()
+        room = _api(base, f"/api/projects/{pid}")["model"]["rooms"][0]
+        assert room["length_mm"] == 3600  # proposed, not applied
+
+        shot = os.environ.get("BUILDMETRIC_E2E_SHOTS")
+        if shot:
+            page.screenshot(path=f"{shot}/copilot.png", full_page=True)
+
+        proposed.get_by_role("button", name="Apply").click()
+        drawer.get_by_text("1 applied.").wait_for(timeout=30000)
+        room = _api(base, f"/api/projects/{pid}")["model"]["rooms"][0]
+        assert room["length_mm"] == 3700
+        assert room["review_note"].startswith("Changed through the copilot: length 3700 mm")
+        result = _api(base, f"/api/projects/{pid}/takeoff", "POST")
+        line = result["items"][0]["lines"][0]
+        # 1 x 3.7 x 3.2 = 11.840 sqm, by the engine; NEEDS_REVIEW until the note is cleared.
+        assert line["quantity"] == "11.840" and line["status"] == "NEEDS_REVIEW"
+        assert fake.asked("copilot") == 2 and fake.asked("copilot_more") == 0
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
 def test_stale_drawing_fetch_after_tab_switch_does_not_404(server, browser, tmp_path):
     """Switching off the Drawings tab while a drawing response is still in flight must drop the
     stale view instead of building an <image href=".../drawings/null/page.png"> request."""

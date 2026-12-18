@@ -50,8 +50,8 @@ def create_sample_project(store: Store) -> dict[str, Any]:
     pid = meta["id"]
     store.audit(pid, "project created", [meta["name"], SYNTHETIC])
     did = store.add_drawing(pid, SAMPLE_DRAWING, sample_plan_pdf())
-    read_drawing(store, pid, did, 0)
     store.audit(pid, "drawing uploaded", f"{SAMPLE_DRAWING}: 1 page(s)")
+    read_drawing(store, pid, did, 0)
     level = data["level"]["id"]
     apply_drawing(store, pid, did, level)  # audited as "drawing applied to GF: ..."
     store.save_model(

@@ -529,6 +529,7 @@ MATRIX = [
     ("POST", "/api/projects/{pid}/check/ai", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/check/ai/resume", None, {OWN, EST}),
     ("PUT", "/api/projects/{pid}/check/seen", {"keys": ["x"], "seen": True}, {OWN, REV}),
+    ("POST", "/api/projects/{pid}/check/fix", {"key": "x", "action": "open_ruleset"}, {OWN, EST}),
     ("GET", "/api/projects/{pid}/copilot", None, {OWN, EST, REV}),
     ("GET", "/api/projects/{pid}/copilot/20260101T000000000000-abcdef", None, {OWN, EST, REV}),
     ("POST", "/api/projects/{pid}/copilot", {"question": "Which rooms?"}, {OWN, EST}),

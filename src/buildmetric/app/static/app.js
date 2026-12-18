@@ -8,6 +8,16 @@ const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_paint", 
 const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];
 const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 const TABS = ["project", "drawings", "prepare", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "check", "changes", "history"];
+// A project's tabs in four stages, in the order of the work, and More (as index.html lists them).
+// Every tab keeps its own #/p/<id>/<tab> address; a stage's link opens the tab of it last open.
+const STAGES = {
+  drawings: ["drawings"],
+  boq: ["boq", "prepare"],
+  model: ["rooms", "openings", "walls", "structure", "reinforcement"],
+  takeoff: ["takeoff", "check"],
+  more: ["project", "changes", "history"],
+};
+const stageOf = (tab) => Object.keys(STAGES).find((stage) => STAGES[stage].includes(tab)) || null;
 const ESTIMATE_TABS = ["blocks", "readiness", "agreement", "extra", "charges", "progress", "deviation", "materials", "abstract", "changes"];
 const ESTIMATE_TAB_LABELS = { blocks: "Blocks", readiness: "Readiness", agreement: "Agreement", extra: "Extra items", charges: "Charges", progress: "Progress", deviation: "Deviation", materials: "Materials", abstract: "Abstract", changes: "Changes" };
 
@@ -17,6 +27,7 @@ const state = {
   info: null,
   pid: null,
   tab: "home",
+  stageTab: {}, // each stage's tab last open in this project (its link opens it again)
   meta: null,
   model: null,
   problems: [],
@@ -273,6 +284,115 @@ async function refreshReadiness() {
 }
 
 /** Saves at once and keeps a version in the history (imports, accepted suggestions...). */
+// -- messages and questions in the page --------------------------------------------------------
+// The browser's own alert(), confirm() and prompt() block the page; none is used. A message is a
+// toast that goes by itself (an error stays longer and is also written to the console); a question
+// is asked beside the button that asked it, and answered there.
+
+/** A message that goes by itself. kind: "info", "warn" (the default) or "error". */
+function toast(message, kind = "warn") {
+  const box = document.getElementById("toasts");
+  const text = String(message ?? "");
+  if (kind === "error") console.error(`BuildMetric: ${text}`);
+  if (!box) return null;
+  const item = h(
+    "div",
+    { class: `toast toast-${kind}`, role: kind === "error" ? "alert" : "status" },
+    h("span", { class: "toast-text" }, text),
+    h("button", { type: "button", class: "small toast-close", "aria-label": "Dismiss", onclick: () => item.remove() }, "×"),
+  );
+  box.append(item);
+  while (box.children.length > 4) box.firstElementChild.remove();
+  setTimeout(() => item.remove(), kind === "error" ? 20000 : 8000);
+  return item;
+}
+
+function toastError(message) {
+  return toast(message, "error");
+}
+
+let asking = null; // the question open now: a new one answers it "no"
+
+/** Asks beside the button that was pressed (or at the foot of the page) and resolves true or
+ *  false; with ``input``, the text typed, or null. A new question, or Escape, answers "no". */
+function ask(message, { yes = "Yes", no = "Cancel", danger = false, input = null } = {}) {
+  if (asking) asking(null);
+  const active = document.activeElement;
+  const anchor = active instanceof HTMLElement && active !== document.body && active.closest("#main, #copilot") ? active : null;
+  return new Promise((resolve) => {
+    const field = input
+      ? h("input", { type: "text", class: "ask-input", value: input.value ?? "", placeholder: input.placeholder ?? "", "aria-label": input.label ?? "Answer" })
+      : null;
+    const done = (answer) => {
+      if (asking === done) asking = null;
+      box.remove();
+      if (anchor?.isConnected) anchor.focus();
+      resolve(field ? (answer === null || answer === false ? null : answer) : Boolean(answer));
+    };
+    const yesBtn = h("button", { type: "button", class: `small ask-yes ${danger ? "danger" : "primary"}`, onclick: () => done(field ? field.value : true) }, yes);
+    const noBtn = h("button", { type: "button", class: "small ask-no", onclick: () => done(null) }, no);
+    const box = h(
+      "div",
+      { class: "ask", role: "alertdialog", "aria-label": String(message).split("\n")[0] },
+      h("p", { class: "ask-text" }, String(message)),
+      field,
+      h("div", { class: "row" }, yesBtn, noBtn),
+    );
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        done(null);
+      } else if (e.key === "Enter" && e.target === field) {
+        e.preventDefault();
+        done(field.value);
+      }
+    });
+    asking = done;
+    const cell = anchor?.closest("td, th");
+    if (cell) cell.append(box);
+    else if (anchor) (anchor.closest(".row") || anchor).after(box);
+    else document.getElementById("asks").append(box);
+    (field || (danger ? noBtn : yesBtn)).focus();
+  });
+}
+
+// -- undo the latest change ----------------------------------------------------------------------
+// History keeps a version before every import, drawing applied, accepted suggestion and restore,
+// and one every 10 minutes of edits. Undo goes back to the newest of them through the History
+// restore route (audited as an undo); the model now is kept as a version first, so Undo again
+// brings it back. Verifications of lines whose values change lapse, as after any restore.
+
+function renderUndo() {
+  const btn = document.getElementById("undo-button");
+  if (!btn) return;
+  btn.hidden = !state.pid || needsSignIn() || !allowed("project.edit");
+  btn.onclick = undoLastChange;
+}
+
+async function undoLastChange() {
+  const btn = document.getElementById("undo-button");
+  try {
+    await flush();
+    const [latest] = await api("GET", projectUrl("/history"));
+    if (!latest) return toast("Nothing to undo: History keeps no earlier version yet.", "info");
+    const when = new Date(latest.time).toLocaleString();
+    const question = `Undo "${latest.reason}"? The model goes back to how it was at ${when}, before it: every change since then is undone. The model now is kept in History (Undo again brings it back), and verified lines whose values change are no longer verified.`;
+    if (!(await ask(question, { yes: "Undo", danger: true }))) return;
+    btn.disabled = true;
+    const r = await api("POST", projectUrl(`/history/${encodeURIComponent(latest.id)}/restore?undo=true`));
+    state.model = r.model;
+    state.problems = r.problems;
+    state.evidence = null;
+    modelChanged();
+    render();
+    toast(`Undone: "${latest.reason}". The model is as it was at ${when}.`, "info");
+  } catch (e) {
+    toastError(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function saveWithReason(reason) {
   state.dirty = true;
   await flush(reason);
@@ -365,6 +485,7 @@ async function route() {
         state.evidence = null;
         state.revisionNotice = null;
         state.selected.clear();
+        state.stageTab = {};
         // Items to open stay: an estimate's block total or a baseline's line opens them there.
         state.takeoffFilter = { show: "all", text: "" };
       } else {
@@ -469,11 +590,27 @@ let renderSeq = 0;
 function render() {
   const signedOut = needsSignIn();
   const tabs = document.getElementById("tabs");
-  tabs.hidden = !state.pid || signedOut;
-  for (const a of tabs.querySelectorAll("a")) {
-    a.classList.toggle("active", a.dataset.tab === state.tab);
-    a.href = state.pid ? `#/p/${encodeURIComponent(state.pid)}/${a.dataset.tab}` : "#/";
+  const subtabs = document.getElementById("subtabs");
+  tabs.hidden = subtabs.hidden = !state.pid || signedOut;
+  const stage = state.pid ? stageOf(state.tab) : null;
+  if (stage) state.stageTab[stage] = state.tab;
+  const at = (tab) => (state.pid ? `#/p/${encodeURIComponent(state.pid)}/${tab}` : "#/");
+  for (const a of tabs.querySelectorAll("a[data-stage]")) {
+    const on = a.dataset.stage === stage;
+    a.classList.toggle("active", on);
+    if (on) a.setAttribute("aria-current", "step");
+    else a.removeAttribute("aria-current");
+    a.href = at(state.stageTab[a.dataset.stage] || STAGES[a.dataset.stage][0]);
   }
+  for (const a of subtabs.querySelectorAll("a[data-tab]")) {
+    const on = a.dataset.tab === state.tab;
+    a.hidden = a.dataset.stage !== stage;
+    a.classList.toggle("active", on);
+    if (on) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+    a.href = at(a.dataset.tab);
+  }
+  renderUndo();
   // The estimate's tabs exist only while an estimate is open (a project page has its own).
   const estimateTabs = document.getElementById("estimate-tabs");
   estimateTabs.hidden = !state.eid || signedOut;
@@ -657,15 +794,15 @@ async function applyDrawingToModel(drawingId, level, extra = {}) {
   try {
     return await send(false);
   } catch (e) {
-    if (e.status === 409 && confirm(`${e.message}\n\nReplace them? The current model is kept in the history.`)) {
+    if (e.status === 409 && (await ask(`${e.message}\n\nReplace them? The current model is kept in the history.`, { yes: "Replace them", danger: true }))) {
       try {
         return await send(true);
       } catch (e2) {
-        alert(e2.message);
+        toastError(e2.message);
         return null;
       }
     }
-    if (e.status !== 409) alert(e.message);
+    if (e.status !== 409) toastError(e.message);
     return null;
   }
 }
@@ -681,7 +818,7 @@ async function evidence() {
 async function showOnDrawing(ids) {
   const ev = await evidence();
   const found = [ids].flat().map((id) => ev[id]).filter(Boolean);
-  if (!found.length) return alert("This entry was not read from a drawing.");
+  if (!found.length) return toast("This entry was not read from a drawing.");
   const drawing = found[0].drawing;
   state.focus = found.filter((f) => f.drawing === drawing).flatMap((f) => f.boxes);
   state.pick = [ids].flat().filter((id) => ev[id]?.drawing === drawing);
@@ -772,7 +909,7 @@ function jumpButtons({ drawing = null, boxes = [], items = [], targets = [], tab
     out.push(h("button", { class: "small", title: "Open its row", onclick: () => showRow(ids[0]) }, `Open ${ids[0]}`));
     if (ids.some((id) => state.evidence?.[id])) out.push(h("button", { class: "small", title: "Show on the drawing", onclick: () => showOnDrawing(ids) }, "◎"));
   }
-  const label = document.querySelector(`#tabs a[data-tab="${tab}"]`)?.textContent || tab;
+  const label = document.querySelector(`#subtabs a[data-tab="${tab}"]`)?.textContent || tab;
   if (tab && !out.length && tab !== state.tab) out.push(h("button", { class: "small", onclick: () => go(tab) }, `Open the ${label} tab`));
   return out;
 }
@@ -914,7 +1051,7 @@ async function viewHome() {
       const meta = await api("POST", "/api/projects", { name: name.value, building: building.value || null });
       location.hash = `#/p/${encodeURIComponent(meta.id)}/drawings`;
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const empty = !projects.length && !estimates.length;
@@ -1046,7 +1183,7 @@ async function viewSettings() {
       await api("PUT", "/api/settings", body);
       render();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const test = async () => {
@@ -1059,7 +1196,7 @@ async function viewSettings() {
     }
   };
   const clear = async () => {
-    if (!confirm("Remove the stored key?")) return;
+    if (!(await ask("Remove the stored key?", { yes: "Remove", danger: true }))) return;
     await api("PUT", "/api/settings", { clear_key: true });
     render();
   };
@@ -1170,7 +1307,7 @@ async function signOut(e) {
   try {
     await api("POST", "/api/auth/logout");
   } catch (err) {
-    return alert(err.message);
+    return toastError(err.message);
   }
   Object.assign(state, { session: { auth: "required", user: null, demo_banner: state.session?.demo_banner || "" }, dirty: false, pid: null, meta: null, model: null, problems: [], result: null, evidence: null, info: null, profiles: null });
   state.selected.clear();
@@ -1310,7 +1447,7 @@ function viewProject() {
   );
   const upload = h("input", { type: "file", accept: ".yaml,.yml" });
   upload.addEventListener("change", async () => {
-    if (!upload.files.length || !confirm("Replace the whole model with this file? The current model is kept in the history.")) return;
+    if (!upload.files.length || !(await ask("Replace the whole model with this file? The current model is kept in the history.", { yes: "Replace the model", danger: true }))) return;
     const form = new FormData();
     form.append("file", upload.files[0]);
     try {
@@ -1322,7 +1459,7 @@ function viewProject() {
       modelChanged();
       render();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   });
   return [
@@ -1363,7 +1500,7 @@ function rulesetPanel() {
       show(await api(method, projectUrl(path), body, isForm));
       modelChanged(); // the lines' statuses and the rule set of the takeoff shown are not these
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const show = (r) => {
@@ -1405,7 +1542,7 @@ function rulesetPanel() {
       !allowed("project.confirm")
         ? h("p", { class: "hint" }, "An owner or a reviewer confirms the rule set.")
         : confirmed
-        ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { onclick: () => confirm("Withdraw the confirmation? The rules stay as they are.") && act("POST", "/ruleset/withdraw") }, "Withdraw confirmation"))
+        ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { onclick: async () => (await ask("Withdraw the confirmation? The rules stay as they are.", { yes: "Withdraw", danger: true })) && act("POST", "/ruleset/withdraw") }, "Withdraw confirmation"))
         : h(
             "div",
             {},
@@ -1424,7 +1561,7 @@ function rulesetPanel() {
         { class: "row", style: "margin-top:10px" },
         h("a", { class: "button", href: projectUrl("/ruleset.yaml") }, "Download rule set"),
         field("Upload edited rule set", upload),
-        r.own ? h("button", { class: "danger", onclick: () => confirm("Go back to the packaged preset? This project's copy and its confirmation are dropped.") && act("DELETE", "/ruleset") }, "Back to the packaged preset") : null,
+        r.own ? h("button", { class: "danger", onclick: async () => (await ask("Go back to the packaged preset? This project's copy and its confirmation are dropped.", { yes: "Go back", danger: true })) && act("DELETE", "/ruleset") }, "Back to the packaged preset") : null,
       ),
     );
   };
@@ -1445,7 +1582,7 @@ async function viewDrawings() {
   const pages = h("input", { value: "1", style: "width:90px", title: "A page number, a list such as 1,3-5, or all" });
   const status = h("span", { class: "muted" });
   const upload = async () => {
-    if (!file.files.length) return alert("Choose a PDF, DXF, DWG or image first.");
+    if (!file.files.length) return toast("Choose a PDF, DXF, DWG or image first.");
     const form = new FormData();
     form.append("file", file.files[0]);
     form.append("pages", pages.value.trim() || "1");
@@ -1453,11 +1590,11 @@ async function viewDrawings() {
     try {
       const r = await api("POST", projectUrl("/drawings"), form, true);
       await loadProject(state.pid);
-      if (r.failed?.length) alert(`Some pages were not read:\n${r.failed.join("\n")}`);
+      if (r.failed?.length) toast(`Some pages were not read:\n${r.failed.join("\n")}`);
       go("drawings", r.entry.id);
     } catch (e) {
       status.textContent = "";
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const maxMb = state.info?.max_upload_mb;
@@ -1484,7 +1621,7 @@ async function viewDrawings() {
             h("td", { class: "num" }, fmt(d.issues)),
             h("td", {}, fmt(d.level)),
             h("td", {}, h("button", { class: "small danger", onclick: async () => {
-              if (!confirm(`Delete ${d.filename} (page ${d.page + 1})? The model is not changed.`)) return;
+              if (!(await ask(`Delete ${d.filename} (page ${d.page + 1})? The model is not changed.`, { yes: "Delete", danger: true }))) return;
               await api("DELETE", projectUrl(`/drawings/${d.id}`));
               await loadProject(state.pid);
               state.evidence = null;
@@ -1597,7 +1734,7 @@ function drawingReview(entry, ex) {
       await loadProject(state.pid);
       render();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const runTakeoff = async () => {
@@ -1605,7 +1742,7 @@ function drawingReview(entry, ex) {
       await takeoffNow();
       drawSelection();
     } catch (e) {
-      alert(e.detail?.problems?.length ? `${e.message}:\n${e.detail.problems.slice(0, 8).join("\n")}` : e.message);
+      toastError(e.detail?.problems?.length ? `${e.message}:\n${e.detail.problems.slice(0, 8).join("\n")}` : e.message);
     }
   };
 
@@ -1647,7 +1784,7 @@ function drawingReview(entry, ex) {
     if (spaces.length) {
       const at = spaces.map((x) => x.at);
       const name = h("input", { value: spaces.length === 1 ? spaces[0].shape.name ?? "" : "", placeholder: "e.g. ELECTRICAL", style: "width:170px" });
-      const named = () => (name.value.trim() ? addEdits([{ action: "name_space", at, name: name.value.trim() }]) : alert("Enter a name."));
+      const named = () => (name.value.trim() ? addEdits([{ action: "name_space", at, name: name.value.trim() }]) : toast("Enter a name."));
       out.push(
         h("div", { class: "row" }, field(spaces.length > 1 ? `Name of the ${spaces.length} spaces` : "Room name", name), h("button", { class: "primary", onclick: named }, "Name")),
         h("div", { class: "row", style: "margin-top:6px" }, [["not_room", "Not a room (shaft, void)"], ["open", "Open to the sky (duct, light well)"], ["room", "A room"]]
@@ -1660,7 +1797,7 @@ function drawingReview(entry, ex) {
       const tags = [...new Set([...schedRows.map((r) => r.tag), ...(state.model.opening_types || []).map((x) => x.tag)])].filter(Boolean).sort(natural);
       const tag = h("input", { list: "dl-op-tags", placeholder: "e.g. D4P", style: "width:100px" });
       const like = h("select", {}, h("option", { value: "" }, "—"), tags.map((x) => h("option", { value: x, selected: ops[0].shape.tag === x }, x)));
-      const tagged = () => (tag.value.trim() ? addEdits([{ action: "tag_opening", at, tag: tag.value.trim(), like: like.value || null }]) : alert("Enter a tag."));
+      const tagged = () => (tag.value.trim() ? addEdits([{ action: "tag_opening", at, tag: tag.value.trim(), like: like.value || null }]) : toast("Enter a tag."));
       out.push(
         datalist("dl-op-tags", tags),
         h("div", { class: "row", style: "margin-top:8px" }, field(ops.length > 1 ? `Tag of the ${ops.length} openings` : "Tag", tag), field("A new tag takes the size of", like), h("button", { class: "primary", onclick: tagged }, "Set the tag")),
@@ -1675,7 +1812,7 @@ function drawingReview(entry, ex) {
       if (!subset.length) continue;
       const at = subset.map((x) => x.at);
       const tag = h("input", { list: "dl-struct-marks", placeholder: "e.g. F1 / C1 / FB1", style: "width:120px" });
-      const tagged = () => (tag.value.trim() ? addEdits([{ action: "tag_structure", element: elKind, at, tag: tag.value.trim() }]) : alert("Enter a mark."));
+      const tagged = () => (tag.value.trim() ? addEdits([{ action: "tag_structure", element: elKind, at, tag: tag.value.trim() }]) : toast("Enter a mark."));
       out.push(
         datalist("dl-struct-marks", structMarks),
         h("div", { class: "row", style: "margin-top:8px" }, field(subset.length > 1 ? `Mark for the ${subset.length} ${elKind}s` : `Mark (${elKind})`, tag), h("button", { class: "primary", onclick: tagged }, "Set the mark")),
@@ -1724,7 +1861,7 @@ function drawingReview(entry, ex) {
       const thickness = h("input", { value: "115", list: "dl-thickness", inputmode: "numeric", style: "width:80px" });
       const add = () => {
         const mm = Number(thickness.value);
-        if (!(Number.isInteger(mm) && mm >= 50 && mm <= 600)) return alert("The thickness is a whole number of mm, 50 to 600.");
+        if (!(Number.isInteger(mm) && mm >= 50 && mm <= 600)) return toast("The thickness is a whole number of mm, 50 to 600.");
         addEdits([{ action: "add_wall", a: shape.slice(0, 2), b: shape.slice(2), thickness_mm: mm }]);
       };
       pending.replaceChildren(panel("Add the wall drawn", h("p", { class: "hint" }, `Centre line ${size(Math.abs(shape[2] - shape[0]) + Math.abs(shape[3] - shape[1]))}; an end clicked a little short of a wall is taken to it. The rooms either side are read again.`), datalist("dl-thickness", ["75", "100", "115", "150", "230"]), h("div", { class: "row" }, field("Thickness (mm)", thickness), h("button", { class: "primary", onclick: add }, "Add this wall"), cancel)));
@@ -1749,13 +1886,13 @@ function drawingReview(entry, ex) {
       const add = () => {
         const rawW = w.value.trim();
         const widthMm = rawW ? Number(rawW) : null;
-        if (rawW && !(Number.isInteger(widthMm) && widthMm >= 50 && widthMm <= 1200)) return alert("Width is 50 to 1200 mm.");
+        if (rawW && !(Number.isInteger(widthMm) && widthMm >= 50 && widthMm <= 1200)) return toast("Width is 50 to 1200 mm.");
         addEdits([{ action: "add_beam", a: shape.slice(0, 2), b: shape.slice(2), width_mm: widthMm, tag: tag.value.trim() || null }]);
       };
       pending.replaceChildren(panel("Add the beam drawn", h("p", { class: "hint" }, `Span ${size(Math.abs(shape[2] - shape[0]) + Math.abs(shape[3] - shape[1]))}. Leave width blank for a single-line beam.`), datalist("dl-new-bm", structMarks), h("div", { class: "row" }, field("Mark", tag), field("Width (mm)", w), h("button", { class: "primary", onclick: add }, "Add this beam"), cancel)));
     } else {
       const name = h("input", { value: presetName, placeholder: "e.g. STORE", style: "width:150px" });
-      const add = () => (name.value.trim() ? addEdits([{ action: "add_room", box: shape, name: name.value.trim() }]) : alert("Enter the room's name."));
+      const add = () => (name.value.trim() ? addEdits([{ action: "add_room", box: shape, name: name.value.trim() }]) : toast("Enter the room's name."));
       pending.replaceChildren(panel("Add the room drawn", h("p", { class: "hint" }, `A rectangle ${size(shape[2] - shape[0], shape[3] - shape[1])}. Use it where no closed space was found; where a wall is missing, draw the wall instead.`), h("div", { class: "row" }, field("Room name", name), h("button", { class: "primary", onclick: add }, "Add this room"), cancel)));
     }
   };
@@ -1924,7 +2061,7 @@ function kindPanel(entry, ex) {
       await loadProject(state.pid);
       render();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const differs = ex.suggested_kind && ex.suggested_kind !== ex.kind;
@@ -2051,7 +2188,7 @@ function elevationProposalsPanel(entry, ex, view) {
       statusList.replaceChildren(...r.notes.map((n) => h("li", {}, n)));
       wallsLink.replaceChildren(h("button", { class: "small", onclick: () => go("walls") }, "Review in Walls tab"));
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
 
@@ -2115,7 +2252,7 @@ function revisionPanel(entry) {
   const note = h("input", { placeholder: "e.g. Rev 2, shifted corridor wall", style: "width:220px" });
   const status = h("span", { class: "muted" });
   const upload = async () => {
-    if (!file.files.length) return alert("Choose a revised PDF, DXF, DWG or image first.");
+    if (!file.files.length) return toast("Choose a revised PDF, DXF, DWG or image first.");
     const form = new FormData();
     form.append("file", file.files[0]);
     if (note.value.trim()) form.append("note", note.value.trim());
@@ -2129,7 +2266,7 @@ function revisionPanel(entry) {
       render();
     } catch (e) {
       status.textContent = "";
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const notice = state.revisionNotice?.did === entry.id ? state.revisionNotice.carried : null;
@@ -2200,7 +2337,7 @@ function editsPanel(entry, ex, view) {
       await loadProject(state.pid);
       render();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   return panel(
@@ -2361,21 +2498,21 @@ function scalePanel(entry, ex, view) {
       await loadProject(state.pid);
       render();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const typed = h("input", { placeholder: "100", inputmode: "decimal", style: "width:80px" });
   const known = h("input", { placeholder: "mm", inputmode: "decimal", style: "width:90px" });
   const fromTyped = () => {
     const ratio = Number(typed.value.replace(/^\s*1\s*:\s*/, ""));
-    if (!(ratio > 0)) return alert("Enter the scale, e.g. 100 for 1:100.");
+    if (!(ratio > 0)) return toast("Enter the scale, e.g. 100 for 1:100.");
     set({ source: "ratio", ratio });
   };
   const fromLine = () => {
     const d = view.measured();
-    if (!d) return alert("Tick “measure” under the drawing and click the two ends of a dimension line first.");
+    if (!d) return toast("Tick “measure” under the drawing and click the two ends of a dimension line first.");
     const mm = Number(known.value);
-    if (!(mm > 0)) return alert("Enter the real length of the measured line, in mm.");
+    if (!(mm > 0)) return toast("Enter the real length of the measured line, in mm.");
     set({ source: "points", paper_pt: d, real_mm: mm });
   };
   const from = { dimensions: "read from the dimension text", units: "from the units the DXF states", manual: "set by hand" }[sc.source];
@@ -2410,7 +2547,7 @@ function regionPanel(entry, ex, view) {
       await loadProject(state.pid);
       render();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const draw = () => {
@@ -2434,7 +2571,7 @@ function regionPanel(entry, ex, view) {
       await loadProject(state.pid);
       go("drawings", r.entry.id);
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   view.onCrop(draw);
@@ -2474,7 +2611,7 @@ function boundaryPanel(entry, ex, view, lines) {
       await loadProject(state.pid);
       render();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   return panel(
@@ -2504,7 +2641,7 @@ function layerPanel(entry, ex) {
       await loadProject(state.pid);
       render();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const suggest = async (e) => {
@@ -2518,9 +2655,9 @@ function layerPanel(entry, ex) {
         }
       }
       draw();
-      if (!r.suggestions.length) alert("No suggestions came back.");
+      if (!r.suggestions.length) toast("No suggestions came back.");
     } catch (err) {
-      alert(err.message);
+      toastError(err.message);
     } finally {
       e.target.disabled = false;
     }
@@ -2921,6 +3058,7 @@ async function viewRooms() {
   };
   const roomLines = roomLinesPanel();
   const bulk = bulkFinishes();
+  const grid = finishGrid();
   return [
     panel(
       "Rooms",
@@ -2949,13 +3087,14 @@ async function viewRooms() {
         onChange: () => {
           roomLines.refresh();
           bulk.refresh();
+          grid.refresh();
         },
       }),
     ),
+    grid,
     beamsPanel(),
     roomLines,
     bulk,
-    aiFinishes(),
   ];
 }
 
@@ -3026,6 +3165,151 @@ function bulkFinishes() {
   return root;
 }
 
+// The finish grid: a row for each room name, a column for each finish kind. A cell shows the
+// finish every room of that name has; where they have none, what the consultant memory proposes
+// (from GET .../memory, nothing sent) or else what the AI suggested when asked, in grey. A
+// column's grey cells are accepted together: memory's by the server (only where a room has no
+// value), the AI's here (only where empty); both keep a review note. A value a room has is never
+// replaced by a proposal; a person changes it by choosing another in its cell.
+const AI_FINISH_NOTE = "Finishes suggested by AI from the room's name: check them";
+
+function finishGrid() {
+  const root = panel("Finishes by room name");
+  const body = h("div");
+  let recalls = null; // the memory's proposals for rooms (null: not loaded yet)
+  let busy = false;
+  const ai = () => (state.finishAi?.pid === state.pid ? state.finishAi.suggestions : []);
+  const groups = () => {
+    const by = new Map();
+    for (const r of state.model.rooms || []) {
+      if (!r.name) continue;
+      if (!by.has(r.name)) by.set(r.name, []);
+      by.get(r.name).push(r);
+    }
+    return [...by.entries()].sort((a, b) => natural(a[0], b[0]));
+  };
+  // What is proposed for one cell: memory first, then the AI's.
+  const proposal = (name, rooms, calc) => {
+    const ids = new Set(rooms.map((r) => r.id));
+    const mem = (recalls || []).find((x) => x.kind === "room" && x.status === "proposed" && x.value?.field === `finishes.${calc}` && x.targets.some((t) => ids.has(t)));
+    if (mem) return { from: "memory", value: String(mem.value.value), key: mem.key };
+    const sug = ai().find((x) => x.name === name && x.finishes?.[calc]);
+    return sug ? { from: "AI", value: sug.finishes[calc] } : null;
+  };
+  const setAll = (rooms, calc, value) => {
+    for (const r of rooms) {
+      r.finishes = r.finishes || {};
+      if (value) r.finishes[calc] = value;
+      else delete r.finishes[calc];
+    }
+    changed();
+    render();
+  };
+  const acceptColumn = async (calc) => {
+    if (busy) return;
+    busy = true;
+    try {
+      await flush();
+      const cells = groups().map(([name, rooms]) => [name, rooms, proposal(name, rooms, calc)]).filter(([, rooms, p]) => p && rooms.every((r) => !r.finishes?.[calc]));
+      const keys = cells.filter(([, , p]) => p.from === "memory").map(([, , p]) => p.key);
+      let n = 0;
+      if (keys.length) {
+        const r = await api("POST", projectUrl("/memory/decide"), { keys, accept: true });
+        n += r.done?.accepted?.length ?? 0;
+        await reloadProject();
+      }
+      const byAi = cells.filter(([, , p]) => p.from === "AI");
+      if (byAi.length) {
+        for (const [name, , p] of byAi) {
+          for (const room of state.model.rooms.filter((x) => x.name === name)) {
+            if (room.finishes?.[calc]) continue; // set meanwhile: never replaced
+            room.finishes = { ...(room.finishes || {}), [calc]: p.value };
+            addReviewNote(room, AI_FINISH_NOTE);
+          }
+          n += 1;
+        }
+        await saveWithReason(`AI finish suggestions accepted: ${calc} for ${byAi.length} room name(s)`);
+      }
+      toast(`${calc.replace(/_/g, " ")}: ${n} proposal(s) accepted, each with a review note.`, "info");
+      render();
+    } catch (e) {
+      toastError(e.message);
+    } finally {
+      busy = false;
+    }
+  };
+  const askAi = async (e) => {
+    e.target.disabled = true;
+    try {
+      await flush();
+      const r = await api("POST", projectUrl("/ai/finishes"));
+      state.finishAi = { pid: state.pid, suggestions: r.suggestions };
+      if (!r.suggestions.length) toast("The AI suggested nothing: give BOQ items a calculator and finish key first.", "info");
+      draw();
+    } catch (err) {
+      toastError(err.message);
+    } finally {
+      e.target.disabled = false;
+    }
+  };
+  const draw = () => {
+    const rows = groups();
+    if (!rows.length) return setChildren(body, h("p", { class: "muted" }, "No named rooms yet: name the rooms (or apply a drawing whose rooms are named) first."));
+    const mayEdit = allowed("project.edit");
+    const head = ROOM_CALCULATORS.map((calc) => {
+      const open = rows.filter(([name, rooms]) => rooms.every((r) => !r.finishes?.[calc]) && proposal(name, rooms, calc)).length;
+      return h(
+        "th",
+        { "data-calc": calc },
+        calc.replace(/_/g, " "),
+        open && mayEdit ? h("div", {}, h("button", { class: "small", "data-accept": calc, title: "Accept the grey proposals of this column (each room keeps a review note)", onclick: () => acceptColumn(calc) }, `Accept ${open}`)) : null,
+      );
+    });
+    const cell = (name, rooms, calc) => {
+      const have = [...new Set(rooms.map((r) => r.finishes?.[calc] || ""))];
+      const p = proposal(name, rooms, calc);
+      const keys = [...new Set([...finishKeys(calc), ...have.filter(Boolean)])].sort(natural);
+      const mixed = have.length > 1;
+      const select = h(
+        "select",
+        { "aria-label": `${calc.replace(/_/g, " ")} of ${name}`, disabled: !mayEdit, onchange: (e) => setAll(rooms, calc, e.target.value) },
+        mixed ? h("option", { value: "", selected: true, disabled: true }, "(mixed)") : null,
+        h("option", { value: "" }, "—"),
+        keys.map((k) => h("option", { value: k, selected: !mixed && have[0] === k }, k)),
+      );
+      return h(
+        "td",
+        { "data-calc": calc },
+        select,
+        mixed ? h("span", { class: "mixed" }, `mixed: ${have.map((x) => x || "none").join(", ")}`) : null,
+        p && !have[0] && !mixed ? h("span", { class: "proposed", title: `Proposed by the ${p.from === "memory" ? "consultant memory" : "AI"}: not set until accepted` }, `${p.from}: ${p.value}`) : null,
+        p && have[0] && !mixed && have[0] !== p.value ? h("span", { class: "proposed differs", title: "Proposed otherwise: the value set stays" }, `${p.from} says ${p.value}`) : null,
+      );
+    };
+    const blocked = aiBlocked();
+    setChildren(
+      body,
+      h("p", { class: "hint" }, "Each row is every room of one name; choosing a finish sets it for all of them. Grey is proposed, not set: by the consultant memory (chosen on the Prepare tab; nothing is sent) or by the AI when you ask. Accept a column's grey cells together: each room keeps a review note, and a finish a room has is never replaced."),
+      h("div", { class: "table-wrap" }, table(["Room name", ...head], rows.map(([name, rooms]) => h("tr", { "data-room": name }, h("td", {}, h("strong", {}, name), h("span", { class: "muted" }, ` × ${rooms.length}`)), ...ROOM_CALCULATORS.map((calc) => cell(name, rooms, calc)))), { class: "finish-grid" })),
+      h("div", { class: "row", style: "margin-top:8px" },
+        blocked ? null : h("button", { disabled: !allowed("project.ai"), onclick: askAi, title: "Sends the room names and the BOQ items' finish keys and descriptions (one request)" }, ai().length ? "Ask the AI again" : "Ask the AI for the empty cells"),
+        blocked),
+    );
+  };
+  root.append(body);
+  root.refresh = draw;
+  draw();
+  api("GET", projectUrl("/memory"))
+    .then((r) => {
+      recalls = r.recalls || [];
+      if (root.isConnected) draw();
+    })
+    .catch(() => {
+      recalls = [];
+    });
+  return root;
+}
+
 function aiFinishes(opts = {}) {
   const out = h("div");
   const ask = async (e) => {
@@ -3059,7 +3343,10 @@ function finishSuggestions(suggestions, opts = {}) {
     for (const i of accepted) {
       const sug = suggestions[i];
       for (const r of state.model.rooms.filter((x) => x.name === sug.name)) {
-        r.finishes = { ...(r.finishes || {}), ...sug.finishes };
+        // A finish the room has (a person's, or accepted before) is never replaced.
+        const empty = Object.entries(sug.finishes).filter(([calc, key]) => key && !r.finishes?.[calc]);
+        if (!empty.length) continue;
+        r.finishes = { ...(r.finishes || {}), ...Object.fromEntries(empty) };
         addReviewNote(r, "Finishes suggested by AI from the room's name: check them");
         n += 1;
       }
@@ -3115,7 +3402,7 @@ async function memoryPanel(box, seq, changed) {
       view = await api(method, projectUrl(path), body);
       return view;
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
       return null;
     }
   };
@@ -3217,8 +3504,8 @@ async function memoryPanel(box, seq, changed) {
                   h(
                     "button",
                     {
-                      onclick: () => {
-                        if (confirm(`Accept ${open.length} proposal(s)? Each changed entry keeps a review note: its lines stay NEEDS REVIEW until you check it on this project.`)) decide(open, true);
+                      onclick: async () => {
+                        if ((await ask(`Accept ${open.length} proposal(s)? Each changed entry keeps a review note: its lines stay NEEDS REVIEW until you check it on this project.`, { yes: "Accept them" }))) decide(open, true);
                       },
                     },
                     `Accept all ${open.length}`,
@@ -3244,7 +3531,7 @@ async function memoryPanel(box, seq, changed) {
         teachOpen = true;
         draw();
       } catch (e) {
-        alert(e.message);
+        toastError(e.message);
       }
     });
     const rows = view.candidates.map((c) => {
@@ -3260,8 +3547,8 @@ async function memoryPanel(box, seq, changed) {
     });
     const send = () => {
       const keys = view.candidates.filter((c) => ticks.get(c.key).checked && !ticks.get(c.key).disabled).map((c) => c.key);
-      if (!keys.length) return alert("Tick what to remember first.");
-      if (!target.value && !name.value.trim()) return alert("Give the new consultant's name, or choose one.");
+      if (!keys.length) return toast("Tick what to remember first.");
+      if (!target.value && !name.value.trim()) return toast("Give the new consultant's name, or choose one.");
       remember(keys, target.value, name.value.trim());
     };
     return h(
@@ -3303,11 +3590,11 @@ async function viewMemory() {
       h("p", { class: "hint" }, "Each design consultant's (or client's) conventions, remembered by a person from checked projects. Choose a consultant on a project's Prepare tab to have its memory proposed there."),
       list.length
         ? table(["Consultant", "Conventions", "Projects"], list.map((c) => h("tr", {}, h("td", {}, h("a", { href: `#/memory/${encodeURIComponent(c.id)}` }, c.name)), h("td", { class: "num" }, c.broken ? "cannot be read" : c.conventions), h("td", { class: "num" }, c.broken && allowed("settings") ? h("button", { class: "danger", onclick: async () => {
-          if (!confirm(`Delete the record of ${c.name || c.id}? It cannot be read, so nothing of it can be kept.`)) return;
+          if (!(await ask(`Delete the record of ${c.name || c.id}? It cannot be read, so nothing of it can be kept.`, { yes: "Delete", danger: true }))) return;
           try {
             await api("DELETE", `/api/memory/${encodeURIComponent(c.id)}`);
           } catch (e) {
-            alert(e.message);
+            toastError(e.message);
           }
           route();
         } }, "Delete") : c.projects ?? ""))), { num: ["Conventions", "Projects"] })
@@ -3324,12 +3611,12 @@ async function viewMemory() {
     try {
       return await api(method, `/api/memory/${encodeURIComponent(mid)}${path}`, body);
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
       return null;
     }
   };
   const forget = async (body, what) => {
-    if (!confirm(`Forget ${what}? Projects keep what they accepted from it, with its review notes.`)) return;
+    if (!(await ask(`Forget ${what}? Projects keep what they accepted from it, with its review notes.`, { yes: "Forget", danger: true }))) return;
     const r = await act("POST", "/forget", body);
     if (!r) return;
     c = r;
@@ -3394,7 +3681,7 @@ async function viewMemory() {
                   })()
                 : null,
               h("button", { class: "danger", onclick: async () => {
-                if (!confirm(`Delete ${c.name}'s memory? Projects keep what they accepted from it; it proposes nothing more.`)) return;
+                if (!(await ask(`Delete ${c.name}'s memory? Projects keep what they accepted from it; it proposes nothing more.`, { yes: "Delete", danger: true }))) return;
                 if (await act("DELETE", "")) location.hash = "#/memory";
               } }, "Delete this memory"),
             )
@@ -3407,7 +3694,7 @@ async function viewMemory() {
         owner && total
           ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { onclick: () => {
               const keys = [...ticks].filter(([, t]) => t.checked).map(([key]) => key);
-              if (!keys.length) return alert("Tick what to forget first.");
+              if (!keys.length) return toast("Tick what to forget first.");
               forget({ keys }, `${keys.length} convention(s)`);
             } }, "Forget ticked"))
           : null,
@@ -3502,13 +3789,13 @@ async function viewPrepare() {
       draw();
       return view;
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
       return null;
     }
   };
 
   const consent = async (yes) => {
-    if (!yes && !confirm("Withdraw AI for this project? A run that is going on stops. What was accepted stays.")) return;
+    if (!yes && !(await ask("Withdraw AI for this project? A run that is going on stops. What was accepted stays.", { yes: "Withdraw", danger: true }))) return;
     if (await act("PUT", "/ai/consent", { allowed: yes })) {
       state.meta.ai = view.consent || undefined;
       plan = null;
@@ -3534,7 +3821,7 @@ async function viewPrepare() {
           await api("POST", projectUrl(`/drawings/${encodeURIComponent(did)}/apply`), { level, again: true });
           appliedNow.push([did, level]);
         } catch (e) {
-          if (e.status !== 409) alert(e.message);
+          if (e.status !== 409) toastError(e.message);
           notAgain.push(e.message);
         }
       }
@@ -3652,15 +3939,15 @@ async function viewPrepare() {
       shownWork = "";
       drawWork();
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
     }
   };
   const lookCell = (x) => {
     if (x.look === "needed") {
       return h("div", { class: "row" },
         h("button", { class: "small", onclick: () => go("drawings", x.drawing) }, "Look at it"),
-        h("button", { class: "small primary", disabled: !allowed("project.ai"), onclick: () => {
-          if (confirm("You looked at the whole page, and it shows no rates or amounts? It may then be sent to the AI service.")) looked(x.drawing, true);
+        h("button", { class: "small primary", disabled: !allowed("project.ai"), onclick: async () => {
+          if ((await ask("You looked at the whole page, and it shows no rates or amounts? It may then be sent to the AI service.", { yes: "It shows no prices" }))) looked(x.drawing, true);
         } }, "It shows no prices: allow it"));
     }
     if (x.look === "done") {
@@ -3823,12 +4110,12 @@ async function viewPrepare() {
         h("div", { class: "table-wrap", style: "max-height:none" }, table(["", "Proposal", ""], found.map(row), { class: "ai-proposals" })),
         // Conflicts are decided one at a time.
         verdict !== "conflict" && usable.length > 1
-          ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { disabled: !allowed("project.ai"), onclick: () => {
-            if (confirm(`Accept ${usable.length} proposal(s)? Their lines stay NEEDS REVIEW until you clear each note.`)) decide(usable, true);
+          ? h("div", { class: "row", style: "margin-top:8px" }, h("button", { disabled: !allowed("project.ai"), onclick: async () => {
+            if ((await ask(`Accept ${usable.length} proposal(s)? Their lines stay NEEDS REVIEW until you clear each note.`, { yes: "Accept them" }))) decide(usable, true);
           } }, `Accept all ${usable.length} "${label.toLowerCase()}"`),
           usable.some(againLevel) && allowed("project.edit")
-            ? h("button", { disabled: !allowed("project.ai"), onclick: () => {
-              if (confirm(`Accept ${usable.length} proposal(s) and apply their drawings again to their levels? Their lines stay NEEDS REVIEW until you clear each note.`)) decide(usable, true, true);
+            ? h("button", { disabled: !allowed("project.ai"), onclick: async () => {
+              if ((await ask(`Accept ${usable.length} proposal(s) and apply their drawings again to their levels? Their lines stay NEEDS REVIEW until you clear each note.`, { yes: "Accept and apply" }))) decide(usable, true, true);
             } }, `Accept all and apply`)
             : null)
           : null,
@@ -4857,8 +5144,8 @@ async function viewReinforcement() {
     if (span !== undefined && span !== null) copy.note = [copy.note, `Span ${span} mm of ${g.id} not copied: the other direction spans the member's other side.`].filter(Boolean).join(" ");
     insertAfter(g, copy);
   };
-  const remove = (g) => {
-    if (!confirm(`Delete bar group ${g.id} (${g.mark})?`)) return;
+  const remove = async (g) => {
+    if (!(await ask(`Delete bar group ${g.id} (${g.mark})?`, { yes: "Delete", danger: true }))) return;
     groups.splice(groups.indexOf(g), 1);
     if (state.barSelected === g.id) state.barSelected = null;
     changed();
@@ -4878,10 +5165,10 @@ async function viewReinforcement() {
     try {
       result = await takeoffNow();
     } catch (e) {
-      return alert(e.detail?.problems?.length ? `${e.message}:\n${e.detail.problems.slice(0, 8).join("\n")}` : e.message);
+      return toastError(e.detail?.problems?.length ? `${e.message}:\n${e.detail.problems.slice(0, 8).join("\n")}` : e.message);
     }
     const found = linesFrom([g.id], result);
-    if (!found.length) return alert(`No measurement line weighs bar group ${g.id}: add a reinforcement item (BOQ items, in MT or Kg) for ${g.dia_mm ?? "its"} mm bars, then run the takeoff.`);
+    if (!found.length) return toast(`No measurement line weighs bar group ${g.id}: add a reinforcement item (BOQ items, in MT or Kg) for ${g.dia_mm ?? "its"} mm bars, then run the takeoff.`);
     showLines(found);
   };
 
@@ -5304,9 +5591,9 @@ function viewBoq() {
     ...(m.rooms || []).flatMap((r) => Object.values(r.finishes || {})),
     ...(m.external_faces || []).flatMap((f) => [f.finish, f.paint_finish].filter(Boolean)),
   ])];
-  const addTypicalFrom = (source, label) => h("button", { onclick: () => {
+  const addTypicalFrom = (source, label) => h("button", { onclick: async () => {
     const kind = label ? `${label} ` : "";
-    if (!confirm(`Add ${source.length} typical ${kind}items? Enter each item's BOQ number and check its description and unit.`)) return;
+    if (!(await ask(`Add ${source.length} typical ${kind}items? Enter each item's BOQ number and check its description and unit.`, { yes: "Add them" }))) return;
     for (const t of source) m.boq_items.push({ code: null, ...structuredClone(t) });
     changed();
     render();
@@ -5744,7 +6031,7 @@ async function viewTakeoff() {
     try {
       p = await api("GET", projectUrl("/preflight"));
     } catch (e) {
-      return alert(e.message);
+      return toastError(e.message);
     }
     state.readiness = p;
     renderProjectGuide();
@@ -5781,7 +6068,7 @@ async function viewTakeoff() {
 }
 
 async function verifyLines(fingerprints, verified) {
-  if (!fingerprints.length) return alert("Tick the lines first.");
+  if (!fingerprints.length) return toast("Tick the lines first.");
   try {
     await api("POST", projectUrl("/review"), { fingerprints, verified });
     state.selected.clear();
@@ -5789,7 +6076,7 @@ async function verifyLines(fingerprints, verified) {
     refreshReadiness();
     render();
   } catch (e) {
-    alert(e.message);
+    toastError(e.message);
   }
 }
 
@@ -6020,7 +6307,7 @@ async function viewCheck() {
       refreshReadiness(); // the next-step guide counts what is set aside, as this tab does
       return view;
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
       return null;
     }
   };
@@ -6118,7 +6405,7 @@ async function viewCheck() {
   const seen = async (findings, yes) => {
     let note = null;
     if (yes) {
-      note = prompt(`Set aside ${findings.length} finding(s)? Why are they right as they are (optional)?`, "");
+      note = await ask(`Set aside ${findings.length} finding(s)? Why are they right as they are (optional)?`, { yes: "Set aside", input: { label: "Why they are right as they are", placeholder: "optional" } });
       if (note === null) return;
     }
     await act("PUT", "/check/seen", { keys: findings.map((f) => f.key), seen: yes, note });
@@ -6164,10 +6451,10 @@ async function viewCheck() {
       draw();
     } catch (e) {
       if (e.status === 409 && x.action === "apply_drawing" && f.drawing) {
-        alert(`${e.message}\n\nOpening the drawing: apply it there.`);
+        toast(`${e.message}\n\nOpening the drawing: apply it there.`);
         go("drawings", f.drawing);
       } else {
-        alert(e.message);
+        toastError(e.message);
       }
     }
   };
@@ -6286,7 +6573,7 @@ async function viewHistory() {
   await flush();
   const [versions, audit] = await Promise.all([api("GET", projectUrl("/history")), api("GET", projectUrl("/audit"))]);
   const restore = async (v) => {
-    if (!confirm(`Restore the model as it was at ${new Date(v.time).toLocaleString()} (${v.reason})? The current model is kept as a version too.`)) return;
+    if (!(await ask(`Restore the model as it was at ${new Date(v.time).toLocaleString()} (${v.reason})? The current model is kept as a version too.`, { yes: "Restore", danger: true }))) return;
     const r = await api("POST", projectUrl(`/history/${encodeURIComponent(v.id)}/restore`));
     state.model = r.model;
     state.problems = r.problems;
@@ -6342,7 +6629,7 @@ async function viewReadiness() {
       draw();
       return view;
     } catch (e) {
-      alert(e.message);
+      toastError(e.message);
       return null;
     }
   };
@@ -6552,8 +6839,8 @@ async function viewBlocks() {
             h("button", {
               class: "small danger",
               title: "Remove the block from the estimate (its project is kept)",
-              onclick: () => {
-                if (!confirm(`Remove block ${block.id} from the estimate? Its project is kept.`)) return;
+              onclick: async () => {
+                if (!(await ask(`Remove block ${block.id} from the estimate? Its project is kept.`, { yes: "Remove", danger: true }))) return;
                 draft.blocks.splice(i, 1);
                 draw();
                 estimateChanged();
@@ -6578,7 +6865,7 @@ async function viewBlocks() {
       if (p && !name.value.trim()) name.value = p.name;
     });
     const add = () => {
-      if (!project.value) return alert("Choose the project of the block.");
+      if (!project.value) return toast("Choose the project of the block.");
       draft.blocks.push({ id: id.value.trim(), name: name.value.trim(), project: project.value });
       draw();
       estimateChanged();
@@ -6839,8 +7126,8 @@ function listButtons(list, i, redraw, what) {
     h("button", {
       class: "small danger",
       title: `Remove ${what}`,
-      onclick: () => {
-        if (!confirm(`Remove ${what}?`)) return;
+      onclick: async () => {
+        if (!(await ask(`Remove ${what}?`, { yes: "Remove", danger: true }))) return;
         list.splice(i, 1);
         redraw();
         estimateChanged();
@@ -6868,12 +7155,12 @@ function addForm(fields, button, onAdd) {
       if (!v && opts.required) {
         input.classList.add("bad");
         input.focus();
-        return alert(`Give the ${label.toLowerCase()}.`);
+        return toast(`Give the ${label.toLowerCase()}.`);
       }
       if (v) entry[key] = v;
     }
     const refused = onAdd(entry);
-    if (refused) return alert(refused);
+    if (refused) return toast(refused);
     for (const [, , kind, , input] of inputs) {
       input.classList.remove("bad");
       if (kind !== "base") input.value = "";
@@ -6888,7 +7175,7 @@ function addForm(fields, button, onAdd) {
 async function savedEstimate() {
   await saveEstimate();
   if (state.estimateErrors.length) {
-    alert("Fix the estimate's problems first: they are listed on this page.");
+    toast("Fix the estimate's problems first: they are listed on this page.");
     return false;
   }
   return true;
@@ -7006,7 +7293,7 @@ async function viewAgreement() {
       replaceEstimate(r.estimate, notice);
     } catch (err) {
       e.target.disabled = false;
-      alert(err.message);
+      toastError(err.message);
     }
   };
   return [
@@ -7066,7 +7353,7 @@ function agreementPreview(r, file, sheets, reread, update) {
   const failed = h("div");
   const many = r.sheets.length > 1;
   const add = async () => {
-    if (!ticked.size) return alert("Tick the items to add.");
+    if (!ticked.size) return toast("Tick the items to add.");
     if (!(await savedEstimate())) return;
     const form = new FormData();
     form.append("file", file);
@@ -7419,7 +7706,7 @@ async function changesView(on) {
   const freezeNow = async (e) => {
     if (!label.value.trim()) {
       label.classList.add("bad");
-      return alert("Give the baseline a label: what it is (the tender's drawings, revision 2…).");
+      return toast("Give the baseline a label: what it is (the tender's drawings, revision 2…).");
     }
     if (!(await on.save())) return;
     e.target.disabled = true;
@@ -7555,7 +7842,7 @@ async function viewEstimateChanges() {
     workbook: "estimate.xlsx",
     openLine: (line) => {
       const block = state.estimate.estimate.blocks.find((b) => b.id === line.block);
-      if (!block?.project) return alert(`Block ${line.block} is no longer in the estimate.`);
+      if (!block?.project) return toast(`Block ${line.block} is no longer in the estimate.`);
       state.openItems.add(line.item_code);
       state.lineFocus = new Set([line.ref]);
       location.hash = projectHash(block.project, "takeoff");
@@ -7772,7 +8059,7 @@ function originalPreview(r, file, sheets, reread) {
   const failed = h("div");
   const many = r.sheets.length > 1;
   const apply = async () => {
-    if (!ticked.size) return alert("Tick the rows to import.");
+    if (!ticked.size) return toast("Tick the rows to import.");
     if (!(await savedEstimate())) return;
     const form = new FormData();
     form.append("file", file);
@@ -7866,7 +8153,7 @@ async function viewDeviation() {
         added += 1;
       }
     }
-    if (!added) return alert("All agreement items are already listed.");
+    if (!added) return toast("All agreement items are already listed.");
     drawOrig();
     estimateChanged();
   };
@@ -8228,7 +8515,7 @@ async function viewMaterials() {
           added += 1;
         }
       }
-      if (!added) return alert("All BOQ items are already listed.");
+      if (!added) return toast("All BOQ items are already listed.");
       drawRules();
       estimateChanged();
     };
@@ -8300,8 +8587,8 @@ async function viewMaterials() {
             " ",
             h("button", {
               class: "small danger",
-              onclick: () => {
-                if (!confirm(`Remove material '${row.name}'? Its item coefficients will also be cleared.`)) return;
+              onclick: async () => {
+                if (!(await ask(`Remove material '${row.name}'? Its item coefficients will also be cleared.`, { yes: "Remove", danger: true }))) return;
                 const removed = mats.splice(i, 1)[0];
                 for (const rule of rules) {
                   if (rule.coefficients) delete rule.coefficients[removed.id];
@@ -8613,11 +8900,11 @@ async function openLine(ref) {
     try {
       result = await takeoffNow();
     } catch (e) {
-      return alert(e.message);
+      return toastError(e.message);
     }
   }
   const found = result.items.flatMap((item) => item.lines.filter((ln) => ln.id === ref).map((ln) => ({ item, ln })));
-  if (!found.length) return alert(`${ref} is not in the takeoff now.`);
+  if (!found.length) return toast(`${ref} is not in the takeoff now.`);
   showLines(found);
 }
 

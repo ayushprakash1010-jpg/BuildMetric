@@ -16,6 +16,13 @@ Point = tuple[float, float]
 #: Page points: a click this close to an opening or wall picks it (about 50 mm at 1:100).
 PICK_PT = 1.5
 
+
+def _absent(value: object) -> bool:
+    """Fields added later are left out of a reading while unset, so a reading made before them
+    keeps its fingerprint (``DrawingExtraction.fingerprint``)."""
+    return value is None
+
+
 _Finite = Annotated[float, Field(allow_inf_nan=False)]
 _PagePoint = tuple[_Finite, _Finite]
 _PageBox = tuple[_Finite, _Finite, _Finite, _Finite]
@@ -200,6 +207,9 @@ class WallGeom(BaseModel):
     description: str
     openings: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    #: On a plan read turned (``FloorGeometry.turn_deg``): the wall's outline on the page,
+    #: closed; ``bbox`` is the box round it.
+    outline: list[tuple[float, float]] | None = Field(default=None, exclude_if=_absent)
 
 
 class SpaceGeom(BaseModel):
@@ -251,6 +261,8 @@ class OpeningGeom(BaseModel):
     #: What is still to be checked about its tag (see ``TagOpening.review_note``).
     review_note: str | None = None
     notes: list[str] = Field(default_factory=list)
+    #: On a plan read turned: the opening's outline on the page (see ``WallGeom.outline``).
+    outline: list[tuple[float, float]] | None = Field(default=None, exclude_if=_absent)
 
 
 class GridLine(BaseModel):
@@ -302,6 +314,9 @@ class FloorGeometry(BaseModel):
     #: Openings a person removed (page points): left out before the spaces were closed.
     removed_openings: list[Box] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
+    #: Degrees the page was turned by to read a plan drawn at an angle (``drawing/rotation.py``);
+    #: None for a plan read as drawn. Positions are on the page either way.
+    turn_deg: float | None = Field(default=None, exclude_if=_absent)
 
 
 class FootingGeom(BaseModel):

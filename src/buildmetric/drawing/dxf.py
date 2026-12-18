@@ -8,6 +8,11 @@ height and angle; the PDF font differs from the CAD font, so text widths are app
 
 When the DXF states its units ($INSUNITS) the scale is exact. Without units the drawing is
 drawn as if in millimetres and the scale must come from the dimension text, as for a PDF.
+
+Only model space is drawn, so only it is measured. The paper space layouts give their text alone
+(TEXT, MTEXT, block attributes), read for the title block; their lines and viewports are never
+drawn. External references that are not bound hold nothing in the file: they are named in the
+notes, to be bound in CAD and the DXF exported again.
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ import pymupdf
 from pydantic import BaseModel, Field
 
 from buildmetric.drawing.patterns import plain_text
+from buildmetric.drawing.pdf import Span
+from buildmetric.drawing.titleblock import TitleBlock, read_title_block
 
 PT_TO_PAPER_MM = 25.4 / 72
 #: Scales tried in turn until the drawing fits on an A0 sheet: 1:100 as plotted plans usually
@@ -70,6 +77,14 @@ class DxfConversion(BaseModel):
     skipped: dict[str, int] = Field(default_factory=dict)
     #: Layers that are off or frozen in the DXF; their entities are not drawn.
     hidden_layers: list[str] = Field(default_factory=list)
+    #: Names of external references (xrefs) inserted but not bound: what they show is not in
+    #: the DXF, so it is not drawn.
+    xrefs: list[str] = Field(default_factory=list)
+    #: The title block read from the text of the paper space layouts (never their lines), for
+    #: the fields the model space does not give.
+    title_block: TitleBlock | None = None
+    #: The layout the title block was read from.
+    title_layout: str | None = None
     notes: list[str] = Field(default_factory=list)
 
 
@@ -119,9 +134,10 @@ def convert_dxf(data: bytes) -> tuple[bytes, DxfConversion]:
 
     hidden = sorted(layer.dxf.name for layer in doc.layers if layer.is_off() or layer.is_frozen())
     skipped: Counter[str] = Counter()
+    xrefs: set[str] = set()
     lines: list[_Line] = []
     texts: list[_Text] = []
-    for item in _walk(doc.modelspace(), None, 0, skipped):
+    for item in _walk(doc.modelspace(), None, 0, skipped, xrefs):
         if item.layer.upper() == "DEFPOINTS":  # never plotted by CAD
             continue
         if item.layer in hidden:
@@ -130,11 +146,25 @@ def convert_dxf(data: bytes) -> tuple[bytes, DxfConversion]:
             lines.append(item)
         else:
             texts.append(item)
-    if not lines and not texts:
-        raise DxfError("The DXF model space has nothing that can be drawn.")
-    if any(len(layout) for layout in doc.layouts if not layout.is_modelspace):
+    title, title_layout, paper = _paper_title(doc, hidden, xrefs)
+    if xrefs:
+        n = len(xrefs)
         notes.append(
-            "Only model space was read; title blocks drawn in paper space layouts are not included."
+            f"{n} external reference{'s' if n != 1 else ''} not bound: bind them in CAD and "
+            f"export again ({', '.join(sorted(xrefs))}). What they show is not in this DXF, so "
+            "it was not drawn or read."
+        )
+    if not lines and not texts:
+        raise DxfError(
+            "The DXF model space has nothing that can be drawn."
+            + (f" {notes[-1]}" if xrefs else "")
+        )
+    if paper:
+        notes.append(
+            "Model space was drawn and read. Of the paper space layouts only their text was "
+            "read, to fill the title block"
+            + (f" (from layout {title_layout})" if title_layout else "; it gave no field")
+            + "; their lines, viewports and anything else drawn there are not measured."
         )
 
     factor = unit_mm or 1.0
@@ -195,6 +225,9 @@ def convert_dxf(data: bytes) -> tuple[bytes, DxfConversion]:
         texts=len(texts),
         skipped=dict(sorted(skipped.items())),
         hidden_layers=hidden,
+        xrefs=sorted(xrefs),
+        title_block=title,
+        title_layout=title_layout,
         notes=notes,
     )
     if skipped:
@@ -204,7 +237,12 @@ def convert_dxf(data: bytes) -> tuple[bytes, DxfConversion]:
     return pdf.tobytes(garbage=1, deflate=True), info
 
 
-def _walk(entities: Iterable, inherited: str | None, depth: int, skipped: Counter) -> Iterator:
+def _walk(
+    entities: Iterable, inherited: str | None, depth: int, skipped: Counter, xrefs: set[str]
+) -> Iterator:
+    """The lines and texts of the entities, blocks exploded. An insert of an external reference
+    that is not bound holds nothing in this file: its name goes to ``xrefs``, never dropped
+    without a word."""
     for e in entities:
         kind = e.dxftype()
         layer = e.dxf.get("layer", "0")
@@ -215,13 +253,16 @@ def _walk(entities: Iterable, inherited: str | None, depth: int, skipped: Counte
                 if depth >= _MAX_DEPTH:
                     skipped["INSERT (nested too deep)"] += 1
                     continue
+                if _is_xref(e):
+                    xrefs.add(e.dxf.name)
+                    continue
                 for ref in e.multi_insert() if e.mcount > 1 else [e]:
-                    yield from _walk(ref.virtual_entities(), layer, depth + 1, skipped)
+                    yield from _walk(ref.virtual_entities(), layer, depth + 1, skipped, xrefs)
                     for attrib in ref.attribs:
                         if not attrib.is_invisible:
-                            yield from _walk([attrib], layer, depth + 1, skipped)
+                            yield from _walk([attrib], layer, depth + 1, skipped, xrefs)
             elif kind in _EXPLODE_TYPES:
-                yield from _walk(e.virtual_entities(), layer, depth + 1, skipped)
+                yield from _walk(e.virtual_entities(), layer, depth + 1, skipped, xrefs)
             elif kind in _TEXT_TYPES:
                 text = _text(e, layer)
                 if text is not None:
@@ -236,6 +277,67 @@ def _walk(entities: Iterable, inherited: str | None, depth: int, skipped: Counte
                 skipped[kind] += 1
         except Exception:  # one malformed entity must not stop the conversion
             skipped[f"{kind} (unreadable)"] += 1
+
+
+def _is_xref(insert) -> bool:
+    """An insert of an external reference (attached or overlaid) not bound into the file."""
+    try:
+        block = insert.block()
+    except Exception:
+        return False
+    if block is None:
+        return False
+    head = block.block
+    return bool(head is not None and (head.is_xref or head.is_xref_overlay))
+
+
+def _paper_title(
+    doc, hidden: list[str], xrefs: set[str]
+) -> tuple[TitleBlock | None, str | None, bool]:
+    """The title block read from the paper space layouts' text alone (TEXT, MTEXT and the
+    attributes of inserted blocks): their lines are never drawn or measured. The first layout,
+    in tab order, whose text gives a field is read. Returns the title block, that layout's name,
+    and whether any layout holds anything."""
+    layouts = sorted(
+        (layout for layout in doc.layouts if not layout.is_modelspace),
+        key=lambda layout: layout.dxf_layout.dxf.get("taborder", 0),
+    )
+    found = False
+    for layout in layouts:
+        if not len(layout):
+            continue
+        found = True
+        spans = [
+            _span(item)
+            for item in _walk(layout, None, 0, Counter(), xrefs)
+            if isinstance(item, _Text)
+            and item.layer.upper() != "DEFPOINTS"
+            and item.layer not in hidden
+        ]
+        if not spans:
+            continue
+        block = read_title_block(spans)
+        if block.drawing_no or block.title or block.revision:
+            return block, layout.name, True
+    return None, None, found
+
+
+def _span(t: _Text) -> Span:
+    """A paper-space text as a span in page-like coordinates (y points down), so the title-block
+    reader finds a field's value beside or below its label. The width is approximate."""
+    width = len(t.text) * 0.6 * t.height
+    x0 = t.x - t.fx * width
+    top = -t.y - t.height * (1 - t.fy)
+    return Span(
+        text=t.text,
+        x0=x0,
+        y0=top,
+        x1=x0 + width,
+        y1=top + t.height,
+        layer=t.layer,
+        size=t.height,
+        horizontal=abs(t.angle) % 360 < 0.01,
+    )
 
 
 def _curves(e, layer: str) -> Iterator[_Line]:
@@ -424,5 +526,7 @@ def _insert_text(
             fontsize=size,
             fontname=fontname,
             oc=oc,
-            morph=(origin, pymupdf.Matrix(-t.angle)),
+            # morph turns in the PDF's own sense (y up): +angle is counter-clockwise on the page,
+            # as the DXF's angle is.
+            morph=(origin, pymupdf.Matrix(t.angle)),
         )

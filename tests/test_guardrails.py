@@ -182,6 +182,7 @@ def test_the_checker_only_reads():
         "ai_run",
         "baseline",
         "check_seen",
+        "evidence",
         "extraction",
         "list_baselines",
         "meta",

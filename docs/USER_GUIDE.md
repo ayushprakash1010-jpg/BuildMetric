@@ -81,8 +81,14 @@ On the **Drawings** tab, upload either of these:
 
 - **A PDF exported from CAD**: vector lines and real text, not a scan. A PDF that keeps the
   CAD layers reads best; one without layers is read from its pens (see below).
-- **A DXF file**: model space is read. If the file states its drawing units, the scale is
-  exact. If not, the scale is worked out from the dimension text.
+- **A DXF file**: model space is drawn and read. If the file states its drawing units, the
+  scale is exact. If not, the scale is worked out from the dimension text. Of the paper space
+  layouts only their text is read (TEXT, MTEXT and block attributes), to fill the title block
+  where model space does not give a field (drawing number, title, revision, and the level the
+  title names); their lines and viewports are never drawn or measured. External references
+  (xrefs) that are not bound hold nothing in the DXF: the Findings and the Check tab name them
+  ("2 external references not bound: bind them in CAD and export again"). Bind them, or open
+  the referenced drawing, and export the DXF again.
 - **A DWG file (optional local converter)**: converted on this computer only if you have installed
   **ODA File Converter** or **GNU LibreDWG** (`dwg2dxf`) and then read like a DXF. BuildMetric
   includes neither program; set `BUILDMETRIC_DWG_CONVERTER` to the program's path (`off` disables
@@ -108,6 +114,17 @@ and heavy lines with no partner are set aside, and so is the sheet frame. The gr
 under **Layers** as "(no layer) ..." and can be given other roles like CAD layers. The
 Findings start with what was sorted and how many lines went where. When every line has the
 same pen, the reader says so: check the walls closely.
+
+**A plan drawn at an angle.** When most of the wall-layer lines slope, all at one angle (a plan
+set to true north, say), the page is read again turned by that angle, so the walls are square,
+and the walls, rooms and openings found are turned back onto the page: sizes are as read square,
+and the overlays draw each wall and opening by its turned outline. The first Finding says the
+angle. A plan already square is read as it is. Wall lines at several angles (wings set at
+different angles) are not turned: the Findings say so; crop each wing (**region**) and read it on
+its own, one angle per crop. Room labels are read as written, along the plan or square to the
+page. On a turned plan the grid lines are not shown (a wall's description still names its grid),
+lines you draw (boundaries, walls) are taken along the plan's axes, and a room you draw by hand
+is taken as the box round what you drew, square to the plan: check its size.
 
 **Text drawn as lines.** CAD text in SHX fonts is often exported as strokes, not text. The
 reader finds rows of such strokes and marks them on the plan (*text as lines*). If the
@@ -661,7 +678,17 @@ run each time the tab opens; they cost nothing and send nothing, also with the A
 - the drawings against the model: a drawing not read or not applied, one read again since it was
   applied (a new revision, a name you gave a room, an accepted schedule row), spaces without a
   name, openings without a tag or read twice, room labels standing in no closed space, a doubtful
-  scale, footings, columns, beams and slabs without a mark;
+  scale, footings, columns, beams and slabs without a mark, and a DXF's external references not
+  bound;
+- walls running through columns on the same level: a wall and a column whose places on the
+  drawings overlap by at least 20 mm along the wall and across it. Each finding proposes the
+  deduction line for the brickwork item (Nos -1 x L the length along the wall x B the wall's
+  thickness x H its height, in mm) and adds nothing: whether to deduct is for the rule set and
+  you; add the line on the BOQ item with a review note if it is to be deducted. The walls'
+  drawing and the columns' are set over one another when they are the same page, or by at
+  least two grid lines of each direction named on both (agreeing within 50 mm); otherwise **What
+  was not checked** says so. Columns typed by hand have no place on a drawing and are not
+  compared;
 - values that look like a slip of the keyboard: a skirting of 1000 mm, a dado above the plaster
   height, a skirting above the dado, a door or window that reaches above its level's plaster
   height. These are only
@@ -1484,7 +1511,13 @@ error to fix, not an empty list.
   (calibrate scale from two known points, trace rooms/walls/openings or structural members with
   the Draw tools, and run local Tesseract OCR on cropped boxes for unconfirmed text/schedule
   proposals).
-- Sloping or curved walls, and rooms that are not built from rectangles.
+- Sloping or curved walls within a plan, and rooms that are not built from rectangles. A plan
+  drawn turned as a whole is read (section 1); a wing at another angle is cropped and read on
+  its own.
+- Shapes not read from drawings, waiting on sample drawings to read them from: staircases,
+  lintels, chajjas (sunshades), parapets, L- and T-shaped columns, and shear walls. Enter them
+  in the Structure tab (staircases, lintels), as wall heights and external faces (parapets), or
+  as manual or extra lines (chajjas, odd-shaped columns, shear walls).
 - Automatic wall/opening takeoff from section drawings (elevation drawings propose exterior wall
   heights, stepped bays, gable peaks, and level datums for explicit confirmation before
   applying).

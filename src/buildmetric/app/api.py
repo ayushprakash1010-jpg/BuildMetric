@@ -1307,6 +1307,7 @@ def create_app(
                     region=region,
                     boundaries=boundaries,
                     transcribed=[],
+                    paper_title=(extra_meta.get("dxf") or {}).get("title_block"),
                 )
             except (ValueError, RuntimeError) as exc:
                 raise HTTPException(400, f"could not read the drawing: {exc}") from exc

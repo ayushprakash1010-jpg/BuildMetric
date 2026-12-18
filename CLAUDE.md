@@ -441,6 +441,32 @@ Built:
   - **Undo last change** (`#undo-button`, `project.edit`): restores History's newest version
     through `POST .../history/{hid}/restore?undo=true` (audited `undo: back to version …`; the
     model before is kept, so undo again brings it back; verifications lapse as after a restore).
+- Drawing reading accuracy (M14; reading only, nothing measured, no AI request):
+  - DXF: inserts of external references not bound are named (`DxfConversion.xrefs`, `_is_xref`
+    in `_walk`; the note "N external references not bound: bind them in CAD and export again",
+    finding `DXF_XREFS_NOT_BOUND`), never dropped silently; paper space layouts give their text
+    only (`_paper_title`: TEXT, MTEXT, attributes; never their lines), read into
+    `DxfConversion.title_block` / `title_layout` and filling the fields the page lacks
+    (`extract_drawing(paper_title=)`, `reading.extract_with_entry`, the revision route, CLI).
+    Rotated DXF text is drawn counter-clockwise as in CAD (`morph` with `Matrix(angle)`; it was
+    turned the wrong way);
+  - plans drawn at an angle (`drawing/rotation.py`): `dominant_angle` (wall-layer lines mostly
+    sloping, 60% of that length within 0.5 degrees of one angle mod 90; square plans and wings at
+    several angles untouched, the latter with a finding to crop one angle per crop);
+    `pdf.read_page(turn=)` reads every path point and text centre turned (`turn_matrix`, lines
+    within 0.05 degrees snapped square); `extract._read_turned` runs the unchanged `read_floor`
+    in the frame (labels read along the plan or as drawn, whichever names more; lines, points
+    and edits turned in; a removed wall's page box matched to its frame box), then
+    `Frame.geometry_back`: polygons and rings exact, boxes round the turned shapes,
+    `WallGeom.outline` / `OpeningGeom.outline` (drawn by the overlay), `FloorGeometry.turn_deg`,
+    no grid. The new fields are `exclude_if` None, so square readings keep their fingerprint;
+  - `checker._wall_columns` (`WALL_COLUMN_OVERLAP`, a `check`): walls and columns of one level
+    whose evidence boxes overlap by `OVERLAP_MIN_MM` along and across the wall, the drawings set
+    over one another by a shared page or `GRID_MIN_COMMON` grid lines per direction agreeing
+    within `GRID_AGREE_MM` (`_set_over`); the deduction line's dimensions are proposed in the
+    finding, never added; pairs that cannot be set over one another are in `not_checked`.
+  - Not read, waiting on sample drawings (no heuristics): staircases, lintels, chajjas,
+    parapets, L-/T-shaped columns, shear walls.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,
@@ -580,8 +606,9 @@ Built:
     `#/memory/<mid>`, the estimate's **Readiness** tab; `tests/test_memory.py`, guardrail
     `test_the_consultant_memory_sends_nothing_and_writes_only_on_a_click`.
 
-Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
-read from sections or plans (only schedules are read). Phase 10 is built: M10a and M10c–M10i;
+Not built: automatic whole-sheet takeoff from scans, sloping or curved walls within a plan (a
+plan turned as a whole is read, M14), and reinforcement read from sections or plans (only
+schedules are read). Phase 10 is built: M10a and M10c–M10i;
 M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applies.
 
 ## Non-negotiable engineering rules

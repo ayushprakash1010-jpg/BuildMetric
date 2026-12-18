@@ -5,6 +5,7 @@ Coordinates are PDF points in the displayed page (rotation removed), origin top-
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -16,6 +17,10 @@ from buildmetric.drawing.patterns import plain_text
 _MIN_SEGMENT_PT = 1.0
 #: Tolerance (points) for calling a segment horizontal or vertical.
 _AXIS_TOL_PT = 0.05
+#: Degrees: on a page read turned, a line this close to square is square (the angle it was
+#: turned by is known to about a thousandth of a degree; CAD draws a plan's walls at one angle).
+_TURN_SNAP_DEG = 0.05
+_TURN_SNAP = math.tan(math.radians(_TURN_SNAP_DEG))
 
 
 @dataclass(frozen=True)
@@ -159,11 +164,26 @@ def open_page(path: str | Path, page_index: int = 0) -> tuple[pymupdf.Document, 
     return doc, page
 
 
-def read_page(path: str | Path, page_index: int = 0) -> PageContent:
+def turn_matrix(degrees: float, width: float, height: float) -> pymupdf.Matrix:
+    """Turns page points by ``-degrees`` about the page centre: a line drawn at ``degrees``
+    (page coordinates, y down, measured from the x axis towards y) becomes horizontal."""
+    cx, cy = width / 2, height / 2
+    return (
+        pymupdf.Matrix(1, 0, 0, 1, -cx, -cy)
+        * pymupdf.Matrix(-degrees)
+        * pymupdf.Matrix(1, 0, 0, 1, cx, cy)
+    )
+
+
+def read_page(path: str | Path, page_index: int = 0, *, turn: float = 0.0) -> PageContent:
+    """The page's text and lines. With ``turn`` (degrees), every point is turned by
+    ``turn_matrix`` first: a plan drawn at that angle is read square to the page. Text keeps its
+    centre and size, its direction turned with it."""
     doc, page = open_page(path, page_index)
     try:
-        spans = _merge_runs(_spans(page))
-        segments, oblique, marks, slopes = _segments(page)
+        m = turn_matrix(turn, page.rect.width, page.rect.height) if turn else None
+        spans = _merge_runs(_spans(page, m))
+        segments, oblique, marks, slopes = _segments(page, m)
         layers = sorted(
             {ocg["name"] for ocg in doc.get_ocgs().values()}
             | {s.layer for s in spans if s.layer}
@@ -196,7 +216,7 @@ def render_png(path: str | Path, page_index: int = 0, *, max_px: int = 4000) -> 
         doc.close()
 
 
-def _spans(page: pymupdf.Page) -> list[Span]:
+def _spans(page: pymupdf.Page, m: pymupdf.Matrix | None = None) -> list[Span]:
     spans: list[Span] = []
     for raw in page.get_texttrace():
         text = "".join(chr(c[0]) for c in raw["chars"] if c[0] > 0).strip()
@@ -204,6 +224,8 @@ def _spans(page: pymupdf.Page) -> list[Span]:
             continue
         x0, y0, x1, y1 = raw["bbox"]
         dx, dy = raw["dir"]
+        if m is not None:
+            (x0, y0, x1, y1), (dx, dy) = _turned_text((x0, y0, x1, y1), (dx, dy), raw["size"], m)
         spans.append(
             Span(
                 text=" ".join(plain_text(text).split()),
@@ -255,9 +277,46 @@ def _merge_runs(spans: list[Span]) -> list[Span]:
     return merged
 
 
+def _turned_text(
+    bbox: tuple[float, float, float, float],
+    direction: tuple[float, float],
+    size: float,
+    m: pymupdf.Matrix,
+) -> tuple[tuple[float, float, float, float], tuple[float, float]]:
+    """The box of a text turned by ``m``: its length along its direction is found from its box
+    and size, then laid out about the turned centre in the turned direction."""
+    x0, y0, x1, y1 = bbox
+    dx, dy = direction
+    norm = math.hypot(dx, dy) or 1.0
+    c, s = abs(dx / norm), abs(dy / norm)
+    w, h, tall = x1 - x0, y1 - y0, size
+    length = (w - tall * s) / c if c >= s else (h - tall * c) / s
+    length = max(length, 0.0)
+    centre = pymupdf.Point((x0 + x1) / 2, (y0 + y1) / 2) * m
+    turned = pymupdf.Point(dx, dy) * pymupdf.Matrix(m.a, m.b, m.c, m.d, 0, 0)
+    tn = math.hypot(turned.x, turned.y) or 1.0
+    tc, ts = abs(turned.x / tn), abs(turned.y / tn)
+    half_w = (length * tc + tall * ts) / 2
+    half_h = (length * ts + tall * tc) / 2
+    box = (centre.x - half_w, centre.y - half_h, centre.x + half_w, centre.y + half_h)
+    return box, (turned.x, turned.y)
+
+
+def _turned_item(item: tuple, m: pymupdf.Matrix) -> tuple:
+    """A path item with its points turned; a rectangle becomes a quad."""
+    kind = item[0]
+    if kind == "re":
+        return ("qu", item[1].quad * m)
+    if kind == "qu":
+        return ("qu", item[1] * m)
+    return (kind, *[p * m if hasattr(p, "x") else p for p in item[1:]])
+
+
 def _segments(
-    page: pymupdf.Page,
+    page: pymupdf.Page, m: pymupdf.Matrix | None = None
 ) -> tuple[list[Segment], dict[str, int], list[Mark], list[SlopingLine]]:
+    """With ``m`` (a turned read) a line within ``_TURN_SNAP_DEG`` of square is read square:
+    its ends agree to a rounding error of the angle."""
     out: list[Segment] = []
     oblique: dict[str, int] = {}
     marks: list[Mark] = []
@@ -268,6 +327,12 @@ def _segments(
         pen, dashed and filled."""
         if abs(bx - ax) + abs(by - ay) < _MIN_SEGMENT_PT:
             return False
+        if m is not None:
+            slack = _TURN_SNAP * math.hypot(bx - ax, by - ay)
+            if abs(ay - by) <= slack:
+                ay = by = (ay + by) / 2
+            elif abs(ax - bx) <= slack:
+                ax = bx = (ax + bx) / 2
         if abs(ay - by) < _AXIS_TOL_PT or abs(ax - bx) < _AXIS_TOL_PT:
             out.append(Segment(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by), layer, *style))
             return False
@@ -283,6 +348,8 @@ def _segments(
         closed = bool(drawing.get("closePath")) or _ends_where_it_starts(drawing["items"])
         style = (pen, dashed, filled)
         for item in drawing["items"]:
+            if m is not None:
+                item = _turned_item(item, m)
             kind = item[0]
             mark = _mark(item, layer, closed=closed, filled=filled, pen=pen)
             if kind == "l":

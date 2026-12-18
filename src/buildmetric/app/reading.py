@@ -15,6 +15,7 @@ from buildmetric.drawing.draft import DRAWING_PROVENANCE, Draft
 from buildmetric.drawing.draft_structure import apply_structure
 from buildmetric.drawing.extract import extract_drawing
 from buildmetric.drawing.models import DrawingExtraction, TranscribedRow
+from buildmetric.drawing.titleblock import TitleBlock
 from buildmetric.geometry.models import DrawingEdit
 
 #: Edits kept with one drawing.
@@ -61,6 +62,7 @@ def extract_with_entry(
     region: Any = _UNSET,
     boundaries: Any = _UNSET,
     transcribed: Any = _UNSET,
+    paper_title: Any = _UNSET,
 ) -> DrawingExtraction:
     """Reads the drawing with what is kept with it; an argument given replaces that (a new
     revision is read without the rows transcribed from the old one)."""
@@ -75,6 +77,9 @@ def extract_with_entry(
     region_val = entry.get("region") if region is _UNSET else region
     bounds_val = entry.get("boundaries") if boundaries is _UNSET else boundaries
     rows_val = entry.get("ai_rows") if transcribed is _UNSET else transcribed
+    paper_val = (
+        (entry.get("dxf") or {}).get("title_block") if paper_title is _UNSET else paper_title
+    )
     return extract_drawing(
         path,
         page,
@@ -88,6 +93,7 @@ def extract_with_entry(
         edits=[_EDIT.validate_python(e) for e in entry.get("edits") or []],
         kind=entry.get("kind", "architectural"),
         transcribed=[TranscribedRow.model_validate(r) for r in rows_val or []],
+        paper_title=TitleBlock.model_validate(paper_val) if paper_val else None,
     )
 
 

@@ -3,11 +3,14 @@ findings for a person to look at, each with where to go to see it.
 
 The checks here are code and cost nothing: the takeoff's own lines and issues, the drawings
 against the model (applied or not, read again since, names, tags and marks left open, room labels
-outside every space, openings read twice, the scale against printed room sizes), values that look
-like a slip of the keyboard, BOQ descriptions whose own words point to another calculator or
-unit, what the AI proposed that nobody decided, and what changed since the latest baseline. They
-run without AI, and with the AI helper turned off. What the AI's check doubts (``ai/check.py``) is
-merged in by ``view``, only from a run a person started.
+outside every space, openings read twice, the scale against printed room sizes, external
+references a DXF did not bind), walls running through columns on the same level (from where each
+was read, the drawings set over one another by a page they share or by their grid lines; the
+deduction line is proposed, never added), values that look like a slip of the keyboard, BOQ
+descriptions whose own words point to another calculator or unit, what the AI proposed that
+nobody decided, and what changed since the latest baseline. They run without AI, and with the AI
+helper turned off. What the AI's check doubts (``ai/check.py``) is merged in by ``view``, only
+from a run a person started.
 
 A finding changes nothing: not the model, not a line, not a drawing. Where a fix is certain and
 done by code alone (apply a drawing again, measure an item by what its words name, set a door
@@ -23,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -108,6 +112,15 @@ _MEMBERS = {"footings": "footing", "columns": "column", "beams": "beam", "slabs"
 NEEDS_MORE = frozenset({*FINISH_CALCULATORS, "openings", "brickwork", "manual", "derived"})
 #: Sill finishes offered on one finding: the flooring finishes of the BOQ, at most.
 MAX_SILL_FINISHES = 4
+#: mm: a column runs into a wall when it reaches at least this far into it both along the wall
+#: and across it (less is the drawing's slop where a wall stops at a column's face). A reading
+#: tolerance, not a rule of measurement: an overlap raises a finding and changes nothing.
+OVERLAP_MIN_MM = 20
+#: Grid lines of each direction named on two drawings, needed to set one over the other ...
+GRID_MIN_COMMON = 2
+#: mm: ... and how closely the offsets those lines give must agree (the same grid drawn at the
+#: scales read).
+GRID_AGREE_MM = 50
 
 
 class Fix(BaseModel):
@@ -177,6 +190,7 @@ def run_checks(store: Store, pid: str, measured: Measured) -> Checked:
     _takeoff(out, measured, store.review(pid))
     _issue_fixes(out, model)
     _drawings(out, store, pid, model)
+    _wall_columns(out, store, pid, model)
     _plausible(out, model)
     _boq_words(out, model)
     _prepared(out, store, pid)
@@ -369,6 +383,21 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
             continue
         mark = ex.fingerprint()
         out.readings[did] = mark
+        xrefs = (entry.get("dxf") or {}).get("xrefs") or []
+        if xrefs:
+            out.add(
+                "check",
+                "DXF_XREFS_NOT_BOUND",
+                f"{len(xrefs)} external references not bound: bind them in CAD and export again "
+                f"({title}: {_named(xrefs)}).",
+                reasons=[
+                    "An external reference that is not bound holds nothing in the DXF: what it "
+                    "shows (often the walls, or a title block) was not drawn or read."
+                ],
+                drawing=did,
+                page=entry.get("page", 0),
+                tab="drawings",
+            )
         if ex.kind == "elevation":
             out.not_checked.append(
                 f"{title}: an elevation, applied through its proposals (Drawings tab)."
@@ -519,6 +548,186 @@ def _members(out: Checked, ex: DrawingExtraction, title: str, where: dict[str, A
                 targets=[m.id for m in unmarked],
                 **where,
             )
+
+
+# -- walls against columns -----------------------------------------------------------------------
+
+
+def _wall_columns(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> None:
+    """Walls (brickwork) that run through a column on the same level, from where each was read:
+    the wall's brickwork and the column's concrete would both measure the overlap. A finding
+    proposes the deduction line; nothing is added to the model or the takeoff."""
+    walls = [w for w in model.get("walls") or [] if isinstance(w, dict) and w.get("id")]
+    columns = [c for c in model.get("columns") or [] if isinstance(c, dict) and c.get("id")]
+    if not walls or not columns:
+        return
+    evidence = store.evidence(pid)
+    entries = {e["id"]: e for e in store.meta(pid)["drawings"]}
+    readings: dict[str, DrawingExtraction | None] = {}
+
+    def reading(did: str) -> DrawingExtraction | None:
+        if did not in readings:
+            try:
+                readings[did] = store.extraction(pid, did) if did in entries else None
+            except (NotFound, ValueError):
+                readings[did] = None
+        return readings[did]
+
+    def placed(entry: dict[str, Any]) -> tuple[str, list[Box]] | None:
+        ev = evidence.get(str(entry["id"])) or {}
+        boxes = [tuple(b) for b in ev.get("boxes") or [] if len(b) == 4]
+        return (ev["drawing"], boxes) if ev.get("drawing") in entries and boxes else None
+
+    heights = {
+        lv.get("id"): lv.get("brick_height_mm")
+        for lv in model.get("levels") or []
+        if isinstance(lv, dict)
+    }
+    bricks = [
+        item.get("code")
+        for item in model.get("boq_items") or []
+        if isinstance(item, dict)
+        and "brickwork"
+        in {item.get("calculator"), *(p.get("calculator") for p in item.get("also") or [])}
+    ]
+    unplaced = 0
+    apart: set[tuple[str, str]] = set()
+    pairs = 0
+    for col in columns:
+        at = placed(col)
+        if at is None:
+            unplaced += 1
+            continue
+        col_did, col_boxes = at
+        for wall in (w for w in walls if w.get("level") == col.get("level")):
+            on = placed(wall)
+            if on is None:
+                continue
+            wall_did, wall_boxes = on
+            over = _set_over(wall_did, col_did, entries, reading)
+            if over is None:
+                apart.add((wall_did, col_did))
+                continue
+            pairs += 1
+            ka, kb, dx, dy = over
+            hits = []
+            for wb in wall_boxes:
+                wx0, wy0, wx1, wy1 = (v * ka for v in wb)
+                along_x = (wx1 - wx0) >= (wy1 - wy0)
+                for cb in col_boxes:
+                    cx0, cy0, cx1, cy1 = (
+                        cb[0] * kb + dx,
+                        cb[1] * kb + dy,
+                        cb[2] * kb + dx,
+                        cb[3] * kb + dy,
+                    )
+                    ix = min(wx1, cx1) - max(wx0, cx0)
+                    iy = min(wy1, cy1) - max(wy0, cy0)
+                    along, across = (ix, iy) if along_x else (iy, ix)
+                    if along >= OVERLAP_MIN_MM and across >= OVERLAP_MIN_MM:
+                        box = (max(wx0, cx0), max(wy0, cy0), min(wx1, cx1), min(wy1, cy1))
+                        hits.append((round(along), tuple(round(v / ka, 2) for v in box)))
+            if hits:
+                _overlap_finding(out, wall, col, wall_did, entries, hits, heights, bricks)
+    if unplaced:
+        out.not_checked.append(
+            f"Walls against columns: {unplaced} column entr(ies) have no place on a drawing "
+            "(typed by hand, or read before BuildMetric kept their place)."
+        )
+    for wall_did, col_did in sorted(apart):
+        out.not_checked.append(
+            f"Walls on {_title(entries[wall_did])} against columns on "
+            f"{_title(entries[col_did])}: the two drawings could not be set over one another "
+            f"(at least {GRID_MIN_COMMON} grid lines of each direction named on both, agreeing "
+            f"within {GRID_AGREE_MM} mm, are needed; a plan read turned has no grid)."
+        )
+    if pairs:
+        out.checked.append(
+            "Walls against columns on the same level, set over one another by the drawing "
+            "they share or by their grid lines: brickwork running through a column."
+        )
+
+
+def _set_over(
+    wall_did: str, col_did: str, entries: dict[str, dict[str, Any]], reading
+) -> tuple[float, float, float, float] | None:
+    """How to set the columns' drawing over the walls': (mm per point of the walls' drawing,
+    of the columns', and the mm to add to the columns' x and y). The same page of one file is
+    the same place; two drawings are set over one another by the grid lines both name."""
+    ra, rb = reading(wall_did), reading(col_did)
+    if ra is None or rb is None or not ra.scale.mm_per_pt or not rb.scale.mm_per_pt:
+        return None
+    ka, kb = ra.scale.mm_per_pt, rb.scale.mm_per_pt
+    if ra.geometry is not None and ra.geometry.turn_deg is not None:
+        return None  # its boxes are boxes round turned walls: too loose to compare
+    ea, eb = entries[wall_did], entries[col_did]
+    if (ea.get("file", wall_did), ea.get("page", 0)) == (
+        eb.get("file", col_did),
+        eb.get("page", 0),
+    ):
+        return (ka, ka, 0.0, 0.0)
+    shifts = []
+    for horizontal in (False, True):  # vertical lines give x, horizontal ones y
+        a = {g.label: g.at_pt * ka for g in _grid_of(ra) if g.horizontal == horizontal}
+        b = {g.label: g.at_pt * kb for g in _grid_of(rb) if g.horizontal == horizontal}
+        gaps = sorted(a[label] - b[label] for label in set(a) & set(b))
+        if len(gaps) < GRID_MIN_COMMON or gaps[-1] - gaps[0] > GRID_AGREE_MM:
+            return None
+        shifts.append(gaps[len(gaps) // 2])
+    return (ka, kb, shifts[0], shifts[1])
+
+
+def _grid_of(ex: DrawingExtraction) -> list[Any]:
+    if ex.geometry is not None:
+        return ex.geometry.grid
+    return ex.structure.grid if ex.structure is not None else []
+
+
+def _overlap_finding(
+    out: Checked,
+    wall: dict[str, Any],
+    col: dict[str, Any],
+    wall_did: str,
+    entries: dict[str, dict[str, Any]],
+    hits: list[tuple[int, Box]],
+    heights: dict[Any, Any],
+    bricks: list[Any],
+) -> None:
+    level = wall.get("level")
+    height = wall.get("height_mm") or heights.get(level)
+    thickness = wall.get("thickness_mm")
+    by_length = Counter(along for along, _ in hits)
+    lines = [
+        f"Nos -{n} x L {along} x B {thickness or '(the wall thickness)'} x "
+        f"H {height or '(the wall height)'}"
+        for along, n in sorted(by_length.items())
+    ]
+    where = (
+        f"the brickwork item(s) {_named([str(c) for c in bricks])}"
+        if bricks
+        else "the brickwork item (no BOQ item measures brickwork yet)"
+    )
+    out.add(
+        "check",
+        "WALL_COLUMN_OVERLAP",
+        f"Wall {wall['id']} on {level} runs through {len(hits)} column(s) of {col['id']} "
+        f"({col.get('type')}) on {_title(entries[wall_did])}: "
+        f"{', '.join(str(a) for a, _ in hits)} mm along the wall.",
+        reasons=[
+            "The wall's brickwork is measured through the column, and the column's concrete "
+            "too, unless the wall's length already stops at its face. Whether and how to deduct "
+            "is for the rule set and a person; nothing was changed.",
+            f"Proposed deduction line(s) for {where}, level {level}: {'; '.join(lines)} "
+            "(dimensions in mm, read from the drawings), with a review note so its lines stay "
+            "NEEDS_REVIEW until checked.",
+        ],
+        drawing=wall_did,
+        page=entries[wall_did].get("page", 0),
+        boxes=[box for _, box in hits],
+        targets=[str(wall["id"]), str(col["id"])],
+        items=[str(c) for c in bricks],
+        basis=[wall.get("id"), col.get("id"), hits, thickness, height],
+    )
 
 
 # -- values like a slip of the keyboard ----------------------------------------------------------

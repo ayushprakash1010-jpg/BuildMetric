@@ -1,5 +1,6 @@
 """DXF input: the synthetic floor plan as a DXF reads the same as the PDF version."""
 
+import math
 from collections import Counter
 
 import ezdxf
@@ -157,3 +158,131 @@ def test_dxf_decodes_control_codes_and_unicode(tmp_path):
     if _unicode_font() is not None:
         assert "GİRİŞ" in texts
         assert "PHÒNG NGỦ" in texts
+
+
+# -- M14: unbound external references and paper-space title blocks ----------------------------
+
+
+def _with_xrefs(path, names, *, nested=False):
+    doc = ezdxf.readfile(path)
+    msp = doc.modelspace()
+    for name in names:
+        doc.add_xref_def(f"{name.lower()}.dxf", name)
+        if nested:  # an xref inserted inside an ordinary block
+            holder = doc.blocks.new(f"HOLD-{name}")
+            holder.add_blockref(name, (0, 0))
+            msp.add_blockref(f"HOLD-{name}", (0, 0))
+        else:
+            msp.add_blockref(name, (0, 0), dxfattribs={"layer": "A-WALL"})
+    doc.saveas(path)
+    return path
+
+
+def test_unbound_xrefs_are_named_not_dropped(tmp_path):
+    path = _with_xrefs(build_floor_dxf(tmp_path / "f.dxf"), ["BASE", "GRID-XR"])
+    pdf, info = convert_dxf(path.read_bytes())
+    assert info.xrefs == ["BASE", "GRID-XR"]
+    note = next(n for n in info.notes if "external reference" in n)
+    assert note.startswith(
+        "2 external references not bound: bind them in CAD and export again (BASE, GRID-XR)."
+    )
+    # The rest of the drawing converts as before: the same layers, nothing else skipped.
+    assert info.layers == [
+        "A-DIMS",
+        "A-DOOR",
+        "A-DOOR-TAGS",
+        "A-GRID",
+        "A-TEXT",
+        "A-WALL",
+        "A-WINDOW",
+    ]
+    assert info.skipped == {}
+    assert pdf.startswith(b"%PDF")
+
+
+def test_an_xref_inside_a_block_is_found(tmp_path):
+    path = _with_xrefs(build_floor_dxf(tmp_path / "f.dxf"), ["BASE"], nested=True)
+    _, info = convert_dxf(path.read_bytes())
+    assert info.xrefs == ["BASE"]
+    assert any(n.startswith("1 external reference not bound: bind them") for n in info.notes)
+
+
+def test_a_dxf_of_xrefs_only_says_so(tmp_path):
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 4
+    doc.add_xref_def("plan.dxf", "PLAN")
+    doc.modelspace().add_blockref("PLAN", (0, 0))
+    doc.saveas(tmp_path / "x.dxf")
+    with pytest.raises(DxfError, match="1 external reference not bound: bind them in CAD"):
+        convert_dxf((tmp_path / "x.dxf").read_bytes())
+
+
+def test_a_drawing_without_xrefs_or_layouts_has_no_note(converted):
+    _, info = converted
+    assert info.xrefs == []
+    assert info.title_block is None and info.title_layout is None
+
+
+def test_paper_space_text_fills_the_title_block_and_its_lines_are_not_drawn(tmp_path):
+    path = build_floor_dxf(tmp_path / "f.dxf", title_in_paper=True)
+    pdf, info = convert_dxf(path.read_bytes())
+    # TEXT ("REV: R2"), MTEXT (the title) and a block attribute (the drawing number).
+    assert info.title_layout == "Layout1"
+    assert info.title_block.model_dump() == {
+        "drawing_no": "SYN/A/301",
+        "title": "FIRST FLOOR PLAN",
+        "revision": "R2",
+        "level": "FF",
+    }
+    assert any(
+        n.startswith("Model space was drawn and read. Of the paper space layouts only their text")
+        for n in info.notes
+    )
+    (tmp_path / "f.pdf").write_bytes(pdf)
+    # The model space alone has no title block now.
+    bare = extract_drawing(tmp_path / "f.pdf", known_ratio=info.ratio)
+    assert bare.title_block.drawing_no is None
+    ex = extract_drawing(tmp_path / "f.pdf", known_ratio=info.ratio, paper_title=info.title_block)
+    assert (ex.title_block.drawing_no, ex.title_block.revision) == ("SYN/A/301", "R2")
+    assert ex.title_block.level == "FF"
+    # The paper frame is on A-WALL but never drawn: the walls and spaces are the model's alone.
+    ref = extract_drawing(build_floor_plan(tmp_path / "ref.pdf"))
+    assert sorted((w.length_mm, w.thickness_mm) for w in ex.geometry.walls) == sorted(
+        (w.length_mm, w.thickness_mm) for w in ref.geometry.walls
+    )
+    assert sorted(s.area_m2 for s in ex.geometry.spaces) == sorted(
+        s.area_m2 for s in ref.geometry.spaces
+    )
+
+
+def test_the_model_space_title_block_wins_over_the_paper_space(converted, tmp_path):
+    from buildmetric.drawing.titleblock import TitleBlock
+
+    path, info = converted
+    paper = TitleBlock(drawing_no="P-9", title="SITE PLAN", revision="R7", level=None)
+    ex = extract_drawing(path, known_ratio=info.ratio, paper_title=paper)
+    # The model space gives all three fields; the paper space fills none of them.
+    assert ex.title_block.drawing_no == "SYN/A/201"
+    assert ex.title_block.revision == "R1"
+    assert ex.title_block.level == "GF"
+
+
+@pytest.mark.parametrize("rotation", [30, 90])
+def test_rotated_dxf_text_turns_counter_clockwise_as_in_cad(tmp_path, rotation):
+    """A DXF angle turns counter-clockwise (y up): on the page (y down) the text runs up and to
+    the right. It was drawn turned the other way, so a centred label landed off its anchor."""
+    import pymupdf
+
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 4
+    msp = doc.modelspace()
+    msp.add_line((0, 0), (10000, 0))
+    msp.add_line((0, 0), (0, 10000))
+    msp.add_text("ABCDEFGH", height=300, rotation=rotation).set_placement((5000, 5000))
+    doc.saveas(tmp_path / "t.dxf")
+    pdf, _ = convert_dxf((tmp_path / "t.dxf").read_bytes())
+    (trace,) = pymupdf.open(stream=pdf)[0].get_texttrace()
+    first, last = trace["chars"][0][2], trace["chars"][-1][2]
+    # The glyph origins run at the text's angle: dy / dx = -tan(rotation) on the page.
+    angle = math.degrees(math.atan2(-(last[1] - first[1]), last[0] - first[0]))
+    assert angle == pytest.approx(rotation, abs=0.5)

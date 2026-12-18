@@ -2702,8 +2702,10 @@ function viewer(ex, opts = {}) {
   if (g) {
     const kindClass = { not_room: " notroom", open: " opensky" };
     layers.spaces = s("g", {}, g.spaces.map((sp) => s("polygon", { points: points(sp.polygon), class: `ov-space${sp.name ? "" : " unnamed"}${kindClass[sp.kind] || ""}` }, s("title", {}, `${sp.name ?? "no label"} · ${sp.length_mm} × ${sp.breadth_mm} · ${sp.area_m2.toFixed(3)} m²${sp.kind && sp.kind !== "room" ? ` · ${SPACE_KINDS[sp.kind]}` : ""}`))));
-    layers.walls = s("g", {}, g.walls.map((w) => rect(w.bbox, "ov-wall", 0, `${w.description} · ${w.length_mm} × ${w.thickness_mm}`)));
-    layers.openings = s("g", {}, g.openings.map((o) => rect(o.bbox, o.tag ? "ov-opening" : "ov-opening untagged", 0.5, `${o.tag ?? "no tag"} · ${o.width_mm}`)));
+    // A plan read turned (geometry.turn_deg): walls and openings are drawn by their outline.
+    const shape = (x, cls, pad, tip) => (x.outline ? s("polygon", { points: points(x.outline), class: cls }, s("title", {}, tip)) : rect(x.bbox, cls, pad, tip));
+    layers.walls = s("g", {}, g.walls.map((w) => shape(w, "ov-wall", 0, `${w.description} · ${w.length_mm} × ${w.thickness_mm}`)));
+    layers.openings = s("g", {}, g.openings.map((o) => shape(o, o.tag ? "ov-opening" : "ov-opening untagged", 0.5, `${o.tag ?? "no tag"} · ${o.width_mm}`)));
     if (g.external?.length) layers.exterior = s("g", {}, g.external.map((x) => s("polyline", { points: points(x.ring), class: "ov-exterior" }, s("title", {}, `${x.kind === "outside" ? "outside faces" : `faces round ${x.around}`} · ${x.length_mm} mm along walls · ${x.openings.length} opening(s)`))));
     if (g.unexplained_gaps.length) layers.gaps = s("g", {}, g.unexplained_gaps.map((b) => rect(b, "ov-gap", 2, "gap in one wall face")));
     if (g.open_areas?.length) layers.open = s("g", {}, g.open_areas.map((b) => rect(b, "ov-open", 0, "open area: closed only by edge or boundary lines, not a room")));

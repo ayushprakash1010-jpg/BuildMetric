@@ -620,11 +620,13 @@ def build_walls(
     return path
 
 
-def build_floor_dxf(path: Path, *, units: int = 4) -> Path:
+def build_floor_dxf(path: Path, *, units: int = 4, title_in_paper: bool = False) -> Path:
     """The FLOOR_* plan as a DXF (y up, millimetres): wall outlines as closed polylines, doors as
     blocks with a TAG attribute, window tags as centred TEXT, room labels as two-line MTEXT,
     real DIMENSION entities, grid bubbles and a schedule in TEXT. ``units`` is $INSUNITS
-    (4 = mm, 0 = not stated)."""
+    (4 = mm, 0 = not stated). ``title_in_paper`` draws the title block in a paper space layout
+    instead: a frame of lines (on A-WALL, to show paper lines are never measured), the title as
+    TEXT and MTEXT, and the drawing number as a block attribute."""
     import ezdxf
     from shapely import box, unary_union
 
@@ -734,10 +736,24 @@ def build_floor_dxf(path: Path, *, units: int = 4) -> Path:
             (20900, lintel),
         ):
             note(text, x, y)
-    for i, text in enumerate(
-        ("DRAWING TITLE: GROUND FLOOR PLAN", "DRG. NO.: SYN/A/201", "REV: R1", "SCALE: 1:100")
-    ):
-        note(text, 14000, 8000 + 450 * i, 200)
+    if title_in_paper:
+        paper = doc.layout("Layout1")
+        for a, b in (((0, 0), (420, 0)), ((420, 0), (420, 297)), ((420, 297), (0, 297))):
+            paper.add_line(a, b, dxfattribs={"layer": "A-WALL"})  # a frame, never a wall
+        paper.add_text("REV: R2", height=3, dxfattribs={"layer": "A-TEXT"}).set_placement((300, 20))
+        paper.add_mtext(
+            "FIRST FLOOR PLAN", dxfattribs={"layer": "A-TEXT", "char_height": 5}
+        ).set_location((300, 40))
+        stamp = doc.blocks.new("TBLOCK")
+        stamp.add_text("DRG. NO.", height=3).set_placement((0, 0))
+        stamp.add_attdef("DRGNO", (25, 0), dxfattribs={"height": 3})
+        ref = paper.add_blockref("TBLOCK", (300, 30), dxfattribs={"layer": "A-TEXT"})
+        ref.add_auto_attribs({"DRGNO": "SYN/A/301"})
+    else:
+        for i, text in enumerate(
+            ("DRAWING TITLE: GROUND FLOOR PLAN", "DRG. NO.: SYN/A/201", "REV: R1", "SCALE: 1:100")
+        ):
+            note(text, 14000, 8000 + 450 * i, 200)
     doc.saveas(path)
     return path
 

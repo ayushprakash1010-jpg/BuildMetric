@@ -346,7 +346,7 @@ def test_preflight_is_the_check_before_issue_counted(good):
     # 9 lines, none verified; the counts of the Check tab are kept.
     assert (pre["counts"]["lines"], pre["counts"]["unverified"]) == (9, 9)
     assert pre["counts"]["check"] == view["counts"]["check"]
-    assert pre["ruleset"] == {"ref": "india_pwd_default@0.8.0", "status": "DRAFT_UNCONFIRMED"}
+    assert pre["ruleset"] == {"ref": "india_pwd_default@0.9.0", "status": "DRAFT_UNCONFIRMED"}
 
     # Every finding to check set aside: nothing is listed, and still not ready to issue.
     assert good.seen([f for f in open_ if f["severity"] != "block"]).status_code == 200

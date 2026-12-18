@@ -1,5 +1,5 @@
-"""Ceiling plaster: room soffit areas (Nos x L x B), the sides of beams below the slab, and
-manual extras."""
+"""Ceiling plaster and ceiling paint: room soffit areas (Nos x L x B), the sides of beams below
+the slab, and manual extras. Each reads its own rule block (``ceiling``, ``ceiling_paint``)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,12 @@ from buildmetric.model.results import MeasurementLine
 from buildmetric.takeoff.context import Context
 from buildmetric.takeoff.factory import LineFactory, room_cutout_lines, room_extra_lines
 
+#: The rule block each ceiling calculator reads its beam-side rule from.
+RULE_BLOCK = {"ceiling_plaster": "ceiling", "ceiling_paint": "ceiling_paint"}
+
 
 def ceiling_plaster(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
+    """Also ceiling paint: the same measurement, by the item's calculator and its rules."""
     factory = LineFactory(item, ctx.line_places)
     lines: list[MeasurementLine] = []
     for level in ctx.model.levels:
@@ -27,21 +31,23 @@ def ceiling_plaster(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                 )
             )
             lines.extend(room_cutout_lines(factory, room, level.id))
-            lines.extend(_beam_lines(room, level.id, ctx, factory))
+            lines.extend(_beam_lines(room, level.id, ctx, factory, item.calculator))
             lines.extend(room_extra_lines(factory, room, item.calculator, level.id))
     return lines
 
 
 def _beam_lines(
-    room: Room, level_id: str, ctx: Context, factory: LineFactory
+    room: Room, level_id: str, ctx: Context, factory: LineFactory, calculator: str
 ) -> list[MeasurementLine]:
     """Each beam's exposed sides: Nos (sides x beams x rooms) x length x depth below the
     slab."""
     beams = ctx.beams_by_room.get(room.id, [])
     if not beams:
         return []
-    rules = ctx.rules.ceiling
+    block = RULE_BLOCK[calculator]
+    rules = getattr(ctx.rules, block)
     if rules is None:
+        what = "ceiling" if block == "ceiling" else "ceiling paint"
         return [
             factory.line(
                 level=level_id,
@@ -51,7 +57,7 @@ def _beam_lines(
                 status=Status.MISSING_INFO,
                 sources=[beam.id, room.id],
                 notes=[
-                    f"Rule set {ctx.rules.ref} has no ceiling rules: add them (the packaged "
+                    f"Rule set {ctx.rules.ref} has no {what} rules: add them (the packaged "
                     "preset has them) to measure beam sides."
                 ],
             )
@@ -68,7 +74,7 @@ def _beam_lines(
             length_mm=beam.length_mm,
             height_mm=beam.depth_mm,
             sources=[beam.id, room.id],
-            rule_refs=["ceiling.measure_beam_sides"],
+            rule_refs=[f"{block}.measure_beam_sides"],
         )
         for beam in beams
     ]

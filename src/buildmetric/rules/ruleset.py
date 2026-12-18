@@ -239,6 +239,11 @@ class ExcavationRules(_Strict):
     working_space_mm: int = Field(ge=0)
     #: pcc: beyond the edge of the PCC bed under the footing; footing: beyond the footing.
     working_space_from: Literal["pcc", "footing"]
+    #: Depth stages ("lifts", mm): a footing's excavation measured in one line per stage of this
+    #: depth from the ground down, the last the rest, so an "extra for every additional lift"
+    #: item can be derived from the lifts below the first. None: one line per footing, the
+    #: whole depth (as before; no rule, so nothing to cite).
+    lift_stage_mm: int | None = Field(None, gt=0)
 
 
 class ConcreteRules(_Strict):
@@ -309,6 +314,9 @@ class RuleSet(_Strict):
     #: Ceilings (beam sides) and external faces; None in rule sets written before they existed
     #: (see dado).
     ceiling: CeilingRules | None = None
+    #: Ceiling paint (beam sides as with the ceiling plaster); None in rule sets written before
+    #: it existed (0.8.0 and older): such a rule set measures no beam sides by it.
+    ceiling_paint: CeilingRules | None = None
     external_plaster: ExternalFinishRules | None = None
     #: External painting; None in rule sets written before it existed (0.7.0 and older).
     external_paint: ExternalPaintRules | None = None

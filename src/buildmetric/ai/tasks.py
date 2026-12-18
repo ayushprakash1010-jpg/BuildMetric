@@ -15,8 +15,9 @@ from buildmetric.drawing.layers import ROLES
 from buildmetric.model.building import ALLOWED_UNITS, FINISH_CALCULATORS, ROOM_CALCULATORS
 from buildmetric.model.enums import OpeningKind, Provenance
 
-#: "manual" is a person's own lines, never a suggestion.
-CALCULATORS = [c for c in ALLOWED_UNITS if c != "manual"]
+#: "manual" is a person's own lines, never a suggestion; "same_as" names another item, which a
+#: person chooses.
+CALCULATORS = [c for c in ALLOWED_UNITS if c not in ("manual", "same_as")]
 _FINISH_KEY = re.compile(r"[a-z][a-z0-9_]{0,23}")
 #: Items per request: long BOQs (500+ items) are sent in several requests, none dropped.
 BATCH = 60
@@ -67,6 +68,7 @@ CALCULATOR_GUIDE = """\
 - wall_plaster: plaster to internal walls, Sqm.
 - wall_paint: painting/distempering internal walls, Sqm.
 - ceiling_plaster: plaster to ceilings/soffits, Sqm.
+- ceiling_paint: painting, distempering or whitewashing ceilings/soffits, Sqm.
 - external_plaster: plaster or other finish to the outside faces of external walls, Sqm.
 - external_paint: exterior painting/weatherproof coat to the outside faces of external walls, Sqm.
 - brickwork: brick or block masonry walls, Cum (or Sqm for half-brick walls).
@@ -90,8 +92,8 @@ quantities (BOQ) item to the BuildMetric calculator that measures it.
 Calculators:
 {guide}
 
-For flooring, skirting, dado, wall_plaster, wall_paint, ceiling_plaster, external_plaster and
-external_paint also give a short
+For flooring, skirting, dado, wall_plaster, wall_paint, ceiling_plaster, ceiling_paint,
+external_plaster and external_paint also give a short
 finish key (lowercase letters/digits/underscore, e.g. vitrified, kota, ceramic, plaster12,
 emulsion) that will link rooms to the item; reuse one key for items describing the same material.
 For brickwork give the material (brick, block, ...) and the wall thickness in mm if the

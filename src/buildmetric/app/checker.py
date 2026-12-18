@@ -109,7 +109,9 @@ _MEMBERS = {"footings": "footing", "columns": "column", "beams": "beam", "slabs"
 
 #: Calculators an item can be switched to with no more said: none of these needs a finish or a
 #: selector that the words alone cannot give.
-NEEDS_MORE = frozenset({*FINISH_CALCULATORS, "openings", "brickwork", "manual", "derived"})
+NEEDS_MORE = frozenset(
+    {*FINISH_CALCULATORS, "openings", "brickwork", "manual", "derived", "same_as"}
+)
 #: Sill finishes offered on one finding: the flooring finishes of the BOQ, at most.
 MAX_SILL_FINISHES = 4
 #: mm: a column runs into a wall when it reaches at least this far into it both along the wall
@@ -819,6 +821,7 @@ def _boq_words(out: Checked, model: dict[str, Any]) -> None:
     if not items:
         out.not_checked.append("The BOQ: no items yet.")
         return
+    by_code = {str(i.get("code")): i for i in items}
     for item in items:
         code = str(item.get("code"))
         description = str(item.get("description") or "")
@@ -826,7 +829,7 @@ def _boq_words(out: Checked, model: dict[str, Any]) -> None:
         unit = item.get("unit")
         if not calculator or not description:
             continue  # the model's problems say so
-        measured = {calculator, *(p.get("calculator") for p in item.get("also") or [])}
+        measured = _measured_by(item, by_code)
         # A combined item names several members: one of them measured is enough.
         named = reading.calculators_by_words(description, unit)
         said = named[0] if named and not measured & set(named) else None
@@ -856,6 +859,23 @@ def _boq_words(out: Checked, model: dict[str, Any]) -> None:
         f"The BOQ items' own words ({len(items)} item(s)): a description that points to another "
         "calculator, or states another unit."
     )
+
+
+def _measured_by(item: dict[str, Any], by_code: dict[str, dict[str, Any]]) -> set[str]:
+    """The calculators that measure an item: its own and its parts', and for a same_as item
+    those of the item it measures the same as (followed as far as the chain goes)."""
+    measured: set[str] = set()
+    seen: set[str] = set()
+    current: dict[str, Any] | None = item
+    while current is not None and str(current.get("code")) not in seen:
+        seen.add(str(current.get("code")))
+        measured |= {
+            current.get("calculator"),
+            *(p.get("calculator") for p in current.get("also") or []),
+        }
+        target = current.get("same_as") if current.get("calculator") == "same_as" else None
+        current = by_code.get(str(target)) if target is not None else None
+    return {c for c in measured if c}
 
 
 def _per_unit(description: str) -> str | None:

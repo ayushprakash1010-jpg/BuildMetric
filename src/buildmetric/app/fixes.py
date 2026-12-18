@@ -40,6 +40,7 @@ _ONLY = {
     "per_leaf": ("openings",),
     "tags": TAGGED_CALCULATORS,
     "diameters": ("reinforcement",),
+    "same_as": ("same_as",),
 }
 
 

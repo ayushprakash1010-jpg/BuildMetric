@@ -3,30 +3,18 @@
 read the static files and call the routes."""
 
 import re
-from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from buildmetric.app import create_app
+from tests.frontend import STATIC, constant, scripts
 from tests.test_app import _complete_floor, _create, _floor, _upload
-
-STATIC = Path(__file__).parent.parent / "src" / "buildmetric" / "app" / "static"
-
-
-def _js() -> str:
-    return (STATIC / "app.js").read_text(encoding="utf-8")
-
-
-def _list(js: str, name: str) -> list[str]:
-    found = re.search(rf"const {name} = \[(.*?)\];", js)
-    assert found, name
-    return re.findall(r'"([a-z]+)"', found.group(1))
 
 
 def test_every_tab_is_in_one_stage_and_has_its_link():
-    js = _js()
-    tabs = _list(js, "TABS")
-    block = re.search(r"const STAGES = \{(.*?)\n\};", js, re.S).group(1)
+    tabs = re.findall(r'"([a-z]+)"', constant("TABS", r"\[(.*?)\]"))
+    assert len(tabs) > 10
+    block = constant("STAGES", r"\{(.*?)\n\}")
     stages = {
         stage: re.findall(r'"([a-z]+)"', members)
         for stage, members in re.findall(r"(\w+): \[([^\]]*)\]", block)
@@ -42,10 +30,11 @@ def test_every_tab_is_in_one_stage_and_has_its_link():
 
 
 def test_no_blocking_browser_popups_are_left():
-    # Comments aside, the page never calls alert(), confirm() or prompt().
-    code = "\n".join(line.split("//")[0] for line in _js().splitlines())
-    assert re.findall(r"(?<![\w.])(alert|confirm|prompt)\(", code) == []
-    assert "window.alert" not in code and "window.confirm" not in code
+    # Comments aside, the page never calls alert(), confirm() or prompt(), in any of its modules.
+    for path, text in scripts().items():
+        code = "\n".join(line.split("//")[0] for line in text.splitlines())
+        assert re.findall(r"(?<![\w.])(alert|confirm|prompt)\(", code) == [], path
+        assert "window.alert" not in code and "window.confirm" not in code, path
 
 
 def test_undo_restores_the_newest_version_and_says_so_in_the_audit(tmp_path):

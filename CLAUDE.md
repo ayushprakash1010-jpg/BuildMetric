@@ -91,8 +91,8 @@ Built:
     with a 200 while the model is incomplete; the takeoff summary has `bbs` and `steel` too),
     refreshed after each save (`state.afterSave`); two-way links with the Structure, Drawings
     (schedule **Bars** column, selected members) and Takeoff (**Bars** on steel lines, the
-    **Bar bending schedule** panel) tabs; `BAR_SHAPES` in `app.js` is checked against the
-    model's;
+    **Bar bending schedule** panel) tabs; `BAR_SHAPES` in `js/reinforcement.js` is checked
+    against the model's;
   - a scale set by hand;
   - BOQ import from every sheet, or the sheets chosen;
   - extra-line editors and bulk wall heights;
@@ -268,7 +268,7 @@ Built:
       titles, `extract --elevation` in `cli.py`);
     - API `POST /api/projects/{pid}/drawings/{did}/elevation/apply` (`ApplyElevationProposal`)
       and viewer overlays (`.ov-elev-bay`, `.ov-elev-gable`, `.ov-elev-datum`) + **Elevation
-      proposals (review before applying)** panel in `app.js` (proposals only — uploading/reading
+      proposals (review before applying)** panel (proposals only — uploading/reading
       never overwrites `external_faces` until explicitly applied). The request bodies are
       strict; a face the route creates is `USER_INPUT` (a person applied every value), so
       reading the level's plan again keeps it; a length is never guessed from unequal gables.
@@ -364,7 +364,7 @@ Built:
       LibreDWG (`dwg2dxf`) via `BUILDMETRIC_DWG_CONVERTER` (neither binary bundled; zero network
       imports; checks `AC10xx` binary DWG magic header before spawning a subprocess; uses fixed
       temp filenames in an isolated `TemporaryDirectory`; feeds DXF through `drawing/dxf.py`);
-    - wired into CLI `extract`, `doctor`, API drawing upload/revision/copy, `app.js`
+    - wired into CLI `extract`, `doctor`, API drawing upload/revision/copy, the frontend
       (`accept=".pdf,.dxf,.dwg"` + `DWG` badge), and `licences.EXTERNAL` (`Tesseract OCR` first,
       followed by ODA File Converter and GNU LibreDWG).
   - Assisted raster / scanned drawings & on-demand local crop OCR (M10i):
@@ -378,7 +378,7 @@ Built:
     - `drawing/ocr.py`: `read_crop` & `TesseractReader.read_region` run local Tesseract OCR on
       user-cropped page boxes (~300 DPI grayscale), flag `< 80%` confidence, and return room/schedule
       **proposals only** via `POST /api/projects/{pid}/drawings/{did}/ocr` (`need("project.edit")`);
-    - UI (`app.js`): accepts scanned images, shows `scan` pill, offers the draw tools where walls
+    - UI: accepts scanned images, shows `scan` pill, offers the draw tools where walls
       or structure were read, or on a calibrated non-elevation scan (`ex.is_raster`) only, adds
       `ocr` crop tool + `Crop OCR proposals` review panel.
 
@@ -424,8 +424,9 @@ Built:
     `columns_level` and `bars`; its own entries replaced, another drawing's never: 409), also
     `ApplyDrawing.again` for Prepare's **Accept and apply to <level>**.
 - UX simplification, feedback and undo (M13; no route but `?undo=` added, nothing measured):
-  - the project's 13 tabs in four stages and More (`STAGES` in `app.js`, `#tabs a[data-stage]`
-    and `#subtabs a[data-tab]` in `index.html`; `tests/test_frontend_m13.py` keeps them alike):
+  - the project's 13 tabs in four stages and More (`STAGES` in `js/constants.js`,
+    `#tabs a[data-stage]` and `#subtabs a[data-tab]` in `index.html`;
+    `tests/test_frontend_m13.py` keeps them alike):
     Drawings; BOQ (BOQ items, Prepare (AI)); Model (Rooms, Openings, Walls, Structure,
     Reinforcement); Takeoff & Check; More (Project settings, Changes, History). `#/p/<id>/<tab>`
     addresses are unchanged; a stage link opens its tab last open (`state.stageTab`); the
@@ -475,7 +476,7 @@ Built:
     (`CeilingRules`, optional, so `same_rules` leaves it out of older rule sets; preset a DRAFT
     mirror of the plaster's beam sides, cited "confirm with engineer"); `BEAM_NOT_MEASURED` /
     `BEAM_SIDES_NOT_MEASURED` know it; words in `ai/checks._BY_WORDS` (after `wall_paint`, so
-    "walls and ceilings" stays wall paint), `ai/tasks` guide, app.js lists and a typical item;
+    "walls and ceilings" stays wall paint), `ai/tasks` guide, the frontend's lists and a typical item;
   - `same_as` (calculator and `BoqItem.same_as`): the source item's result lines copied by
     `LineFactory.same` (quantity worked out again at the item's places, note "As item X.",
     its own `levels`, extra and derived lines); `model/building.item_sources` gives
@@ -530,7 +531,20 @@ Built:
     (`Context`: store, gate, accounts, `runs`, uploads, AI settings, `client`, `gateway`; `by`) is
     what the areas share of one app, `common.py` the helpers several use. A new area goes into
     `AREAS`; `tests/test_guardrails.py` reads every module of `routes/` (`_routes_source`) and
-    fails on an area not registered or a route declared elsewhere.
+    fails on an area not registered or a route declared elsewhere;
+  - `static/app.js` (M17b) only starts the page (`index.html` loads it as a module; it sets the
+    listeners, calls `route()` and gives `window.state` for the browser tests). The code is in
+    `static/js/`, native ES modules, still no build step: `constants`, `state` (the one state,
+    changed in place), `dom` (`h`, `s`, `panel`, `table`), `api`, `saving` (autosave, undo,
+    readiness), `messages` (`toast`, `ask`), `router`, `layout` (`render`), `links` (cross-links,
+    `jumpButtons`, `openItem`), `tables` (`editTable`), then one module a tab or group of panels.
+    Modules import one another both ways, so a module runs nothing when it is loaded, and a `let`
+    (`renderSeq`, `modelSaves`) is written only where it is declared. `app/package.json` (not
+    served, nothing to install) makes `node --check` read these files as modules: without it, it
+    passes a broken one. It finds no missing import: `tests/test_frontend_modules.py` does (each
+    import a real export, each name of another module imported, every module reached from `app.js`
+    and served as a script). Tests reading the frontend go through `tests/frontend.py`
+    (`scripts`, `constant`), never `app.js` alone.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,
@@ -609,7 +623,7 @@ Built:
     findings, counted: `ready` = nothing to fix; `issue_ready` = besides, every line with a
     quantity verified, the rule set CONFIRMED, no open finding to check; set-asides never hide
     either). The Export dialog and the `#project-guide` strip show it, fetched again after each
-    save (`app.js: modelChanged`, `refreshReadiness`); takeoff issues name items `boq:<code>`, so
+    save (`js/saving.js`: `modelChanged`, `refreshReadiness`); takeoff issues name items `boq:<code>`, so
     their findings carry `items`. Every save drops `state.result` and the Takeoff tab measures
     the saved model again (`takeoffNow`); Takeoff lists lines by status and items by words, and
     its issues have the Check tab's jumps (`jumpButtons`, `openItem`).
@@ -733,6 +747,7 @@ uv sync                                   # install
 uv run pytest                             # tests, the Playwright browser test included
 BUILDMETRIC_TEST_STORE=memory uv run pytest   # the same, the app on memory object stores
 uv run ruff check . && uv run ruff format --check .
+find src/buildmetric/app/static -name "*.js" -exec node --check {} \;   # every script, as modules
 uv run python -m buildmetric.licences --check   # third-party licences up to date (also with
                                                 # --extra hosted; --write needs the extra)
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
@@ -820,10 +835,11 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
     the changes a person chose; `memory.py`: the consultant memory (what a project can teach,
     what memory proposes, accepting it);
   - `review.py`: human verifications (also applied to each block of an estimate);
-  - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
+  - `static/`: the no-build frontend: `index.html`, `app.css`, the entry `app.js` and its ES
+    modules in `js/` (M17). Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.
 - `src/buildmetric/cli.py`: the `buildmetric` command.
 - `tests/`: synthetic-data tests.
-  - `tests/helpers.py` holds the model builders.
+  - `tests/helpers.py` holds the model builders; `tests/frontend.py` reads every script served.
   - `tests/drawing_builder.py` draws synthetic layered PDFs and DXFs at test time (no binary
     fixtures).

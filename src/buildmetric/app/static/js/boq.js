@@ -1,0 +1,298 @@
+// BOQ items
+
+import { addReviewNote, aiBlocked } from "./ai.js";
+import { api, projectUrl } from "./api.js";
+import { CALCULATORS, KINDS, UNITS } from "./constants.js";
+import { datalist, field, fmt, h, panel, pct, setChildren, table } from "./dom.js";
+import { render } from "./layout.js";
+import { itemLinesPanel } from "./lines.js";
+import { ask } from "./messages.js";
+import { changed, flush, saveWithReason } from "./saving.js";
+import { state } from "./state.js";
+import { editTable, noteCol } from "./tables.js";
+
+const TYPICAL_ITEMS = [
+  { description: "Flooring with vitrified tiles", unit: "Sqm", calculator: "flooring", finish: "vitrified" },
+  { description: "Skirting with vitrified tiles", unit: "Sqm", calculator: "skirting", finish: "vitrified" },
+  { description: "Glazed wall tiles in dado", unit: "Sqm", calculator: "dado", finish: "ceramic" },
+  { description: "12 mm cement plaster to walls", unit: "Sqm", calculator: "wall_plaster", finish: "plaster12" },
+  { description: "Acrylic emulsion paint to walls", unit: "Sqm", calculator: "wall_paint", finish: "emulsion" },
+  { description: "6 mm cement plaster to ceiling", unit: "Sqm", calculator: "ceiling_plaster", finish: "plaster6" },
+  { description: "Distempering ceilings", unit: "Sqm", calculator: "ceiling_paint", finish: "distemper" },
+  { description: "Cement plaster to external walls", unit: "Sqm", calculator: "external_plaster", finish: "external" },
+  { description: "Weatherproof exterior paint to external walls", unit: "Sqm", calculator: "external_paint", finish: "ext_paint" },
+  { description: "Brickwork in superstructure", unit: "Cum", calculator: "brickwork", material: "brick", thickness_mm: [230] },
+  { description: "Door shutters", unit: "Sqm", calculator: "openings", kinds: ["door"] },
+  { description: "Windows and ventilators", unit: "Sqm", calculator: "openings", kinds: ["window", "ventilator"] },
+];
+
+const TYPICAL_STRUCTURAL_ITEMS = [
+  { description: "Earthwork excavation for footings", unit: "Cum", calculator: "excavation" },
+  { description: "PCC bed under footings", unit: "Cum", calculator: "footing_pcc" },
+  { description: "RCC in footings", unit: "Cum", calculator: "footing_concrete" },
+  { description: "Formwork for footings", unit: "Sqm", calculator: "footing_formwork" },
+  { description: "RCC in columns", unit: "Cum", calculator: "column_concrete" },
+  { description: "Formwork for columns", unit: "Sqm", calculator: "column_formwork" },
+  { description: "RCC in beams", unit: "Cum", calculator: "beam_concrete" },
+  { description: "Formwork for beams", unit: "Sqm", calculator: "beam_formwork" },
+  { description: "RCC in slabs", unit: "Cum", calculator: "slab_concrete" },
+  { description: "Formwork for slabs", unit: "Sqm", calculator: "slab_formwork" },
+  { description: "Steel reinforcement for RCC work", unit: "MT", calculator: "reinforcement" },
+];
+
+// A list of words typed as "D1, D2" or "door window".
+export const wordList = (v) => {
+  const words = v.split(/[\s,;]+/).filter(Boolean);
+  return words.length ? words : null;
+};
+
+// What an item's "also" parts measure, e.g. "skirting vitrified".
+const partsText = (i) => (i.also || []).map((p) => [p.calculator, p.finish, p.thickness_mm?.join("/"), p.tags?.join("/"), p.kinds?.join("/")].filter(Boolean).join(" ")).join("; ");
+
+export function viewBoq() {
+  const m = state.model;
+  m.boq_items = m.boq_items || [];
+  const allFinishes = [...new Set([
+    ...(m.rooms || []).flatMap((r) => Object.values(r.finishes || {})),
+    ...(m.external_faces || []).flatMap((f) => [f.finish, f.paint_finish].filter(Boolean)),
+  ])];
+  const addTypicalFrom = (source, label) => h("button", { onclick: async () => {
+    const kind = label ? `${label} ` : "";
+    if (!(await ask(`Add ${source.length} typical ${kind}items? Enter each item's BOQ number and check its description and unit.`, { yes: "Add them" }))) return;
+    for (const t of source) m.boq_items.push({ code: null, ...structuredClone(t) });
+    changed();
+    render();
+  } }, `Add typical ${label ? `${label} ` : ""}items`);
+  const addTypical = h("span", { class: "row" }, addTypicalFrom(TYPICAL_ITEMS, ""), addTypicalFrom(TYPICAL_STRUCTURAL_ITEMS, "structural"));
+  const itemLines = itemLinesPanel();
+  return [
+    panel(
+      "BOQ items",
+      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key; external_plaster and external_paint measure external faces (Walls tab) via Finish and Paint finish. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75). Door/window items (openings) select opening types by tag (D1, D2) or kind (door, window) and give one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length."),
+      datalist("dl-finishes", allFinishes),
+      editTable(m.boq_items, [
+        { label: "BOQ no.", key: "code", required: true, width: 70 },
+        { label: "Description", key: "description", required: true, width: 320 },
+        { label: "Unit", key: "unit", type: "select", options: UNITS, required: true },
+        { label: "Calculator", key: "calculator", type: "select", options: CALCULATORS, required: true },
+        { label: "Finish key", key: "finish", list: "dl-finishes", width: 100 },
+        { label: "Material", key: "material", width: 70 },
+        { label: "Thickness (mm)", key: "thickness_mm", type: "intlist", width: 80 },
+        { label: "Tags", key: "tags", parse: wordList, dropEmpty: true, width: 90, help: "Door/window items: opening type tags, e.g. D1, D2. Footing and column items: footing or column type tags, e.g. FA, C1; lintel items: opening type tags (empty: all)" },
+        { label: "Kinds", key: "kinds", parse: (v) => wordList(v.toLowerCase()), dropEmpty: true, width: 90, help: `Door/window items: kinds of opening (${KINDS.join(", ")})` },
+        { label: "Frame (mm)", key: "frame_mm", type: "int", num: true, dropEmpty: true, width: 60, help: "Door/window items in Sqm: measure the shutter inside a frame this wide" },
+        { label: "Diameters (mm)", key: "diameters", type: "intlist", dropEmpty: true, width: 80, help: "Reinforcement items (MT or Kg): the bar diameters this item weighs from the bar bending schedule, e.g. 10, 12; empty: every diameter" },
+        {
+          label: "Same as",
+          key: "same_as",
+          type: "select",
+          options: (row) => (m.boq_items || []).filter((i) => i !== row && i.code !== null).map((i) => [String(i.code), `${i.code} – ${(i.description ?? "").slice(0, 40)}`]),
+          placeholder: "—",
+          dropEmpty: true,
+          width: 120,
+          help: "Calculator same_as: this item measures the lines of that item again, line for line, in the same unit (a primer or putty under a paint, a ceiling paint over the ceiling plaster)",
+        },
+        {
+          label: "Count",
+          type: "select",
+          options: [["leaves", "leaves"]],
+          placeholder: "openings",
+          help: "Door/window items in Nos: count openings, or the leaves of each",
+          get: (i) => (i.per_leaf ? "leaves" : null),
+          set: (i, v) => {
+            if (v) i.per_leaf = true;
+            else delete i.per_leaf;
+          },
+        },
+        { label: "Levels", key: "levels", parse: wordList, dropEmpty: true, width: 80, help: "Measure only these levels (e.g. FDN, PL for work up to plinth level); empty: every level. Extra and derived lines keep their own levels." },
+        { label: "Also measures", type: "readonly", get: (i) => partsText(i), help: "Further calculators under this item (set in the model file)" },
+        { label: "Extra lines", type: "readonly", get: (i) => (i.extra_lines?.length ? `${i.extra_lines.length} (below)` : "") },
+        { label: "Derived lines", type: "readonly", get: (i) => (i.derived?.length ? `${i.derived.length} (below)` : "") },
+        noteCol,
+      ], {
+        newRow: () => ({ code: null, description: null, unit: "Sqm", calculator: null, finish: null }),
+        addLabel: "Add item",
+        onChange: () => itemLines.refresh(),
+        extra: addTypical,
+      }),
+    ),
+    itemLines,
+    boqImport(),
+    aiBoq(),
+  ];
+}
+
+function boqImport() {
+  const file = h("input", { type: "file", accept: ".xlsx,.xlsm,.csv" });
+  const out = h("div");
+  // Sheets to read (null: all). Re-reading with fewer sheets also drops their repeats.
+  const read = async (sheets) => {
+    if (!file.files.length) return;
+    const form = new FormData();
+    form.append("file", file.files[0]);
+    for (const s of sheets || []) form.append("sheets", s);
+    out.replaceChildren(h("p", { class: "muted" }, "Reading…"));
+    try {
+      const r = await api("POST", projectUrl("/boq/import"), form, true);
+      out.replaceChildren(importPreview(r, read));
+    } catch (e) {
+      setChildren(out, h("p", { class: "err" }, e.message), sheets ? h("button", { onclick: () => read(null) }, "Read every sheet") : null);
+    }
+  };
+  file.addEventListener("change", () => read(null));
+  return panel(
+    "Import items from the BOQ file",
+    h("p", { class: "hint" }, "Reads item numbers, descriptions and units from the department's BOQ (.xlsx or .csv). Quantities and rates in the file are ignored. Choose a calculator for each item afterwards, or ask the AI helper."),
+    field("BOQ file", file),
+    out,
+  );
+}
+
+export function sheetPicker(r, reread) {
+  if (r.available.length < 2) return null;
+  const chosen = new Set(r.available.filter((s) => !r.left_out.includes(s)));
+  return h(
+    "p",
+    { class: "sheets" },
+    "Sheets to read: ",
+    ...r.available.map((s) =>
+      h(
+        "label",
+        { style: "margin-right:1em" },
+        h("input", {
+          type: "checkbox",
+          checked: chosen.has(s),
+          onchange: (e) => {
+            e.target.checked ? chosen.add(s) : chosen.delete(s);
+            reread(r.available.filter((x) => chosen.has(x)));
+          },
+        }),
+        " " + s,
+      ),
+    ),
+    h("span", { class: "muted" }, " (leave out measurement or abstract sheets that repeat the BOQ)"),
+  );
+}
+
+function importPreview(r, reread) {
+  const m = state.model;
+  const have = new Set(m.boq_items.map((i) => String(i.code)));
+  // Rows without an item number start unticked when others have one (they are usually
+  // measurement lines); so do later rows reusing an item number with another description.
+  const anyCode = r.rows.some((row) => row.code);
+  const ticked = new Set(
+    r.rows
+      .map((row, i) => (have.has(String(row.code)) || row.clash || (anyCode && !row.code) ? null : i))
+      .filter((i) => i !== null),
+  );
+  const many = r.sheets.length > 1;
+  const add = async () => {
+    for (const i of ticked) {
+      const row = r.rows[i];
+      m.boq_items.push({ code: row.code, description: row.description, unit: row.unit, calculator: null });
+    }
+    await saveWithReason(`BOQ imported: ${ticked.size} item(s)`);
+    render();
+  };
+  const where = r.sheets.length ? ` on sheet${many ? "s" : ""} ${r.sheets.join(", ")}` : "";
+  return h(
+    "div",
+    {},
+    reread ? sheetPicker(r, reread) : null,
+    h("p", { class: "notes" }, `${r.rows.length} item(s) found${where}; ${r.skipped_headings} heading line(s) skipped. `, r.notes.join(" ")),
+    h("div", { class: "table-wrap", style: "max-height:40vh" }, table(["", "BOQ no.", "Description", "Unit", ...(many ? ["Sheet, row"] : [])], r.rows.map((row, i) => h(
+      "tr",
+      {},
+      h("td", {}, h("input", { type: "checkbox", checked: ticked.has(i), onchange: (e) => (e.target.checked ? ticked.add(i) : ticked.delete(i)) })),
+      h(
+        "td",
+        {},
+        fmt(row.code),
+        have.has(String(row.code)) ? h("span", { class: "prov" }, " already in") : null,
+        row.clash ? h("span", { class: "warn" }, " number used twice") : null,
+      ),
+      h("td", {}, row.description),
+      h("td", {}, row.unit ?? h("span", { class: "err" }, `${row.unit_text} ?`)),
+      many ? h("td", { class: "muted" }, `${row.sheet}, ${row.row}`) : null,
+    )))),
+    h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: add }, "Add ticked items")),
+  );
+}
+
+function aiBoq() {
+  const out = h("div");
+  const ask = async (e) => {
+    e.target.disabled = true;
+    const n = state.model.boq_items.length;
+    out.replaceChildren(h("p", { class: "muted" }, `Asking about ${n} item(s)${n > 60 ? ` in ${Math.ceil(n / 60)} batches; this can take a minute or two` : ""}…`));
+    try {
+      await flush();
+      const r = await api("POST", projectUrl("/ai/boq"), {});
+      const missing = r.asked - r.suggestions.length;
+      out.replaceChildren(
+        missing > 0 ? h("p", { class: "warn" }, `No suggestion came back for ${missing} of ${r.asked} item(s); set those by hand.`) : "",
+        boqSuggestions(r.suggestions),
+      );
+    } catch (err) {
+      out.replaceChildren(h("p", { class: "err" }, err.message));
+    } finally {
+      e.target.disabled = false;
+    }
+  };
+  const blocked = aiBlocked();
+  return panel(
+    "Suggest calculators (AI)",
+    h("p", { class: "hint" }, "Suggests the calculator, finish key, material and thickness of each BOQ item from its description. Sends item numbers, units and descriptions only. Nothing changes until you accept; accepted items keep a review note."),
+    h("button", { onclick: ask, disabled: Boolean(blocked) }, "Suggest for all items"),
+    blocked,
+    out,
+  );
+}
+
+function boqSuggestions(suggestions) {
+  if (!suggestions.length) return h("p", { class: "muted" }, "No suggestions came back.");
+  const byCode = new Map(state.model.boq_items.map((i) => [String(i.code), i]));
+  // Items BuildMetric does not measure start unticked; ticking one removes it from the list
+  // (it is measured elsewhere). A manual item would need measurement lines.
+  const accepted = new Set(suggestions.filter((sg) => sg.calculator).map((sg) => sg.code));
+  const apply = async () => {
+    const m = state.model;
+    for (const sg of suggestions) {
+      const item = byCode.get(String(sg.code));
+      if (!item || !accepted.has(sg.code)) continue;
+      if (!sg.calculator) {
+        m.boq_items.splice(m.boq_items.indexOf(item), 1);
+        continue;
+      }
+      item.calculator = sg.calculator;
+      if (sg.finish) item.finish = sg.finish;
+      else delete item.finish;
+      // Selectors of another calculator would make the item invalid.
+      if (sg.calculator !== "brickwork") for (const k of ["material", "thickness_mm"]) delete item[k];
+      if (sg.calculator !== "openings") for (const k of ["tags", "kinds", "frame_mm", "per_leaf"]) delete item[k];
+      if (sg.material) item.material = sg.material;
+      if (sg.thickness_mm) item.thickness_mm = sg.thickness_mm;
+      if (sg.kinds && !item.tags) item.kinds = sg.kinds;
+      addReviewNote(item, `Calculator chosen by AI: check that ${sg.calculator} measures this item`);
+    }
+    await saveWithReason(`AI calculator suggestions accepted for ${accepted.size} item(s)`);
+    render();
+  };
+  return h(
+    "div",
+    {},
+    h("div", { class: "table-wrap", style: "max-height:50vh" }, table(["", "BOQ no.", "Description", "Suggestion", "Confidence", "Reason"], suggestions.map((sg) => h(
+      "tr",
+      {},
+      h("td", {}, h("input", { type: "checkbox", checked: accepted.has(sg.code), onchange: (e) => (e.target.checked ? accepted.add(sg.code) : accepted.delete(sg.code)) })),
+      h("td", {}, sg.code),
+      h("td", {}, byCode.get(String(sg.code))?.description ?? ""),
+      h("td", {}, sg.calculator
+        ? [h("strong", {}, sg.calculator), sg.finish ? ` · finish ${sg.finish}` : "", sg.material ? ` · ${sg.material}` : "", sg.thickness_mm ? ` · ${sg.thickness_mm.join(", ")} mm` : "", sg.kinds ? ` · ${sg.kinds.join(", ")}` : ""]
+        : h("span", { class: "muted" }, "not measured here (tick to remove it from the list)")),
+      h("td", { class: "num" }, pct(sg.confidence)),
+      h("td", { class: "notes" }, sg.reason, sg.notes.length ? h("div", { class: "err" }, sg.notes.join(" ")) : null),
+    )), { num: ["Confidence"] })),
+    h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: apply }, "Accept ticked suggestions"), h("span", { class: "prov" }, "AI_INFERRED until you accept")),
+  );
+}

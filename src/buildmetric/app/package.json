@@ -1,0 +1,5 @@
+{
+  "description": "For node --check alone: static/ holds ES modules. No build step, nothing to install.",
+  "private": true,
+  "type": "module"
+}

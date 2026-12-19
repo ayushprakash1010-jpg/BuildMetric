@@ -17,11 +17,11 @@ from buildmetric.excel import BBS, SHEETS, STEEL, sheet_names, write_workbook
 from buildmetric.inputs import load_model
 from buildmetric.model.building import BAR_SHAPES
 from buildmetric.model.enums import Severity, Status
+from tests.frontend import constant
 from tests.helpers import item, item_result, level, make_model, rules, takeoff
 from tests.workbook_check import C_L, C_QTY, excel_eval, rows_by_ref
 
 FRAME = Path(__file__).resolve().parents[1] / "examples" / "sample_frame.yaml"
-STATIC = Path(__file__).resolve().parents[1] / "src" / "buildmetric" / "app" / "static"
 MANUAL = item("M", "manual", "Cum", extra_lines=[{"description": "x", "nos": 1, "level": "FDN"}])
 
 
@@ -694,17 +694,13 @@ def test_the_app_schedule_needs_a_complete_model(tmp_path):
 
 
 def test_the_app_names_the_segments_of_every_shape():
-    """The Reinforcement tab's shape picker and sketches (app.js) letter each shape's segments
-    as model/building.py BAR_SHAPES names them."""
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
-    block = re.search(r"const BAR_SHAPES = \{(.*?)\n\};", js, re.S)
-    assert block is not None
-    shapes = dict(re.findall(r'(\w+): "([a-f]+)"', block.group(1)))
+    """The Reinforcement tab's shape picker and sketches (js/reinforcement.js) letter each shape's
+    segments as model/building.py BAR_SHAPES names them."""
+    shapes = dict(re.findall(r'(\w+): "([a-f]+)"', constant("BAR_SHAPES", r"\{(.*?)\n\}")))
     assert shapes == {name: "".join(segs) for name, (segs, _, _) in BAR_SHAPES.items()}
-    sketch = re.search(r"const BAR_SKETCH = \{(.*?)\n\};", js, re.S)
-    assert sketch is not None
+    sketch = constant("BAR_SKETCH", r"\{(.*?)\n\}")
     for name, segs in shapes.items():
         # a letter position for each segment: [[x, y], ...] after "labels:"
-        row = re.search(rf"\n  {name}: \{{.*labels: \[(.*)\] \}},", sketch.group(1))
+        row = re.search(rf"\n  {name}: \{{.*labels: \[(.*)\] \}},", sketch)
         assert row is not None, name
         assert len(re.findall(r"\[-?\d+, -?\d+\]", row.group(1))) == len(segs), name

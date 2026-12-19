@@ -356,7 +356,7 @@ def test_with_sign_in_off_only_this_computer_is_answered(tmp_path):
     for address in ("127.0.0.1", "::1"):
         assert TestClient(app, client=(address, 1)).get("/api/projects").status_code == 200
     remote = TestClient(app, client=("192.168.1.20", 1))
-    for path in ("/api/projects", "/", "/app.js", "/api/about"):
+    for path in ("/api/projects", "/", "/app.js", "/js/router.js", "/api/about"):
         response = remote.get(path)
         assert response.status_code == 403, path
         assert "only this computer" in response.json()["detail"]
@@ -408,7 +408,7 @@ def test_signing_in_from_another_site_is_refused(app):
 def test_the_login_screen_and_notices_open_before_signing_in(app):
     _add(app, "olive", "owner")
     client = TestClient(app)
-    for path in ("/", "/index.html", "/app.js", "/app.css", "/api/about"):
+    for path in ("/", "/index.html", "/app.js", "/js/account.js", "/app.css", "/api/about"):
         assert client.get(path).status_code == 200, path
     assert "AGPL" in client.get("/api/about/licences/pymupdf").text
     assert client.get("/api/auth/session").json() == {"auth": "required", "user": None}

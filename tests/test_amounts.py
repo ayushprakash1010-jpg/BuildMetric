@@ -24,12 +24,12 @@ from buildmetric.model.estimate import Estimate
 from buildmetric.rules.ruleset import RuleSet, load_ruleset
 from buildmetric.takeoff import run_estimate
 from buildmetric.takeoff.amounts import imported_amount
+from tests.frontend import constant
 from tests.helpers import item, make_model, rules
 from tests.workbook_check import excel_eval
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLE = ROOT / "examples" / "sample_estimate_priced.yaml"
-STATIC = ROOT / "src" / "buildmetric" / "app" / "static"
 GENERATED_AT = datetime(2026, 12, 9, 10, 0)
 
 
@@ -506,10 +506,8 @@ def test_the_quintal_is_a_unit_but_not_of_steel():
 
 
 def test_the_app_offers_every_unit():
-    js = (STATIC / "app.js").read_text(encoding="utf-8")
-    found = re.search(r"const UNITS = \[(.*?)\];", js)
-    assert found is not None
-    assert re.findall(r'"([^"]+)"', found.group(1)) == [unit.value for unit in Unit]
+    offered = re.findall(r'"([^"]+)"', constant("UNITS", r"\[(.*?)\]"))
+    assert offered == [unit.value for unit in Unit]
 
 
 # ------------------------------------------------------------------------------------------

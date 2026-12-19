@@ -97,13 +97,13 @@ def _routes_source() -> str:
     return "\n".join(path.read_text(encoding="utf-8") for path in ROUTE_MODULES)
 
 
-def test_every_module_of_routes_is_read_here_and_registered():
+def test_every_module_of_routes_is_read_here_and_registered(tmp_path):
     """The checks below read every route, and every area with routes is on the app."""
     areas = {path.stem for path in ROUTES.glob("*.py")} - {"__init__", "common", "context"}
     assert {area.__name__.rsplit(".", 1)[1] for area in routes.AREAS} == areas
     assert len(routes.AREAS) == len(areas) > 10
     declared = len(re.findall(r"@app\.(?:get|post|put|patch|delete)\(", _routes_source()))
-    served = [r for r in create_app(Path("unused")).routes if isinstance(r, APIRoute)]
+    served = [r for r in create_app(tmp_path).routes if isinstance(r, APIRoute)]
     assert declared == len(served) > 100
     for path in _modules("app"):  # and no route is declared anywhere else
         if path not in ROUTE_MODULES:

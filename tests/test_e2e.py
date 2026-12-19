@@ -2289,8 +2289,9 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
     errors: list[str] = []
     page.on("pageerror", lambda err: errors.append(str(err)))
     try:
-        res = page.request.get(f"{server}/app.js")
-        assert res.ok and res.headers.get("cache-control") == "no-cache"
+        for script in ("app.js", "js/router.js"):
+            res = page.request.get(f"{server}/{script}")
+            assert res.ok and res.headers.get("cache-control") == "no-cache"
 
         page.goto(server)
         new_proj = page.locator("section.panel").filter(

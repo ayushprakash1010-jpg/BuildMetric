@@ -8,11 +8,11 @@
 # NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
 # against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.8.0
+version: 0.9.0
 status: DRAFT_UNCONFIRMED
 description: >
-  Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling, external
-  plaster and external paint, masonry, door/window items, structural excavation, concrete and
+  Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling (plaster and
+  paint), external plaster and external paint, masonry, door/window items, structural excavation, concrete and
   formwork, bar bending schedules, and the amounts of a priced estimate. Quantities in m / m2 /
   m3, 3 decimals; amounts in rupees, 2 decimals, the grand total to the rupee.
 
@@ -65,6 +65,11 @@ dado:
 ceiling:
   measure_beam_sides: true
 
+# Ceiling paint (0.9.0): a DRAFT mirror of the ceiling plaster's beam sides - confirm with the
+# engineer against IS 1200 (Part 15) and the contract.
+ceiling_paint:
+  measure_beam_sides: true
+
 external_plaster:
   bands:
     - {max_area_m2: 0.5, mode: none}
@@ -93,6 +98,11 @@ openings:
 excavation:
   working_space_mm: 300
   working_space_from: pcc
+  # lift_stage_mm is left out (None: one line per footing, the whole depth). A contract that
+  # pays an "extra for every additional lift" sets it in its own rule set, e.g.
+  #   lift_stage_mm: 1500
+  # and cites it, for example: "CPWD extra for every additional lift of 1.5 m - confirm clause
+  # with engineer" (DRAFT_UNCONFIRMED until the engineer-in-charge confirms the rule set).
 
 concrete:
   column_height: storey
@@ -165,6 +175,7 @@ citations:
   dado.exclude_skirting_zone: "Assumption: wall tiles start at the floor, with no separate skirting below them - confirm"
   dado.sill_surface_kinds: "Windows, ventilators and glazing have a sill surface, tiled with the jambs where the sill is inside the dado - confirm"
   ceiling.measure_beam_sides: "Plaster is measured as laid (IS 1200 (Part 12):1976): the sides of beams below the slab are plastered with the ceiling. Observed in a state PWD measurement sheet: beam sides measured with the ceiling plaster as Nos (2 per beam) x length x depth below the slab; the beam soffit lies within the room's L x B - confirm the clause in the edition the contract names"
+  ceiling_paint.measure_beam_sides: "DRAFT, mirrors ceiling.measure_beam_sides: painting measured as done (IS 1200 (Part 15):1987, painting, polishing and varnishing), so the sides of beams below the slab are painted with the ceiling, Nos (2 per beam) x length x depth below the slab - confirm with engineer the clause in the edition the contract names"
   external_plaster.bands: "IS 1200 (Part 12):1976 cl. 3.8.1(a), 3.8.1(b) and 3.8.2, as for internal plaster: openings up to 0.5 m2 not deducted; 0.5 to 3 m2 deducted for one face, no reveals added; over 3 m2 deducted, reveals (jambs, soffit, sill) measured. A state PWD measurement sheet deducts half of every external opening, over 3 m2 too, with no reveals: for such a contract use one band over 0.5 m2 (one_face) - confirm"
   external_plaster.one_face_factor: "IS 1200 (Part 12):1976 cl. 3.8.1(b)(2): faces plastered differently (outside plaster, inside plaster) with equal reveals, 50 percent of the opening deducted from each face; observed in a state PWD measurement sheet (-0.5 per external opening) - confirm"
   external_plaster.reveal_depth_share: "Assumption: frames set in the middle of the wall, so the outside reveal is half the wall thickness; IS 1200 (Part 12):1976 cl. 3.8.2 measures reveals as laid - confirm against the drawings"

@@ -2,13 +2,16 @@
 
 Each footing entry (``count`` footings of one type) gives its lines in the group "Footings",
 described "Footing (F1)" unless the entry has a label, so entries of one type become one line
-with Nos. What a line cannot be computed from (a type not in the schedule, an unknown depth or
-PCC bed, a rule set without the rules) gives a MISSING_INFO line saying what to enter.
+with Nos. With ``excavation.lift_stage_mm`` set, the excavation of each footing is one line per
+depth stage instead, in the groups "Footings, lift 1", "Footings, lift 2", ... What a line
+cannot be computed from (a type not in the schedule, an unknown depth or PCC bed, a rule set
+without the rules) gives a MISSING_INFO line saying what to enter.
 """
 
 from __future__ import annotations
 
 import math
+from decimal import Decimal
 
 from buildmetric.model.building import BoqItem, Footing, FootingType
 from buildmetric.model.enums import LineForm, Status
@@ -51,22 +54,56 @@ def excavation(item: BoqItem, ctx: Context) -> list[MeasurementLine]:
                 lines.append(_missing(factory, level.id, footing, notes, refs=refs))
                 continue
             assert rules is not None and ftype is not None
+            assert footing.excavation_depth_mm is not None
             side = beyond + rules.working_space_mm
-            lines.append(
-                factory.line(
-                    level=level.id,
-                    location=footing.description,
-                    description=footing.description,
-                    nos=footing.count,
-                    length_mm=ftype.length_mm + 2 * side,
-                    breadth_mm=ftype.breadth_mm + 2 * side,
-                    height_mm=footing.excavation_depth_mm,
-                    sources=[footing.id],
-                    rule_refs=refs,
-                    group=GROUP,
+            depth = footing.excavation_depth_mm
+            stage = rules.lift_stage_mm
+            for n, (top, height) in enumerate(lifts(depth, stage), start=1):
+                lifted = stage is not None
+                lines.append(
+                    factory.line(
+                        level=level.id,
+                        location=footing.description,
+                        description=(
+                            f"{footing.description}, lift {n} ({_m(top)} to {_m(top + height)} m)"
+                            if lifted
+                            else footing.description
+                        ),
+                        nos=footing.count,
+                        length_mm=ftype.length_mm + 2 * side,
+                        breadth_mm=ftype.breadth_mm + 2 * side,
+                        height_mm=height,
+                        sources=[footing.id],
+                        rule_refs=[*refs, "excavation.lift_stage_mm"] if lifted else refs,
+                        group=lift_group(n) if lifted else GROUP,
+                    )
                 )
-            )
     return _with_doubts(lines, ctx)
+
+
+def lift_group(n: int) -> str:
+    """The group of a footing excavation's lines in lift ``n`` (1: from the ground down)."""
+    return f"{GROUP}, lift {n}"
+
+
+def lifts(depth_mm: int, stage_mm: int | None) -> list[tuple[int, int]]:
+    """(top, height) in mm of each depth stage of an excavation ``depth_mm`` deep, from the
+    ground down: whole stages of ``stage_mm``, the last the rest, so the heights add up to the
+    depth exactly (3400 by 1500: 1500, 1500, 400). None: one stage, the whole depth."""
+    if stage_mm is None:
+        return [(0, depth_mm)]
+    out: list[tuple[int, int]] = []
+    top = 0
+    while top < depth_mm:
+        height = min(stage_mm, depth_mm - top)
+        out.append((top, height))
+        top += height
+    return out
+
+
+def _m(mm: int) -> str:
+    """mm as metres for a description: 1500 -> 1.5, 3000 -> 3, 0 -> 0."""
+    return format((Decimal(mm) / 1000).normalize(), "f")
 
 
 def footing_pcc(item: BoqItem, ctx: Context) -> list[MeasurementLine]:

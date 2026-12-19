@@ -131,11 +131,15 @@ class LineFactory:
         status: Status = Status.CALCULATED,
         notes: Iterable[str] = (),
     ) -> MeasurementLine:
-        """A line whose L is ``value``, the total it is derived from (None: not available)."""
+        """A line whose L is ``value``, the total it is derived from (None: not available), and
+        whose B is the derived line's thickness where it changes the unit (m2 x m = m3)."""
         nos = derived.factor
         if value is None and status not in NO_QUANTITY:
             raise ValueError("a derived line without a value must say why (MISSING_INFO)")
-        quantity = None if status in NO_QUANTITY else line_quantity(nos, [value], self.places)
+        breadth = None if derived.thickness_mm is None else mm_to_m(derived.thickness_mm)
+        quantity = (
+            None if status in NO_QUANTITY else line_quantity(nos, [value, breadth], self.places)
+        )
         return MeasurementLine(
             item_code=self.item.code,
             level=derived.level,
@@ -143,6 +147,7 @@ class LineFactory:
             description=derived.description,
             nos=nos,
             length_m=value,
+            breadth_m=breadth,
             quantity=quantity,
             status=status,
             sources=[f"boq:{derived.from_item}"],
@@ -150,6 +155,27 @@ class LineFactory:
             derived_from=DerivedFrom(item=derived.from_item, group=derived.from_group),
             group=derived.group,
         )
+
+    def same(self, line: MeasurementLine, source: str) -> MeasurementLine:
+        """A line of item ``source`` measured again under this item (``same_as``): the same
+        dimensions, status, entities and notes; its quantity worked out again from them, at this
+        item's places."""
+        copy = line.model_copy(deep=True)
+        copy.id = ""
+        copy.item_code = self.item.code
+        if copy.quantity is not None:
+            copy.quantity = line_quantity(
+                copy.nos,
+                (copy.length_m, copy.breadth_m, copy.height_m),
+                self.places,
+                copy.form,
+                None if copy.frustum is None else copy.frustum.areas_and_height,
+                None if copy.slant is None else copy.slant.terms,
+            )
+        note = f"As item {source}."
+        if note not in copy.notes:
+            copy.notes.append(note)
+        return copy
 
     def weight(
         self,

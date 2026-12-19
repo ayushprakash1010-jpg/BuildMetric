@@ -30,6 +30,7 @@ from buildmetric.excel.deviation import (
 )
 from buildmetric.excel.names import SheetNames, block_prefixes, sheet_ref
 from buildmetric.excel.profile import DEFAULT_PROFILE, TemplateProfile, resolve_profile
+from buildmetric.excel.readiness import Readiness, estimate_readiness, takeoff_readiness
 from buildmetric.excel.styles import (
     FILL_FOR_SEVERITY,
     FILL_FOR_STATUS,
@@ -271,7 +272,9 @@ def write_workbook(
             [part],
             profile=prof,
         )
-        _summary(sheets[s.summary], styles, result, when, prof)
+        ready = takeoff_readiness(result)
+        _summary(sheets[s.summary], styles, result, when, prof, ready)
+        _mark_draft(workbook, ready)
         sheets[s.summary].activate()
     finally:
         workbook.close()
@@ -429,9 +432,19 @@ def write_estimate_workbook(
             parts,
             profile=prof,
         )
+        ready = estimate_readiness(result)
         _estimate_summary(
-            sheets[s.summary], styles, result, parts, when, grand, mat_summary, profile=prof
+            sheets[s.summary],
+            styles,
+            result,
+            parts,
+            when,
+            grand,
+            mat_summary,
+            profile=prof,
+            ready=ready,
         )
+        _mark_draft(workbook, ready)
         sheets[s.summary].activate()
     finally:
         workbook.close()
@@ -1133,9 +1146,11 @@ def _estimate_summary(
     mat_summary: list[tuple[str, str, Decimal | None, Status]] = (),
     *,
     profile: TemplateProfile = DEFAULT_PROFILE,
+    ready: Readiness | None = None,
 ) -> None:
     info = result.estimate.info
     row = _estimate_heading(ws, styles, result, "Estimate Summary", 4, profile)
+    row = _readiness_rows(ws, styles, row, ready or estimate_readiness(result))
     for col, width in enumerate((26, 60, 18, 18, 14, 14, 12, 14, 44, 50, 66)):
         ws.set_column(col, col, width)
 
@@ -1557,8 +1572,10 @@ def _measurement(
         ws.write_formula(at, COL_L, f"={cell}", styles.get("dim", fill), float(line.length_m))
 
     end_row = write_signoff_footer(ws, styles, row, profile.signoff_roles)
-    ws.print_area(0, 0, end_row, COL_UNIT)
-    _print_setup(ws, landscape=False, profile=profile)
+    # Printed: Sl. No. to Unit; a profile may print Ref, Status and Notes too (landscape).
+    remarks = profile.include_remarks_in_print
+    ws.print_area(0, 0, end_row, COL_NOTES if remarks else COL_UNIT)
+    _print_setup(ws, landscape=remarks, profile=profile)
     return totals
 
 
@@ -2373,9 +2390,11 @@ def _summary(
     result: TakeoffResult,
     when: datetime,
     profile: TemplateProfile = DEFAULT_PROFILE,
+    ready: Readiness | None = None,
 ) -> None:
     project = result.model.project
     row = _title(ws, styles, result, "Project Summary", 4, profile)
+    row = _readiness_rows(ws, styles, row, ready or takeoff_readiness(result))
     ws.set_column(0, 0, 26)
     ws.set_column(1, 1, 60)
     ws.set_column(2, 3, 18)
@@ -2432,6 +2451,29 @@ def _summary(
         row += 1
     write_signoff_footer(ws, styles, row, profile.signoff_roles)
     _print_setup(ws, landscape=False, profile=profile)
+
+
+def _readiness_rows(ws: Worksheet, styles: Styles, row: int, ready: Readiness) -> int:
+    """The Summary's first lines: a DRAFT and what is left before issue, or the facts that make
+    it none. Never "ready to issue": the verifications it counts are a reviewer's, and the
+    rule set's confirmation a named person's."""
+    ws.write_string(row, 0, "Readiness", styles.get("key"))
+    ws.write_string(row, 1, ready.summary(), styles.get("warn" if ready.draft else "value"))
+    row += 1
+    to_do = ready.to_do()
+    if to_do is not None:
+        ws.write_string(row, 0, "To issue", styles.get("key"))
+        ws.write_string(row, 1, to_do, styles.get("value"))
+        row += 1
+    return row + 1
+
+
+def _mark_draft(workbook: xlsxwriter.Workbook, ready: Readiness) -> None:
+    """A draft's every sheet prints with the DRAFT header (the footer is the print setup's)."""
+    header = ready.header()
+    if header is not None:
+        for ws in workbook.worksheets():
+            ws.set_header(header)
 
 
 TRACE_TITLE = "Trace of every measurement line"

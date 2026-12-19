@@ -17,6 +17,7 @@ from buildmetric.model.enums import Severity, Unit
 from buildmetric.model.results import BarSchedule, BbsLine, Issue, SteelAbstract
 from buildmetric.rules.ruleset import BbsRules
 from buildmetric.takeoff.context import Context
+from buildmetric.takeoff.doubts import noted
 from buildmetric.takeoff.footings import footing_concrete
 from buildmetric.takeoff.frame import beam_concrete, column_concrete, slab_concrete
 from buildmetric.takeoff.stairs import stair_concrete
@@ -44,6 +45,20 @@ def check_model(ctx: Context) -> list[Issue]:
                 message=f"Rule set {rules.ref} is {rules.status}. The measurement conventions "
                 "listed in the Review sheet must be confirmed by the engineer-in-charge "
                 "before these quantities are used for billing.",
+            )
+        )
+
+    # A noted opening type can matter where no line shows it (too small to be deducted).
+    doubtful = noted(ctx)
+    if doubtful:
+        counts = ", ".join(f"{len(ids)} {kind}(s)" for kind, ids in doubtful.items())
+        issues.append(
+            Issue(
+                severity=Severity.WARNING,
+                code="REVIEW_NOTES_OPEN",
+                message=f"{counts} still have a review note: check each against the drawing or "
+                "the BOQ and clear its note. Until then the lines measured from them need review.",
+                entities=[entity for ids in doubtful.values() for entity in ids],
             )
         )
 
@@ -265,26 +280,32 @@ def check_model(ctx: Context) -> list[Issue]:
             )
     for beam in model.beams:
         room = ctx.rooms[beam.room]
-        if not room.finishes.get("ceiling_plaster"):
+        if not (room.finishes.get("ceiling_plaster") or room.finishes.get("ceiling_paint")):
             issues.append(
                 Issue(
                     severity=Severity.WARNING,
                     code="BEAM_NOT_MEASURED",
                     message=f"Beam {beam.id} is in room {room.id}, which has no ceiling_plaster "
-                    "finish, so its sides are not measured.",
+                    "(or ceiling_paint) finish, so its sides are not measured.",
                     entities=[beam.id, room.id],
                 )
             )
-        elif rules.ceiling is not None and not rules.ceiling.measure_beam_sides:
-            issues.append(
-                Issue(
-                    severity=Severity.INFO,
-                    code="BEAM_SIDES_NOT_MEASURED",
-                    message=f"Beam {beam.id}: the rule set does not measure beam sides with the "
-                    "ceiling (ceiling.measure_beam_sides is false).",
-                    entities=[beam.id],
+            continue
+        for calculator, block, what in (
+            ("ceiling_plaster", rules.ceiling, "ceiling"),
+            ("ceiling_paint", rules.ceiling_paint, "ceiling_paint"),
+        ):
+            if room.finishes.get(calculator) and block is not None and not block.measure_beam_sides:
+                with_what = "ceiling" if what == "ceiling" else "ceiling paint"
+                issues.append(
+                    Issue(
+                        severity=Severity.INFO,
+                        code="BEAM_SIDES_NOT_MEASURED",
+                        message=f"Beam {beam.id}: the rule set does not measure beam sides with "
+                        f"the {with_what} ({what}.measure_beam_sides is false).",
+                        entities=[beam.id],
+                    )
                 )
-            )
 
     issues += _footing_checks(ctx, parts)
     issues += _frame_checks(ctx, parts)

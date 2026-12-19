@@ -6,10 +6,11 @@ builder (``draft.py``) turns it into building-model entries with CAD provenance.
 
 from __future__ import annotations
 
+import hashlib
 import re
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from buildmetric.drawing.titleblock import TitleBlock
 from buildmetric.geometry.models import (
@@ -93,6 +94,9 @@ class FootingScheduleRow(BaseModel):
     reinforcement: list[BarCallout] = Field(default_factory=list)
     bbox: Box
     notes: list[str] = Field(default_factory=list)
+    #: A doubt about the row itself (transcribed by AI and accepted by a person): what is
+    #: drafted from it carries it, so its lines stay NEEDS_REVIEW until a person clears it.
+    review_note: str | None = None
 
 
 class ColumnScheduleRow(BaseModel):
@@ -109,6 +113,9 @@ class ColumnScheduleRow(BaseModel):
     reinforcement: list[BarCallout] = Field(default_factory=list)
     bbox: Box
     notes: list[str] = Field(default_factory=list)
+    #: A doubt about the row itself (transcribed by AI and accepted by a person): what is
+    #: drafted from it carries it, so its lines stay NEEDS_REVIEW until a person clears it.
+    review_note: str | None = None
 
 
 class BeamScheduleRow(BaseModel):
@@ -122,6 +129,9 @@ class BeamScheduleRow(BaseModel):
     reinforcement: list[BarCallout] = Field(default_factory=list)
     bbox: Box
     notes: list[str] = Field(default_factory=list)
+    #: A doubt about the row itself (transcribed by AI and accepted by a person): what is
+    #: drafted from it carries it, so its lines stay NEEDS_REVIEW until a person clears it.
+    review_note: str | None = None
 
 
 class SlabScheduleRow(BaseModel):
@@ -132,6 +142,9 @@ class SlabScheduleRow(BaseModel):
     reinforcement: list[BarCallout] = Field(default_factory=list)
     bbox: Box
     notes: list[str] = Field(default_factory=list)
+    #: A doubt about the row itself (transcribed by AI and accepted by a person): what is
+    #: drafted from it carries it, so its lines stay NEEDS_REVIEW until a person clears it.
+    review_note: str | None = None
 
 
 class StructuralSchedule(BaseModel):
@@ -144,6 +157,51 @@ class StructuralSchedule(BaseModel):
     slabs: list[SlabScheduleRow] = Field(default_factory=list)
     #: Marks across the top and floors down the side (column schedules).
     transposed: bool = False
+
+
+#: The fields of a transcribed schedule row, as the deterministic row builders name them.
+TranscribedField = Literal[
+    "size",
+    "length",
+    "breadth",
+    "depth",
+    "total",
+    "edge",
+    "width",
+    "diameter",
+    "thickness",
+    "slab_thickness",
+    "location",
+]
+_Cell = Annotated[str, Field(min_length=1, max_length=80)]
+_Mark = Annotated[str, Field(min_length=1, max_length=20, pattern=r"^[A-Z]{1,3}-?\d{1,3}[A-Z]?$")]
+
+
+class TranscribedBars(BaseModel):
+    """One reinforcement cell as printed, with the heading of its column (MAIN BARS, TIES)."""
+
+    model_config = ConfigDict(extra="forbid")
+    heading: Annotated[str, Field(max_length=80)] = ""
+    text: _Cell
+
+
+class TranscribedRow(BaseModel):
+    """A structural schedule row the AI transcribed, as printed, and a person accepted. It is
+    kept with the drawing and parsed at every reading by the same code as the rows the reader
+    finds itself (``structural_schedule.with_transcribed``), with its review note."""
+
+    model_config = ConfigDict(extra="forbid")
+    schedule: Literal["footing", "column", "beam", "slab"]
+    tag: _Mark
+    #: The floors the row applies to, as printed (a column schedule with sizes by floor).
+    levels: Annotated[str, Field(max_length=80)] | None = None
+    cells: dict[TranscribedField, _Cell] = Field(default_factory=dict)
+    bars: Annotated[list[TranscribedBars], Field(max_length=12)] = Field(default_factory=list)
+    #: The schedule is in feet and inches.
+    imperial: bool = False
+    #: The table on the page (page points).
+    box: Box
+    review_note: Annotated[str, Field(min_length=1, max_length=400)]
 
 
 class TagHit(BaseModel):
@@ -253,6 +311,11 @@ class DrawingExtraction(BaseModel):
     @property
     def schedule_rows(self) -> list[ScheduleRow]:
         return [row for schedule in self.schedules for row in schedule.rows]
+
+    def fingerprint(self) -> str:
+        """The same for the same reading; another after a new revision, an edit on the drawing,
+        a schedule row accepted, or the reader itself changed."""
+        return hashlib.sha256(self.model_dump_json().encode("utf-8")).hexdigest()[:16]
 
     def tag_counts(self) -> dict[str, int]:
         counts: dict[str, int] = {}

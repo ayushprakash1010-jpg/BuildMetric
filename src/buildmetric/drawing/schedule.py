@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 import re
 import statistics
+from collections.abc import Iterable
 
 from buildmetric.drawing.models import Schedule, ScheduleRow
 from buildmetric.drawing.patterns import NONE_RE, NUMBER_RE, is_tag, kind_for_tag, parse_size
@@ -18,7 +19,18 @@ from buildmetric.model.enums import OpeningKind
 
 _HEADING_RE = re.compile(r"SCHEDULE", re.IGNORECASE)
 _SUBJECT_RE = re.compile(r"DOOR|WINDOW|OPENING|JOINERY|VENTILATOR", re.IGNORECASE)
-_HEIGHT_FIRST_RE = re.compile(r"\bH\s*[Xx×]\s*W\b")
+_H, _W = r"H(?:EIGHT|T\.?)?", r"W(?:IDTH|D\.?)?"
+_HEIGHT_FIRST_RE = re.compile(rf"\b{_H}\s*[X×]\s*{_W}(?![A-Z])", re.IGNORECASE)
+_WIDTH_FIRST_RE = re.compile(rf"\b{_W}\s*[X×]\s*{_H}(?![A-Z])", re.IGNORECASE)
+
+
+def height_first(texts: Iterable[str]) -> bool | None:
+    """Whether the size headings among ``texts`` write the height first ("H X W"): False for
+    "W X H", None when no heading says (or they disagree), so that nobody has to guess."""
+    texts = list(texts)
+    high = any(_HEIGHT_FIRST_RE.search(t) for t in texts)
+    wide = any(_WIDTH_FIRST_RE.search(t) for t in texts)
+    return None if high == wide else high
 
 
 def find_schedules(spans: list[Span]) -> list[Schedule]:
@@ -82,7 +94,7 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
         and not NUMBER_RE.fullmatch(s.text)
     ]
     headers = _connected(band, kept[0][0].x0, 6 * unit)
-    height_first = any(_HEIGHT_FIRST_RE.search(h.text) for h in headers)
+    high_first = bool(height_first(h.text for h in headers))
     sill_col = _column(headers, "SILL")
     lintel_col = _column(headers, "LINTEL")
     separate = kept[0][1] is None
@@ -98,7 +110,7 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
         cells: list[Span] = []
         if size is not None:
             a, b = parse_size(size.text) or (0, 0)
-            width, height = (b, a) if height_first else (a, b)
+            width, height = (b, a) if high_first else (a, b)
             cells.append(size)
         else:
             width_cell = _cell(region, headers, width_col, band)
@@ -118,7 +130,7 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
         heading=heading.text,
         bbox=(x0, y0, x1, y1),
         rows=out_rows,
-        height_first=height_first,
+        height_first=high_first,
     )
 
 

@@ -33,6 +33,28 @@ p.hint { color: var(--muted); margin: 4px 0 12px; max-width: 80ch; }
 .tabs[hidden] { display: none; }
 .tabs a { color: #c9d6e3; padding: 8px 10px; text-decoration: none; white-space: nowrap; }
 .tabs a.active { color: #fff; box-shadow: inset 0 -3px 0 #6fb1ff; }
+.tabs.stages a { display: inline-flex; align-items: center; gap: 6px; }
+.stage-no { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; border: 1px solid currentColor; font-size: 11px; font-weight: 600; }
+.tabs.stages a.active .stage-no { background: #6fb1ff; border-color: #6fb1ff; color: #13293f; }
+.tabs a:focus-visible, .subtabs a:focus-visible { outline: 2px solid #6fb1ff; outline-offset: -2px; }
+.subtabs { display: flex; gap: 2px; padding: 0 16px; background: #eef2f6; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; }
+.subtabs[hidden], .subtabs a[hidden] { display: none; }
+.subtabs a { color: var(--muted); padding: 7px 10px; text-decoration: none; white-space: nowrap; font-size: 13px; }
+.subtabs a.active { color: var(--ink); font-weight: 600; box-shadow: inset 0 -3px 0 var(--accent); }
+.undo-button { font-size: 12px; padding: 3px 9px; background: transparent; color: #c9d6e3; border-color: #4d6680; white-space: nowrap; }
+.undo-button:hover { color: #fff; border-color: #c9d6e3; }
+.undo-button[hidden] { display: none; }
+.toasts { position: fixed; left: 16px; bottom: 16px; z-index: 20; display: flex; flex-direction: column; gap: 6px; max-width: min(520px, calc(100vw - 32px)); pointer-events: none; }
+.toast { pointer-events: auto; display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 5px; background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--warn); box-shadow: 0 2px 10px rgba(0,0,0,.18); }
+.toast-info { border-left-color: var(--ok); }
+.toast-error { border-left-color: var(--bad); }
+.toast-text { flex: 1; white-space: pre-line; }
+.toast-close { border: 0; background: transparent; padding: 0 4px; font-size: 16px; line-height: 1; }
+.asks { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 21; width: min(560px, calc(100vw - 32px)); }
+.ask { margin: 6px 0; padding: 8px 10px; background: #fffaf0; border: 1px solid #e3c88f; border-radius: 5px; max-width: 70ch; white-space: normal; }
+.asks .ask { box-shadow: 0 2px 10px rgba(0,0,0,.18); }
+.ask-text { margin: 0 0 6px; white-space: pre-line; color: var(--ink); }
+.ask-input { width: 100%; margin-bottom: 6px; }
 .save-state { margin-left: auto; color: #c9d6e3; font-size: 12px; white-space: nowrap; }
 .settings-link { color: #c9d6e3; text-decoration: none; font-size: 13px; padding: 8px 4px; white-space: nowrap; }
 .settings-link.active { color: #fff; box-shadow: inset 0 -3px 0 #6fb1ff; }
@@ -56,6 +78,14 @@ main { padding: 16px; }
 .problems { background: #fff4e5; border-bottom: 1px solid #f0d7b0; padding: 8px 16px; font-size: 13px; }
 .problems summary { cursor: pointer; font-weight: 600; color: var(--warn); }
 .problems ul { margin: 6px 0 0; padding-left: 20px; max-height: 180px; overflow: auto; }
+.project-guide { background: #f8fafc; border-bottom: 1px solid var(--line); padding: 6px 16px; font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.project-guide[hidden] { display: none; }
+.project-guide .guide-step { color: var(--ink); font-weight: 600; }
+.project-guide .guide-ready { color: var(--ok); font-weight: 600; }
+.project-guide .guide-wait { color: var(--muted); font-style: italic; }
+.takeoff-filter { align-items: flex-end; margin: 6px 0 8px; }
+.takeoff-filter .takeoff-count { align-self: center; }
+.apply-inline { margin-top: 8px; padding: 8px 10px; background: #f8fafc; border: 1px solid var(--line); border-radius: 4px; display: flex; flex-direction: column; gap: 6px; }
 .demo-banner { background: #fff4e5; border-bottom: 1px solid #f0d7b0; color: #663d00; padding: 7px 16px; font-size: 13px; }
 .demo-banner[hidden] { display: none; }
 .demo-note { background: #fff4e5; border: 1px solid #f0d7b0; color: #663d00; border-radius: 4px; padding: 6px 10px; margin: 6px 0 10px; font-size: 13px; max-width: 90ch; }
@@ -96,6 +126,12 @@ tr.sub td { background: #fafbfc; }
 .prov { font-size: 10px; color: var(--muted); }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+/* The home page's four steps: open while there is nothing yet, folded away after. */
+.howto-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 8px 0 0; padding: 0; list-style: none; counter-reset: howto; }
+.howto-steps li { counter-increment: howto; display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 12px; }
+.howto-steps li strong::before { content: counter(howto) ". "; color: var(--accent); }
+.howto-steps li span { color: var(--muted); }
+details.howto > summary { cursor: pointer; font-weight: 600; }
 .card { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 12px; cursor: pointer; }
 .card:hover { border-color: var(--accent); }
 .card .when { color: var(--muted); font-size: 12px; }
@@ -199,3 +235,46 @@ p.notice { background: #eaf4ec; border: 1px solid #b9dcc0; padding: 6px 10px; bo
 table.edit td.to-check { max-width: 44ch; }
 table.amounts td.num { white-space: nowrap; }
 tr.lapsed td { background: #ffe699; }
+
+/* What the AI proposes: its place cut out of the drawing beside each proposal. */
+table.ai-proposals td { padding: 8px 6px; }
+td.ai-crop-cell { width: 210px; }
+svg.ai-crop { width: 200px; height: 120px; display: block; background: #e9edf1; border: 1px solid var(--line); border-radius: 4px; }
+
+/* The copilot: a drawer beside the page, open across the tabs. */
+/* The launcher floats at the bottom right, so the top bar keeps its width at every size. */
+.copilot-toggle { position: fixed; right: 16px; bottom: 16px; z-index: 9; background: var(--accent); color: #fff; border: 0; border-radius: 18px; padding: 8px 16px; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+.copilot-toggle:hover { background: #174a78; }
+.copilot-toggle[hidden] { display: none; }
+.copilot { position: fixed; top: var(--topbar-height, 48px); right: 0; bottom: 0; width: min(440px, 100vw); background: var(--panel); border-left: 1px solid var(--line); display: flex; flex-direction: column; z-index: 9; box-shadow: -2px 0 8px rgba(0,0,0,.06); }
+.copilot[hidden] { display: none; }
+body.with-copilot main { margin-right: min(440px, 100vw); }
+.copilot header { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+.copilot header h2 { margin: 0; font-size: 16px; flex: 0 0 auto; }
+.copilot header select { flex: 1 1 0; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.copilot header button { flex: 0 0 auto; }
+.copilot .cp-turns { flex: 1; overflow-y: auto; padding: 8px 12px; }
+.copilot .cp-turn { border-bottom: 1px solid var(--line); padding: 8px 0 12px; }
+.copilot .cp-q { font-weight: 600; margin: 0 0 6px; white-space: pre-wrap; }
+.copilot .cp-a { margin: 0 0 6px; white-space: pre-wrap; }
+.copilot .cp-meta { color: var(--muted); font-size: 12px; margin: 4px 0; }
+.copilot .cp-cites { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+.copilot .cp-cites button { font-size: 12px; padding: 1px 6px; }
+.copilot .cp-table { max-height: 30vh; overflow: auto; margin: 6px 0; font-size: 12px; }
+.copilot .cp-table table { width: 100%; }
+.copilot .cp-change { border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; margin: 6px 0; }
+.copilot .cp-change.applied { border-color: #b9dcc0; background: #f1f8f2; }
+.copilot .cp-change.dismissed, .copilot .cp-change.refused { opacity: .7; }
+.copilot .cp-entries { margin: 4px 0 4px 18px; padding: 0; max-height: 180px; overflow: auto; }
+.copilot .cp-entries li { margin: 1px 0; }
+.copilot form { border-top: 1px solid var(--line); padding: 8px 12px; display: flex; flex-direction: column; gap: 6px; }
+.copilot textarea { width: 100%; min-height: 56px; resize: vertical; font: inherit; }
+@media (max-width: 900px) { body.with-copilot main { margin-right: 0; } }
+
+/* The room finish grid: room names by finish kinds; what memory or the AI proposes is grey. */
+.finish-grid td { min-width: 110px; }
+.finish-grid select { max-width: 150px; }
+.finish-grid .proposed { color: var(--grey); font-style: italic; font-size: 12px; display: block; margin-top: 2px; }
+.finish-grid .proposed.differs { color: var(--warn); font-style: normal; }
+.finish-grid .mixed { color: var(--warn); font-size: 12px; }
+.finish-grid th .small { margin-top: 4px; }

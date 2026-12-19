@@ -53,6 +53,9 @@ class Provenance(StrEnum):
     PARAMETER = "PARAMETER"
     RULE_DEFAULT = "RULE_DEFAULT"
     AI_INFERRED = "AI_INFERRED"
+    #: Proposed from a consultant's memory (what people accepted on earlier projects) and
+    #: accepted by a person; it keeps a review note until checked on this project.
+    MEMORY = "MEMORY"
 
 
 class Unit(StrEnum):

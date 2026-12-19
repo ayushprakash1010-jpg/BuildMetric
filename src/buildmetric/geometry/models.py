@@ -16,12 +16,22 @@ Point = tuple[float, float]
 #: Page points: a click this close to an opening or wall picks it (about 50 mm at 1:100).
 PICK_PT = 1.5
 
+
+def _absent(value: object) -> bool:
+    """Fields added later are left out of a reading while unset, so a reading made before them
+    keeps its fingerprint (``DrawingExtraction.fingerprint``)."""
+    return value is None
+
+
 _Finite = Annotated[float, Field(allow_inf_nan=False)]
 _PagePoint = tuple[_Finite, _Finite]
 _PageBox = tuple[_Finite, _Finite, _Finite, _Finite]
 #: Points of the shapes an edit applies to (one click each; several to change several at once).
 _Targets = Annotated[list[_PagePoint], Field(min_length=1, max_length=500)]
 _Name = Annotated[str, Field(min_length=1, max_length=80, pattern=r"\S")]
+#: What is still to be checked about an edit (one accepted from an AI proposal): it goes on the
+#: model entry the edit makes, as its ``review_note``. None: the person's own reading.
+_Note = Annotated[str, Field(min_length=1, max_length=400, pattern=r"\S")]
 _Tag = Annotated[
     str, Field(min_length=1, max_length=20, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ._'/-]*$")
 ]
@@ -40,6 +50,7 @@ class NameSpace(_Edit):
     action: Literal["name_space"] = "name_space"
     at: _Targets
     name: _Name
+    review_note: _Note | None = None
 
 
 class SpaceKind(_Edit):
@@ -60,6 +71,7 @@ class TagOpening(_Edit):
     at: _Targets
     tag: _Tag
     like: _Tag | None = None
+    review_note: _Note | None = None
 
 
 class RemoveOpening(_Edit):
@@ -108,12 +120,14 @@ class AddRoom(_Edit):
 
 
 class TagStructure(_Edit):
-    """Give structural members (footings, columns, beams or slabs) at these points a mark."""
+    """Give structural members (footings, columns, beams or slabs) at these points a mark.
+    ``review_note``: see ``NameSpace.review_note`` (the members drafted carry it)."""
 
     action: Literal["tag_structure"] = "tag_structure"
     element: Literal["footing", "column", "beam", "slab"]
     at: _Targets
     tag: _Tag
+    review_note: _Note | None = None
 
 
 class RemoveStructure(_Edit):
@@ -193,6 +207,9 @@ class WallGeom(BaseModel):
     description: str
     openings: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    #: On a plan read turned (``FloorGeometry.turn_deg``): the wall's outline on the page,
+    #: closed; ``bbox`` is the box round it.
+    outline: list[tuple[float, float]] | None = Field(default=None, exclude_if=_absent)
 
 
 class SpaceGeom(BaseModel):
@@ -225,6 +242,8 @@ class SpaceGeom(BaseModel):
     #: room; not_room (a shaft, a void: inside the building, not measured); open (a duct or
     #: light well open to the sky: its walls' faces are external). Set by a person.
     kind: Literal["room", "not_room", "open"] = "room"
+    #: What is still to be checked about its name (see ``NameSpace.review_note``).
+    review_note: str | None = None
     notes: list[str] = Field(default_factory=list)
 
 
@@ -239,7 +258,11 @@ class OpeningGeom(BaseModel):
     wall: str | None
     #: Space ids on either side; one entry for an opening in an external wall.
     spaces: list[str]
+    #: What is still to be checked about its tag (see ``TagOpening.review_note``).
+    review_note: str | None = None
     notes: list[str] = Field(default_factory=list)
+    #: On a plan read turned: the opening's outline on the page (see ``WallGeom.outline``).
+    outline: list[tuple[float, float]] | None = Field(default=None, exclude_if=_absent)
 
 
 class GridLine(BaseModel):
@@ -291,6 +314,9 @@ class FloorGeometry(BaseModel):
     #: Openings a person removed (page points): left out before the spaces were closed.
     removed_openings: list[Box] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
+    #: Degrees the page was turned by to read a plan drawn at an angle (``drawing/rotation.py``);
+    #: None for a plan read as drawn. Positions are on the page either way.
+    turn_deg: float | None = Field(default=None, exclude_if=_absent)
 
 
 class FootingGeom(BaseModel):
@@ -305,6 +331,8 @@ class FootingGeom(BaseModel):
     tag: str | None = None
     layer: str = ""
     notes: list[str] = Field(default_factory=list)
+    #: What is still to be checked about its mark (see ``TagStructure.review_note``).
+    review_note: str | None = None
 
 
 class ColumnGeom(BaseModel):
@@ -320,6 +348,8 @@ class ColumnGeom(BaseModel):
     #: Found as a small closed square on a wall layer (no column layer has any).
     on_wall_layer: bool = False
     notes: list[str] = Field(default_factory=list)
+    #: What is still to be checked about its mark (see ``TagStructure.review_note``).
+    review_note: str | None = None
 
 
 class SlabOpeningGeom(BaseModel):
@@ -349,6 +379,8 @@ class BeamGeom(BaseModel):
     #: True when read from a single centre line rather than two parallel face lines.
     centreline: bool = False
     notes: list[str] = Field(default_factory=list)
+    #: What is still to be checked about its mark (see ``TagStructure.review_note``).
+    review_note: str | None = None
 
 
 class SlabGeom(BaseModel):
@@ -365,6 +397,8 @@ class SlabGeom(BaseModel):
     rectangular: bool = True
     openings: list[SlabOpeningGeom] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+    #: What is still to be checked about its mark (see ``TagStructure.review_note``).
+    review_note: str | None = None
 
 
 class StructureGeometry(BaseModel):

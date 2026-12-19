@@ -356,7 +356,7 @@ def test_with_sign_in_off_only_this_computer_is_answered(tmp_path):
     for address in ("127.0.0.1", "::1"):
         assert TestClient(app, client=(address, 1)).get("/api/projects").status_code == 200
     remote = TestClient(app, client=("192.168.1.20", 1))
-    for path in ("/api/projects", "/", "/app.js", "/api/about"):
+    for path in ("/api/projects", "/", "/app.js", "/js/router.js", "/api/about"):
         response = remote.get(path)
         assert response.status_code == 403, path
         assert "only this computer" in response.json()["detail"]
@@ -408,7 +408,7 @@ def test_signing_in_from_another_site_is_refused(app):
 def test_the_login_screen_and_notices_open_before_signing_in(app):
     _add(app, "olive", "owner")
     client = TestClient(app)
-    for path in ("/", "/index.html", "/app.js", "/app.css", "/api/about"):
+    for path in ("/", "/index.html", "/app.js", "/js/account.js", "/app.css", "/api/about"):
         assert client.get(path).status_code == 200, path
     assert "AGPL" in client.get("/api/about/licences/pymupdf").text
     assert client.get("/api/auth/session").json() == {"auth": "required", "user": None}
@@ -498,6 +498,8 @@ MATRIX = [
     ("GET", "/api/profiles", None, {OWN, EST, REV}),
     ("GET", "/api/projects", None, {OWN, EST, REV}),
     ("GET", "/api/estimates", None, {OWN, EST, REV}),
+    ("POST", "/api/samples/project", None, {OWN, EST}),
+    ("POST", "/api/samples/estimate", None, {OWN, EST}),
     ("POST", "/api/projects", {"name": "Another"}, {OWN, EST}),
     ("GET", "/api/projects/{pid}", None, {OWN, EST, REV}),
     ("GET", "/api/projects/{pid}/model.yaml", None, {OWN, EST, REV}),
@@ -514,7 +516,44 @@ MATRIX = [
     ("DELETE", "/api/projects/{pid}/ruleset", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/history/20260101T000000-000-x/restore", None, {OWN, EST}),
     ("POST", "/api/projects/{pid}/boq/import", None, {OWN, EST}),
+    ("GET", "/api/projects/{pid}/ai", None, {OWN, EST, REV}),
+    ("GET", "/api/projects/{pid}/ai/plan", None, {OWN, EST, REV}),
+    ("PUT", "/api/projects/{pid}/ai/consent", {"allowed": True}, {OWN}),
+    ("PUT", "/api/projects/{pid}/ai/client-data", {"client_data": False}, {OWN}),
     ("POST", "/api/projects/{pid}/ai/finishes", None, {OWN, EST}),
+    ("POST", "/api/projects/{pid}/ai/prepare", None, {OWN, EST}),
+    ("POST", "/api/projects/{pid}/ai/stop", None, {OWN, EST}),
+    ("POST", "/api/projects/{pid}/ai/decide", {"keys": ["x"], "accept": True}, {OWN, EST}),
+    ("PUT", "/api/projects/{pid}/ai/scans/D1", {"looked": False}, {OWN, EST}),
+    ("GET", "/api/projects/{pid}/check", None, {OWN, EST, REV}),
+    ("GET", "/api/projects/{pid}/check/plan", None, {OWN, EST, REV}),
+    ("POST", "/api/projects/{pid}/check/ai", None, {OWN, EST}),
+    ("POST", "/api/projects/{pid}/check/ai/resume", None, {OWN, EST}),
+    ("PUT", "/api/projects/{pid}/check/seen", {"keys": ["x"], "seen": True}, {OWN, REV}),
+    ("POST", "/api/projects/{pid}/check/fix", {"key": "x", "action": "open_ruleset"}, {OWN, EST}),
+    ("GET", "/api/projects/{pid}/copilot", None, {OWN, EST, REV}),
+    ("GET", "/api/projects/{pid}/copilot/20260101T000000000000-abcdef", None, {OWN, EST, REV}),
+    ("POST", "/api/projects/{pid}/copilot", {"question": "Which rooms?"}, {OWN, EST}),
+    (
+        "POST",
+        "/api/projects/{pid}/copilot/20260101T000000000000-abcdef/decide",
+        {"keys": ["x"], "apply": True},
+        {OWN, EST},
+    ),
+    ("GET", "/api/memory", None, {OWN, EST, REV}),
+    ("GET", "/api/memory/c-0000000000", None, {OWN, EST, REV}),
+    ("PATCH", "/api/memory/c-0000000000", {"name": "Renamed"}, {OWN}),
+    ("DELETE", "/api/memory/c-0000000000", None, {OWN}),
+    ("POST", "/api/memory/c-0000000000/forget", {"keys": ["x"]}, {OWN}),
+    ("GET", "/api/projects/{pid}/memory", None, {OWN, EST, REV}),
+    ("PUT", "/api/projects/{pid}/memory/consultant", {"consultant": None}, {OWN, EST}),
+    (
+        "POST",
+        "/api/projects/{pid}/memory/remember",
+        {"keys": ["x"], "name": "Synthetic Architects"},
+        {OWN, EST},
+    ),
+    ("POST", "/api/projects/{pid}/memory/decide", {"keys": ["x"], "accept": True}, {OWN, EST}),
     ("POST", "/api/projects/{pid}/review", {"fingerprints": []}, {OWN, REV}),
     ("POST", "/api/projects/{pid}/ruleset/withdraw", None, {OWN, REV}),
     (
@@ -533,6 +572,12 @@ MATRIX = [
     ("PUT", "/api/estimates/{eid}", "ESTIMATE", {OWN, EST}),
     ("POST", "/api/estimates/{eid}/agreement/seed", None, {OWN, EST}),
     ("POST", "/api/estimates/{eid}/baselines", {"label": "Tender"}, {OWN, EST}),
+    ("GET", "/api/estimates/{eid}/ai", None, {OWN, EST, REV}),
+    ("GET", "/api/estimates/{eid}/ai/plan", None, {OWN, EST, REV}),
+    ("POST", "/api/estimates/{eid}/ai/prepare", None, {OWN, EST}),
+    ("POST", "/api/estimates/{eid}/ai/check", None, {OWN, EST}),
+    ("POST", "/api/estimates/{eid}/ai/stop", None, {OWN, EST}),
+    ("PUT", "/api/estimates/{eid}/consultant", {"consultant": None}, {OWN, EST}),
     ("GET", "/api/settings", None, {OWN}),
     ("GET", "/api/users", None, {OWN}),
     ("GET", "/api/users/activity", None, {OWN}),
@@ -573,13 +618,32 @@ def test_what_each_role_may_do(team):
     assert set(auth.PERMISSIONS) - {"signed_in"} <= checked | {"signed_in"}
 
 
+def test_a_sample_is_given_to_the_person_who_made_it(team):
+    """The samples are made as any project or estimate: given to the one who made them, and to
+    nobody else."""
+    esha, ravi = team["esha"], team["ravi"]
+    pid = esha.post("/api/samples/project").json()["id"]
+    assert esha.post(f"/api/projects/{pid}/takeoff").status_code == 200
+    sample = esha.post("/api/samples/estimate").json()
+    eid = sample["meta"]["id"]
+    assert esha.post(f"/api/estimates/{eid}/takeoff").status_code == 200
+    assert {p["id"] for p in esha.get("/api/projects").json()} == {pid, *sample["projects"]}
+    # The reviewer may not make one, and sees none of these.
+    assert ravi.post("/api/samples/project").status_code == 403
+    assert ravi.get(f"/api/projects/{pid}").status_code == 404
+    assert ravi.get(f"/api/estimates/{eid}").status_code == 404
+    audit = esha.get(f"/api/projects/{pid}/audit").json()
+    assert {line["by"] for line in audit} == {"esha"}
+
+
 def test_the_permission_table_is_the_plan(team):
     """The roles of the plan signed off for M10e, written out again."""
     expected = {
         "owner": {
             "signed_in", "project.create", "project.read", "project.edit", "project.ai",
-            "project.verify", "project.confirm", "project.baseline", "estimate.create",
-            "estimate.read", "estimate.edit", "estimate.baseline", "users", "settings",
+            "project.ai_consent", "project.verify", "project.confirm", "project.baseline",
+            "estimate.create", "estimate.read", "estimate.edit", "estimate.baseline", "users",
+            "settings",
         },
         "estimator": {
             "signed_in", "project.create", "project.read", "project.edit", "project.ai",
@@ -681,6 +745,41 @@ def test_an_estimate_names_only_projects_its_maker_may_open(team):
 # -- who did what ------------------------------------------------------------------------------
 
 
+def test_a_consultants_memory_names_only_projects_the_person_may_open(team):
+    """Everyone signed in sees a consultant's conventions (the firm's); the projects they came
+    from are named only to those who may open them."""
+    olive, esha = team["olive"], team["esha"]
+    mine, other = _project(olive, "Given"), _project(olive, "Not given")
+    _grant(olive, EST, projects=[mine])
+    model = olive.get(f"/api/projects/{mine}").json()["model"]
+    model["boq_items"] = [
+        {"code": "1", "description": "Tile flooring", "unit": "Sqm", "calculator": "flooring",
+         "finish": "tile"}
+    ]  # fmt: skip
+    mid = None
+    for pid in (mine, other):
+        assert olive.put(f"/api/projects/{pid}/model", json=model).status_code == 200
+        keys = [c["key"] for c in olive.get(f"/api/projects/{pid}/memory").json()["candidates"]]
+        body = {"keys": keys, "consultant": mid, "name": None if mid else "Synthetic Firm"}
+        mid = olive.post(f"/api/projects/{pid}/memory/remember", json=body).json()["done"][
+            "consultant"
+        ]
+    shown = esha.get(f"/api/memory/{mid}").json()
+    (item,) = next(k for k in shown["kinds"] if k["kind"] == "boq_item")["conventions"]
+    (variant,) = item["variants"]
+    assert sorted((s["name"], s["project"], s["by"]) for s in variant["sources"]) == [
+        ("Given", mine, "olive"),
+        ("another project", None, None),
+    ]
+    assert shown["projects"] == [{"id": mine, "name": "Given"}]
+    assert esha.delete(f"/api/memory/{mid}").status_code == 403  # owners only
+    assert olive.get(f"/api/memory/{mid}").json()["projects"] == [
+        {"id": mine, "name": "Given"},
+        {"id": other, "name": "Not given"},
+    ]
+    assert team["ravi"].get(f"/api/projects/{other}/memory").status_code == 404
+
+
 def test_who_verified_a_line_is_recorded(team):
     olive, ravi = team["olive"], team["ravi"]
     pid = _project(olive)
@@ -720,7 +819,7 @@ def test_every_audit_line_says_who_when_signed_in(team):
         ("project created", "esha"),
     ]
     # The rule set says who vouches for it; the audit line, who recorded it.
-    assert audit[0]["detail"] == ["india_pwd_default@0.8.0 by A. Engineer, EE on 2026-12-09"]
+    assert audit[0]["detail"] == ["india_pwd_default@0.9.0 by A. Engineer, EE on 2026-12-09"]
 
 
 def test_audit_lines_are_as_before_with_sign_in_off(tmp_path):

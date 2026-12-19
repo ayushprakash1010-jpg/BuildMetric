@@ -1,0 +1,169 @@
+"""Review notes on what a line was measured from (``takeoff/doubts.py``): the line needs review
+with the note, and no quantity changes."""
+
+from decimal import Decimal
+
+import pytest
+
+from buildmetric.app.review import apply_review, fingerprint, record
+from buildmetric.model.enums import Status
+from tests.helpers import (
+    item,
+    item_result,
+    level,
+    make_model,
+    opening,
+    opening_type,
+    room,
+    rules,
+    takeoff,
+    wall,
+)
+
+NOTE = "Name read by AI: check it."
+
+
+def _model(**notes):
+    """Two rooms alike with a door, a window between neither, and a wall."""
+
+    def noted(key):
+        return {"review_note": notes[key]} if key in notes else {}
+
+    return make_model(
+        levels=[level(**noted("level"))],
+        rooms=[
+            room("R1", finishes={"flooring": "tile", "wall_plaster": "cp"}, **noted("R1")),
+            room("R2", finishes={"flooring": "tile", "wall_plaster": "cp"}, **noted("R2")),
+            room(
+                "R3",
+                name="Hall",
+                plaster_height_mm=2700,
+                finishes={"wall_plaster": "cp"},
+                **noted("R3"),
+            ),
+        ],
+        opening_types=[
+            opening_type("W1", "window", 2000, 1500, 900, **noted("W1")),
+            opening_type("V1", "ventilator", 300, 300, 2100, **noted("V1")),
+        ],
+        openings=[
+            opening("O1", "W1", spaces=["R1"], wall="W-1", **noted("O1")),
+            opening("O2", "V1", spaces=["R1"], wall="W-1"),
+        ],
+        walls=[wall("W-1", 4000, 230, **noted("W-1"))],
+        items=[
+            item("1", "flooring", finish="tile", **noted("item")),
+            item("2", "wall_plaster", finish="cp"),
+            item("3", "brickwork", "Cum"),
+        ],
+    )
+
+
+def _noted_lines(result, code):
+    return [
+        (ln.description or ln.location, ln.status)
+        for ln in item_result(result, code).lines
+        if any(NOTE in n for n in ln.notes)
+    ]
+
+
+def test_a_note_never_changes_a_quantity_and_marks_only_its_lines():
+    plain, marked = takeoff(_model()), takeoff(_model(R2=NOTE))
+    for a, b in zip(plain.items, marked.items, strict=True):
+        assert a.total == b.total
+        assert [ln.quantity for ln in a.lines] == [ln.quantity for ln in b.lines]
+    # R1 and R2 are alike and merged into one line, 2 x 3.600 x 3.200 = 23.04: noted as a whole.
+    (floor,) = item_result(marked, "1").lines
+    assert (floor.nos, floor.quantity) == (Decimal(2), Decimal("23.04"))
+    assert floor.status == Status.NEEDS_REVIEW
+    assert floor.notes[-1] == f"R2: {NOTE}"
+    assert item_result(plain, "1").lines[0].status == Status.CALCULATED
+    assert not _noted_lines(marked, "3")  # the wall has nothing to do with the room's name
+    (issue,) = [i for i in marked.issues if i.code == "REVIEW_NOTES_OPEN"]
+    assert issue.entities == ["R2"] and "1 room(s)" in issue.message
+    assert not [i for i in plain.issues if i.code == "REVIEW_NOTES_OPEN"]
+
+
+def test_a_noted_opening_type_marks_every_line_its_size_enters():
+    marked = takeoff(_model(W1=NOTE))
+    # Plaster of R1: the deduction of W1; brickwork: the deduction of W1. The walls themselves
+    # do not depend on the window's size.
+    assert [s for _, s in _noted_lines(marked, "2")] == [Status.NEEDS_REVIEW]
+    assert [s for _, s in _noted_lines(marked, "3")] == [Status.NEEDS_REVIEW]
+    assert _noted_lines(marked, "1") == []
+    # A ventilator of 0.09 m2 is too small to deduct: no line shows it, the issue still does.
+    small = takeoff(_model(V1=NOTE))
+    assert _noted_lines(small, "2") == []
+    (issue,) = [i for i in small.issues if i.code == "REVIEW_NOTES_OPEN"]
+    assert issue.entities == ["V1"]
+
+
+def test_a_level_note_marks_only_lines_measured_with_the_levels_height():
+    marked = takeoff(_model(level=NOTE))
+    plaster = item_result(marked, "2").lines
+    # R3 gives its own plaster height (2700): its lines do not rest on the level's.
+    assert {ln.status for ln in plaster if ln.sources == ["R3"]} == {Status.CALCULATED}
+    assert all(
+        ln.status == Status.NEEDS_REVIEW and ln.notes[-1] == f"Level GF: {NOTE}"
+        for ln in plaster
+        if "R3" not in ln.sources
+    )
+    assert _noted_lines(marked, "1") == []  # a floor has no height
+    assert len(_noted_lines(marked, "3")) == len(item_result(marked, "3").lines)
+
+
+def test_a_noted_item_marks_all_its_lines_and_the_items_derived_from_it():
+    data = _model(item=NOTE).model_dump(mode="json")
+    data["boq_items"].append(
+        item("4", "derived", derived=[{"description": "Bedding", "level": "GF", "from_item": "1"}])
+    )
+    result = takeoff(type(_model()).model_validate(data))
+    (floor,) = item_result(result, "1").lines
+    assert (floor.status, floor.notes[-1]) == (Status.NEEDS_REVIEW, f"Item 1: {NOTE}")
+    (bedding,) = item_result(result, "4").lines
+    assert bedding.status == Status.NEEDS_REVIEW  # its source has a line to review
+    assert bedding.quantity == floor.quantity
+
+
+def test_bars_cut_to_a_columns_storey_height_take_the_levels_note():
+    def model(**column):
+        return make_model(
+            levels=[level(storey_height_mm=3000, review_note=NOTE)],
+            column_types=[{"tag": "C1", "width_mm": 300, "depth_mm": 450}],
+            columns=[{"id": "K1", "type": "C1", "level": "GF", "count": 2, **column}],
+            bar_groups=[
+                {
+                    "id": "B1",
+                    "level": "GF",
+                    "member": "K1",
+                    "mark": "main",
+                    "dia_mm": 16,
+                    "shape": "straight",
+                    "from_member": {"along": "height"},
+                    "per_member": 4,
+                }
+            ],
+            items=[item("9", "reinforcement", "Kg")],
+        )
+
+    (line,) = item_result(takeoff(model()), "9").lines
+    assert line.status == Status.NEEDS_REVIEW and f"Level GF: {NOTE}" in line.notes
+    (line,) = item_result(takeoff(model(height_mm=3000)), "9").lines
+    assert line.status == Status.CALCULATED
+
+
+def test_clearing_a_note_keeps_verifications_and_a_verified_line_stays_verified():
+    noted_result, plain = takeoff(_model(R1=NOTE)), takeoff(_model())
+    for a, b in zip(noted_result.items, plain.items, strict=True):
+        assert [fingerprint(x) for x in a.lines] == [fingerprint(x) for x in b.lines]
+    review: dict = {}
+    record(review, item_result(noted_result, "1").lines, verified=True)
+    again, lapsed = apply_review(takeoff(_model()), review)
+    assert lapsed == 0 and item_result(again, "1").lines[0].status == Status.VERIFIED
+
+
+@pytest.mark.parametrize("key", ["level", "R1", "W1", "O1", "W-1", "item"])
+def test_every_note_reaches_a_line_or_an_issue_also_with_rounded_totals(key):
+    result = takeoff(_model(**{key: NOTE}), rules({"rounding.round_at": "item_total"}))
+    assert any(i.code == "REVIEW_NOTES_OPEN" for i in result.issues)
+    assert any(_noted_lines(result, code) for code in ("1", "2", "3"))

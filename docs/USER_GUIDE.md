@@ -14,8 +14,8 @@ the workbook.
    only without uv, the `.venv` an earlier `uv sync` made; `BuildMetric.bat doctor` checks the
    setup instead.
 3. The app opens at http://localhost:8765. Projects are kept in the `data` folder on this
-   computer, and nothing is uploaded anywhere. The one exception is the optional AI helper:
-   see the AI helper section below.
+   computer, and nothing is uploaded anywhere. The one exception is the optional AI helper, off
+   for every project until you allow it there: see *Preparing a project with AI* below.
 
 **About** in the top bar shows BuildMetric's version and the licence of every package it runs
 on, each with its full licence texts. One of them, PyMuPDF (which reads the PDF drawings), is
@@ -24,14 +24,71 @@ person or by sharing your screen, asks nothing more. Before anyone else uses it 
 (`--host` other than this computer, a tunnel, a hosted copy) or is given a copy, read
 `LICENSING.md`.
 
+### The home page and the samples
+
+The home page starts with **How it works**: the four steps (drawings, model, takeoff and check,
+verify and export). It is open while there is no project or estimate yet, and folded away after.
+
+**Sample data** makes a new copy of BuildMetric's samples on each click, so you can try every
+step before you have a drawing of your own. Every value in them is invented (synthetic), and they
+come with BuildMetric itself, so they work in any installation:
+
+- **Load sample project** makes a project of a one-storey block. Its floor plan (a layered PDF at
+  1:100) is uploaded, read and applied to level GF, and the level's heights, the rooms' finishes
+  and thirteen BOQ items are filled in. It opens on the **Takeoff** tab, already measured. The
+  **Check** tab and **Export Excel…** work at once. Three lines need review (doors between two
+  floor finishes), none is verified, and the rule set is not confirmed: do those steps yourself to
+  see a workbook to issue.
+- **Load sample estimate** makes an estimate of three sample blocks (a hostel, an annexe and a
+  frame block), each a new project, priced under a sample agreement. It opens on the estimate's
+  **Blocks** tab.
+
+With sign-in on, owners and estimators can load samples, and the samples are given to whoever
+loaded them. Nothing is verified or confirmed for you, and nothing is sent anywhere.
+
+### A project's tabs
+
+A project's tabs are grouped in four stages, in the order of the work, and **More**. The bar at
+the top shows the stages; the row under it, the tabs of the stage open:
+
+| Stage | Tabs |
+|---|---|
+| **1 Drawings** | Drawings |
+| **2 BOQ** | BOQ items, Prepare (AI) |
+| **3 Model** | Rooms, Openings, Walls, Structure, Reinforcement |
+| **4 Takeoff & Check** | Takeoff, Check |
+| **More** | Project settings (levels, the rule set, the model file), Changes, History |
+
+**Prepare (AI)** is in the BOQ stage because it reads both what came before it, the drawings and
+the BOQ, and what it proposes is then reviewed in the Model stage. A stage's link opens the tab of
+it you had open last. Each tab keeps its own address (`#/p/<project>/rooms` and so on), so links
+and bookmarks still open it.
+
+Messages appear for a few seconds at the bottom left (an error stays longer; × closes it). A
+question, such as "Delete this drawing?", is asked beside the button you pressed: answer it there,
+or press Escape to cancel. Nothing waits on a browser popup.
+
+**Undo last change** (top right) goes back to the newest version History keeps (see *History*):
+it names the change and the time, and asks first. History keeps a version before every import,
+drawing applied, accepted suggestion and restore, and one every 10 minutes while you edit, so
+Undo may take back several edits made in those 10 minutes. The model as it was is kept as a
+version too: **Undo last change** again brings it back. Lines you verified whose values change
+are no longer verified, as after any restore. The undo is in the activity list.
+
 ## 1. Create a project and upload drawings
 
 On the **Drawings** tab, upload either of these:
 
 - **A PDF exported from CAD**: vector lines and real text, not a scan. A PDF that keeps the
   CAD layers reads best; one without layers is read from its pens (see below).
-- **A DXF file**: model space is read. If the file states its drawing units, the scale is
-  exact. If not, the scale is worked out from the dimension text.
+- **A DXF file**: model space is drawn and read. If the file states its drawing units, the
+  scale is exact. If not, the scale is worked out from the dimension text. Of the paper space
+  layouts only their text is read (TEXT, MTEXT and block attributes), to fill the title block
+  where model space does not give a field (drawing number, title, revision, and the level the
+  title names); their lines and viewports are never drawn or measured. External references
+  (xrefs) that are not bound hold nothing in the DXF: the Findings and the Check tab name them
+  ("2 external references not bound: bind them in CAD and export again"). Bind them, or open
+  the referenced drawing, and export the DXF again.
 - **A DWG file (optional local converter)**: converted on this computer only if you have installed
   **ODA File Converter** or **GNU LibreDWG** (`dwg2dxf`) and then read like a DXF. BuildMetric
   includes neither program; set `BUILDMETRIC_DWG_CONVERTER` to the program's path (`off` disables
@@ -58,11 +115,22 @@ under **Layers** as "(no layer) ..." and can be given other roles like CAD layer
 Findings start with what was sorted and how many lines went where. When every line has the
 same pen, the reader says so: check the walls closely.
 
+**A plan drawn at an angle.** When most of the wall-layer lines slope, all at one angle (a plan
+set to true north, say), the page is read again turned by that angle, so the walls are square,
+and the walls, rooms and openings found are turned back onto the page: sizes are as read square,
+and the overlays draw each wall and opening by its turned outline. The first Finding says the
+angle. A plan already square is read as it is. Wall lines at several angles (wings set at
+different angles) are not turned: the Findings say so; crop each wing (**region**) and read it on
+its own, one angle per crop. Room labels are read as written, along the plan or square to the
+page. On a turned plan the grid lines are not shown (a wall's description still names its grid),
+lines you draw (boundaries, walls) are taken along the plan's axes, and a room you draw by hand
+is taken as the box round what you drew, square to the plan: check its size.
+
 **Text drawn as lines.** CAD text in SHX fonts is often exported as strokes, not text. The
 reader finds rows of such strokes and marks them on the plan (*text as lines*). If the
 Tesseract OCR program is installed on this computer, it reads them there and its text is
 used like any other: check what it read. Nothing is sent online for this, and the AI helper is
-never used. Without Tesseract, the Findings say how many rows could not be read: re-export the
+not used. Without Tesseract, the Findings say how many rows could not be read: re-export the
 PDF with TrueType fonts or SHX text as text, or install Tesseract (set `BUILDMETRIC_TESSERACT`
 to the program's path if it is not in the usual place; `off` turns OCR off).
 
@@ -314,7 +382,14 @@ The banner at the top lists what is still missing.
     schedule** panel gives the totals by diameter.
 - **Rooms**: the finishes of each room. A finish is a short key, such as `vitrified` or `cp12`,
   that links the room to a BOQ item with the same calculator and key. Use **Set a finish for
-  every room** to fill a whole group at once. An L-shaped room is entered as its bounding
+  every room** to fill a whole group at once, or **Finishes by room name**: a row for each room
+  name, a column for each kind of finish. Choosing a finish in a cell sets it for every room of
+  that name. Where they have none, the cell shows in grey what the consultant memory proposes
+  (choose the consultant on the Prepare tab; nothing is sent), or else what the AI suggested when
+  you pressed **Ask the AI for the empty cells** (one request: the room names and the finish keys
+  and descriptions of the BOQ items). **Accept n** at the head of a column sets that column's grey
+  cells, each room with a review note. A finish a room has is never replaced by a proposal: a
+  different one is shown beside it ("memory says kota"), and stays a suggestion. An L-shaped room is entered as its bounding
   rectangle with **cut-outs**. Check the cut-outs the reader proposes.
 
   A room with wall tiles (a `dado` finish) needs its **Dado ht**, and a room with skirting its
@@ -324,8 +399,11 @@ The banner at the top lists what is still missing.
   structural drawings: the room, the length, the depth below the slab, and the sides exposed
   (2, or 1 for a beam along a wall face). Where the rule set says so, their sides are measured
   with the room's ceiling plaster: Nos = sides × beams × rooms of the row, × length × depth.
-  Their soffits are inside the room's L × B already. A beam in a room with no ceiling plaster
-  finish is reported.
+  Their soffits are inside the room's L × B already. A **ceiling paint** finish (`ceiling_paint`:
+  distemper, whitewash, emulsion on the ceiling) measures the same way, its beam sides by its
+  own rule (`ceiling_paint.measure_beam_sides`, a draft in the supplied rule set that mirrors the
+  plaster's: confirm it with the engineer). A beam in a room with neither a ceiling plaster nor
+  a ceiling paint finish is reported.
 - **Openings and Walls**: check the host wall, the rooms on either side and the wall thickness.
   In the opening types, set **Leaves** to 2 for a double door: items that count leaves use it.
   Walls are measured as brickwork unless you say otherwise. **Set the height or material of
@@ -401,6 +479,18 @@ The banner at the top lists what is still missing.
 
     The filling of the trenches is a derived item: the excavation, less the PCC bed, less the
     footing concrete (group `Footings`). Enter the foundation as a level of its own.
+
+    **Lifts** (optional): where the contract pays an "extra for every additional lift" (CPWD:
+    lifts of 1.5 m), set `excavation.lift_stage_mm` (for example `1500`) in your rule set, with
+    its source (for example "CPWD extra for every additional lift of 1.5 m - confirm clause
+    with engineer"). Each footing's excavation is then one line per stage from the ground down,
+    `Footing (FA), lift 1 (0 to 1.5 m)`, `lift 2 (1.5 to 3 m)`, `lift 3 (3 to 3.4 m)`, in the
+    groups `Footings, lift 1`, `Footings, lift 2`, ... Their depths add up to the footing's
+    depth exactly, and with `round_at: item_total` their volumes to the whole volume; with
+    `round_at: line` each lift is rounded as every line is. The extra-for-lift item is then
+    derived from those groups: factor 1 on lift 2, 2 on lift 3, and so on. The supplied rule
+    set leaves it out: one line per footing, as before (a derived line from group `Footings`
+    finds no such group once lifts are set, and says so).
   - **The frame** (columns, frame beams and slabs) is read from structural drawings too, or
     entered in the **Structure** tab or the model file (see `examples/sample_frame.yaml`):
     - a column schedule, `column_types` (width × depth, or a diameter), and `columns`: a count
@@ -523,6 +613,36 @@ The banner at the top lists what is still missing.
   not derive from one another in a circle. In the workbook the L cell refers to the other
   item's total cell. If that total has lines to review or missing, the derived line is marked
   NEEDS REVIEW; if the group does not exist, MISSING INFO.
+  - **Thickness (mm)** on a derived line is its B, and is allowed only where it changes the
+    unit: a total in Sqm into this item's Cum (m² × m), or a total in Rmt into Sqm (m × m).
+    Any other change is refused, and so is a thickness on a line whose unit does not change.
+    In the workbook B is the thickness and the quantity is `PRODUCT(D:G)` as on every line.
+- **Same as another item** (calculator `same_as`, the **Same as** column): the item measures
+  the lines of the item it names again, line for line, in the same unit: a primer or putty
+  under a paint, a ceiling paint over the ceiling plaster's rooms when the BOQ says so. Each
+  copied line keeps its dimensions, entities and status, and notes "As item 9.". Its
+  **Levels**, extra and derived lines apply as on any item. It is not a second item claiming
+  the same rooms, so no overlap is reported. The item it names must exist, be another item, in
+  the same unit, and not a reinforcement item (steel is billed once by its diameters); items
+  may not copy or derive from one another in a circle.
+- **Common items made from these** (every one a draft until the engineer confirms how the
+  contract measures it):
+  - *PCC 1:4:8 under floors* (sub-base): a derived item in Cum from the flooring item, factor
+    1, **Thickness** the bed's (75 mm: 23.040 m² × 0.075 = 1.728 m³). Floors laid without
+    that flooring (a store, a plinth protection) need their own lines.
+  - *Filling under floors / plinth filling*: as the sub-base, the thickness the filling's depth.
+  - *Anti-termite treatment*: a derived item in Sqm from the flooring (or the plinth area as
+    an extra line), no thickness; the treatment to the trenches as extra lines.
+  - *Damp-proof course*: a derived item in Sqm from an item in Rmt giving the walls' length at
+    plinth (a manual item, or extra lines), **Thickness** the wall's width. Doorways the DPC
+    does not run through are deducted by hand (negative extra lines).
+  - *Roof waterproofing*: extra lines with the roof's plan area (or a derived line, where the
+    engineer accepts another item's total as that area); the upturns at the parapet as extra
+    lines.
+  - *Parapets, chajjas, railings and grills, strip footings*: extra or manual lines (parapets
+    also as external faces; chajjas as slabs). Their corner and junction rules (centre-line
+    lengths of strip footings, parapet corners, chajja returns) are not built in: they wait on
+    the engineer, so each line says how it was worked out.
 - **Levels** of an item: an item measures every level unless its **Levels** column names some,
   such as the work up to plinth level in one item and above it in another. Enter the
   foundation and plinth as levels of their own for this. Extra and derived lines keep the
@@ -532,8 +652,9 @@ The **Show on the drawing** button next to a room or opening shows where it was 
 
 ## 5. Run the takeoff, verify and export
 
-On the **Takeoff** tab, press **Run takeoff**. Each line shows its working (`Nos`, `L`, `B`,
-`H`) and a status:
+The **Takeoff** tab measures the model as saved: an edit not saved yet is saved first, and every
+save measures again, so the quantities shown always follow the latest change (**Run takeoff**
+measures again by hand). Each line shows its working (`Nos`, `L`, `B`, `H`) and a status:
 
 | Status | Meaning |
 |---|---|
@@ -546,8 +667,22 @@ Tick the lines you have checked against the drawing and press **Verify ticked**.
 still CALCULATED can be verified with **Verify all CALCULATED lines**. If a line changes later
 (a size, a count or a rule), its verification lapses and the line has to be checked again.
 
-**Export Excel…** first lists what is still open: unverified lines, NEEDS REVIEW lines and an
-unconfirmed rule set. Then it writes the workbook, with these sheets:
+**Show** lists only the lines of one kind (to look at: MISSING INFO, NEEDS REVIEW and
+UNSUPPORTED; not verified; or one status), opening the items that have them; **Item** lists the
+items whose number or description has the words typed. Each issue below the abstract has buttons
+to where it points: **Item n** opens that item's lines, marked; **Open R2** opens the entry's
+row; ◎ shows it on the drawing. The **Check** tab's findings have the same buttons.
+
+The strip under the tabs says what to do next. Once the model is complete it follows the check
+before issue (the **Check** tab's findings, counted by the server after each save): it says
+**Ready to issue** only when nothing must be fixed, every line with a quantity is verified, the
+rule set is confirmed and no finding is left to check. Setting a finding aside never hides an
+unverified line or an unconfirmed rule set.
+
+**Export Excel…** first shows the same check: what must be fixed, what to check before issuing,
+how many lines are verified and the rule set's status. It is titled **Ready to issue** only as the
+strip says so; otherwise you can still download the workbook (lines not ready are marked as draft
+lines). Then it writes the workbook, with these sheets:
 
 - Summary
 - Measurement: every line, with formulas that recompute the values
@@ -560,10 +695,87 @@ unconfirmed rule set. Then it writes the workbook, with these sheets:
   each was obtained (read from the drawing text or geometry, or entered by you), the drawing and
   page it was read from, and the rules applied
 
+A workbook says whether it is a draft. Until every line with a quantity is verified, no line
+needs review or misses information, there is no error, and the rule set is confirmed, every sheet
+prints with a page header such as `DRAFT: 114 of 114 line(s) not verified · 3 line(s) need review
+· rule set DRAFT_UNCONFIRMED`. The top of the Summary then says **Readiness** (the same open
+points) and **To issue** (what is left to do). Without them, the Summary states only the facts,
+for example `12 of 12 line(s) verified by a reviewer · rule set india_pwd_default@0.9.0 CONFIRMED
+by A. Engineer, EE on 2026-12-18`. BuildMetric never marks a workbook verified on its own: the
+verifications are a reviewer's, and the confirmation is the engineer-in-charge's. An estimate's
+workbook counts all its blocks, and the priced items whose review note is not cleared.
+
+The Measurement sheet prints Sl. No. to Unit, in portrait. A template profile with
+`include_remarks_in_print: true` prints the Ref, Status and Notes columns too, in landscape.
+
 **Marked-up drawing (PDF)** gives the drawing pages the model was read from, with every room,
 wall and opening outlined and labelled with its id and the Refs of the lines that use it (the
 Ref column of the Measurement sheet). Grey labels saying "no line" mark what no BOQ item
 measures. The marks are on their own layer, "BuildMetric markup", which a PDF viewer can hide.
+
+### Check before issue
+
+The **Check** tab (after Takeoff) lists what to look at before the workbook goes out. Its checks
+run each time the tab opens; they cost nothing and send nothing, also with the AI helper off:
+
+- the takeoff: MISSING INFO and NEEDS REVIEW lines (with the notes that say why), the takeoff's
+  own issues, lines not verified yet and verifications that lapsed;
+- the drawings against the model: a drawing not read or not applied, one read again since it was
+  applied (a new revision, a name you gave a room, an accepted schedule row), spaces without a
+  name, openings without a tag or read twice, room labels standing in no closed space, a doubtful
+  scale, footings, columns, beams and slabs without a mark, and a DXF's external references not
+  bound;
+- walls running through columns on the same level: a wall and a column whose places on the
+  drawings overlap by at least 20 mm along the wall and across it. Each finding proposes the
+  deduction line for the brickwork item (Nos -1 x L the length along the wall x B the wall's
+  thickness x H its height, in mm) and adds nothing: whether to deduct is for the rule set and
+  you; add the line on the BOQ item with a review note if it is to be deducted. The walls'
+  drawing and the columns' are set over one another when they are the same page, or by at
+  least two grid lines of each direction named on both (agreeing within 50 mm); otherwise **What
+  was not checked** says so. Columns typed by hand have no place on a drawing and are not
+  compared;
+- values that look like a slip of the keyboard: a skirting of 1000 mm, a dado above the plaster
+  height, a skirting above the dado, a door or window that reaches above its level's plaster
+  height. These are only
+  ranges of what is usual, not measurement rules: a value outside them may be right;
+- the BOQ items' own words: a description that points to another calculator ("skirting" measured
+  by flooring), or says "per cu.m" for an item in Sqm. A combined item ("lintels, beams, plinth
+  beams, girders...") may be measured by any member it names, or by its parts; what an item
+  excludes ("excluding the cost of centering, shuttering...") is not read as what it measures.
+  PCC under floors points to no calculator (none measures a floor sub-base yet);
+- AI proposals still to decide on the Prepare (AI) tab, and what changed since the latest
+  baseline.
+
+Findings come in three groups:
+
+| Group | Meaning |
+|---|---|
+| **Must be fixed** | Lines are left out of the totals, or the takeoff cannot run, until it is fixed. It cannot be set aside. |
+| **Check before issuing** | Look at it: fix it where it points, or set it aside with a note if it is right as it is. |
+| **For information** | Nothing needs doing; worth a look. |
+
+Each finding has buttons to where it is: **Show on drawing**, **Item 1** (its lines in the
+Takeoff tab), **Open R1** (its row), or the tab that holds it. A finding changes nothing by
+itself.
+
+Where the fix is certain and code alone can do it, the finding also offers it, done when you
+press it (with sign-in on, by those who edit the project):
+
+| Finding | Fix |
+|---|---|
+| A drawing read again since it was applied | **Apply again to GF**: as it was applied before. Values set by hand are kept; another drawing's entries on that level are never replaced (then it says so, and you apply it on the Drawings tab). |
+| A drawing not applied, whose title block names a level of the model | **Apply to FF**. |
+| An item's words point to another calculator | **Measure by beam_concrete**, with a review note: its lines stay NEEDS REVIEW until you clear it. Not offered where the calculator needs a finish or a selector the words cannot give (skirting, plaster, openings, brickwork). |
+| A door sill not measured | **Set its sill finish: vitrified**, one button for each flooring finish of the BOQ. |
+| The rule set not confirmed | **Open the rule set to confirm it**: it only opens the panel; a person confirms. |
+
+The project is checked again after each fix.
+
+**Set aside…** asks why the finding is right as it is, and keeps your note and name. A finding set
+aside stays aside only while it is the same: if what it was found on changes, it comes back. With
+sign-in on, owners and reviewers set findings aside. **What was not checked** lists what the
+checks could not look at (a drawing applied before BuildMetric kept a record, an elevation, the
+AI's part when it was not asked), so that "nothing found" is never read as "all is right".
 
 ## 6. History
 
@@ -571,6 +783,7 @@ The **History** tab keeps earlier versions of the project: before every import, 
 drawing applied, before every accepted suggestion, and every 10 minutes while you edit. Press
 **View** to look at a version, or **Restore** to go back to it. The current state is saved
 first, so a restore can itself be undone. The activity list shows what was changed, and when.
+**Undo last change** at the top restores the newest version in one step (see *A project's tabs*).
 
 ## 7. Baselines and changes
 
@@ -617,23 +830,319 @@ uv run buildmetric estimate estimate.yaml -o out/now.xlsx --baseline tender.base
 `baseline` refuses to overwrite a file that exists. With `--baseline`, the workbook gets the
 Changes sheet and the changes of each item are printed.
 
-## AI helper (optional)
+## Preparing a project with AI (optional)
 
-Under **Settings** you can enter a Google Gemini API key. You can get one free from Google AI
-Studio. The key is stored in `data/settings.json` on this computer only. Once it is set, three
-buttons appear:
+The drawing reader reads what it can by itself: walls, spaces, schedules, tags. What it leaves
+open (a room without a name, a door without a tag, a schedule it cannot follow, a BOQ item
+without a calculator) the AI helper can propose. You accept or reject every proposal. The AI
+never computes a quantity.
+
+### Before you use it
+
+1. Under **Settings**, enter a Google Gemini API key. You can get one free from Google AI Studio.
+   It is stored in `data/settings.json` on this computer only. The model is
+   `gemini-3.5-flash-lite`, which fits in the free tier.
+2. On the project's **Prepare (AI)** tab, read *What is sent, and to whom*, then press **Allow AI
+   for this project**. AI is off for every project until you do. With sign-in on, only an owner can
+   allow it. **Withdraw** turns it off again and stops a run that is going on.
+
+**With a free key, Google may use what is sent to improve its products, and people may read it.**
+Allow AI only for drawings you may share in that way. For a client's drawings, get the written
+permission of the design consultant or the owner first.
+
+### The key's tier and a client's real data
+
+Under **Settings**, an owner says which plan the key is on: **Free** (the default) or **Paid:
+billing on** (billing switched on for the key's Google Cloud project). BuildMetric cannot see
+Google's billing, so it goes by what the owner says. Check the plan in Google AI Studio or the
+Google Cloud console before you choose paid. On a free key BuildMetric sends at most 8 requests a
+minute, and when the day's requests are used up it waits until midnight Pacific time. A paid key
+may go faster: set **Requests a minute** (60 if left empty, at most 1000). The model stays
+`gemini-3.5-flash-lite` either way.
+
+On the project's **Prepare (AI)** tab, an owner ticks **This project holds a client's real data**
+for a project made from a real job's drawings or BOQ. While it is ticked and the key is declared
+free, **nothing of the project is sent**. BuildMetric refuses before any request leaves the
+computer, even a question answered before, and says why:
+
+- Prepare is not offered;
+- **Check with AI** and the copilot say why;
+- the AI suggestion buttons are greyed out;
+- a run going on stops;
+- an estimate leaves the project's block out when it prepares or checks its blocks.
+
+To send it, the owner declares the key paid. Declaring paid does not replace the written
+permission above. Unticking the box takes the mark off again. Both are recorded in the project's
+history. The box is not ticked on a new project: tick it before you allow AI for a real job.
+
+What is sent:
+
+- pictures of the parts of a plan with unnamed rooms or untagged openings, twice: as drawn, and
+  with the reader's own marks;
+- a picture of a door and window schedule the reader could not read;
+- on a structural drawing, a picture of each footing, column, beam or slab schedule the reader did
+  not read in full, and pictures of members found without a mark, with our labels on them;
+- of a sheet with no text to read (a scan, or a schedule drawn as lines), a picture of the whole
+  sheet with a lettered grid on it, to find its schedules; then each schedule found, twice;
+- a picture of each other page of an uploaded PDF that is not in the project yet, its title block
+  included;
+- the words of the general notes;
+- the number, unit and description of BOQ items without a calculator; and, from the three
+  buttons below, room names and layer names;
+- only when you press **Check with AI** on the Check tab (see *Checking with AI* below): each BOQ
+  item's number, unit and description, the calculator, finish and selectors that measure it, and
+  **the quantities and line statuses BuildMetric computed for it** (by level); and parts of applied
+  plans with the room names and tags no text on them confirms;
+- only when you ask the **Copilot** a question (see *The copilot* below): an overview of the
+  project (levels, rooms, opening types, BOQ items with their totals and statuses, the counts of
+  the check's findings, the drawings), what your question names (an entry, an item, a line with
+  its dimensions and quantity, the rules it used, a drawing's spaces and openings as read) and the
+  conversation's last three questions and answers. Text only: never a picture.
+
+Never sent: rates, amounts, an agreement's quantities, or a page whose text has rate and amount
+columns. Preparing a project sends no quantity at all. Sums of money inside a description are
+blanked.
+
+A drawing without text of its own (a scan, or text drawn as lines) cannot be checked for prices
+by BuildMetric. Its steps say **Not sent yet**: press **Look at it**, look at the whole page, and
+if it shows no rates or amounts press **It shows no prices: allow it**. That holds for this
+revision only: a new revision must be looked at again, and **Take back** withdraws it. If
+Tesseract is installed (see *Text drawn as lines*), the page is also read on this computer first,
+and it is not sent if its text looks like rates and amounts. Another page of an uploaded PDF that
+has no text is still never sent.
+
+### A run
+
+Upload the drawings and the BOQ, then press **Prepare project**. The tab lists first what would be
+asked and sent; nothing goes out before you press the button. The run goes on in the background:
+
+- questions go out at most 8 a minute, and a question answered before is never sent again;
+- a busy service is asked at most three times, then the run waits 10 minutes;
+- when the day's free requests are used up, the run waits until the service answers again (the
+  wait it gives, or else midnight in California, Pacific time, when the free day starts again).
+  What was read is kept;
+- if BuildMetric is closed meanwhile, press **Go on with it** later. Nothing is asked twice.
+
+### The review
+
+Proposals come in three groups. BuildMetric's own checks decide the group, never the AI:
+
+| Group | Meaning |
+|---|---|
+| **Conflict** | Something says otherwise: the tag's width in the schedule is not the width drawn, the name is printed in another room. Decide each one yourself. |
+| **Read once** | Only the AI read it. |
+| **Checked** | The drawing's own text at that place, or the BOQ item's own words, say the same. |
+
+Each proposal shows its place cut out of the drawing. **Show on drawing** opens it there.
+
+Accepting does what you would do by hand:
+
+- a room name, a tag, a member's mark or a structural schedule row goes onto the drawing: apply
+  the drawing to its level (again) to bring it into the model. Where the drawing is applied to a
+  level already, **Accept and apply to GF** (and **Accept all and apply**) does both in one click:
+  values set by hand are kept, and if the level has another drawing's entries the drawing is left
+  to the **Apply to level** row below it. A schedule row's sizes and bars
+  are read from what the AI copied by BuildMetric's own parser, as if the drawing had printed
+  them; bar lengths and weights are worked out by BuildMetric only. If the members of an accepted
+  row are not in the model yet, the tab says which layout to apply first;
+- a schedule row, a height from the notes or an item's calculator goes into the model. A height is
+  set only where none is set. The AI copies a height from the notes as printed, with its unit
+  ("3.3 M", "10'-0\"", "3300 mm"); BuildMetric checks the figure and unit against the quoted words
+  and converts it to mm itself (feet and inches at 25.4 mm an inch, to the nearest mm). A figure
+  printed with no unit is read as mm and says so;
+- an item's calculator comes with what its own words say besides, filled in by BuildMetric with no
+  further question: the parts of a combined item ("lintels, beams..." measured by beam formwork
+  gets a lintel formwork part), its levels ("up to plinth level": the levels whose id or name says
+  foundation or plinth; "above plinth level": the others), its bar diameters (only from a list of
+  sizes such as "8 mm, 10 mm and 12 mm dia"; a range such as "up to 12 mm" is left to you), per
+  leaf ("per leaf", Nos) and the frame width ("in 100 mm wide frames", Sqm). They are in the same
+  review note;
+- a page is added to the drawings: press **Prepare project** again to read it.
+
+Everything accepted keeps a **Review note**, and every line measured from it stays NEEDS REVIEW
+until you clear that note in its table (Project, Rooms, Openings, Structure or BOQ items). Clear it
+once you have checked the value on the drawing. A footing or column type, footing, column, beam or
+slab drafted from an accepted row or mark has the note too, and so do the bar groups of that
+member.
+
+*Not a room*, *looks like a window* and *may not be an opening* are advice only: nothing changes.
+What the AI did not answer is listed under **Not read: enter these by hand**.
+
+Rows accepted from a structural schedule belong to the revision they were read from. When you
+upload a new revision they are not carried over (the revision panel says how many); press
+**Prepare project** again to read the new one.
+
+### Scans
+
+Nothing on a scan is measured from the picture. Set its scale on the Drawings tab (two points a
+known distance apart) and trace its rooms, walls and openings there (**draw room**, **draw
+wall**, **draw opening**; on a structural scan, **draw footing**, **draw column**, **draw beam**).
+Only what you traced is named, tagged or marked by the AI. A size printed in a room is used only
+to check the size you traced; a traced room with no printed size is listed under **Not read**.
+
+### The three buttons
+
+They need the same permission, and what you accept keeps a review note too (a layer's role does
+not: you see its effect when the drawing is read again):
 
 - **Suggest for all items** (BOQ items tab): which calculator measures each BOQ item.
-- **Suggest finishes (AI)** (Rooms tab): finishes from the room names.
+- **Ask the AI for the empty cells** (Rooms tab, *Finishes by room name*; or **Suggest finishes**
+  on the Prepare tab): finishes from the room names. Only finishes a room does not have are set.
 - **Suggest roles (AI)** (drawing review, Layers): the role of each CAD layer.
 
-Only short texts are sent to Google: BOQ descriptions, room names and layer names. Drawings,
-sizes and quantities are never sent. The AI never produces a quantity. Its answers are shown
-as suggestions, nothing changes until you tick them and accept, and every request is recorded
-in the activity list.
+### Checking with AI
 
-On Google's free tier, the text you send may be used to improve Google's products. Do not use
-the AI helper on confidential tender documents unless your client agrees, or use a paid key.
+On the **Check** tab, **Check with AI** asks the AI about what only reading words and pictures
+can tell. It first lists what would be asked and sent; nothing goes out before you press it. It
+runs in the background as a run of Prepare does (one run at a time for a project), and it
+changes nothing in the project. With sign-in on, owners and estimators can start it. It asks:
+
+- whether each BOQ item's description fits what measures it: the calculator, the finish, the
+  levels, the unit, the quantity BuildMetric computed (20 items a question);
+- whether the general notes agree with the model: storey height, skirting, dado and plaster
+  heights, slab thickness. This is the question Prepare asked of the notes, so it is not sent
+  again if the project was prepared;
+- whether a room name or a tag that no text on the plan confirms (a name you gave, an accepted
+  one) is what the drawing shows.
+
+Each doubt is labelled by BuildMetric's own checks, never by the AI's confidence: **AI ·
+checked** when BuildMetric's own data says the same (the item's words point to that calculator,
+the note's value is quoted from the page, the name is printed in that room), **AI · read once**
+when only the AI says so. A doubt BuildMetric's data contradicts (words that are not in the
+description, a calculator that measures the item already, a name printed in another room) is set
+aside, and the step says which. When what a doubt was about changes (the item, its quantity, the
+model value, the drawing), it moves under **AI doubts that no longer fit**.
+
+### The copilot
+
+The **Copilot** button at the bottom right of a project's pages opens a drawer beside the page;
+it stays open as you move between the tabs. Ask about the open project in plain words:
+
+- *Why is ML-00012 NEEDS REVIEW?*, *How was item 3 calculated?*, *Why wasn't opening GF-D1
+  deducted?*: BuildMetric looks up what the question names (a line, an item, a room, an opening, a
+  level, a drawing's S5 or O7) and sends it with an overview of the project. Most questions take
+  one request; when the AI needs more (a list of rooms, the rules on skirting) BuildMetric looks
+  it up and asks once more, two requests at most. A question asked before, on the same data, is
+  answered again without sending anything.
+- *Which rooms have no skirting?*: the AI names the list, and BuildMetric filters the model itself
+  and shows its own rows under the answer. Click a row to open it.
+- The buttons under an answer open what it rests on: the line in the Takeoff tab, the item's
+  lines, the entry's row, the drawing. An entry the AI named that BuildMetric did not send is left
+  out and said so.
+- A figure in the answer that stands nowhere in what was sent is pointed out in orange: the AI is
+  told never to work a quantity out, and every quantity is BuildMetric's.
+
+Ask for a change too: *Set the plaster height to 3000 on GF*, *Make the store 5800 long*, *Name
+space S5 STORE*, *Tag opening O7 D3*. BuildMetric checks each change (the entry, the field, the
+value, sizes in mm) and shows it under the answer as **Proposed**, with a warning when a value is
+unusual. Nothing changes until someone who may edit the project presses **Apply** (or **Apply
+all**); **Dismiss** drops it. A change whose entry has changed since is not applied: ask again.
+An applied field gets a **Review note** ("Changed through the copilot …"), so its lines stay NEEDS
+REVIEW until you clear the note. A name or a tag goes onto the drawing, as one accepted on the
+Prepare tab does: apply the drawing to its level again to bring it into the model. What cannot be
+changed this way (a name or an id, an entry's whole list) is set aside with the reason; change it
+on its tab.
+
+Ask for one change on many entries the same way: *Set the dado height to 2100 in every room named
+Toilet*, *Set the skirting height to 150 on every GF room*. The AI writes the filter (up to three
+conditions on the entries' fields, such as name contains TOILET, level is GF), never the list.
+BuildMetric runs the filter on the model itself and shows the change as **N rooms where name
+contains TOILET: dado height -> 2100 mm**, with the entries it found, each one a link to its row.
+It checks the value on every entry. An entry the change cannot apply to, such as one already at
+2100, is listed under **Left as they are**. A filter that finds nothing, or more than 200 entries,
+or names a field BuildMetric does not know, is refused, and nothing is written.
+
+**Apply to all N** applies the change to all of them at once, or to none. If any of those entries
+has changed since, or the filter now finds other entries, nothing is applied: ask again. Every
+entry changed gets its own review note ("Changed through the copilot, one of N rooms where …"),
+so its lines stay NEEDS REVIEW until you clear the note.
+
+With sign-in on, owners and estimators ask and apply. Reviewers read the conversations but do not
+ask (they may not use the AI helper) or apply changes. Each answer shows what was sent and how many
+requests it took; the footer shows the requests of the last 24 hours for the project. One
+question of a project is answered at a time.
+
+### The consultant memory
+
+A design consultant (or a client) draws every project the same way: the same layer names, the
+same door and window tags, the same finishes in rooms of the same name, the same notes. The
+consultant memory keeps what a person checked on one project and proposes it on the next. It is
+BuildMetric's own code: nothing is sent to the AI, it costs nothing and it works with the AI
+helper off. It is on the **Prepare (AI)** tab, under **Consultant memory**.
+
+**Remembering.** Open **Remember from this project**. It lists what stands checked in the
+project, that is, entries with no review note open (typed by hand, read from the drawing, or
+accepted from AI or memory with the note cleared since):
+
+- door and window types (kind, width, height, sill, leaves) by tag;
+- room finishes and plaster, skirting and dado heights, by room name ("Toilet 2" and "TOILET"
+  are the same name);
+- level heights, by level id;
+- the calculator, finish, material, thicknesses and kinds of each BOQ item, by its description
+  and unit (sums of money in it blanked);
+- layer roles a person set on a drawing (**Layers** in the drawing review);
+- values of the general notes a person accepted from Prepare and checked (storey height,
+  skirting height, dado in toilets), with the words they came from.
+
+Each line says where it comes from and whether the consultant has it already (the same, or
+another value). Tick what this consultant always does, choose the consultant or give a new one's
+name, and press **Remember ticked**. Nothing is remembered before that. Remembered again from the
+same project, its new value takes the place of its old one. The project's consultant is then this
+one.
+
+**On the next project.** Upload its drawings, then choose its consultant under **Consultant
+memory** (**Use**). When none is chosen, consultants whose drawings look like this project's are
+suggested (most of its layer names are theirs, or its drawing numbers start with the same
+letters): a person chooses, nothing is chosen for you. The memory then proposes, by code, only
+where the project has nothing yet:
+
+- a type for a tag used by openings but missing from the model, or the sizes a type lacks;
+- a finish or a height for rooms of a remembered name that have none;
+- a level's heights it has none of;
+- the calculator of a BOQ item without one, whose description and unit are the same;
+- a layer's role, where a drawing reads that layer otherwise;
+- a value of the general notes, where this project's notes say it in the same words.
+
+Each proposal says from how many projects it was remembered, and the other values remembered for
+the same thing. **Accept** (or **Accept all**) sets it; a value the project has is never changed.
+A changed entry keeps a **Review note** ("From the consultant memory (…): check …"), so its lines
+stay NEEDS REVIEW until you check the value on this project and clear the note. A new door or
+window type shows the source MEMORY. A layer role is set on the drawing and the drawing read again:
+apply it to its level again. **Reject** keeps a proposal rejected.
+
+What memory proposes is not asked of the AI: Prepare does not send the BOQ items it proposes a
+calculator for, nor the notes it knows word for word, **Suggest finishes (AI)** leaves out the
+room names it proposes finishes for, and **Suggest roles (AI)** the layers whose role it knows.
+
+**The memory pages.** The home page lists the consultants; one opens its conventions with every
+value remembered and the projects each came from (a project you may not open is named "another
+project"). Owners rename a consultant, forget conventions or everything one project gave, and
+delete a consultant; projects keep what they accepted from it. A full backup holds the memory; a
+backup of chosen projects or estimates does not.
+
+With sign-in on, everyone reads the memory; owners and estimators remember, choose and accept;
+reviewers only read.
+
+### An estimate's blocks
+
+An estimate's **Readiness** tab shows each block: whether AI is allowed for its project, its
+drawings read and applied, the check by code (what must be fixed, what to look at), its
+consultant and what its memory proposes, its Prepare and AI check runs, and its requests of the
+last 24 hours. **Prepare every block** and **Check every block with AI** start a run for each block
+whose project allows AI (an owner allows it on that project's Prepare tab); the others are listed
+with why. The runs go one after another, at most 8 requests a minute in all, on the free tier: a
+question already answered for one block (the same item, the same notes) is answered from that for
+the others, not sent again, and when the day's free requests are used up every run waits rather
+than spend a request finding it out again. **What would Prepare ask?** lists the questions,
+sending nothing. Decide each block's proposals on its own Prepare tab. **One consultant for every
+block** chooses the consultant of every block's project.
+
+### What is kept
+
+The project keeps what the AI answered, each run (checks included), the copilot's conversations,
+your decisions (on AI and memory proposals), and a log of every request (its time, kind and size,
+not its content). They are included in backups. `BUILDMETRIC_AI=off` turns the helper off for the
+whole server; the consultant memory still works.
 
 ## Measurement rules
 
@@ -645,11 +1154,13 @@ Rules such as these live in a rule set:
 - skirting at openings;
 - which openings in wall tiles are deducted, and whether their jambs are tiled;
 - which kinds of door or window frame have a sill member;
-- whether beam sides are measured with the ceiling plaster;
+- whether beam sides are measured with the ceiling plaster, and with the ceiling paint;
 - which openings are deducted from external plaster, by how much, and how deep their reveals
   are;
 - the working space round footing excavation, which member a column-beam-slab junction is
   measured with, and which faces of a member are formed (for the structural items to come);
+- whether footing excavation is measured in lifts, and how deep each lift is (left out of the
+  supplied rule set);
 - rounding: to how many decimals, and where. `round_at: line` (the default) rounds each line
   and adds up the rounded lines; `round_at: item_total` leaves the lines unrounded, as many
   sheets do for excavation and concrete, and rounds only the item total.
@@ -691,7 +1202,9 @@ quantities of each BOQ item.
    and its rule set. Rename, reorder or remove blocks there; removing a block keeps its
    project. The estimate is saved as you go, but only when it is valid: two ids that differ
    only in capitals, an id with `[ ] : * ? / \`, or the same project twice are refused, and
-   the tab lists why until you fix it.
+   the tab lists why until you fix it. The **Readiness** tab shows how far each block is (AI
+   allowed, drawings applied, the check by code, the consultant memory) and prepares or checks
+   every block with AI at once (see "An estimate's blocks" under the AI helper).
 4. Open the **Abstract** tab. Each block is measured from its project with the lines its
    reviewers verified, and the blocks' totals of each item are added up. A block's figure
    opens that block's Takeoff tab with the item open, where you can check and verify its
@@ -873,7 +1386,9 @@ charge and total is the server's.
   labels (`Sr. No. / Item No. / Particulars`), paper size (`A4`/`A3`), header colours/lines,
   Indian lakh/crore number grouping (`pwd_signoff_lakh`), currency labels (`INR`), renamed
   tabs, and sign-off footers. Custom unconfirmed templates add a warning banner at the top of
-  each sheet so draft layouts are verified against department requirements before issuing.
+  each sheet so draft layouts are verified against department requirements before issuing. A
+  profile's `include_remarks_in_print: true` prints the Measurement sheet's Ref, Status and Notes
+  columns too (landscape); without it, the sheet prints Sl. No. to Unit.
 - **Abstract.** With an agreement or extra items, the **Abstract of cost** comes first: each
   agreement item under its heading with its agreement quantity, rate and amount and its measured
   quantity and amount, the totals, each charge and the totals with the charges; the extra items
@@ -958,7 +1473,7 @@ Each user has one role:
 | Role | May |
 |---|---|
 | owner | everything, on every project and estimate; manage users; Settings (the AI key) |
-| estimator | create projects and estimates, change them, use the AI helper, freeze baselines; not verify lines or confirm rule sets |
+| estimator | create projects and estimates, change them, use the AI helper where an owner allowed it, freeze baselines; not verify lines or confirm rule sets |
 | reviewer | open what is given, verify lines, confirm or withdraw the rule set; change nothing else |
 
 An owner gives the others what they may open on the **Users** page: tick the projects and the
@@ -1031,7 +1546,21 @@ To move the projects of a data folder into the stores, stop the app, then:
     uv run --extra hosted buildmetric storage migrate --data data --yes    # copies
 
 It copies only into empty stores, never the sign-in sessions (everyone signs in again) or the AI
-settings and key (`settings.json`), and lists what it leaves. Every object is read back and
+settings and key (`settings.json`), and lists what it leaves.
+
+On hosted stores the AI settings are not kept by the app. `settings.json` would sit in the
+server's own folder, which a container loses when it restarts. So the app ignores that file, and
+**Settings** shows a notice in place of the key form, telling you to set these in the server's
+environment and restart it:
+
+| Variable | What |
+|---|---|
+| `GEMINI_API_KEY` | the key |
+| `BUILDMETRIC_AI_TIER` | `paid` for a key on a paid plan (anything else, or nothing, is free) |
+| `BUILDMETRIC_AI_REQUESTS_PER_MINUTE` | a paid key's pace, 1 to 1000 (default 60) |
+
+**Test connection** still works. On your own computer, a key and a tier saved under **Settings**
+are kept in `settings.json` as before; the same variables are used only for what is not saved. Every object is read back and
 compared, and a record of each (its name, size and SHA-256) is written into the folder's
 `migrations/`. A copy that stopped goes on with `--resume`. The way back, into a new folder:
 
@@ -1082,17 +1611,24 @@ error to fix, not an empty list.
   (calibrate scale from two known points, trace rooms/walls/openings or structural members with
   the Draw tools, and run local Tesseract OCR on cropped boxes for unconfirmed text/schedule
   proposals).
-- Sloping or curved walls, and rooms that are not built from rectangles.
+- Sloping or curved walls within a plan, and rooms that are not built from rectangles. A plan
+  drawn turned as a whole is read (section 1); a wing at another angle is cropped and read on
+  its own.
+- Shapes not read from drawings, waiting on sample drawings to read them from: staircases,
+  lintels, chajjas (sunshades), parapets, L- and T-shaped columns, and shear walls. Enter them
+  in the Structure tab (staircases, lintels), as wall heights and external faces (parapets), or
+  as manual or extra lines (chajjas, odd-shaped columns, shear walls).
 - Automatic wall/opening takeoff from section drawings (elevation drawings propose exterior wall
   heights, stepped bays, gable peaks, and level datums for explicit confirmation before
   applying).
-- Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster (with
-  beam sides), external plaster & external paint, brickwork, door and window shutters, frames and fittings, and
+- Items other than flooring, skirting, wall plaster, paint, wall tiles, ceiling plaster and
+  ceiling paint (with beam sides), external plaster & external paint, brickwork, door and window shutters, frames and fittings, and
   footings (excavation, PCC bed, concrete, formwork), the frame (columns, beams, slabs and
   lintels, concrete and formwork), and reinforcement (bar bending schedule and steel items).
   Footings, columns, frame beams and slabs, and the reinforcement written in their schedules,
   are read from structural drawings; lintels, staircases, edges and the extra for height are
-  entered in the Structure tab or the model file. Others are entered as manual items.
+  entered in the Structure tab or the model file. Others are entered as manual items, derived
+  items (with a thickness where the unit changes) or items the same as another.
 - Spaces that walls do not close are found only where an edge layer or a boundary line you
   draw closes them (see Boundary lines in section 2).
 - Beams are not read from drawings: enter them from the structural drawings under **Beams

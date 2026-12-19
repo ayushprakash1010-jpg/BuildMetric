@@ -11,21 +11,16 @@
   <header class="topbar">
     <a class="brand" href="#/">BuildMetric</a>
     <span id="project-name" class="project-name"></span>
-    <nav id="tabs" class="tabs" hidden>
-      <a data-tab="project">Project</a>
-      <a data-tab="drawings">Drawings</a>
-      <a data-tab="rooms">Rooms</a>
-      <a data-tab="openings">Openings</a>
-      <a data-tab="walls">Walls</a>
-      <a data-tab="structure">Structure</a>
-      <a data-tab="reinforcement">Reinforcement</a>
-      <a data-tab="boq">BOQ items</a>
-      <a data-tab="takeoff">Takeoff</a>
-      <a data-tab="changes">Changes</a>
-      <a data-tab="history">History</a>
+    <nav id="tabs" class="tabs stages" aria-label="Project stages" hidden>
+      <a data-stage="drawings"><span class="stage-no" aria-hidden="true">1</span> Drawings</a>
+      <a data-stage="boq"><span class="stage-no" aria-hidden="true">2</span> BOQ</a>
+      <a data-stage="model"><span class="stage-no" aria-hidden="true">3</span> Model</a>
+      <a data-stage="takeoff"><span class="stage-no" aria-hidden="true">4</span> Takeoff &amp; Check</a>
+      <a data-stage="more">More</a>
     </nav>
     <nav id="estimate-tabs" class="tabs" hidden></nav>
     <span id="save-state" class="save-state"></span>
+    <button id="undo-button" class="undo-button" type="button" title="Go back to the model as it was before the latest change kept in History" hidden>Undo last change</button>
     <span id="user-badge" class="user-badge" hidden></span>
     <a id="users-link" class="settings-link" href="#/users" title="Users, and who may open what" hidden>Users</a>
     <a id="about-link" class="settings-link" href="#/about" title="About BuildMetric and licences">About</a>
@@ -33,9 +28,29 @@
     <a id="account-link" class="settings-link" href="#/account" title="Your account and password" hidden>Account</a>
     <a id="signout-link" class="settings-link" href="#/" hidden>Sign out</a>
   </header>
+  <nav id="subtabs" class="subtabs" aria-label="Tabs of this stage" hidden>
+    <a data-tab="drawings" data-stage="drawings">Drawings</a>
+    <a data-tab="boq" data-stage="boq">BOQ items</a>
+    <a data-tab="prepare" data-stage="boq">Prepare (AI)</a>
+    <a data-tab="rooms" data-stage="model">Rooms</a>
+    <a data-tab="openings" data-stage="model">Openings</a>
+    <a data-tab="walls" data-stage="model">Walls</a>
+    <a data-tab="structure" data-stage="model">Structure</a>
+    <a data-tab="reinforcement" data-stage="model">Reinforcement</a>
+    <a data-tab="takeoff" data-stage="takeoff">Takeoff</a>
+    <a data-tab="check" data-stage="takeoff">Check</a>
+    <a data-tab="project" data-stage="more">Project settings</a>
+    <a data-tab="changes" data-stage="more">Changes</a>
+    <a data-tab="history" data-stage="more">History</a>
+  </nav>
   <div id="demo-banner" class="demo-banner" role="status" hidden></div>
   <section id="problems" class="problems" hidden></section>
+  <div id="project-guide" class="project-guide" hidden></div>
   <main id="main"></main>
-  <script src="app.js"></script>
+  <aside id="copilot" class="copilot" aria-label="Copilot" hidden></aside>
+  <button id="copilot-toggle" class="copilot-toggle" type="button" aria-controls="copilot" aria-expanded="false" title="Ask about this project in plain words" hidden>Copilot</button>
+  <div id="asks" class="asks"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

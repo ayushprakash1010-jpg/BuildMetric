@@ -14,18 +14,22 @@ from buildmetric.drawing.models import (
     Box,
     DrawingExtraction,
     DrawingKind,
+    RoomLabel,
     ScaleEstimate,
     StrokeTextHit,
     StructuralSchedule,
+    TagHit,
+    TranscribedRow,
 )
 from buildmetric.drawing.ocr import ENV as OCR_ENV
 from buildmetric.drawing.ocr import OcrError, TextReader, find_reader, read_stroke_text
 from buildmetric.drawing.pdf import Segment, Span, read_page
+from buildmetric.drawing.rotation import Frame, Turned, dominant_angle
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, calibrate
 from buildmetric.drawing.schedule import find_schedules
 from buildmetric.drawing.strokes import find_stroke_text
-from buildmetric.drawing.structural_schedule import find_structural_schedules
-from buildmetric.drawing.titleblock import read_title_block
+from buildmetric.drawing.structural_schedule import find_structural_schedules, with_transcribed
+from buildmetric.drawing.titleblock import TitleBlock, read_title_block
 from buildmetric.drawing.unlayered import is_unlayered, sort_lines
 from buildmetric.geometry.edits import apply_edits, apply_structure_edits
 from buildmetric.geometry.elevation import read_elevation
@@ -36,6 +40,8 @@ from buildmetric.geometry.models import (
     AddRoom,
     AddWall,
     DrawingEdit,
+    EditResult,
+    FloorGeometry,
     RemoveOpening,
     RemoveWall,
 )
@@ -84,7 +90,9 @@ def extract_drawing(
     region: Box | None = None,
     ocr: TextReader | Literal["auto"] | None = "auto",
     edits: list[DrawingEdit] | None = None,
+    transcribed: list[TranscribedRow] | None = None,
     kind: DrawingKind = "architectural",
+    paper_title: TitleBlock | None = None,
 ) -> DrawingExtraction:
     """Reads one page.
 
@@ -107,6 +115,11 @@ def extract_drawing(
 
     ``edits`` are changes a person made on the drawing (``geometry/edits.py``): walls drawn or
     removed change the wall faces before they are read; the rest are applied to the reading.
+    ``transcribed`` are structural schedule rows a person accepted from an AI transcription
+    (kept with the drawing): they are parsed here like the rows found on the page.
+
+    ``paper_title`` is a DXF's title block read from its paper space text
+    (``DxfConversion.title_block``): it gives the fields the page's own text does not.
     """
     edits = edits or []
     path = Path(path)
@@ -151,6 +164,9 @@ def extract_drawing(
             s.bbox for s in [*schedules, *(structural if kind == "structural" else [])]
         )
     ]
+    # Rows a person accepted from an AI transcription: read as if found here, after the tables
+    # found were kept out of the plan (a transcribed table's box is only where it was asked).
+    structural = with_transcribed(structural, transcribed or [])
     if region is not None:
         spans = [s for s in sheet if _inside(s.cx, s.cy, region)]
         segments = _clip(content.segments, region)
@@ -223,7 +239,7 @@ def extract_drawing(
         tags=tags,
         rooms=rooms,
         scale=scale,
-        title_block=read_title_block(sheet, region),
+        title_block=_with_paper(read_title_block(sheet, region), paper_title),
         layer_profile=roles,
         region=region,
         stroke_text=[
@@ -270,24 +286,45 @@ def extract_drawing(
         or (is_raster and any(isinstance(e, AddWall | AddRoom | AddOpening) for e in (edits or ())))
     ):
         widths = {row.tag: row.width_mm for row in schedule_rows}
-        extraction.geometry = read_floor(
-            segments=segments,
-            spans=spans,
-            profile=roles,
-            mm_per_pt=scale.mm_per_pt,
-            room_labels=rooms,
-            tags=tags,
-            widths=widths,
-            oblique=oblique,
-            marks=marks,
-            boundaries=boundaries,
-            added_walls=[(*e.a, *e.b, e.thickness_mm) for e in edits if isinstance(e, AddWall)],
-            removed_walls=[e.box for e in edits if isinstance(e, RemoveWall)],
-            removed_openings=[p for e in edits if isinstance(e, RemoveOpening) for p in e.at],
-        )
+        turned = Turned(None)
+        if sorted_lines is None and not is_raster:
+            turned = dominant_angle(segments, slopes, layers_with(roles, "wall"))
         extraction.edits = list(edits)
-        extraction.edit_results = apply_edits(extraction.geometry, extraction.edits)
-        extraction.geometry.external = external_faces(extraction.geometry)
+        if turned.turn is not None:
+            extraction.geometry, extraction.edit_results, extraction.rooms = _read_turned(
+                path,
+                page,
+                Frame(turned.turn, content.width, content.height),
+                region=region,
+                roles=roles,
+                mm_per_pt=scale.mm_per_pt,
+                rooms=rooms,
+                tags=tags,
+                widths=widths,
+                boundaries=boundaries,
+                edits=edits,
+                exclude=exclude,
+            )
+        else:
+            extraction.geometry = read_floor(
+                segments=segments,
+                spans=spans,
+                profile=roles,
+                mm_per_pt=scale.mm_per_pt,
+                room_labels=rooms,
+                tags=tags,
+                widths=widths,
+                oblique=oblique,
+                marks=marks,
+                boundaries=boundaries,
+                added_walls=[(*e.a, *e.b, e.thickness_mm) for e in edits if isinstance(e, AddWall)],
+                removed_walls=[e.box for e in edits if isinstance(e, RemoveWall)],
+                removed_openings=[p for e in edits if isinstance(e, RemoveOpening) for p in e.at],
+            )
+            extraction.edit_results = apply_edits(extraction.geometry, extraction.edits)
+            extraction.geometry.external = external_faces(extraction.geometry)
+        if turned.finding:
+            extraction.geometry.issues.append(turned.finding)
         if is_raster and not layers_with(roles, "wall"):
             extraction.geometry.issues = [
                 msg
@@ -324,6 +361,95 @@ def extract_drawing(
         )
     extraction.issues = notes + extraction.issues
     return extraction
+
+
+def _read_turned(
+    path: Path,
+    page: int,
+    frame: Frame,
+    *,
+    region: Box | None,
+    roles: dict[str, str],
+    mm_per_pt: float,
+    rooms: list[RoomLabel],
+    tags: list[TagHit],
+    widths: dict[str, int],
+    boundaries: list[tuple[float, float, float, float]] | None,
+    edits: list[DrawingEdit],
+    exclude: list[Box],
+) -> tuple[FloorGeometry, list[EditResult], list[RoomLabel]]:
+    """A plan drawn at an angle, read square in a turned frame and turned back onto the page
+    (``drawing/rotation.py``). Tags are read from the page as drawn; room labels as drawn too,
+    or in the frame when written along the plan (two lines, name over size, read square there):
+    whichever names more rooms, the frame's when both name as many. Their boxes, the lines a
+    person drew and the edits made on the page are turned into the frame. Returns the geometry,
+    the edits' results and the room labels (on the page)."""
+    turned = read_page(path, page, turn=frame.turn)
+
+    def kept(x: float, y: float) -> bool:
+        return region is None or _inside(*frame.back((x, y)), region)
+
+    segments = [g for g in turned.segments if kept((g.x0 + g.x1) / 2, (g.y0 + g.y1) / 2)]
+    spans = [s for s in turned.spans if kept(s.cx, s.cy)]
+    marks = [m for m in turned.marks if kept(m.cx, m.cy)]
+    removes = [e for e in edits if isinstance(e, RemoveWall)]
+    along = find_room_labels(spans, [frame.box_to(b) for b in exclude])
+    if (sum(1 for r in along if r.name), len(along)) >= (
+        sum(1 for r in rooms if r.name),
+        len(rooms),
+    ):
+        labels, rooms = along, [frame.label_back(r) for r in along]
+    else:
+        labels = [frame.label(r) for r in rooms]
+
+    def read(removed: list[Box]) -> FloorGeometry:
+        return read_floor(
+            segments=segments,
+            spans=spans,
+            profile=roles,
+            mm_per_pt=mm_per_pt,
+            room_labels=labels,
+            tags=[frame.tag(tag) for tag in tags],
+            widths=widths,
+            oblique=dict(Counter(m.layer for m in marks if m.sloping)),
+            marks=marks,
+            boundaries=[frame.line(b) for b in boundaries or []],
+            added_walls=[
+                (*frame.to(e.a), *frame.to(e.b), e.thickness_mm)
+                for e in edits
+                if isinstance(e, AddWall)
+            ],
+            removed_walls=removed,
+            removed_openings=[
+                frame.to(p) for e in edits if isinstance(e, RemoveOpening) for p in e.at
+            ],
+        )
+
+    # A removed wall's box is the box of the wall as read on the page: found in a reading
+    # without it, so the wall's own box in the frame is what is left out.
+    walls: dict[Box, Box] = {}
+    if removes:
+        walls = {frame.box_back(w.bbox): w.bbox for w in read([]).walls}
+    geometry = read([frame.wall_box(e.box, walls) for e in removes])
+    results = apply_edits(geometry, [frame.edit(e, walls) for e in edits])
+    geometry.external = external_faces(geometry)
+    frame.geometry_back(geometry)
+    geometry.issues.insert(
+        0,
+        f"The walls run at {round(frame.turn, 2):g} degrees to the page: the plan was read "
+        "turned square and what was found turned back onto the page (sizes are as read square). "
+        "A wing at another angle is not read: crop it and read it on its own (one angle per "
+        "crop).",
+    )
+    return geometry, results, rooms
+
+
+def _with_paper(block: TitleBlock, paper: TitleBlock | None) -> TitleBlock:
+    """The fields of the page's own title block, those it lacks from the paper space's."""
+    if paper is None:
+        return block
+    given = {k: v for k, v in block.model_dump().items() if v is not None}
+    return TitleBlock(**{**paper.model_dump(), **given})
 
 
 def _inside(x: float, y: float, region: Box) -> bool:
@@ -365,8 +491,8 @@ def _stroke_finding(ex: DrawingExtraction, failed: str | None) -> str:
         return f"{found} Local OCR could not read them ({failed}). {redo}"
     if ex.ocr_engine is None:
         return (
-            f"{found} They were not read: no local OCR engine is installed, and drawings are "
-            f"never sent online to be read. Tags, room labels or the schedule may be missing. "
+            f"{found} They were not read: no local OCR engine is installed, and reading a "
+            f"drawing sends nothing online. Tags, room labels or the schedule may be missing. "
             f"{redo}"
         )
     return (

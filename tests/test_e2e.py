@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import socket
 import threading
@@ -39,8 +40,42 @@ sync_api = pytest.importorskip("playwright.sync_api")
 class _NoNetworkModel:
     """The AI helper is not used in this journey; nothing may be sent anywhere."""
 
-    def generate_json(self, prompt, schema, *, task):
-        raise AssertionError(f"unexpected AI request: {task}")
+    name = "no-network"
+
+    def ask(self, question, *, stop=None, log=None):
+        raise AssertionError(f"unexpected AI request: {question.task}")
+
+
+#: The stage each project tab is in (M13: four stages and More; index.html's #subtabs).
+STAGE_OF = {
+    "drawings": "drawings",
+    "boq": "boq",
+    "prepare": "boq",
+    "rooms": "model",
+    "openings": "model",
+    "walls": "model",
+    "structure": "model",
+    "reinforcement": "model",
+    "takeoff": "takeoff",
+    "check": "takeoff",
+    "project": "more",
+    "changes": "more",
+    "history": "more",
+}
+
+
+def open_tab(page, tab: str) -> None:
+    """Opens a project tab as a person does: its stage, then the tab."""
+    link = page.locator(f"#subtabs a[data-tab={tab}]")
+    if not link.is_visible():
+        page.locator(f"#tabs a[data-stage={STAGE_OF[tab]}]").click()
+    link.click()
+    page.wait_for_function(f"() => location.hash.endsWith('/{tab}')")
+
+
+def answer(page, yes: bool = True) -> None:
+    """Answers the question the page asks in place (M13: never a browser dialog)."""
+    page.locator(".ask .ask-yes" if yes else ".ask .ask-no").click()
 
 
 @pytest.fixture(scope="module")
@@ -215,7 +250,8 @@ def test_journey(server, browser, tmp_path):
     page.get_by_text("Reading the whole page.").wait_for(timeout=60000)
     rows = page.locator("table tr", has_text="floor.pdf")
     assert rows.count() == 2
-    page.locator("tr.sub").get_by_role("button", name="Delete").click()  # confirm accepted
+    page.locator("tr.sub").get_by_role("button", name="Delete").click()
+    answer(page)
     page.wait_for_function("() => document.querySelectorAll('tr.sub').length === 0")
     page.locator("table tr", has_text="floor.pdf").first.locator("a").click()
     region.get_by_text("Reading a region of the page").wait_for(timeout=60000)
@@ -224,7 +260,7 @@ def test_journey(server, browser, tmp_path):
     page.get_by_text("room group(s) from").wait_for(timeout=30000)
 
     # -- levels and the rule set ------------------------------------------------------------
-    page.locator("#tabs a[data-tab=project]").click()
+    open_tab(page, "project")
     gf = panel("Levels").locator("tbody tr").first
     for column, value in ((1, "Ground floor"), (2, "3000"), (3, "2800")):
         gf.locator("td").nth(column).locator("input").fill(value)
@@ -243,7 +279,7 @@ def test_journey(server, browser, tmp_path):
         "Item No.,Description,Unit\n1,Vitrified flooring,sqm\n2,Pipe sleeves,nos\n"
         "3,Flush door shutters,sqm\n"
     )
-    page.locator("#tabs a[data-tab=boq]").click()
+    open_tab(page, "boq")
     panel("Import items from the BOQ file").locator("input[type=file]").set_input_files(str(boq))
     page.get_by_text("3 item(s) found").wait_for()
     page.get_by_role("button", name="Add ticked items").click()
@@ -269,7 +305,7 @@ def test_journey(server, browser, tmp_path):
     saved()
 
     # -- rooms: a finish for every room, and an extra flooring line --------------------------
-    page.locator("#tabs a[data-tab=rooms]").click()
+    open_tab(page, "rooms")
     bulk = panel("Set a finish for every room of one name")
     options = bulk.locator("select").first.locator("option")
     options.first.wait_for(state="attached")
@@ -311,7 +347,7 @@ def test_journey(server, browser, tmp_path):
     ]
 
     # -- takeoff --------------------------------------------------------------------------------
-    page.locator("#tabs a[data-tab=takeoff]").click()
+    open_tab(page, "takeoff")
     page.get_by_text("Abstract").first.wait_for(timeout=60000)
     result = _api(server, f"/api/projects/{pid}/takeoff", "POST")
     assert result["ruleset"]["status"] == "CONFIRMED"
@@ -365,7 +401,7 @@ def test_journey(server, browser, tmp_path):
     panel("Beams below the slab").wait_for()
 
     # -- walls: the 115 mm partitions get their own brick height -----------------------------------
-    page.locator("#tabs a[data-tab=walls]").click()
+    open_tab(page, "walls")
     faces = panel("External faces")
     face = faces.locator("table.edit tbody tr").first
     assert face.locator("td").nth(1).locator("input").input_value() == "GF-X1"
@@ -384,9 +420,10 @@ def test_journey(server, browser, tmp_path):
     assert {w.get("height_mm") for w in walls if w["thickness_mm"] != 115} == {None}
 
     # -- history: restore the latest kept version --------------------------------------------------
-    page.locator("#tabs a[data-tab=history]").click()
+    open_tab(page, "history")
     versions = _api(server, f"/api/projects/{pid}/history")
-    page.get_by_role("button", name="Restore").first.click()  # the confirm dialog is accepted
+    page.get_by_role("button", name="Restore").first.click()
+    answer(page)
     page.get_by_text(f"Earlier versions ({len(versions) + 1})").wait_for(timeout=30000)
     kept = _api(server, f"/api/projects/{pid}/history/{versions[0]['id']}")
     assert _api(server, f"/api/projects/{pid}")["model"] == kept
@@ -400,7 +437,7 @@ def test_journey(server, browser, tmp_path):
     measure.append(["Item No.", "Description", "Unit"])
     measure.append(["9.1", "Skirting in the corridor", "Rmt"])
     book.save(tmp_path / "estimate.xlsx")
-    page.locator("#tabs a[data-tab=boq]").click()
+    open_tab(page, "boq")
     importer = panel("Import items from the BOQ file")
     importer.locator("input[type=file]").set_input_files(str(tmp_path / "estimate.xlsx"))
     importer.get_by_text("2 item(s) found").wait_for()
@@ -481,7 +518,7 @@ def test_structural_journey(server, browser, tmp_path):
     panel("Use in the model").get_by_text("Footing F1 is sloped").wait_for(timeout=30000)
 
     # Set storey height on FDN and add GF level in Project tab.
-    page.locator("#tabs a[data-tab=project]").click()
+    open_tab(page, "project")
     levels = panel("Levels")
     fdn_row = levels.locator("table.edit tbody tr").first
     fdn_row.locator("td").nth(5).locator("input").fill("1200")
@@ -495,7 +532,7 @@ def test_structural_journey(server, browser, tmp_path):
     saved()
 
     # Structure tab: complete footing depths/PCC/sloped tops, tie beam depth, and repeat columns.
-    page.locator("#tabs a[data-tab=structure]").click()
+    open_tab(page, "structure")
     ftypes = panel("Footing types (schedule)")
     f1_row = ftypes.locator("table.edit tbody tr").nth(0)
     f1_row.locator("td").nth(5).locator("input").fill("500")
@@ -525,9 +562,10 @@ def test_structural_journey(server, browser, tmp_path):
     saved()
 
     # Add typical structural BOQ items (concrete, formwork, steel) and number them 1..11.
-    page.locator("#tabs a[data-tab=boq]").click()
+    open_tab(page, "boq")
     boq = panel("BOQ items")
     boq.get_by_role("button", name="Add typical structural items").click()
+    answer(page)
     rows = boq.locator("table.edit tbody tr")
     assert rows.count() == 11
     for idx in range(11):
@@ -537,7 +575,7 @@ def test_structural_journey(server, browser, tmp_path):
     saved()
 
     # Run takeoff, check structural totals, and jump back to the drawing & Structure row via ◎.
-    page.locator("#tabs a[data-tab=takeoff]").click()
+    open_tab(page, "takeoff")
     page.get_by_role("button", name="Run takeoff").click()
     exc = page.locator("tr.clickable", has_text="Earthwork excavation for footings")
     exc.wait_for(timeout=60000)
@@ -576,7 +614,7 @@ def test_framing_journey(server, browser, tmp_path):
     page.get_by_text("Upload a vector PDF").wait_for()
 
     # Add GF and FF levels with storey heights before applying the FF framing plan.
-    page.locator("#tabs a[data-tab=project]").click()
+    open_tab(page, "project")
     levels = panel("Levels")
     levels.get_by_role("button", name="Add level").click()
     gf_row = levels.locator("table.edit tbody tr").nth(0)
@@ -593,7 +631,7 @@ def test_framing_journey(server, browser, tmp_path):
     saved()
 
     # Upload framing plan with beam width conflict (drawn 300 vs schedule 230).
-    page.locator("#tabs a[data-tab=drawings]").click()
+    open_tab(page, "drawings")
     plan = build_framing_plan(tmp_path / "framing.pdf", beam_conflict=True)
     page.locator("input[type=file]").first.set_input_files(str(plan))
     page.get_by_role("button", name="Upload and read").click()
@@ -618,7 +656,7 @@ def test_framing_journey(server, browser, tmp_path):
     ).first.wait_for(timeout=30000)
 
     # In Structure tab, confirm columns landed on GF and clear the beam conflict note.
-    page.locator("#tabs a[data-tab=structure]").click()
+    open_tab(page, "structure")
     assert (
         panel("Columns")
         .locator("table.edit tbody tr")
@@ -642,9 +680,10 @@ def test_framing_journey(server, browser, tmp_path):
     saved()
 
     # Add structural BOQ items and verify beams & slabs compute CALCULATED once reviewed.
-    page.locator("#tabs a[data-tab=boq]").click()
+    open_tab(page, "boq")
     boq = panel("BOQ items")
     boq.get_by_role("button", name="Add typical structural items").click()
+    answer(page)
     rows = boq.locator("table.edit tbody tr")
     assert rows.count() == 11
     for idx in range(11):
@@ -653,7 +692,7 @@ def test_framing_journey(server, browser, tmp_path):
         inp.press("Tab")
     saved()
 
-    page.locator("#tabs a[data-tab=takeoff]").click()
+    open_tab(page, "takeoff")
     page.get_by_role("button", name="Run takeoff").click()
     page.locator("tr.clickable", has_text="RCC in beams").wait_for(timeout=60000)
     page.locator("tr.clickable", has_text="RCC in beams").locator(
@@ -716,12 +755,12 @@ def test_reinforcement_journey(server, browser, tmp_path):
     use.get_by_text("Footing F1 is sloped").wait_for(timeout=30000)
 
     # FDN's storey height (the columns' height) and F1's sloped top complete the members.
-    page.locator("#tabs a[data-tab=project]").click()
+    open_tab(page, "project")
     fdn = panel("Levels").locator("table.edit tbody tr").first
     fdn.locator("td").nth(5).locator("input").fill("1200")
     fdn.locator("td").nth(5).locator("input").press("Tab")
     saved()
-    page.locator("#tabs a[data-tab=structure]").click()
+    open_tab(page, "structure")
     f1_type = panel("Footing types (schedule)").locator("table.edit tbody tr").nth(0)
     f1_type.locator("td").nth(5).locator("input").fill("500")
     f1_type.locator("td").nth(6).locator("input").fill("500")
@@ -736,9 +775,10 @@ def test_reinforcement_journey(server, browser, tmp_path):
     bars = panel("Bar groups")
     assert bars.locator("tr[data-group]").count() == 1
 
-    page.locator("#tabs a[data-tab=boq]").click()
+    open_tab(page, "boq")
     boq = panel("BOQ items")
     boq.get_by_role("button", name="Add typical structural items").click()
+    answer(page)
     rows = boq.locator("table.edit tbody tr")
     for idx in range(11):  # item 11 is the steel: MT, every diameter
         rows.nth(idx).locator("td").first.locator("input").fill(str(idx + 1))
@@ -746,7 +786,7 @@ def test_reinforcement_journey(server, browser, tmp_path):
     saved()
 
     # The schedule gives F1's bars no direction: missing information until one is set.
-    page.locator("#tabs a[data-tab=reinforcement]").click()
+    open_tab(page, "reinforcement")
     r1 = bars.locator("tr[data-group='FDN-F1-R1']")
     r1.locator("td").nth(9).get_by_text("MISSING INFO").wait_for()
     r1.locator("td").nth(1).locator("a").click()
@@ -1003,6 +1043,7 @@ def test_estimate_journey(server, browser, tmp_path):
     assert stopped.locator("[data-block=C] li").count() >= 2  # no levels, no BOQ items
     page.locator("#estimate-tabs a[data-tab=blocks]").click()
     blocks.locator("tbody tr").nth(2).get_by_role("button", name="Remove").click()
+    answer(page)
     saved()
     assert blocks.locator("tbody tr").count() == 2
 
@@ -1172,6 +1213,7 @@ def test_priced_estimate_journey(server, browser, tmp_path):
     agreement.locator("table.agreement tr[data-code='2']").get_by_role(
         "button", name="Remove"
     ).click()
+    answer(page)
     saved()
 
     # -- item 2 taken back from the BOQ file: its amount does not agree ------------------------
@@ -1508,6 +1550,7 @@ def test_drawing_revisions_journey(server, browser, tmp_path):
 
     use = panel("Use in the model")
     use.get_by_role("button", name="Apply to model").click()
+    answer(page)  # replace the level's entries read from the drawing
     use.get_by_role("button", name="Compare on Changes tab").wait_for(timeout=30000)
     use.get_by_role("button", name="Compare on Changes tab").click()
     page.wait_for_function("() => state.tab === 'changes'")
@@ -1829,8 +1872,8 @@ def test_external_gables_steps_and_paint_journey(server, browser, tmp_path):
     saved()
 
     # Reload hash/tab so External face steps & gables refreshes its selector with X1.
-    page.locator("#tabs a[data-tab=boq]").click()
-    page.locator("#tabs a[data-tab=walls]").click()
+    open_tab(page, "boq")
+    open_tab(page, "walls")
     shapes = panel("External face steps & gables")
     shapes.wait_for(timeout=30000)
 
@@ -1856,7 +1899,7 @@ def test_external_gables_steps_and_paint_journey(server, browser, tmp_path):
     g1.nth(2).press("Tab")
     saved()
 
-    page.locator("#tabs a[data-tab=takeoff]").click()
+    open_tab(page, "takeoff")
     page.get_by_role("button", name="Run takeoff").click()
     page.get_by_text("27.000").first.wait_for(timeout=30000)
     # Both external_plaster (92) and external_paint (93) measure 27.000 Sqm cleanly.
@@ -1932,7 +1975,7 @@ def test_elevation_proposals_review_journey(server, browser, tmp_path):
     proposals.get_by_text("Applied 2 step(s)").wait_for(timeout=30000)
     proposals.get_by_text("Applied 1 gable peak(s)").wait_for(timeout=30000)
 
-    page.locator("#tabs a[data-tab=takeoff]").click()
+    open_tab(page, "takeoff")
     page.get_by_role("button", name="Run takeoff").click()
     page.get_by_text("29.700").first.wait_for(timeout=30000)
     res = _api(server, f"/api/projects/{pid}/takeoff", "POST")
@@ -2134,8 +2177,8 @@ def test_demo_banner_csp_and_disabled_ai(tmp_path_factory, tmp_path, browser):
         )
         new_proj.locator("input").first.fill("Demo Banner Block")
         new_proj.get_by_role("button", name="Create", exact=True).click()
-        page.locator("#tabs a[data-tab=drawings]").wait_for(timeout=30000)
-        page.locator("#tabs a[data-tab=drawings]").click()
+        page.locator("#tabs a[data-stage=drawings]").wait_for(timeout=30000)
+        open_tab(page, "drawings")
 
         drawings = page.locator("section.panel").filter(
             has=page.get_by_role("heading", name="Drawings", exact=True)
@@ -2182,8 +2225,8 @@ def test_assisted_raster_upload_calibrate_and_trace_journey(server, browser, tmp
         )
         new_proj.locator("input").first.fill("E2E Raster Scan")
         new_proj.get_by_role("button", name="Create", exact=True).click()
-        page.locator("#tabs a[data-tab=drawings]").wait_for(timeout=30000)
-        page.locator("#tabs a[data-tab=drawings]").click()
+        page.locator("#tabs a[data-stage=drawings]").wait_for(timeout=30000)
+        open_tab(page, "drawings")
 
         drawings_panel = page.locator("section.panel").filter(
             has=page.get_by_role("heading", name="Drawings", exact=True)
@@ -2206,8 +2249,10 @@ def test_assisted_raster_upload_calibrate_and_trace_journey(server, browser, tmp
         draw_room_toggle.wait_for(timeout=30000)
         draw_room_toggle.locator("input").check()
 
-        # Click two opposite corners on the scan SVG to trace a room rectangle.
+        # Click two opposite corners on the scan SVG to trace a room rectangle (scrolled to the
+        # top of the window first: both corners must be inside it).
         svg = page.locator(".viewer svg")
+        svg.evaluate("el => el.scrollIntoView({ block: 'start' })")
         box = svg.bounding_box()
         assert box is not None
         page.mouse.click(box["x"] + box["width"] * 0.2, box["y"] + box["height"] * 0.25)
@@ -2231,7 +2276,7 @@ def test_assisted_raster_upload_calibrate_and_trace_journey(server, browser, tmp
         use_panel.get_by_role("button", name="Apply to model", exact=True).click()
         use_panel.get_by_text("room group(s) from", exact=False).wait_for(timeout=30000)
 
-        page.locator("#tabs a[data-tab=rooms]").click()
+        open_tab(page, "rooms")
         page.locator("table input[value='VERANDAH']").wait_for(timeout=30000)
         assert errors == []
     finally:
@@ -2244,8 +2289,9 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
     errors: list[str] = []
     page.on("pageerror", lambda err: errors.append(str(err)))
     try:
-        res = page.request.get(f"{server}/app.js")
-        assert res.ok and res.headers.get("cache-control") == "no-cache"
+        for script in ("app.js", "js/router.js"):
+            res = page.request.get(f"{server}/{script}")
+            assert res.ok and res.headers.get("cache-control") == "no-cache"
 
         page.goto(server)
         new_proj = page.locator("section.panel").filter(
@@ -2253,19 +2299,19 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         )
         new_proj.locator("input").first.fill("Live Reactivity Check")
         new_proj.get_by_role("button", name="Create", exact=True).click()
-        page.locator("#tabs a[data-tab=project]").wait_for(timeout=30000)
-        page.locator("#tabs a[data-tab=project]").click()
+        page.locator("#tabs a[data-stage=more]").wait_for(timeout=30000)
+        open_tab(page, "project")
         page.get_by_role("button", name="Add level", exact=True).click()
 
         # Rooms: adding a room immediately populates Extra lines for a room on the same tab.
-        page.locator("#tabs a[data-tab=rooms]").click()
+        open_tab(page, "rooms")
         room_lines = page.locator("section.panel", has_text="Extra lines for a room")
         room_lines.get_by_text("Add a room first.").wait_for()
         page.get_by_role("button", name="Add room", exact=True).click()
         room_lines.get_by_role("button", name="Add line", exact=True).wait_for()
 
         # Walls: adding a wall refreshes bulk count; step updates Shape cell live.
-        page.locator("#tabs a[data-tab=walls]").click()
+        open_tab(page, "walls")
         bulk_walls = page.locator(
             "section.panel", has_text="Set the height or material of many walls"
         )
@@ -2282,9 +2328,9 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         assert "1 step(s)" in faces_panel.inner_text()
 
         # Structure: 2nd level for Repeat columns; verify checkbox & Staircase Parts.
-        page.locator("#tabs a[data-tab=project]").click()
+        open_tab(page, "project")
         page.get_by_role("button", name="Add level", exact=True).click()
-        page.locator("#tabs a[data-tab=structure]").click()
+        open_tab(page, "structure")
         assert not re.search(r"(?m)^\s*null\s*$", page.locator("#main").inner_text())
         repeat_panel = page.locator("section.panel", has_text="Repeat columns to levels")
         assert "No columns yet" in repeat_panel.inner_text()
@@ -2311,7 +2357,7 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         assert "1 flight(s), 0 landing(s)" in stairs_panel.inner_text()
 
         # Reinforcement: unique Layer option, clean L bar label, Cover retained.
-        page.locator("#tabs a[data-tab=reinforcement]").click()
+        open_tab(page, "reinforcement")
         members_panel = page.locator("section.panel", has_text="Members")
         members_panel.get_by_role("button", name="Add bars").first.click()
         detail = page.locator("section.panel", has_text="Computed by the engine")
@@ -2329,7 +2375,7 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         assert cover_in.input_value() == "35"
 
         # BOQ items: adding an item immediately updates Extra measurement lines.
-        page.locator("#tabs a[data-tab=boq]").click()
+        open_tab(page, "boq")
         item_lines = page.locator("section.panel", has_text="Extra measurement lines")
         item_lines.get_by_text("Add a BOQ item first.").wait_for()
         page.get_by_role("button", name="Add item", exact=True).click()
@@ -2350,3 +2396,1162 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         assert errors == []
     finally:
         context.close()
+
+
+def test_prepare_with_ai_journey(tmp_path_factory, tmp_path, browser, monkeypatch):
+    """Phase 1 of the AI engine with a fake model: allow it for the project, see what would be
+    sent, run it, review the proposals (conflicts first), accept, and bring a name into the model
+    with its review note."""
+    from tests.ai_fakes import FakeClient, plan_answer, synthetic_plan
+
+    app = create_app(tmp_path_factory.mktemp("ai-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = fake = FakeClient(
+        plan=plan_answer(
+            [("Z1", "TOILET <b>x</b>"), ("Z2", "PANTRY")],
+            [("Q1", "door", "D1"), ("Q2", "window", "W1")],
+        )
+    )
+    context = browser.new_context(viewport={"width": 1400, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+
+    def dialog(d):
+        if d.type == "alert":
+            errors.append(f"alert: {d.message}")
+        d.accept()
+
+    page.on("dialog", dialog)
+    try:
+        page.goto(base + "/")
+        page.locator("input[placeholder^='e.g.']").fill("AI synthetic block")
+        page.get_by_role("button", name="Create").click()
+        page.get_by_text("Upload a vector PDF").wait_for()
+        plan = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
+        page.locator("input[type=file]").first.set_input_files(str(plan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.get_by_text("Use in the model").wait_for(timeout=60000)
+
+        # Off until allowed: the old helpers say so too.
+        open_tab(page, "boq")
+        page.get_by_text("AI is not allowed for this project.").wait_for()
+        assert page.get_by_role("button", name="Suggest for all items").is_disabled()
+        open_tab(page, "prepare")
+        page.get_by_text("AI is off for this project: nothing of it is sent.").wait_for()
+        page.get_by_text("people may read it").wait_for()
+        assert page.get_by_role("button", name="Prepare project").count() == 0
+        page.get_by_role("button", name="Allow AI for this project").click()
+        page.get_by_text("1 question(s) to the AI at most").wait_for(timeout=30000)
+        assert fake.questions == []
+
+        page.get_by_role("button", name="Prepare project").click()
+        page.get_by_role("heading", name="Review: 4 to decide").wait_for(timeout=60000)
+        rows = page.locator("table.ai-proposals tbody tr")
+        assert "O7 is D1" in rows.first.inner_text()  # the conflict first: 750 mm is no D1
+        # The drawing's words are shown as text, never as markup.
+        assert page.get_by_text("S5 is TOILET <b>x</b>", exact=True).count() == 1
+        box = page.locator("svg.ai-crop").first.bounding_box()
+        assert box["width"] > 100 and box["height"] > 60
+
+        shot = os.environ.get("BUILDMETRIC_E2E_SHOTS")
+        if shot:
+            page.screenshot(path=f"{shot}/review.png", full_page=True)
+
+        rows.filter(has_text="O7 is D1").get_by_role("button", name="Reject").click()
+        page.get_by_role("heading", name="Review: 3 to decide").wait_for()
+        page.get_by_role("button", name="Accept all 2").click()
+        answer(page)
+        page.get_by_text("2 accepted.").wait_for(timeout=30000)
+        rows.filter(has_text="S7 is PANTRY").get_by_role("button", name="Accept").click()
+        page.get_by_text("Every proposal is decided.").wait_for(timeout=30000)
+        # What is left to ask is worked out again: one opening, the tag that was rejected.
+        page.get_by_text("0 space(s) without a name, 1 opening(s) without a tag").wait_for()
+
+        # Applied to a level, the room has its name and what is still to be checked about it.
+        page.locator("p.notice a").click()
+        page.get_by_text("Use in the model").wait_for(timeout=60000)
+        pid = page.url.split("/p/")[1].split("/")[0]
+        (entry,) = _api(base, f"/api/projects/{pid}")["meta"]["drawings"]
+        assert [e["action"] for e in entry["edits"]] == ["name_space", "tag_opening", "name_space"]
+        assert len(fake.questions) == 1
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
+def test_prepare_a_scanned_structural_sheet_journey(tmp_path_factory, tmp_path, browser):
+    """Phase 2 of the AI engine with a fake model: a scanned structural sheet is not sent until a
+    person looked at it for prices; then its footing schedule is found with our grid, read twice,
+    and a row accepted goes onto the drawing with what to do next."""
+    from tests.ai_fakes import FakeClient
+    from tests.drawing_builder import build_foundation_plan, scanned
+    from tests.test_ai_scans import SCALE, TABLES
+    from tests.test_ai_structure import F1, F2, rows
+
+    app = create_app(tmp_path_factory.mktemp("ai-scan-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = fake = FakeClient(tables=TABLES, structure=[rows(F1, F2), rows(F1, F2)])
+    context = browser.new_context(viewport={"width": 1400, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+
+    def dialog(d):  # the page asks in place: a browser dialog is a mistake
+        errors.append(f"{d.type}: {d.message}")
+        d.accept()
+
+    page.on("dialog", dialog)
+    try:
+        page.goto(base + "/")
+        page.locator("input[placeholder^='e.g.']").fill("AI scanned foundation")
+        page.get_by_role("button", name="Create").click()
+        page.get_by_text("Upload a vector PDF").wait_for()
+        scan = scanned(build_foundation_plan(tmp_path / "fdn.pdf"), tmp_path / "scan.pdf", dpi=100)
+        page.locator("input[type=file]").first.set_input_files(str(scan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.locator(".viewer svg").wait_for(timeout=60000)
+        pid = page.url.split("/p/")[1].split("/")[0]
+        (entry,) = _api(base, f"/api/projects/{pid}")["meta"]["drawings"]
+        body = json.dumps({"kind": "structural", "scale": SCALE}).encode()
+        request = urllib.request.Request(
+            f"{base}/api/projects/{pid}/drawings/{entry['id']}/read",
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        urllib.request.urlopen(request).close()
+
+        page.reload()
+        open_tab(page, "prepare")
+        page.get_by_role("button", name="Allow AI for this project").click()
+        page.get_by_text("Not sent yet: it has no text of its own").wait_for(timeout=30000)
+        assert page.get_by_role("button", name="Look at it").count() == 1
+        page.get_by_role("button", name="It shows no prices: allow it").click()
+        page.locator(".ask").get_by_text("shows no rates or amounts").wait_for()
+        answer(page)
+        page.get_by_text("A scan: looked at for prices.").wait_for(timeout=30000)
+        page.get_by_text("9 question(s) to the AI at most").wait_for()
+        assert fake.questions == []
+
+        page.get_by_role("button", name="Prepare project").click()
+        page.get_by_role("heading", name="Review: 2 to decide").wait_for(timeout=60000)
+        assert [q.task for q in fake.questions] == ["tables", "structure", "structure"]
+        rows_shown = page.locator("table.ai-proposals tbody tr")
+        rows_shown.filter(has_text="F1: footing").get_by_role("button", name="Accept").click()
+        page.get_by_text("Names, tags, marks and schedule rows are on the drawing now").wait_for(
+            timeout=30000
+        )
+        page.get_by_text("No footing marked F1 is in the model yet").wait_for()
+        (entry,) = _api(base, f"/api/projects/{pid}")["meta"]["drawings"]
+        assert [r["tag"] for r in entry["ai_rows"]] == ["F1"]
+        assert entry["ai_scan"]["revision"] == 1
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
+def test_check_before_issue_journey(tmp_path_factory, browser):
+    """Phase 3 of the AI engine with a fake model: the Check tab lists what BuildMetric's own
+    checks find (free, nothing sent), a finding is set aside with a note, the AI's check is
+    asked for by a click after what it would send is shown, its doubt comes with code's
+    verdict, and a jump opens the item's lines in the Takeoff tab."""
+    from tests.ai_fakes import FakeClient
+    from tests.test_ai_check import doubt
+    from tests.test_estimate import BLOCK_A
+
+    app = create_app(tmp_path_factory.mktemp("check-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    words = "Skirting of vitrified tiles, 100 mm high"
+    app.state.ai_model = fake = FakeClient(
+        check_items={
+            "doubts": [doubt("1", "calculator", "Skirting", "It reads as skirting.", "skirting")]
+        }
+    )
+    model = BLOCK_A.model_dump(mode="json", exclude_none=True)
+    model["boq_items"][0]["description"] = words
+    model["rooms"][0]["skirting_height_mm"] = 1000  # a slip of the keyboard: 100 was meant
+    pid = _send(base, "/api/projects", "POST", {"name": "E2E check"})["id"]
+    assert _send(base, f"/api/projects/{pid}/model", "PUT", model)["problems"] == []
+
+    context = browser.new_context(viewport={"width": 1400, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+
+    def dialog(d):  # the page asks in place: a browser dialog is a mistake
+        errors.append(f"{d.type}: {d.message}")
+        d.accept()
+
+    page.on("dialog", dialog)
+    try:
+        page.goto(f"{base}/#/p/{pid}/check")
+        page.get_by_text("Nothing must be fixed").wait_for(timeout=30000)
+        slip = page.locator("tr[data-code=VALUE_UNLIKELY]")
+        assert "skirting height 1000 mm is unlikely" in slip.inner_text()
+        assert page.locator("tr[data-code=ITEM_WORDS_POINT_ELSEWHERE]").count() == 1
+        assert page.locator("tr[data-code=RULESET_UNCONFIRMED]").count() == 1
+        page.locator("a", has_text="Allow it on the Prepare tab").wait_for()
+
+        slip.get_by_role("button", name="Set aside…").click()
+        question = page.locator(".ask")
+        question.get_by_text("Set aside 1 finding(s)?").wait_for()
+        question.locator("input").fill("Kept as drawn: a tiled band")
+        answer(page)
+        page.get_by_text("Set aside (1)").wait_for(timeout=30000)
+        found = _api(base, f"/api/projects/{pid}/check")
+        (aside,) = [f for f in found["findings"] if f["seen"]]
+        assert aside["code"] == "VALUE_UNLIKELY"
+        assert aside["seen"]["note"] == "Kept as drawn: a tiled band"
+
+        # The AI is asked only once allowed, and only by a click after the plan is shown.
+        page.locator("a", has_text="Allow it on the Prepare tab").click()
+        page.get_by_role("button", name="Allow AI for this project").click()
+        page.get_by_role("button", name="Withdraw").wait_for(timeout=30000)
+        open_tab(page, "check")
+        page.get_by_text("1 question(s) to the AI at most").wait_for(timeout=30000)
+        page.get_by_text("quantities and line statuses BuildMetric computed").first.wait_for()
+        assert fake.questions == []
+
+        page.get_by_role("button", name="Check with AI").click()
+        doubt_row = page.locator("tr[data-code=AI_ITEM]")
+        doubt_row.wait_for(timeout=60000)
+        assert "Item 1: It reads as skirting." in doubt_row.inner_text()
+        assert doubt_row.get_by_text("AI · checked").count() == 1  # the words say skirting too
+        assert [q.task for q in fake.questions] == ["check_items"]
+        sent = fake.sent("check_items")
+        assert '"quantity": "11.520"' in sent  # 1 x 3.600 x 3.200, as BuildMetric computed it
+
+        shot = os.environ.get("BUILDMETRIC_E2E_SHOTS")
+        if shot:
+            page.screenshot(path=f"{shot}/check.png", full_page=True)
+
+        doubt_row.get_by_role("button", name="Item 1").click()
+        page.get_by_text("▾ 1", exact=True).wait_for(timeout=30000)
+        assert page.url.endswith(f"/p/{pid}/takeoff")
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
+def test_copilot_journey(tmp_path_factory, browser):
+    """Phase 4 of the AI engine with a fake model: the Copilot drawer answers from BuildMetric's
+    data with cites that open the line, stays open across the tabs, and a change it proposes
+    changes nothing until Apply is clicked, then keeps its lines NEEDS_REVIEW."""
+    from tests.ai_fakes import FakeClient
+    from tests.test_estimate import BLOCK_A
+
+    app = create_app(tmp_path_factory.mktemp("copilot-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    change = {"op": "set", "collection": "rooms", "target": "A-R1", "field": "length_mm"}
+    app.state.ai_model = fake = FakeClient(
+        copilot=[
+            {
+                "answer": "ML-00001 is room A-R1: 1 x 3.6 x 3.2 = 11.520 sqm.",
+                "cites": ["ML-00001", "A-R1"],
+            },
+            {"answer": "Proposed below.", "changes": [{**change, "value": "3700"}]},
+        ]
+    )
+    model = BLOCK_A.model_dump(mode="json", exclude_none=True)
+    pid = _send(base, "/api/projects", "POST", {"name": "E2E copilot"})["id"]
+    assert _send(base, f"/api/projects/{pid}/model", "PUT", model)["problems"] == []
+    _send(base, f"/api/projects/{pid}/ai/consent", "PUT", {"allowed": True})
+
+    context = browser.new_context(viewport={"width": 1500, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("dialog", lambda d: (errors.append(f"dialog: {d.message}"), d.accept()))
+    try:
+        page.goto(f"{base}/#/p/{pid}/project")
+        page.locator("#copilot-toggle").click()
+        drawer = page.locator("#copilot")
+        drawer.get_by_text("Ask about this project in plain words").wait_for(timeout=30000)
+        assert fake.questions == []  # opening it sends nothing
+        drawer.locator("textarea").fill(
+            "How was ML-00001 worked out on GF with room dimensions, height, and summary please?"
+        )
+        drawer.get_by_role("button", name="Ask").click()
+        drawer.get_by_text("ML-00001 is room A-R1").wait_for(timeout=30000)
+        assert "Sent:" in drawer.inner_text() and "1 request(s)" in drawer.inner_text()
+        assert '"quantity":"11.520"' in fake.sent("copilot")
+        # Long conversation titles must not push the header Close button off-screen.
+        close_box = drawer.get_by_title("Close").bounding_box()
+        assert close_box is not None and close_box["x"] + close_box["width"] <= 1500
+
+        drawer.get_by_role("button", name="ML-00001", exact=True).click()
+        page.wait_for_url(f"**/p/{pid}/takeoff", timeout=30000)
+        assert drawer.is_visible()  # the drawer stays open across the tabs
+
+        drawer.locator("textarea").fill("Make A-R1 3700 long")
+        drawer.get_by_role("button", name="Ask").click()
+        proposed = drawer.locator("[data-change]")
+        proposed.wait_for(timeout=30000)
+        assert "Room A-R1: length 3600 mm -> 3700 mm" in proposed.inner_text()
+        room = _api(base, f"/api/projects/{pid}")["model"]["rooms"][0]
+        assert room["length_mm"] == 3600  # proposed, not applied
+
+        shot = os.environ.get("BUILDMETRIC_E2E_SHOTS")
+        if shot:
+            page.screenshot(path=f"{shot}/copilot.png", full_page=True)
+
+        proposed.get_by_role("button", name="Apply").click()
+        drawer.get_by_text("1 applied.").wait_for(timeout=30000)
+        room = _api(base, f"/api/projects/{pid}")["model"]["rooms"][0]
+        assert room["length_mm"] == 3700
+        assert room["review_note"].startswith("Changed through the copilot: length 3700 mm")
+        result = _api(base, f"/api/projects/{pid}/takeoff", "POST")
+        line = result["items"][0]["lines"][0]
+        # 1 x 3.7 x 3.2 = 11.840 sqm, by the engine; NEEDS_REVIEW until the note is cleared.
+        assert line["quantity"] == "11.840" and line["status"] == "NEEDS_REVIEW"
+        assert fake.asked("copilot") == 2 and fake.asked("copilot_more") == 0
+        drawer.get_by_title("Close").click()
+        assert not drawer.is_visible()
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
+def test_consultant_memory_and_estimate_readiness_journey(tmp_path_factory, browser):
+    """Phase 5 of the AI engine: what one checked project teaches is remembered for a consultant
+    on its Prepare tab, proposed on the next project once a person chooses that consultant, and
+    applied only when accepted, with review notes; the estimate's Readiness tab shows every block
+    and starts nothing a block does not allow. Nothing reaches a network."""
+    from tests.ai_fakes import FakeClient
+    from tests.test_estimate import BLOCK_B
+
+    app = create_app(tmp_path_factory.mktemp("memory-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = fake = FakeClient()
+    model = BLOCK_B.model_dump(mode="json", exclude_none=True)
+    first = _send(base, "/api/projects", "POST", {"name": "E2E hostel one"})["id"]
+    assert _send(base, f"/api/projects/{first}/model", "PUT", model)["problems"] == []
+    second = _send(base, "/api/projects", "POST", {"name": "E2E hostel two"})["id"]
+    for r in model["rooms"]:
+        r["finishes"] = {}
+    for item in model["boq_items"]:
+        item.pop("calculator"), item.pop("finish", None)
+    _send(base, f"/api/projects/{second}/model", "PUT", model)
+    _send(base, f"/api/projects/{second}/ai/consent", "PUT", {"allowed": True})
+    eid = _send(
+        base,
+        "/api/estimates",
+        "POST",
+        {
+            "info": {"name_of_work": "E2E campus"},
+            "blocks": [
+                {"id": "ONE", "name": "One", "project": first},
+                {"id": "TWO", "name": "Two", "project": second},
+            ],
+        },
+    )["meta"]["id"]
+
+    context = browser.new_context(viewport={"width": 1500, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    # The page asks in place (M13): a browser dialog would be an error.
+    page.on("dialog", lambda d: (errors.append(f"dialog: {d.message}"), d.accept()))
+    try:
+        page.goto(f"{base}/#/p/{first}/prepare")
+        teach = page.locator("details.memory-teach")
+        teach.locator("summary").click()
+        teach.get_by_text("Rooms named STORE: flooring: kota").wait_for(timeout=30000)
+        teach.get_by_label("New consultant's name").fill("E2E Architects")
+        teach.get_by_role("button", name="Remember ticked").click()
+        page.get_by_text("for E2E Architects.").wait_for(timeout=30000)
+
+        page.goto(f"{base}/#/")
+        page.locator("[data-consultant]").get_by_text("E2E Architects").click()
+        page.wait_for_url("**/#/memory/c-*", timeout=30000)
+        page.get_by_text("Room finishes and heights, by room name (2)").wait_for(timeout=30000)
+        assert "E2E hostel one" in page.inner_text("#main")
+
+        (consultant,) = _api(base, "/api/memory")
+        page.goto(f"{base}/#/p/{second}/prepare")
+        page.get_by_label("Consultant of this project").select_option(value=consultant["id"])
+        page.get_by_role("button", name="Use", exact=True).click()
+        recalls = page.locator(".memory-recalls")
+        recalls.wait_for(timeout=30000)
+        found = _api(base, f"/api/projects/{second}/memory")["recalls"]
+        n = len([r for r in found if r["status"] == "proposed"])
+        assert n == 4  # the floorings of Room and Store, the calculators of items 1 and 2
+        recalls.get_by_text(f"Proposed from memory: {n}").wait_for(timeout=30000)
+        assert _api(base, f"/api/projects/{second}")["model"]["rooms"][1]["finishes"] == {}
+
+        # M13: the Rooms tab's finish grid shows memory's floorings in grey, not set; the
+        # column's are accepted together (by the server, with the memory's review note).
+        open_tab(page, "rooms")
+        grid = page.locator("table.finish-grid")
+        cell = grid.locator("tr[data-room=Store] td[data-calc=flooring]")
+        cell.locator(".proposed").get_by_text("memory: kota").wait_for(timeout=30000)
+        assert cell.locator("select").input_value() == ""
+        grid.locator("button[data-accept=flooring]").click()
+        page.locator(".toast").get_by_text("flooring: 2 proposal(s) accepted").wait_for()
+        open_tab(page, "prepare")
+        n = 2  # the calculators of items 1 and 2 are left
+        recalls.get_by_text(f"Proposed from memory: {n}").wait_for(timeout=30000)
+        shot = os.environ.get("BUILDMETRIC_E2E_SHOTS")
+        if shot:
+            page.screenshot(path=f"{shot}/memory.png", full_page=True)
+        recalls.get_by_role("button", name=f"Accept all {n}").click()
+        answer(page)
+        page.get_by_text(f"{n} accepted.").wait_for(timeout=30000)
+        stored = _api(base, f"/api/projects/{second}")["model"]
+        store_room = next(r for r in stored["rooms"] if r["name"] == "Store")
+        assert store_room["finishes"] == {"flooring": "kota"}
+        assert store_room["review_note"].startswith("From the consultant memory (E2E Architects)")
+        assert {i["calculator"] for i in stored["boq_items"]} == {"flooring"}
+        result = _api(base, f"/api/projects/{second}/takeoff", "POST")
+        assert {ln["status"] for i in result["items"] for ln in i["lines"]} == {"NEEDS_REVIEW"}
+
+        page.goto(f"{base}/#/e/{eid}/readiness")
+        table = page.locator("table.readiness")
+        table.locator("tr[data-block='TWO']").wait_for(timeout=30000)
+        assert "E2E Architects" in table.locator("tr[data-block='ONE']").inner_text()
+        page.get_by_role("button", name="Prepare every block").click()
+        page.get_by_text("Nothing started.").wait_for(timeout=30000)
+        if shot:
+            page.screenshot(path=f"{shot}/readiness.png", full_page=True)
+        warned = page.locator(".notice + ul").inner_text()
+        assert "Block ONE: AI is not allowed for its project" in warned
+        assert "Block TWO: There is nothing for the AI to read" in warned  # memory answered it
+        assert fake.questions == []
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
+def test_stale_drawing_fetch_after_tab_switch_does_not_404(server, browser, tmp_path):
+    """Switching off the Drawings tab while a drawing response is still in flight must drop the
+    stale view instead of building an <image href=".../drawings/null/page.png"> request."""
+    context = browser.new_context(viewport={"width": 1400, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    requests: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on("request", lambda r: requests.append(r.url))
+    try:
+        page.goto(server + "/")
+        page.locator("input[placeholder^='e.g.']").fill("Stale render race")
+        page.get_by_role("button", name="Create").click()
+        page.get_by_text("Upload a vector PDF").wait_for()
+        plan = build_floor_plan(tmp_path / "floor.pdf")
+        page.locator("input[type=file]").first.set_input_files(str(plan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.locator(".viewer svg").wait_for(timeout=60000)
+
+        drawing_id = page.url.split("/drawings/")[1].split("/")[0]
+        held = []
+
+        def hold_drawing(route):
+            held.append(route)
+
+        page.route(f"**/drawings/{drawing_id}", hold_drawing)
+        page.reload()
+        deadline = time.monotonic() + 10.0
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(20)
+        assert held, "expected GET /drawings/<id> after reload"
+
+        open_tab(page, "rooms")
+        page.get_by_role("heading", name="Rooms").wait_for(timeout=30000)
+
+        held.pop(0).continue_()
+        page.wait_for_timeout(200)
+        page.unroute(f"**/drawings/{drawing_id}")
+
+        assert not any("/drawings/null" in u for u in requests)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_prepare_inline_apply_finishes_guide_and_check_ask_copilot_journey(
+    tmp_path_factory, tmp_path, browser, monkeypatch
+):
+    """Workflow improvements end-to-end: inline Apply to level right in Prepare, in-Prepare
+    room finishes panel, #project-guide next-step strip, and Ask Copilot on Check findings."""
+    from tests.ai_fakes import FakeClient, plan_answer, synthetic_plan
+
+    app = create_app(tmp_path_factory.mktemp("workflow-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = FakeClient(
+        plan=plan_answer(
+            [("Z1", "TOILET"), ("Z2", "PANTRY")],
+            [("Q1", "door", "D3"), ("Q2", "window", "W1")],
+        ),
+        boq_mapping={
+            "items": [
+                {
+                    "code": "1",
+                    "calculator": "flooring",
+                    "finish": "tile",
+                    "confidence": 0.95,
+                    "reason": "Floor tile",
+                }
+            ]
+        },
+        room_finishes={
+            "rooms": [
+                {
+                    "name": n,
+                    "flooring": "tile",
+                    "confidence": 0.9,
+                    "reason": "Standard room finish",
+                }
+                for n in ("CORRIDOR", "OFFICE", "PANTRY", "ROOM", "TOILET")
+            ]
+        },
+        copilot={
+            "answer": "Confirm measurement rules on Project and clear AI review notes.",
+            "cites": ["RULESET_UNCONFIRMED"],
+        },
+    )
+    context = browser.new_context(viewport={"width": 1440, "height": 950})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on(
+        "dialog",
+        lambda d: (d.type == "alert" and errors.append(f"alert: {d.message}"), d.accept()),
+    )
+    try:
+        page.goto(base + "/")
+        page.locator("input[placeholder^='e.g.']").fill("Workflow UX demo")
+        page.get_by_role("button", name="Create").click()
+        guide = page.locator("#project-guide")
+        guide.get_by_text("Next: Upload CAD or PDF drawings").wait_for()
+
+        plan = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
+        page.locator("input[type=file]").first.set_input_files(str(plan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.get_by_text("Use in the model").wait_for(timeout=60000)
+
+        pid = page.url.split("/p/")[1].split("/")[0]
+        model = _api(base, f"/api/projects/{pid}")["model"]
+        model["levels"] = [{"id": "GF", "name": "Ground Floor", "plaster_height_mm": 3000}]
+        model["boq_items"] = [
+            {"code": "1", "unit": "Sqm", "description": "Vitrified tile flooring"}
+        ]
+        _send(base, f"/api/projects/{pid}/model", "PUT", model)
+        page.reload()
+
+        open_tab(page, "prepare")
+        page.get_by_role("button", name="Allow AI for this project").click()
+        page.get_by_role("button", name="Prepare project").click()
+        page.get_by_role("heading", name="Review: 5 to decide").wait_for(timeout=60000)
+        page.get_by_role("button", name='Accept all 3 "read once"').click()
+        answer(page)
+        page.get_by_role("heading", name="Review: 2 to decide").wait_for(timeout=30000)
+        page.get_by_role("button", name='Accept all 2 "checked"').click()
+        answer(page)
+        page.get_by_text("Every proposal is decided.").wait_for(timeout=30000)
+        page.locator(".apply-inline").wait_for(timeout=30000)
+
+        # Apply updated drawing directly from Prepare's acceptance banner.
+        page.locator(".apply-inline").get_by_role("button", name="Apply to level").click()
+        page.get_by_text("Applied to GF").wait_for(timeout=30000)
+
+        # Room finishes (AI) panel now appears right inside Prepare; accept suggestions there.
+        finishes_panel = page.locator(".panel", has_text="Room finishes (AI)")
+        finishes_panel.wait_for(timeout=30000)
+        finishes_panel.get_by_role("button", name="Suggest finishes").click()
+        finishes_panel.get_by_role("button", name="Accept ticked suggestions").click()
+        page.get_by_text("Assigned finishes to").wait_for(timeout=30000)
+        # Past the model's own steps, the guide says what the check before issue finds: lines
+        # to verify, a rule set to confirm (never "Ready", never "Run Takeoff").
+        guide.get_by_text(re.compile(r"^Next before issue: verify \d+ of \d+ line\(s\)")).wait_for(
+            timeout=30000
+        )
+        assert "Ready" not in guide.inner_text()
+
+        # Check tab shows Ask Copilot button and opens Copilot drawer with answer.
+        open_tab(page, "check")
+        rule_row = page.locator("tr[data-code=RULESET_UNCONFIRMED]")
+        rule_row.wait_for(timeout=30000)
+        rule_row.get_by_role("button", name="Ask Copilot").click()
+        drawer = page.locator("#copilot")
+        drawer.get_by_text("Confirm measurement rules on Project").wait_for(timeout=30000)
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
+def _office_model(**extra):
+    """One office, 3600 x 3200 at a 3000 plaster height: floored (item 1) and plastered (item
+    2). Synthetic."""
+    from tests.helpers import item, level, make_model, room
+
+    model = {
+        "levels": [level()],
+        "items": [item("1", "flooring", finish="vit"), item("2", "wall_plaster", finish="cp12")],
+        "rooms": [
+            room(
+                "R1",
+                3600,
+                3200,
+                name="Office",
+                finishes={"flooring": "vit", "wall_plaster": "cp12"},
+            )
+        ],
+    }
+    for key, values in extra.items():
+        model[key] = model.get(key, []) + values
+    return make_model(**model)
+
+
+def _watched_page(browser):
+    page = browser.new_page(viewport={"width": 1500, "height": 950})
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    page.on(
+        "dialog",
+        lambda d: (d.type == "alert" and errors.append(f"alert: {d.message}"), d.accept()),
+    )
+    return page, errors
+
+
+def test_takeoff_follows_every_save_and_the_guide_follows_the_check(server, browser):
+    """M12a: the Takeoff tab never shows quantities of the model before the last save (no Run
+    takeoff click needed after an edit), and the next-step guide says "Ready to issue" only
+    when the server's check before issue says so: every line verified, the rule set confirmed,
+    nothing left to check."""
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E stale takeoff"})["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", _office_model().model_dump(mode="json"))
+    page, errors = _watched_page(browser)
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    def totals(flooring: str, plaster: str):
+        page.locator("tr[data-item='1'] td.total", has_text=flooring).wait_for(timeout=30000)
+        page.locator("tr[data-item='2'] td.total", has_text=plaster).wait_for(timeout=30000)
+
+    guide = page.locator("#project-guide")
+    try:
+        page.goto(f"{server}/#/p/{pid}/takeoff")
+        # Flooring 1 x 3.600 x 3.200 = 11.520; plaster 2 x 3.600 x 3.000 = 21.600 plus
+        # 2 x 3.200 x 3.000 = 19.200, 40.800.
+        totals("11.520", "40.800")
+        # 3 lines, none verified, a draft rule set: what is left, never "Ready".
+        guide.get_by_text(
+            "Next before issue: verify 3 of 3 line(s), confirm the rule set, "
+            "look at 2 finding(s) to check"
+        ).wait_for(timeout=30000)
+        assert "Ready" not in guide.inner_text()
+
+        # The room edited on its tab and saved; the Takeoff tab opened, Run takeoff not clicked.
+        open_tab(page, "rooms")
+        rooms = page.locator("section.panel", has_text="One row per group of identical rooms")
+        cells = rooms.locator("table.edit tbody tr").first.locator("td")
+        cells.nth(4).locator("input").fill("4000")  # L (mm)
+        cells.nth(4).locator("input").press("Tab")
+        cells.nth(7).locator("input").fill("2700")  # Plaster ht
+        cells.nth(7).locator("input").press("Tab")
+        saved()
+        open_tab(page, "takeoff")
+        # Flooring 1 x 4.000 x 3.200 = 12.800; plaster 2 x 4.000 x 2.700 = 21.600 plus
+        # 2 x 3.200 x 2.700 = 17.280, 38.880.
+        totals("12.800", "38.880")
+
+        # An edit not saved yet when the Takeoff tab opens: saved first, then measured.
+        open_tab(page, "rooms")
+        cells.nth(4).locator("input").fill("3600")
+        cells.nth(4).locator("input").press("Tab")
+        open_tab(page, "takeoff")
+        # Flooring 1 x 3.600 x 3.200 = 11.520; plaster 2 x 3.600 x 2.700 = 19.440 plus
+        # 2 x 3.200 x 2.700 = 17.280, 36.720.
+        totals("11.520", "36.720")
+        assert _api(server, f"/api/projects/{pid}")["model"]["rooms"][0]["length_mm"] == 3600
+
+        # Every line verified by a person (through the API, as another reviewer would): the guide
+        # counts it when the page next asks (any tab opened).
+        result = _api(server, f"/api/projects/{pid}/takeoff", "POST")
+        fingerprints = [ln["fingerprint"] for it in result["items"] for ln in it["lines"]]
+        _send(server, f"/api/projects/{pid}/review", "POST", {"fingerprints": fingerprints})
+        open_tab(page, "check")
+        guide.get_by_text(
+            "Next before issue: confirm the rule set, look at 1 finding(s) to check"
+        ).wait_for(timeout=30000)
+        assert "Ready" not in guide.inner_text()
+
+        # The rule set confirmed by a named person: now, and only now, ready to issue.
+        who = {"confirmed_by": "A. Engineer, EE", "confirmed_on": "2026-12-18", "checked": True}
+        _send(server, f"/api/projects/{pid}/ruleset/confirm", "POST", who)
+        open_tab(page, "takeoff")
+        guide.get_by_text("Ready to issue").wait_for(timeout=30000)
+        page.get_by_role("button", name="Export Excel…").click()
+        page.get_by_role("heading", name="Ready to issue", exact=True).wait_for()
+        page.get_by_text("3 of 3 line(s) verified by a reviewer").wait_for()
+        assert page.get_by_role("button", name="Download Excel").is_enabled()
+
+        # An edit after all that: the verifications of the lines measured from the room lapse
+        # (all 3), and the guide stops saying "Ready" as soon as the edit is saved.
+        open_tab(page, "rooms")
+        cells.nth(4).locator("input").fill("3900")
+        cells.nth(4).locator("input").press("Tab")
+        saved()
+        guide.get_by_text(
+            "Next before issue: verify 3 of 3 line(s), look at 2 finding(s) to check"
+        ).wait_for(timeout=30000)
+        assert "Ready" not in guide.inner_text()
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_takeoff_filters_and_jumps_from_issues_and_findings(server, browser):
+    """M12a: the Takeoff tab lists lines by status and items by words, and an issue (or a Check
+    finding) about a BOQ item opens that item's lines, marked."""
+    from tests.helpers import item, level, room
+
+    model = _office_model(
+        levels=[{"id": "FF", "name": "First Floor"}],  # no plaster height: MISSING INFO
+        items=[item("3", "skirting", unit="Rmt", finish="nothing-has-it")],
+        rooms=[
+            room(
+                "R2",
+                3000,
+                3000,
+                level="FF",
+                name="Store",
+                finishes={"flooring": "vit", "wall_plaster": "cp12"},
+            )
+        ],
+    )
+    assert [lv.id for lv in model.levels] == [level()["id"], "FF"]
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E takeoff filters"})["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+    page, errors = _watched_page(browser)
+    guide = page.locator("#project-guide")
+    try:
+        page.goto(f"{server}/#/p/{pid}/takeoff")
+        # Flooring 11.520 (GF) + 1 x 3.000 x 3.000 = 9.000 (FF) = 20.520; plaster 40.800 on GF,
+        # the store's walls MISSING INFO (no plaster height on FF), left out of the total.
+        page.locator("tr[data-item='1'] td.total", has_text="20.520").wait_for(timeout=30000)
+        guide.get_by_text(re.compile(r"^Next: Fix 1 finding\(s\) that must be fixed")).wait_for(
+            timeout=30000
+        )
+        assert "Ready" not in guide.inner_text()
+
+        # MISSING INFO lines only: item 2 opens by itself, with its one such line.
+        page.get_by_label("Lines to show").select_option("MISSING_INFO")
+        assert page.locator("tr[data-item]").evaluate_all(
+            "rows => rows.map(r => r.dataset.item)"
+        ) == ["2"]
+        page.get_by_text("Showing 1 of 3 item(s), 1 of 5 line(s).").wait_for()
+        page.get_by_text("1 of 3 line(s) shown: MISSING INFO.").wait_for()
+        sub = page.locator("tr.sub")
+        assert sub.locator("tbody tr").count() == 1
+        assert "MISSING INFO" in sub.locator("tbody tr").first.inner_text()
+
+        # Items by words; the issues about other items are left out.
+        page.get_by_role("button", name="Show everything").click()
+        page.get_by_label("Items to show").fill("item 3")
+        assert page.locator("tr[data-item]").evaluate_all(
+            "rows => rows.map(r => r.dataset.item)"
+        ) == ["3"]
+        issues = page.locator("section.panel", has_text="Issues (2)")
+        assert issues.locator("tr[data-code=ITEM_SELECTS_NOTHING]").count() == 1
+        assert issues.locator("tr[data-code=RULESET_UNCONFIRMED]").count() == 1  # no item
+        page.get_by_label("Items to show").fill("item 1")
+        issues.get_by_text("1 issue(s) about other items are not shown").wait_for()
+        assert issues.locator("tr[data-code=ITEM_SELECTS_NOTHING]").count() == 0
+
+        # The issue's jump opens the item it is about, marked; the filters are cleared.
+        page.get_by_label("Items to show").fill("")
+        issue = issues.locator("tr[data-code=ITEM_SELECTS_NOTHING]")
+        issue.get_by_role("button", name="Item 3").click()
+        page.locator("tr.focus[data-item='3']").wait_for()
+        assert page.get_by_label("Lines to show").input_value() == "all"
+        rule = page.locator("tr[data-code=RULESET_UNCONFIRMED]")
+        rule.get_by_role("button", name="Open the Project settings tab").click()
+        page.wait_for_function("() => state.tab === 'project'")
+
+        # The Check tab's finding about the missing lines opens item 2, and the store's row.
+        open_tab(page, "check")
+        finding = page.locator("tr[data-code=LINES_MISSING_INFO]")
+        finding.get_by_role("button", name="Item 2").click()
+        page.locator("tr.focus[data-item='2']").wait_for(timeout=30000)
+        assert page.locator("tr[data-item='2'] + tr.sub").count() == 1  # its lines, open
+        open_tab(page, "check")
+        finding.get_by_role("button", name="Open R2").click()
+        page.locator("tr.focus input[value=R2]").wait_for(timeout=30000)
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_samples_from_the_home_page_journey(tmp_path_factory, browser):
+    """M12b: a new install's home page shows how it works and the sample buttons; the sample
+    project opens on its Takeoff measured, the Check lists what is left before issue, and its
+    workbook prints as a DRAFT; the sample estimate opens on its Blocks."""
+    app = create_app(tmp_path_factory.mktemp("samples-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    page, errors = _watched_page(browser)
+    try:
+        page.goto(base + "/")
+        howto = page.locator("[data-howto=open]")
+        howto.get_by_text("Verify and export").wait_for()
+        assert howto.locator("li").count() == 4
+        page.locator("[data-empty=projects]").wait_for()
+        # The selectors the other journeys use on the home page still find one thing each.
+        assert page.locator("input[placeholder^='e.g.']").count() == 1
+        assert page.get_by_role("button", name="Create").count() == 1
+        assert page.get_by_text("Abstract").count() == 0
+
+        page.get_by_role("button", name="Load sample project").click()
+        page.wait_for_url(re.compile(r"/#/p/[^/]+/takeoff$"))
+        # As tests/test_samples.py works them out: the ceiling plaster of every room, 89.214;
+        # the external plaster, 41.42 x 3.45 = 142.899 less 7.575 of openings, 135.324.
+        page.locator("tr[data-item='8'] td.total", has_text="89.214").wait_for(timeout=60000)
+        page.locator("tr[data-item='13'] td.total", has_text="135.324").wait_for()
+        guide = page.locator("#project-guide")
+        guide.get_by_text(re.compile(r"^Next before issue: verify 114 of 114 line\(s\)")).wait_for(
+            timeout=30000
+        )
+        page.get_by_role("button", name="Export Excel…").click()
+        page.get_by_role(
+            "heading", name="Can be exported, but not ready to issue yet", exact=True
+        ).wait_for()
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Download Excel").click()
+        book = openpyxl.load_workbook(io.BytesIO(Path(download.value.path()).read_bytes()))
+        header = book["Measurement"].oddHeader.center.text
+        assert header.startswith("DRAFT: 114 of 114 line(s) not verified")
+        open_tab(page, "check")
+        page.get_by_text("114 of 114 line(s) are not verified by a reviewer.").wait_for(
+            timeout=30000
+        )
+
+        # Home again: the steps folded away, the sample listed; then the sample estimate.
+        page.goto(base + "/")
+        page.locator("details[data-howto=folded]").wait_for()
+        page.locator(".card", has_text="Sample project (synthetic)").wait_for()
+        page.get_by_role("button", name="Load sample estimate").click()
+        page.wait_for_url(re.compile(r"/#/e/[^/]+/blocks$"))
+        for block, name in (("HOSTEL", "Hostel"), ("ANNEXE", "Annexe"), ("FRAME", "Frame")):
+            row = page.locator(f"tr[data-block={block}]")
+            link = f"Sample estimate - {name} block (synthetic)"
+            row.get_by_role("link", name=link).wait_for(timeout=30000)
+            row.get_by_text("complete").wait_for()
+        assert errors == []
+    finally:
+        page.close()
+        gen.close()
+
+
+def test_stages_questions_finish_grid_and_undo(server, browser):
+    """M13: the tabs in stages keep their addresses; a question is asked in the page (Escape or
+    Cancel does nothing); the finish grid sets a finish for every room of a name; Undo last
+    change goes back to History's newest version."""
+    from tests.helpers import room
+
+    model = _office_model(
+        rooms=[room("R2", 3000, 2000, name="Store"), room("R3", 3000, 2000, name="Store")]
+    )
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E stages"})["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+    page, errors = _watched_page(browser)
+    try:
+        # A deep link opens its tab, in its stage; the stage's other tabs are offered beside it.
+        page.goto(f"{server}/#/p/{pid}/walls")
+        page.get_by_role("heading", name="Walls (brickwork)", exact=True).wait_for()
+        assert page.locator("#tabs a[data-stage=model]").get_attribute("aria-current") == "step"
+        assert page.locator("#subtabs a[data-tab=walls]").get_attribute("aria-current") == "page"
+        assert page.locator("#subtabs a[data-tab=rooms]").is_visible()
+        assert page.locator("#subtabs a[data-tab=takeoff]").is_hidden()
+        open_tab(page, "check")
+        open_tab(page, "takeoff")
+        # The Model stage opens the tab of it last open.
+        page.locator("#tabs a[data-stage=model]").click()
+        page.wait_for_function("() => location.hash.endsWith('/walls')")
+
+        # The finish grid: a row for each room name; a cell sets every room of that name.
+        open_tab(page, "rooms")
+        grid = page.locator("table.finish-grid")
+        store = grid.locator("tr[data-room=Store]")
+        store.get_by_text("× 2").wait_for()
+        store.get_by_label("flooring of Store").select_option("vit")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+        rooms = _api(server, f"/api/projects/{pid}")["model"]["rooms"]
+        assert {r["id"]: r.get("finishes", {}).get("flooring") for r in rooms} == {
+            "R1": "vit",
+            "R2": "vit",
+            "R3": "vit",
+        }
+        assert all(not r.get("review_note") for r in rooms)  # a person's choice: no note
+
+        # A question is asked beside its button; Cancel and Escape leave everything as it is.
+        open_tab(page, "history")
+        versions = _api(server, f"/api/projects/{pid}/history")
+        page.get_by_role("button", name="Restore").first.click()
+        question = page.locator(".ask")
+        question.get_by_text("Restore the model as it was").wait_for()
+        answer(page, yes=False)
+        question.wait_for(state="detached")
+        page.get_by_role("button", name="Restore").first.click()
+        page.keyboard.press("Escape")
+        question.wait_for(state="detached")
+        assert _api(server, f"/api/projects/{pid}/history") == versions
+
+        # Undo last change: History's newest version, asked first, kept as a version itself.
+        newest = versions[0]
+        page.locator("#undo-button").click()
+        question.get_by_text(f'Undo "{newest["reason"]}"?').wait_for()
+        answer(page)
+        page.locator(".toast").get_by_text("Undone:").wait_for()
+        kept = _api(server, f"/api/projects/{pid}/history/{newest['id']}")
+        assert _api(server, f"/api/projects/{pid}")["model"] == kept
+        audit = _api(server, f"/api/projects/{pid}/audit")
+        assert audit[0]["action"].startswith("undo: back to version")
+        assert errors == []
+    finally:
+        page.close()
+
+
+def _hold_first(page, url: str) -> list:
+    """The first request to ``url`` waits until the test lets it go; the later ones go through."""
+    held: list = []
+
+    def handle(route):
+        if held:
+            route.continue_()
+        else:
+            held.append(route)
+
+    page.route(url, handle)
+    return held
+
+
+def _until_held(page, held: list) -> None:
+    deadline = time.monotonic() + 20
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(10)
+    assert held, "the request to hold was never made"
+
+
+def _let_go(page, held: list, **answer) -> None:
+    """Answers the held request, then waits until the page has done all it does with the answer."""
+    url = held[0].request.url
+    with page.expect_response(url):
+        if answer:
+            held[0].fulfill(**answer)
+        else:
+            held[0].continue_()
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(150)
+
+
+@pytest.fixture
+def two_projects(server):
+    """Two projects, each with a room of its own name, and an estimate."""
+    ids = []
+    for name in ("Alpha", "Beta"):
+        pid = _send(server, "/api/projects", "POST", {"name": f"Race {name}"})["id"]
+        model = _api(server, f"/api/projects/{pid}")["model"]
+        model["levels"] = [{"id": "GF", "name": "Ground floor"}]
+        model["rooms"] = [
+            {
+                "id": "R1",
+                "name": f"Room {name}",
+                "level": "GF",
+                "length_mm": 4000,
+                "breadth_mm": 3000,
+            }
+        ]
+        _send(server, f"/api/projects/{pid}/model", "PUT", model)
+        ids.append(pid)
+    estimate = {
+        "info": {"name_of_work": "Race estimate"},
+        "blocks": [{"id": "A", "name": "Alpha", "project": ids[0]}],
+    }
+    eid = _send(server, "/api/estimates", "POST", estimate)["meta"]["id"]
+    return (*ids, eid)
+
+
+@pytest.fixture
+def race_page(browser):
+    context = browser.new_context()
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    yield page
+    context.close()
+    assert errors == []
+
+
+def _goto_hash(page, where: str) -> None:
+    page.evaluate("(where) => { location.hash = where; }", where)
+
+
+def _project_is_open(page, pid: str, name: str, tab: str) -> None:
+    """The project, its own model, its tab and its address, on the screen and in the state."""
+    assert page.evaluate("[state.pid, state.tab, state.eid]") == [pid, tab, None]
+    assert page.evaluate("state.model.rooms.map((r) => r.name)") == [f"Room {name}"]
+    assert page.evaluate("location.hash") == f"#/p/{pid}/{tab}"
+    assert page.locator("#project-name").text_content() == f"Race {name}"
+    assert page.locator(f"#subtabs a[data-tab={tab}].active").is_visible()
+    assert page.get_by_text("Something went wrong").count() == 0
+
+
+@pytest.mark.parametrize("waits_for", ["/api/auth/session", "/api/info", "/api/profiles"])
+@pytest.mark.parametrize("start", ["#/", "#/about", "#/e/none/blocks"])
+def test_a_link_opened_while_the_page_starts_is_kept(
+    server, race_page, two_projects, start, waits_for
+):
+    """The page starts on one address and waits for the server; another is asked for meanwhile. The
+    first call of route(), answered last, must not close the project opened by the second."""
+    page, (pid, _, _) = race_page, two_projects
+    held = _hold_first(page, f"**{waits_for}")
+    page.goto(f"{server}/{start}")
+    _until_held(page, held)
+    _goto_hash(page, f"#/p/{pid}/rooms")
+    page.get_by_role("heading", name="Rooms", exact=True).wait_for()
+    _project_is_open(page, pid, "Alpha", "rooms")
+    _let_go(page, held)
+    _project_is_open(page, pid, "Alpha", "rooms")
+
+
+def test_the_page_asked_for_last_is_shown_when_answers_come_out_of_order(
+    server, race_page, two_projects
+):
+    page, (alpha, beta, eid) = race_page, two_projects
+    rooms = page.get_by_role("heading", name="Rooms", exact=True)
+
+    def start(url: str, first: str) -> list:
+        """The page at home, then ``first`` asked for and its request held."""
+        page.unroute_all()
+        page.goto(f"{server}/#/about")
+        page.reload()
+        page.get_by_role("heading", name="About BuildMetric").first.wait_for()
+        held = _hold_first(page, f"**{url}")
+        _goto_hash(page, first)
+        _until_held(page, held)
+        return held
+
+    # One project, then another: the first one's answer comes last.
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, f"#/p/{beta}/rooms")
+    rooms.wait_for()
+    _let_go(page, held)
+    _project_is_open(page, beta, "Beta", "rooms")
+
+    # It comes last and is an error: not the newer page's, so not shown there.
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, f"#/p/{beta}/rooms")
+    rooms.wait_for()
+    _let_go(page, held, body="null")  # not a project: taking it fails
+    _project_is_open(page, beta, "Beta", "rooms")
+
+    # Another tab of the project still being read: it is read for that tab.
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, f"#/p/{alpha}/walls")
+    page.get_by_role("heading", name="Walls (brickwork)").wait_for()
+    _let_go(page, held)
+    _project_is_open(page, alpha, "Alpha", "walls")
+
+    # An estimate, then a project; a project, then an estimate.
+    held = start(f"/api/estimates/{eid}", f"#/e/{eid}/blocks")
+    _goto_hash(page, f"#/p/{alpha}/rooms")
+    rooms.wait_for()
+    _let_go(page, held)
+    _project_is_open(page, alpha, "Alpha", "rooms")
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, f"#/e/{eid}/charges")
+    page.wait_for_function("() => state.tab === 'charges'")
+    _let_go(page, held)
+    assert page.evaluate("[state.pid, state.model, state.eid]") == [None, None, eid]
+    assert page.locator("#project-name").text_content() == "Estimate: Race estimate"
+
+    # A project, then home.
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, "#/")
+    page.get_by_role("heading", name="New project", exact=True).wait_for()
+    _let_go(page, held)
+    assert page.evaluate("[state.pid, state.tab, state.model]") == [None, "home", None]
+    assert page.locator("#project-name").text_content() == ""
+
+
+def test_the_open_project_stays_whole_until_the_next_one_is_read(server, race_page, two_projects):
+    """While another project is read, the one open keeps its own id beside its own model: nothing
+    saved meanwhile goes into the other, and going back needs no reading again."""
+    page, (alpha, beta, _) = race_page, two_projects
+    page.goto(f"{server}/#/p/{alpha}/rooms")
+    page.get_by_role("heading", name="Rooms", exact=True).wait_for()
+    held = _hold_first(page, f"**/api/projects/{beta}")
+    _goto_hash(page, f"#/p/{beta}/rooms")
+    _until_held(page, held)
+    # An edit made just before its view was taken away is saved while the other is read.
+    page.evaluate("state.model.rooms[0].count = 3; state.dirty = true;")
+    page.evaluate("import('/js/saving.js').then((m) => m.flush())")
+    _goto_hash(page, f"#/p/{alpha}/walls")
+    page.get_by_role("heading", name="Walls (brickwork)").wait_for()
+    _let_go(page, held)
+    _project_is_open(page, alpha, "Alpha", "walls")
+    saved = [_api(server, f"/api/projects/{pid}")["model"]["rooms"][0] for pid in (alpha, beta)]
+    assert [(r["name"], r.get("count", 1)) for r in saved] == [("Room Alpha", 3), ("Room Beta", 1)]
+
+    # Read again after a change (loadProject, reloadProject) and answered once another is open:
+    # dropped, or its model would be saved into the other project.
+    for reading in ("loadProject(state.pid)", "reloadProject()"):
+        page.unroute_all()
+        _goto_hash(page, f"#/p/{alpha}/rooms")
+        page.wait_for_function(f"() => state.pid === '{alpha}' && state.tab === 'rooms'")
+        held = _hold_first(page, f"**/api/projects/{alpha}")
+        page.evaluate(
+            f"import('/js/router.js').then((m) => {{ window.read = m.{reading}; }}).then(() => 0)"
+        )
+        _until_held(page, held)
+        _goto_hash(page, f"#/p/{beta}/rooms")
+        page.wait_for_function(f"() => state.pid === '{beta}'")
+        _let_go(page, held)
+        assert page.evaluate("window.read") is False
+        _project_is_open(page, beta, "Beta", "rooms")
+
+
+def test_an_estimate_opened_again_while_it_is_saved_stays_open(server, race_page, two_projects):
+    page, (_, _, eid) = race_page, two_projects
+    page.goto(f"{server}/#/e/{eid}/blocks")
+    page.wait_for_function("() => state.eid && state.tab === 'blocks'")
+    held = _hold_first(page, f"**/api/estimates/{eid}")  # the next one: the save on leaving
+    page.evaluate("state.estimateDraft.info.name_of_work = 'Race estimate, edited'")
+    page.evaluate("state.estimateDirty = true")
+    _goto_hash(page, "#/")
+    _until_held(page, held)
+    assert held[0].request.method == "PUT"
+    _goto_hash(page, f"#/e/{eid}/charges")
+    page.wait_for_function("() => state.tab === 'charges'")
+    _let_go(page, held)
+    assert page.evaluate("[state.eid, state.tab, state.estimateDirty]") == [eid, "charges", False]
+    assert page.evaluate("state.estimateDraft.info.name_of_work") == "Race estimate, edited"
+    stored = _api(server, f"/api/estimates/{eid}")["estimate"]
+    assert stored["info"]["name_of_work"] == "Race estimate, edited"

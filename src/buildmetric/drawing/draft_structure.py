@@ -6,7 +6,9 @@ not give (a PCC bed, a slope's top, a pedestal) is kept, so a schedule sheet and
 can be applied in either order. Where the drawn size of a mark differs from its schedule, the
 schedule is used and the type records the doubt (``review_note``): its lines need review until
 a person verifies them or clears it. A type the schedules do not have is drafted from the
-drawing, its depth left empty.
+drawing, its depth left empty. A schedule row or a mark read by AI and accepted by a person
+carries its note onto what is drafted from it; a person who cleared that note, on an entry the
+reading drafts the same again, keeps it cleared.
 
 The footings and columns read before on the level are replaced; what a person set on them
 (excavation depth, column heights, slab thicknesses, labels) is kept where the same entry is
@@ -32,6 +34,7 @@ from buildmetric.drawing.models import (
     SlabScheduleRow,
 )
 from buildmetric.geometry.models import BeamGeom, ColumnGeom, FootingGeom, SlabGeom
+from buildmetric.model import notes as review_notes
 from buildmetric.model.enums import Provenance
 
 #: mm: a drawn size and its schedule may differ by this much before it is a doubt.
@@ -199,10 +202,16 @@ def _resolve_column_level(
 
 
 def _merge_type(
-    types: list[dict[str, Any]], tag: str, read: dict[str, Any], notes: list[str]
+    types: list[dict[str, Any]],
+    tag: str,
+    read: dict[str, Any],
+    notes: list[str],
+    doubt: str | None = None,
 ) -> dict[str, Any]:
-    """The type of this mark with what was read; what was not read (None) is kept."""
+    """The type of this mark with what was read; what was not read (None) is kept. ``doubt``:
+    the row was transcribed by AI (its note); without it the reader read the row itself."""
     entry = next((t for t in types if t.get("tag") == tag), None)
+    new = entry is None
     if entry is None:
         entry = {"tag": tag}
         types.append(entry)
@@ -210,11 +219,26 @@ def _merge_type(
     if changed:
         was = ", ".join(f"{k} {entry[k]}" for k in changed)
         notes.append(f"Type {tag}: {was} replaced by the schedule's values.")
+    same = not new and all(entry.get(k) == v for k, v in read.items() if v is not None)
     for key, value in read.items():
         if value is not None:
             entry[key] = value
-    entry["provenance"] = Provenance.SCHEDULE_TABLE.value
+    had = entry.get("review_note")
+    if doubt is None:
+        entry["provenance"] = Provenance.SCHEDULE_TABLE.value
+        _set_note(entry, review_notes.kept(had))
+    else:
+        entry["provenance"] = Provenance.AI_INFERRED.value
+        if not same or review_notes.from_drawing(had):
+            _set_note(entry, review_notes.join(doubt, review_notes.kept(had)))
     return entry
+
+
+def _set_note(entry: dict[str, Any], note: str | None) -> None:
+    if note:
+        entry["review_note"] = note
+    else:
+        entry.pop("review_note", None)
 
 
 def _footing_types(
@@ -240,7 +264,7 @@ def _footing_types(
                     f"Footing {row.tag} is sloped (D {row.total_depth_mm}, d {row.depth_mm}): "
                     "enter the size of its top (top_length_mm, top_breadth_mm)."
                 )
-            _merge_type(out["footing_types"], row.tag, read, notes)
+            _merge_type(out["footing_types"], row.tag, read, notes, row.review_note)
             evidence[row.tag] = [row.bbox]
 
 
@@ -283,7 +307,7 @@ def _column_types(
                     f"Column {tag} changes size by floor ({ranges}); none is marked for level "
                     f"{level}: enter its size."
                 )
-                _merge_type(out["column_types"], tag, {}, notes)
+                _merge_type(out["column_types"], tag, {}, notes, found[0].review_note)
                 evidence[tag] = [r.bbox for r in found]
                 continue
             row = matching[0]
@@ -303,7 +327,7 @@ def _column_types(
                 f"Column {tag} on {level} is {_size_text(row)}, differing from other levels' "
                 f"{tag}: saved as type {target_tag}."
             )
-        entry = _merge_type(out["column_types"], target_tag, read, notes)
+        entry = _merge_type(out["column_types"], target_tag, read, notes, row.review_note)
         if row.diameter_mm is not None:
             entry.pop("width_mm", None)
             entry.pop("depth_mm", None)
@@ -347,16 +371,16 @@ def _footings(
         else:
             _check_footing_type(out, tag, members, ex.source, notes)
         entry_id = _unique(f"{level}-{tag or f'F-{first.length_mm}x{first.breadth_mm}'}", taken)
-        entries.append(
-            {
-                "id": entry_id,
-                "level": level,
-                "type": tag,
-                "count": len(members),
-                "excavation_depth_mm": None,
-                "provenance": Provenance.CAD_GEOMETRY.value,
-            }
-        )
+        entry = {
+            "id": entry_id,
+            "level": level,
+            "type": tag,
+            "count": len(members),
+            "excavation_depth_mm": None,
+            "provenance": Provenance.CAD_GEOMETRY.value,
+        }
+        _set_note(entry, review_notes.join(*(m.review_note for m in members)))
+        entries.append(entry)
         evidence[entry_id] = [m.bbox for m in members]
     return entries
 
@@ -416,15 +440,15 @@ def _columns(
         else:
             _check_column_type(out, tag, members, ex.source, notes)
         entry_id = _unique(f"{level}-{raw_tag or 'C-' + size.replace(' ', '')}", taken)
-        entries.append(
-            {
-                "id": entry_id,
-                "level": level,
-                "type": tag,
-                "count": len(members),
-                "provenance": Provenance.CAD_GEOMETRY.value,
-            }
-        )
+        entry = {
+            "id": entry_id,
+            "level": level,
+            "type": tag,
+            "count": len(members),
+            "provenance": Provenance.CAD_GEOMETRY.value,
+        }
+        _set_note(entry, review_notes.join(*(m.review_note for m in members)))
+        entries.append(entry)
         evidence[entry_id] = [m.bbox for m in members]
     return entries
 
@@ -475,8 +499,9 @@ def _record_doubt(
     tol: int = SIZE_TOLERANCE_MM,
 ) -> None:
     if all(abs(a - b) <= tol for a, b in zip(drawn, scheduled, strict=True)):
-        if (entry.get("review_note") or "").startswith("Drawn"):
-            entry.pop("review_note")  # the drawing agrees now
+        # The drawing agrees now.
+        parts = review_notes.parts(entry.get("review_note"))
+        _set_note(entry, review_notes.join(*(p for p in parts if not p.startswith("Drawn"))))
         return
     text = (
         f"Drawn {f' {sep} '.join(map(str, drawn))} on {source} ({len(members)} outline(s)), "
@@ -486,7 +511,9 @@ def _record_doubt(
 
 
 def _set_doubt(entry: dict[str, Any], tag: str, text: str, notes: list[str]) -> None:
-    entry["review_note"] = text
+    """The doubt replaces the earlier one; a note about an AI reading stays beside it."""
+    ai = [p for p in review_notes.parts(entry.get("review_note")) if review_notes.from_drawing(p)]
+    _set_note(entry, review_notes.join(text, *ai))
     notes.append(f"Type {tag}: {text} Its lines need review until verified or the note cleared.")
 
 
@@ -574,6 +601,8 @@ def _frame_beams(
         }
         if tag:
             entry["mark"] = tag
+        read_by_ai = sched.review_note if sched is not None else None
+        _set_note(entry, review_notes.join(read_by_ai, *(m.review_note for m in members)))
         if tag and sched is None and schedule:
             notes.append(
                 f"Beam {tag} is not in a schedule: size left empty for you to set."
@@ -667,6 +696,8 @@ def _slabs(
         }
         if tag:
             entry["mark"] = tag
+        read_by_ai = sched.review_note if sched is not None else None
+        _set_note(entry, review_notes.join(read_by_ai, *(m.review_note for m in members)))
         if sched is not None and sched.thickness_mm is not None and drawn_t is not None:
             _record_doubt(
                 entry, tag, [drawn_t], [sched.thickness_mm], members, ex.source, notes, "mm", tol=5
@@ -676,9 +707,7 @@ def _slabs(
                 f"Non-rectangular slab panel ({entry_id}): bounding size and cut-out "
                 "openings read from drawing; confirm dimensions."
             )
-            entry["review_note"] = (
-                f"{entry['review_note']} {extra_note}" if entry.get("review_note") else extra_note
-            )
+            _set_note(entry, review_notes.join(entry.get("review_note"), extra_note))
             notes.append(extra_note)
         auto_desc[entry_id] = desc
         entries.append(entry)
@@ -729,6 +758,7 @@ def _carry_over(
             if key in ("footings", "columns") and entry.get("type") is None and old.get("type"):
                 entry["type"] = old["type"]
                 carried = True
+            _carry_note(key, old, entry)
             kept += carried
     if renamed:
         for group in model.get("bar_groups") or []:
@@ -743,6 +773,20 @@ def _carry_over(
             "sizes and counts come from the drawing."
         ]
     return []
+
+
+def _carry_note(key: str, old: dict[str, Any], entry: dict[str, Any]) -> None:
+    """A note about an AI reading (a mark, a schedule row) comes from the reading again; it
+    stays cleared when a person cleared it and the reading drafts the entry the same (mark and
+    count). The other doubts are those of this reading."""
+    said = "type" if key in ("footings", "columns") else "mark"
+    read = entry.get("review_note")
+    if (
+        review_notes.from_drawing(read)
+        and not review_notes.from_drawing(old.get("review_note"))
+        and all(old.get(k) == entry.get(k) for k in (said, "count"))
+    ):
+        _set_note(entry, review_notes.kept(read))
 
 
 def _group_order(kv: tuple[Any, list[Any]]) -> tuple[int, str, int, str]:

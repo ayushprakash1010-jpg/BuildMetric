@@ -25,6 +25,7 @@ LAYOUT = {
     "estimates/<eid>/estimate.yaml",
     "estimates/<eid>/exports/Synthetic-campus-estimate.xlsx",
     "estimates/<eid>/meta.json",
+    "memory/<mid>.json",
     "projects/<pid>/audit.jsonl",
     "projects/<pid>/baselines/<bid>.json",
     "projects/<pid>/drawings/<did>.json",
@@ -36,6 +37,7 @@ LAYOUT = {
     "projects/<pid>/exports/Synthetic-layout-markup.pdf",
     "projects/<pid>/exports/Synthetic-layout-measurement.xlsx",
     "projects/<pid>/history/<hid>.yaml",
+    "projects/<pid>/memory/decisions.json",
     "projects/<pid>/meta.json",
     "projects/<pid>/model.yaml",
     "projects/<pid>/review.json",
@@ -46,7 +48,8 @@ LAYOUT = {
 def _walk(client: TestClient, tmp_path: Path) -> dict[str, str]:
     """Every kind of thing the app stores, once: a project with a drawing read, rendered and
     revised, a model saved, lines verified, evidence, a confirmed rule set, a baseline, a
-    workbook and a marked-up drawing; an estimate with a baseline and a workbook."""
+    workbook and a marked-up drawing; a consultant's memory and a decision on it; an estimate
+    with a baseline and a workbook."""
     from tests.drawing_builder import build_floor_plan
 
     pid = client.post("/api/projects", json={"name": "Synthetic layout"}).json()["id"]
@@ -79,6 +82,13 @@ def _walk(client: TestClient, tmp_path: Path) -> dict[str, str]:
     assert client.post(f"/api/projects/{pid}/baselines", json={"label": "Tender"}).is_success
     assert client.get(f"/api/projects/{pid}/export.xlsx").is_success
     assert client.get(f"/api/projects/{pid}/markup.pdf").is_success
+    keys = [c["key"] for c in client.get(f"/api/projects/{pid}/memory").json()["candidates"]]
+    taught = client.post(
+        f"/api/projects/{pid}/memory/remember", json={"keys": keys, "name": "Synthetic firm"}
+    )
+    assert keys and taught.status_code == 200, taught.json()
+    mid = taught.json()["done"]["consultant"]
+    store.add_memory_decisions(pid, {"0" * 16: {"decision": "rejected", "text": "synthetic"}})
 
     estimate = {
         "info": {"name_of_work": "Synthetic campus"},
@@ -89,7 +99,7 @@ def _walk(client: TestClient, tmp_path: Path) -> dict[str, str]:
     eid = made.json()["meta"]["id"]
     assert client.post(f"/api/estimates/{eid}/baselines", json={"label": "Tender"}).is_success
     assert client.get(f"/api/estimates/{eid}/export.xlsx").is_success
-    return {"pid": pid, "did": did, "eid": eid}
+    return {"pid": pid, "did": did, "eid": eid, "mid": mid}
 
 
 def _pattern(keys: list[str], ids: dict[str, str]) -> set[str]:
@@ -112,7 +122,9 @@ def test_the_data_folder_keeps_its_layout(tmp_path):
 
 
 def _all_keys(objects) -> list[str]:
-    return [k for top in ("auth", "estimates", "projects") for k in keys_under(objects, top)]
+    return [
+        k for top in ("auth", "estimates", "memory", "projects") for k in keys_under(objects, top)
+    ]
 
 
 @pytest.mark.parametrize("kind", ["memory", "hosted"])

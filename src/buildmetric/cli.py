@@ -553,6 +553,7 @@ def _extract(args: argparse.Namespace) -> int:
                 0,
                 source=args.drawing.name,
                 known_ratio=info.ratio if info.exact and not args.dimension_scale else None,
+                paper_title=info.title_block,
                 manual_ratio=manual,
                 manual_note=how,
                 kind=kind,
@@ -576,6 +577,7 @@ def _extract(args: argparse.Namespace) -> int:
                 0,
                 source=args.drawing.name,
                 known_ratio=info.ratio if info.exact and not args.dimension_scale else None,
+                paper_title=info.title_block,
                 manual_ratio=manual,
                 manual_note=how,
                 kind=kind,
@@ -967,6 +969,7 @@ def _serve(args: argparse.Namespace) -> int:
         demo_banner=demo_banner,
         ai_enabled=ai_enabled,
         request_log=True,
+        hosted=_hosted_mode(args.store),
     )
     uvicorn.run(
         app,
@@ -1090,6 +1093,13 @@ def _hosted_failure(exc: Exception) -> int:
         raise exc
     print(f"error: {text}", file=sys.stderr)
     return EXIT_INPUT_ERROR
+
+
+def _hosted_mode(given: str | None) -> bool:
+    """Whether ``serve`` keeps the projects on hosted stores (``--store`` or the environment)."""
+    from buildmetric.app import hosted
+
+    return hosted.store_mode(given) == "hosted"
 
 
 def _open_store(args: argparse.Namespace) -> tuple[Store, str] | int:

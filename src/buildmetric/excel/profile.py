@@ -131,6 +131,8 @@ class TemplateProfile(_Strict):
     subtotal_prefix: str = Field("Total Qty.", min_length=1, max_length=40)
     header_lines: list[str] = Field(default_factory=list, max_length=5)
     signoff_roles: list[str] = Field(default_factory=list, max_length=6)
+    #: The Measurement sheet prints Sl. No. to Unit; True: Ref, Status and Notes too, landscape.
+    include_remarks_in_print: bool = False
     labels: ProfileLabels = Field(default_factory=ProfileLabels)
     sheets: ProfileSheets = Field(default_factory=ProfileSheets)
 

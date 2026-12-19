@@ -26,6 +26,7 @@ from typing import Any
 
 from buildmetric.drawing.models import Box, DrawingExtraction, RoomLabel
 from buildmetric.geometry.models import SpaceGeom
+from buildmetric.model import notes as review_notes
 from buildmetric.model.enums import Provenance
 
 #: Entities created from a drawing carry one of these; re-applying a drawing replaces them.
@@ -273,6 +274,7 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
         if edges:
             entry["wall_lengths_mm"] = list(edges)
             entry["cutouts"] = [{"length_mm": a, "breadth_mm": b} for a, b in cutouts]
+        review_notes.add(entry, review_notes.join(*(m.review_note for m in members)))
         rooms.append(entry)
         evidence[entry["id"]] = [m.bbox for m in members]
         for m in members:
@@ -344,6 +346,7 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
         )
         if host is None:
             entry["wall_thickness_mm"] = thickness
+        review_notes.add(entry, review_notes.join(*(m.review_note for m in members)))
         openings.append(entry)
         boxes = [m.bbox for m in members]
         boxes += [ex.tags[m.tag_hit].bbox for m in members if m.tag_hit is not None]
@@ -804,6 +807,7 @@ def _carry_over(
                 if entry.get(name) is None and old.get(name) is not None:
                     entry[name] = old[name]
                     carried = True
+            _carry_note(key, old, entry)
             kept += carried
     for beam in model.get("beams", []):
         beam["room"] = renamed.get(beam.get("room"), beam.get("room"))
@@ -834,6 +838,25 @@ def _carry_over(
             "the drawing); references to them were updated."
         )
     return notes
+
+
+def _carry_note(key: str, old: dict[str, Any], entry: dict[str, Any]) -> None:
+    """The review note of an entry read again. A doubt about the drawing's own reading (a name
+    or tag read by AI) comes from the reading; it stays cleared when a person cleared it and the
+    reading says the same of as many rooms or openings (one more, read by AI, is a new doubt).
+    Every other doubt of the earlier entry is kept with its values."""
+    read = entry.pop("review_note", None)
+    said = {"rooms": "name", "openings": "type"}.get(key)
+    if (
+        read
+        and said
+        and all(old.get(k) == entry.get(k) for k in (said, "count"))
+        and not review_notes.from_drawing(old.get("review_note"))
+    ):
+        read = None
+    note = review_notes.join(read, review_notes.kept(old.get("review_note")))
+    if note:
+        entry["review_note"] = note
 
 
 def _unique(base: str, taken: set[Any]) -> str:

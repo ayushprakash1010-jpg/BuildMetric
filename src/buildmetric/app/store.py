@@ -14,6 +14,12 @@
         evidence.json          model entity id -> where on which drawing it was read
         review.json            measurement lines a human has verified
         baselines/<id>.json    frozen takeoffs (written once, never changed)
+        ai/answers/<sha>.json  what the AI answered, by question (asked once, never again)
+        ai/runs/<id>.json      what each run read and proposed
+        ai/checks/<id>.json    what each AI check before issue doubted
+        ai/decisions.json      the proposals a person accepted or rejected
+        ai/log/<day>.json      every request sent to the AI service, without its content
+        check/seen.json        findings of the check before issue a person set aside
         exports/               generated workbooks
 
     estimates/<estimate id>/
@@ -41,10 +47,11 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +60,7 @@ from pydantic import ValidationError
 
 from buildmetric.app.objects import LocalObjects, ObjectInfo, ObjectStore
 from buildmetric.drawing.models import DrawingExtraction
+from buildmetric.model import memory as memory_model
 from buildmetric.model.changes import Baseline
 from buildmetric.model.enums import Status
 from buildmetric.model.estimate import Estimate
@@ -70,6 +78,10 @@ _DRAWING_RE = re.compile(r"[A-Za-z0-9_-]{1,60}")
 _HISTORY_RE = re.compile(r"\d{8}T\d{6}-\d{3}-[a-z0-9-]{1,40}")
 _BASELINE_RE = re.compile(r"\d{8}T\d{6}-[a-z0-9-]{1,48}")
 _EXPORT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,120}")
+#: Where the runs of each purpose of the AI helper are kept.
+_RUN_FOLDERS = {"prepare": "runs", "check": "checks"}
+#: A copilot conversation's id: when it was started, and a few random letters.
+_CONVERSATION = re.compile(r"\d{8}T\d{12}-[0-9a-f]{6}")
 #: Keys kept in ``blobs``: drawings, what is made from them, and exported workbooks.
 _BLOB_KEY = re.compile(r"(?:projects/[^/]+/(?:drawings|exports)|estimates/[^/]+/exports)/")
 #: Snapshots kept per project; the oldest are removed beyond this.
@@ -83,6 +95,10 @@ AUDIT_MERGE_S = 120
 #: The login of the signed-in person a request acts for (set by the app's sign-in guard,
 #: ``auth.Guard``); audit lines record it as ``by``. None with sign-in off: lines stay as before.
 ACTOR: ContextVar[str | None] = ContextVar("buildmetric_actor", default=None)
+
+
+#: The AI log of a day and the decisions are read, added to and written again: one at a time.
+_AI_LOCK = threading.Lock()
 
 
 class NotFound(LookupError):
@@ -280,6 +296,183 @@ class Store:
 
     def save_review(self, pid: str, review: dict[str, Any]) -> None:
         self._put_json(f"{self._project(pid)}/review.json", review)
+
+    # -- AI --------------------------------------------------------------------------------------
+
+    def ai_consent(self, pid: str) -> dict[str, Any] | None:
+        """Who allowed AI for this project, and when; None: nobody (or they withdrew it)."""
+        return self.meta(pid).get("ai")
+
+    def set_ai_consent(self, pid: str, allowed: bool) -> None:
+        meta = self.meta(pid)
+        meta.pop("ai", None)
+        if allowed:
+            meta["ai"] = {"at": _now(), "by": ACTOR.get()}
+        self._save_meta(pid, meta)
+        self.audit(pid, "AI allowed for this project" if allowed else "AI no longer allowed")
+
+    def client_data(self, pid: str) -> dict[str, Any] | None:
+        """Who marked the project as holding a client's real data, and when; None: not marked
+        (its AI requests are then never refused for being on a free-tier key)."""
+        return self.meta(pid).get("client_data")
+
+    def set_client_data(self, pid: str, holds: bool) -> None:
+        meta = self.meta(pid)
+        meta.pop("client_data", None)
+        if holds:
+            meta["client_data"] = {"at": _now(), "by": ACTOR.get()}
+        self._save_meta(pid, meta)
+        self.audit(
+            pid,
+            "Project marked as holding client data"
+            if holds
+            else "Project no longer marked as holding client data",
+        )
+
+    def ai_answer(self, pid: str, key: str) -> dict[str, Any] | None:
+        return self._json(f"{self._project(pid)}/ai/answers/{key}.json", None)
+
+    def save_ai_answer(self, pid: str, key: str, record: dict[str, Any]) -> None:
+        self._put_json(f"{self._project(pid)}/ai/answers/{key}.json", record)
+
+    def ai_run(self, pid: str, purpose: str = "prepare") -> dict[str, Any] | None:
+        """The latest run of this purpose (preparing the project, or checking it), if any."""
+        prefix = f"{self._project(pid)}/ai/{_RUN_FOLDERS[purpose]}"
+        runs = sorted(info.name for info in self._files(prefix))
+        return self._json(f"{prefix}/{runs[-1]}", None) if runs else None
+
+    def save_ai_run(self, pid: str, run: dict[str, Any]) -> None:
+        folder = _RUN_FOLDERS[run.get("purpose", "prepare")]
+        self._put_json(f"{self._project(pid)}/ai/{folder}/{run['id']}.json", run)
+
+    def ai_decisions(self, pid: str) -> dict[str, Any]:
+        """Proposal key -> what a person decided about it."""
+        return self._json(f"{self._project(pid)}/ai/decisions.json", {})
+
+    def add_ai_decisions(self, pid: str, decisions: dict[str, dict[str, Any]]) -> None:
+        with _AI_LOCK:
+            kept = self.ai_decisions(pid)
+            for key, decision in decisions.items():
+                kept[key] = {**decision, "at": _now(), "by": ACTOR.get()}
+            self._put_json(f"{self._project(pid)}/ai/decisions.json", kept)
+
+    def log_ai_request(self, pid: str, entry: dict[str, Any]) -> None:
+        key = f"{self._project(pid)}/ai/log/{entry['at'][:10]}.json"
+        with _AI_LOCK:
+            self._put_json(key, [*self._json(key, []), entry])
+
+    def ai_requests(self, pid: str, now: datetime) -> list[dict[str, Any]]:
+        """The requests sent in the 24 hours before ``now``, failed ones included."""
+        now = now.astimezone(UTC)
+        since = now - timedelta(days=1)
+        logs = [
+            self._json(f"{self._project(pid)}/ai/log/{day.date().isoformat()}.json", [])
+            for day in (since, now)
+        ]
+        return [e for log in logs for e in log if datetime.fromisoformat(e["at"]) > since]
+
+    # -- the copilot's conversations -------------------------------------------------------------
+
+    def copilot_conversations(self, pid: str, limit: int = 30) -> list[dict[str, Any]]:
+        """The latest conversations first, each in brief (id, title, who started it, when, and
+        how many questions it holds)."""
+        prefix = f"{self._project(pid)}/ai/copilot"
+        names = sorted((info.name for info in self._files(prefix)), reverse=True)[:limit]
+        out = []
+        for name in names:
+            found = self._json(f"{prefix}/{name}", None)
+            if not isinstance(found, dict):
+                continue
+            turns = found.get("turns") or []
+            out.append(
+                {
+                    "id": found.get("id"),
+                    "title": found.get("title"),
+                    "started": found.get("started"),
+                    "by": found.get("by"),
+                    "questions": len(turns),
+                    "last": (turns[-1].get("at") if turns else found.get("started")),
+                }
+            )
+        return out
+
+    def copilot_conversation(self, pid: str, cid: str) -> dict[str, Any] | None:
+        if not _CONVERSATION.fullmatch(cid):
+            return None
+        return self._json(f"{self._project(pid)}/ai/copilot/{cid}.json", None)
+
+    def save_copilot_conversation(self, pid: str, conversation: dict[str, Any]) -> None:
+        cid = str(conversation.get("id"))
+        if not _CONVERSATION.fullmatch(cid):
+            raise ValueError(f"not a conversation id: {cid!r}")
+        with _AI_LOCK:
+            self._put_json(f"{self._project(pid)}/ai/copilot/{cid}.json", conversation)
+
+    # -- consultant memory (``app/memory.py``) -----------------------------------------------------
+
+    def consultants(self) -> list[dict[str, Any]]:
+        """Every consultant's memory, by name."""
+        found = []
+        for info in self._files("memory"):
+            mid = info.name.removesuffix(".json")
+            record = self.consultant(mid) if info.name.endswith(".json") else None
+            if record is not None and record.get("id") == mid:
+                found.append(record)
+        return sorted(found, key=lambda c: (str(c.get("name", "")).lower(), c["id"]))
+
+    def consultant(self, mid: str) -> dict[str, Any] | None:
+        if not isinstance(mid, str) or not memory_model.ID.fullmatch(mid):
+            return None
+        found = self._json(f"memory/{mid}.json", None)
+        return found if isinstance(found, dict) else None
+
+    def save_consultant(self, record: dict[str, Any]) -> None:
+        mid = str(record.get("id"))
+        if not memory_model.ID.fullmatch(mid):
+            raise ValueError(f"not a consultant id: {mid!r}")
+        self._put_json(f"memory/{mid}.json", record)
+
+    def delete_consultant(self, mid: str) -> None:
+        if self.consultant(mid) is None:
+            raise NotFound(f"consultant {mid}")
+        self._delete(f"memory/{mid}.json")
+
+    def memory_decisions(self, pid: str) -> dict[str, Any]:
+        """Recall key -> what a person decided about it (``accepted`` or ``rejected``)."""
+        return self._json(f"{self._project(pid)}/memory/decisions.json", {})
+
+    def add_memory_decisions(self, pid: str, decisions: dict[str, dict[str, Any]]) -> None:
+        with _AI_LOCK:
+            kept = self.memory_decisions(pid)
+            for key, decision in decisions.items():
+                kept[key] = {**decision, "at": _now(), "by": ACTOR.get()}
+            self._put_json(f"{self._project(pid)}/memory/decisions.json", kept)
+
+    def set_consultant(self, pid: str, mid: str | None) -> None:
+        """The consultant whose memory proposes to this project (None: none)."""
+        meta = self.meta(pid)
+        meta.pop("consultant", None)
+        if mid is not None:
+            meta["consultant"] = {"id": mid, "at": _now(), "by": ACTOR.get()}
+        self._save_meta(pid, meta)
+
+    # -- the check before issue ------------------------------------------------------------------
+
+    def check_seen(self, pid: str) -> dict[str, Any]:
+        """Finding key -> who set it aside, when, and why (a finding with another key, the same
+        thing changed since, is not set aside)."""
+        return self._json(f"{self._project(pid)}/check/seen.json", {})
+
+    def set_check_seen(self, pid: str, records: dict[str, dict[str, Any] | None]) -> None:
+        """Sets findings aside (a record) or brings them back (None)."""
+        with _AI_LOCK:
+            kept = self.check_seen(pid)
+            for key, record in records.items():
+                if record is None:
+                    kept.pop(key, None)
+                else:
+                    kept[key] = {**record, "at": _now(), "by": ACTOR.get()}
+            self._put_json(f"{self._project(pid)}/check/seen.json", kept)
 
     # -- drawings ------------------------------------------------------------------------------
 

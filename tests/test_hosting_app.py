@@ -351,6 +351,9 @@ def test_preparse_upload_cap_and_ai_disabled_and_banner(tmp_path):
     assert client.post("/api/settings/test").status_code == 403
     assert client.post(f"/api/projects/{pid}/ai/boq", json={}).status_code == 403
     assert client.post(f"/api/projects/{pid}/ai/finishes").status_code == 403
+    assert client.put(f"/api/projects/{pid}/ai/consent", json={"allowed": True}).status_code == 403
+    assert client.post(f"/api/projects/{pid}/ai/prepare").status_code == 403
+    assert client.get(f"/api/projects/{pid}/ai").json()["enabled"] is False
 
     # Content-Length exceeding cap + headroom gets 413 before multipart parses an invalid body.
     huge_header = client.post(

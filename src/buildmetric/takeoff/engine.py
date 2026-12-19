@@ -7,7 +7,7 @@ from collections.abc import Callable
 from decimal import Decimal
 
 from buildmetric import __version__
-from buildmetric.model.building import BoqItem, DerivedLine, ProjectModel
+from buildmetric.model.building import BoqItem, DerivedLine, ProjectModel, item_sources
 from buildmetric.model.enums import NO_QUANTITY, Severity, Status, worst_status
 from buildmetric.model.results import Issue, ItemResult, MeasurementLine, TakeoffResult
 from buildmetric.rules.ruleset import RuleSet
@@ -16,6 +16,7 @@ from buildmetric.takeoff.brickwork import brickwork
 from buildmetric.takeoff.ceiling import ceiling_plaster
 from buildmetric.takeoff.checks import check_bbs, check_model, check_steel
 from buildmetric.takeoff.context import Context
+from buildmetric.takeoff.doubts import with_doubts
 from buildmetric.takeoff.external import external_paint, external_plaster
 from buildmetric.takeoff.factory import LineFactory
 from buildmetric.takeoff.flooring import flooring
@@ -59,6 +60,7 @@ CALCULATORS: dict[str, Calculator] = {
     "wall_plaster": wall_finish,
     "wall_paint": wall_finish,
     "ceiling_plaster": ceiling_plaster,
+    "ceiling_paint": ceiling_plaster,
     "external_plaster": external_plaster,
     "external_paint": external_paint,
     "brickwork": brickwork,
@@ -83,6 +85,8 @@ CALCULATORS: dict[str, Calculator] = {
     "reinforcement": reinforcement,
     "manual": lambda item, ctx: [],
     "derived": lambda item, ctx: [],
+    #: Measured from the other item's lines (``_measure``).
+    "same_as": lambda item, ctx: [],
 }
 
 
@@ -135,6 +139,9 @@ def _measure(
     lines: list[MeasurementLine] = []
     for part in item.parts():
         lines += CALCULATORS[part.calculator](part, ctx)
+    if item.same_as is not None:
+        # The other item's lines, line for line (its extra and derived lines too).
+        lines += [factory.same(ln, item.same_as) for ln in results[item.same_as].lines]
     if item.levels is not None:
         lines = [ln for ln in lines if ln.level in item.levels]
     for extra in item.extra_lines:
@@ -153,6 +160,7 @@ def _measure(
     lines = sorted(lines, key=lambda ln: (ctx.level_order[ln.level], group_order[ln.group]))
     if ctx.rules.consolidate_identical_lines:
         lines = consolidate(lines, line_places)
+    lines = with_doubts(lines, item, ctx)
 
     if not lines:
         issues.append(
@@ -228,7 +236,8 @@ def _derived_line(
 
 
 def _in_dependency_order(items: list[BoqItem]) -> list[BoqItem]:
-    """Every item after the items its derived lines come from (the model has no circles)."""
+    """Every item after the items its derived lines come from and the item it measures the same
+    as (the model has no circles)."""
     by_code = {item.code: item for item in items}
     seen: set[str] = set()
     order: list[BoqItem] = []
@@ -237,8 +246,8 @@ def _in_dependency_order(items: list[BoqItem]) -> list[BoqItem]:
         if item.code in seen:
             return
         seen.add(item.code)
-        for derived in item.derived:
-            visit(by_code[derived.from_item])
+        for code in item_sources(item):
+            visit(by_code[code])
         order.append(item)
 
     for item in items:

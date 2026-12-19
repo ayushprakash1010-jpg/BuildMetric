@@ -27,6 +27,7 @@ from buildmetric.drawing.models import (
     FootingScheduleRow,
     SlabScheduleRow,
     StructuralSchedule,
+    TranscribedRow,
 )
 from buildmetric.drawing.patterns import parse_imperial_mm, parse_size, plain_text
 from buildmetric.drawing.pdf import Span
@@ -590,3 +591,84 @@ def _box(spans: list[Span]):
 
 def _box_union(a: Box, b: Box) -> Box:
     return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+# ------------------------------------------------------------------------------------------
+# Rows transcribed by AI and accepted by a person
+
+
+#: A note on every bar read from a transcribed row: the bars drafted from it carry it.
+TRANSCRIBED_BARS_NOTE = "Read by AI from the schedule: check the bar notation."
+_KINDS: dict[str, str] = {
+    "footing": "footings",
+    "column": "columns",
+    "beam": "beams",
+    "slab": "slabs",
+}
+
+Row = FootingScheduleRow | ColumnScheduleRow | BeamScheduleRow | SlabScheduleRow
+
+
+def row_from_cells(row: TranscribedRow) -> Row:
+    """A transcribed row read by the same code as a row found on the page: sizes by the size and
+    length readers (millimetres, metres, feet and inches), bars by ``parse_reinforcement``. What
+    does not parse is noted on the row, never guessed."""
+    box = row.box
+    cells = {
+        field: Span(text, box[0], box[1], box[2], box[3], "", 1.0, True)
+        for field, text in row.cells.items()
+    }
+    tag = normal_mark(row.tag)
+    out: Row
+    if row.schedule == "footing":
+        out = _footing_row(tag, cells, box)
+    elif row.schedule == "column":
+        out = _column_row(tag, cells, box, row.levels)
+    elif row.schedule == "beam":
+        out = _beam_row(tag, cells, box, on_ground=False)
+    else:
+        out = _slab_row(tag, cells, box)
+    imperial = row.imperial or any(is_imperial(text) for text in row.cells.values())
+    for bars in row.bars:
+        callouts, findings = parse_reinforcement(
+            bars.text, context=bars.heading, imperial=imperial, bbox=box
+        )
+        for callout in callouts:
+            callout.notes.append(TRANSCRIBED_BARS_NOTE)
+        out.reinforcement += callouts
+        out.notes += findings
+    out.review_note = row.review_note
+    return out
+
+
+def with_transcribed(
+    schedules: list[StructuralSchedule], rows: list[TranscribedRow]
+) -> list[StructuralSchedule]:
+    """The schedules read on the page, with the transcribed rows: a mark transcribed replaces the
+    rows the reader found for that mark in a schedule of the same kind (a person accepted the
+    transcription because that reading was missing or incomplete)."""
+    if not rows:
+        return schedules
+    marks = {(r.schedule, normal_mark(r.tag)) for r in rows}
+    out: list[StructuralSchedule] = []
+    for schedule in schedules:
+        attr = _KINDS[schedule.kind]
+        kept = [r for r in getattr(schedule, attr) if (schedule.kind, r.tag) not in marks]
+        out.append(schedule.model_copy(update={attr: kept}))
+    by_kind: dict[str, list[TranscribedRow]] = defaultdict(list)
+    for row in rows:
+        by_kind[row.schedule].append(row)
+    for kind, found in by_kind.items():
+        parsed = [row_from_cells(r) for r in found]
+        box = found[0].box
+        for r in found[1:]:
+            box = _box_union(box, r.box)
+        out.append(
+            StructuralSchedule(
+                kind=kind,  # type: ignore[arg-type]
+                heading=f"{kind.upper()} SCHEDULE (transcribed by AI, accepted by a person)",
+                bbox=box,
+                **{_KINDS[kind]: parsed},
+            )
+        )
+    return out

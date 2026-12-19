@@ -3,7 +3,8 @@
 Design reference: `docs/BUILDMETRIC_TECHNICAL_PLAN.md` (v0.1); user guide: `docs/USER_GUIDE.md`.
 Built:
 - the takeoff engine and Excel output: flooring, skirting, wall plaster and paint, dado tiles,
-  ceiling plaster (with beam sides), external plaster, brickwork, and door/window shutters,
+  ceiling plaster and ceiling paint (with beam sides), external plaster, brickwork, and
+  door/window shutters,
   frames and counts; one BOQ item can measure with several calculators (`also` parts);
 - line forms beyond Nos x L x B x H (`LineForm`: perimeter, u_section, two_sides, frustum,
   circle_area, circumference), each with its own Excel formula; derived lines (L = another
@@ -90,14 +91,14 @@ Built:
     with a 200 while the model is incomplete; the takeoff summary has `bbs` and `steel` too),
     refreshed after each save (`state.afterSave`); two-way links with the Structure, Drawings
     (schedule **Bars** column, selected members) and Takeoff (**Bars** on steel lines, the
-    **Bar bending schedule** panel) tabs; `BAR_SHAPES` in `app.js` is checked against the
-    model's;
+    **Bar bending schedule** panel) tabs; `BAR_SHAPES` in `js/reinforcement.js` is checked
+    against the model's;
   - a scale set by hand;
   - BOQ import from every sheet, or the sheets chosen;
   - extra-line editors and bulk wall heights;
   - rule-set confirmation (an edited rule set has its own id and `based_on`);
   - a marked-up drawing PDF and a Trace sheet;
-- an optional Gemini AI helper that only suggests;
+- an optional Gemini AI helper that only suggests (the AI engine, Phases 1-4, below);
 - a benchmark comparison, whole items or one floor (`--floor GF`), and line by line
   (`--report out.md`);
 - estimates of several blocks (M7a-1, command line):
@@ -267,7 +268,7 @@ Built:
       titles, `extract --elevation` in `cli.py`);
     - API `POST /api/projects/{pid}/drawings/{did}/elevation/apply` (`ApplyElevationProposal`)
       and viewer overlays (`.ov-elev-bay`, `.ov-elev-gable`, `.ov-elev-datum`) + **Elevation
-      proposals (review before applying)** panel in `app.js` (proposals only — uploading/reading
+      proposals (review before applying)** panel (proposals only — uploading/reading
       never overwrites `external_faces` until explicitly applied). The request bodies are
       strict; a face the route creates is `USER_INPUT` (a person applied every value), so
       reading the level's plan again keeps it; a length is never guessed from unequal gables.
@@ -363,7 +364,7 @@ Built:
       LibreDWG (`dwg2dxf`) via `BUILDMETRIC_DWG_CONVERTER` (neither binary bundled; zero network
       imports; checks `AC10xx` binary DWG magic header before spawning a subprocess; uses fixed
       temp filenames in an isolated `TemporaryDirectory`; feeds DXF through `drawing/dxf.py`);
-    - wired into CLI `extract`, `doctor`, API drawing upload/revision/copy, `app.js`
+    - wired into CLI `extract`, `doctor`, API drawing upload/revision/copy, the frontend
       (`accept=".pdf,.dxf,.dwg"` + `DWG` badge), and `licences.EXTERNAL` (`Tesseract OCR` first,
       followed by ODA File Converter and GNU LibreDWG).
   - Assisted raster / scanned drawings & on-demand local crop OCR (M10i):
@@ -377,12 +378,321 @@ Built:
     - `drawing/ocr.py`: `read_crop` & `TesseractReader.read_region` run local Tesseract OCR on
       user-cropped page boxes (~300 DPI grayscale), flag `< 80%` confidence, and return room/schedule
       **proposals only** via `POST /api/projects/{pid}/drawings/{did}/ocr` (`need("project.edit")`);
-    - UI (`app.js`): accepts scanned images, shows `scan` pill, offers the draw tools where walls
+    - UI: accepts scanned images, shows `scan` pill, offers the draw tools where walls
       or structure were read, or on a calibrated non-elevation scan (`ex.is_raster`) only, adds
       `ocr` crop tool + `Crop OCR proposals` review panel.
 
-Not built: automatic whole-sheet takeoff from scans, sloping or curved walls, and reinforcement
-read from sections or plans (only schedules are read). Phase 10 is built: M10a and M10c–M10i;
+- Demo kit and workbook clarity (M12b):
+  - `excel/readiness.py` (`Readiness`, `takeoff_readiness`, `estimate_readiness`), counted from
+    the takeoff alone: lines with a quantity not VERIFIED, NEEDS_REVIEW, MISSING_INFO/UNSUPPORTED,
+    ERROR issues, rule sets not CONFIRMED (and an estimate's priced rows with a review note or an
+    agreement figure not settled). A draft gets a page header on every sheet
+    (`DRAFT: n of m line(s) not verified · ... · rule set <status>`, counts only, <= 255) and
+    **Readiness** / **To issue** rows atop the Summary after the heading (A3 stays the rule-set
+    warning); without one the Summary states facts only, never "verified" or "ready";
+  - `TemplateProfile.include_remarks_in_print` (default False): the Measurement sheet prints
+    through Notes, landscape; else Sl. No. to Unit (`COL_UNIT`), portrait;
+  - `buildmetric/samples/` (packaged, so wheels and containers have it): `plan.py`
+    (`sample_plan_pdf`, a deterministic layered 1:100 plan), `sample_project.yaml` (heights,
+    finishes by room name, BOQ items) and byte copies of `examples/` hostel, annexe, frame and
+    priced estimate (a test keeps them alike); `app/samples.py` (`create_sample_project`: a
+    project, the plan uploaded, read and applied by `reading.apply_drawing`, the route's code,
+    then completed; `create_sample_estimate`: a project per block, the blocks' `model` replaced
+    by `project`); routes `POST /api/samples/project` (`project.create`) and
+    `POST /api/samples/estimate` (`estimate.create`), each given to its maker (`give`);
+  - Home: **How it works** (4 steps, open while empty, folded after), **Sample data** with
+    **Load sample project** (opens its Takeoff) and **Load sample estimate** (its Blocks), and
+    empty states that name the next action.
+- AI accuracy and workflow fixes (M12c; no new request, no rule or calculator changed):
+  - notes: the AI gives a length as printed with its unit (`mm`, `cm`, `m`, `ft-in`) and the
+    quote; `ai/checks.py:check_quote(value, unit, quote, text)` finds it in the quote
+    (`lengths`: feet-and-inches first, then metric) and converts to whole mm by code
+    (`note_length`, ROUND_HALF_UP, 25.4 mm an inch); the same length in another unit is no
+    conflict; a figure with no unit is read as mm with a note;
+  - BOQ words: `checks.calculators_by_words` (every member a combined CPWD item names, the main
+    one first; `_EXCLUDED` words stripped; floor PCC names none), `check_item(..., also=)` counts
+    the parts; `checks.item_words` (code only: `also` parts, "up to / above plinth", bar
+    `diameters` from a list of IS 1786 sizes, `per_leaf`, `frame_mm`) filled into Prepare's BOQ
+    proposals (`readers/boq.py:_from_words`, levels by id or name) and kept in the review note;
+  - `ai/client.py:next_pacific_midnight`: a 429 daily limit without a wait waits until midnight
+    in America/Los_Angeles (zoneinfo, else the US DST rule in code: no tzdata dependency);
+  - Check fixes: `checker.Fix` on findings (apply a drawing again or to the level its title
+    block names; switch an item to the calculator its words name, never one needing a finish or
+    selector; a sill's finish from the BOQ's flooring finishes; open the rule set), done only by
+    `POST .../check/fix` (`app/fixes.py`, `project.edit`; the checker still only reads);
+    `reading.apply_again` (as applied before; `applied` records a structural drawing's
+    `columns_level` and `bars`; its own entries replaced, another drawing's never: 409), also
+    `ApplyDrawing.again` for Prepare's **Accept and apply to <level>**.
+- UX simplification, feedback and undo (M13; no route but `?undo=` added, nothing measured):
+  - the project's 13 tabs in four stages and More (`STAGES` in `js/constants.js`,
+    `#tabs a[data-stage]` and `#subtabs a[data-tab]` in `index.html`;
+    `tests/test_frontend_m13.py` keeps them alike):
+    Drawings; BOQ (BOQ items, Prepare (AI)); Model (Rooms, Openings, Walls, Structure,
+    Reinforcement); Takeoff & Check; More (Project settings, Changes, History). `#/p/<id>/<tab>`
+    addresses are unchanged; a stage link opens its tab last open (`state.stageTab`); the
+    browser tests open tabs with `test_e2e.open_tab`;
+  - no `alert()`, `confirm()` or `prompt()` (a test fails on one): `toast(message, kind)` and
+    `toastError` (`#toasts`; an error is also `console.error`, so the browser tests still fail on
+    one), `ask(message, {yes, danger, input})` asked beside the button pressed (else `#asks`),
+    Escape or a new question answers no; `test_e2e.answer(page)` answers it;
+  - **Finishes by room name** on the Rooms tab (`finishGrid`): room names by `ROOM_CALCULATORS`;
+    grey proposals from the consultant memory (`GET .../memory` recalls, accepted through
+    `POST .../memory/decide`) or else the AI (`POST .../ai/finishes`), accepted a column at a
+    time, only into empty cells, with a review note; a value set is never replaced (the AI
+    suggestions panel no longer overwrites a room's finishes either);
+  - **Undo last change** (`#undo-button`, `project.edit`): restores History's newest version
+    through `POST .../history/{hid}/restore?undo=true` (audited `undo: back to version …`; the
+    model before is kept, so undo again brings it back; verifications lapse as after a restore).
+- Drawing reading accuracy (M14; reading only, nothing measured, no AI request):
+  - DXF: inserts of external references not bound are named (`DxfConversion.xrefs`, `_is_xref`
+    in `_walk`; the note "N external references not bound: bind them in CAD and export again",
+    finding `DXF_XREFS_NOT_BOUND`), never dropped silently; paper space layouts give their text
+    only (`_paper_title`: TEXT, MTEXT, attributes; never their lines), read into
+    `DxfConversion.title_block` / `title_layout` and filling the fields the page lacks
+    (`extract_drawing(paper_title=)`, `reading.extract_with_entry`, the revision route, CLI).
+    Rotated DXF text is drawn counter-clockwise as in CAD (`morph` with `Matrix(angle)`; it was
+    turned the wrong way);
+  - plans drawn at an angle (`drawing/rotation.py`): `dominant_angle` (wall-layer lines mostly
+    sloping, 60% of that length within 0.5 degrees of one angle mod 90; square plans and wings at
+    several angles untouched, the latter with a finding to crop one angle per crop);
+    `pdf.read_page(turn=)` reads every path point and text centre turned (`turn_matrix`, lines
+    within 0.05 degrees snapped square); `extract._read_turned` runs the unchanged `read_floor`
+    in the frame (labels read along the plan or as drawn, whichever names more; lines, points
+    and edits turned in; a removed wall's page box matched to its frame box), then
+    `Frame.geometry_back`: polygons and rings exact, boxes round the turned shapes,
+    `WallGeom.outline` / `OpeningGeom.outline` (drawn by the overlay), `FloorGeometry.turn_deg`,
+    no grid. The new fields are `exclude_if` None, so square readings keep their fingerprint;
+  - `checker._wall_columns` (`WALL_COLUMN_OVERLAP`, a `check`): walls and columns of one level
+    whose evidence boxes overlap by `OVERLAP_MIN_MM` along and across the wall, the drawings set
+    over one another by a shared page or `GRID_MIN_COMMON` grid lines per direction agreeing
+    within `GRID_AGREE_MM` (`_set_over`); the deduction line's dimensions are proposed in the
+    finding, never added; pairs that cannot be set over one another are in `not_checked`.
+  - Not read, waiting on sample drawings (no heuristics): staircases, lintels, chajjas,
+    parapets, L-/T-shaped columns, shear walls.
+- Takeoff calculators, `same_as`, unit-changing derived lines and lifts (M15; preset 0.9.0, every
+  existing rule unchanged, so earlier takeoffs measure alike):
+  - `ceiling_paint` (`ROOM_CALCULATORS`, Sqm): `takeoff/ceiling.py` for both ceiling items, each
+    reading its own block (`RULE_BLOCK`: `ceiling`, `ceiling_paint`); `RuleSet.ceiling_paint`
+    (`CeilingRules`, optional, so `same_rules` leaves it out of older rule sets; preset a DRAFT
+    mirror of the plaster's beam sides, cited "confirm with engineer"); `BEAM_NOT_MEASURED` /
+    `BEAM_SIDES_NOT_MEASURED` know it; words in `ai/checks._BY_WORDS` (after `wall_paint`, so
+    "walls and ceilings" stays wall paint), `ai/tasks` guide, the frontend's lists and a typical item;
+  - `same_as` (calculator and `BoqItem.same_as`): the source item's result lines copied by
+    `LineFactory.same` (quantity worked out again at the item's places, note "As item X.",
+    its own `levels`, extra and derived lines); `model/building.item_sources` gives
+    `_in_dependency_order` and `_derivation_cycle` both dependencies; refused: unknown, itself,
+    another unit, a reinforcement source, `also` parts, `same_as` on another calculator; no
+    finish, so never `ITEMS_OVERLAP`; `checker._measured_by` follows the chain for the words
+    check; `fixes._ONLY` drops it on a switch; the BOQ tab's **Same as** column;
+  - `DerivedLine.thickness_mm` (B of the line, `mm_to_m`, through `line_quantity`), only for
+    `DERIVED_UNIT_CHANGES` (Sqm -> Cum, Rmt -> Sqm) and required for them; the workbook writes
+    it as B (`PRODUCT(D:G)`); the derived-lines editor's **Thickness (mm)**. Floor PCC,
+    filling, anti-termite, DPC and roof waterproofing are documented as derived or manual items
+    (no `floor_pcc` calculator; floor PCC words still name none); parapets, chajjas, railings and
+    strip footings stay extra or manual lines (their junction rules await the engineer);
+  - `ExcavationRules.lift_stage_mm` (default None, no rule, the preset leaves it out with the
+    CPWD note in a comment): `footings.lifts` splits each depth from the ground down, the last
+    the rest, lines `..., lift n (a to b m)` in `lift_group(n)` ("Footings, lift n") with rule
+    ref `excavation.lift_stage_mm`, for extra-for-lift items derived by group;
+  - no second template profile (waits for a real department sheet). Tests:
+    `tests/test_m15_takeoff.py`.
+- Copilot bulk changes, the declared key tier and hosted AI settings (M16; nothing measured):
+  - `set_where` (`ai/copilot.py`: `Change.where` (`Where`, at most 3), `matched`, `entries`
+    (`BulkEntry`: target, before, text), `skipped`; `keyed()` unchanged for single changes): the AI
+    gives the filter, never the list; `app/copilot.py:StoreDesk._set_where` checks the collection
+    and the filter's fields, expands it by code (`select`, the list lookup's `_matches`), refuses
+    none found or more than `MAX_BULK` (200), checks each entry as `_set` does (those that cannot
+    change are `skipped`); `apply_changes` → `_apply_where`, all or nothing: refused when the filter
+    now selects other entries or an entry's value changed, else every entry with its own
+    `review_note` (`_bulk_note`). The drawer's preview (`bulkPreview`, **Apply to all N**);
+    `tests/test_copilot_bulk.py`;
+  - `AISettings.tier` (`free` default | `paid`, the owner's statement: BuildMetric cannot see
+    Google's billing) and `requests_per_minute` (paid only; `pace()`: free always 8, paid as set,
+    else `BUILDMETRIC_AI_REQUESTS_PER_MINUTE`, else 60; `BUILDMETRIC_AI_TIER` when none saved);
+    `client.pacer_for` (one `Pacer` per pace in the process), `GeminiClient(tier=)` (the
+    Pacific-midnight wait kept); the model unchanged;
+  - the client-data gate: `Store.client_data` / `set_client_data` (`meta["client_data"]`
+    {at, by}, audited; not marked by default), `PUT .../ai/client-data` (`project.ai_consent`);
+    `gateway.blocked(client_data, tier)` → `ClientDataOnFreeTier` (a `NotAllowed`) in
+    `Gateway.ask` before the cache and the client (`Book.client_data()`), and a 403 in
+    `Context.gateway`; `ai_view`, the copilot view and `/api/info` (`ai_tier`) show it; estimates skip
+    such blocks; the Prepare tab's checkbox; `tests/test_ai_tier.py`;
+  - hosted stores (`create_app(hosted=)`, else `BUILDMETRIC_STORE=hosted`): the AI settings come
+    from the environment only (`settings.json` not read), `PUT /api/settings` is a 409
+    (`HOSTED_SETTINGS`), `GET` gives `saved_here: false` and `hosted_notice`, shown on Settings in
+    place of the key form.
+- The code split (M17; nothing a person or a client of the API sees changed):
+  - `app/api.py` (M17a) puts the app together: options, middleware, the errors every route answers
+    alike, the static files. The routes are in `app/routes/`, one module an area (`AREAS` in its
+    `__init__.py`: system, projects, samples, drawings, revisions, elevations, takeoff, settings,
+    ai, check, copilot, memory, estimate_ai, estimates, agreement, auth), each with
+    `register(app, ctx)`. Not `APIRouter`: this FastAPI nests an included router, so `app.routes`
+    would no longer list its routes and the `need(action)` test would read nothing. `context.py`
+    (`Context`: store, gate, accounts, `runs`, uploads, AI settings, `client`, `gateway`; `by`) is
+    what the areas share of one app, `common.py` the helpers several use. A new area goes into
+    `AREAS`; `tests/test_guardrails.py` reads every module of `routes/` (`_routes_source`) and
+    fails on an area not registered or a route declared elsewhere;
+  - `static/app.js` (M17b) only starts the page (`index.html` loads it as a module; it sets the
+    listeners, calls `route()` and gives `window.state` for the browser tests). The code is in
+    `static/js/`, native ES modules, still no build step: `constants`, `state` (the one state,
+    changed in place), `dom` (`h`, `s`, `panel`, `table`), `api`, `saving` (autosave, undo,
+    readiness), `messages` (`toast`, `ask`), `router`, `layout` (`render`), `links` (cross-links,
+    `jumpButtons`, `openItem`), `tables` (`editTable`), then one module a tab or group of panels.
+    Modules import one another both ways, so a module runs nothing when it is loaded, and a `let`
+    (`renderSeq`, `modelSaves`) is written only where it is declared. `app/package.json` (not
+    served, nothing to install) makes `node --check` read these files as modules: without it, it
+    passes a broken one. It finds no missing import: `tests/test_frontend_modules.py` does (each
+    import a real export, each name of another module imported, every module reached from `app.js`
+    and served as a script). Tests reading the frontend go through `tests/frontend.py`
+    (`scripts`, `constant`), never `app.js` alone;
+  - `route()` waits for the server several times, and only the newest call goes on: every wait in it
+    goes through `still(...)`, which stops a call once another page was asked for (its error is not
+    shown either). A project or an estimate is taken all at once when its answer comes, so
+    `state.pid` always names `state.model`; until then the one open stays open. `loadProject` and
+    `reloadProject` read the open project again and return false, changing nothing, when it was
+    left meanwhile: a caller that goes on with `state.model` or `state.meta` stops there.
+- The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
+  `gemini-3.5-flash-lite`, no other model in the code):
+  - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,
+    `store: false`; one `Pacer` at 8 requests a minute; a busy service asked 3 times at most;
+    `DailyLimit` never asked again, since failed requests count in the day's quota),
+    `ai/gateway.py` (the only way a project's content is sent: the project's consent before each
+    request, answers kept by the hash of the question, a log without content; `looks_priced`
+    pages and pages without text of their own among a file's other pages never sent,
+    `without_prices` on texts), `ai/proposals.py` (`Proposal`, `Step`, `Run`), `ai/checks.py`
+    (verdicts `checked`, `read_once`, `conflict` decided by code, never by the model's
+    confidence), `ai/pictures.py` (a plan sent twice, as drawn and with our labels; the answer
+    names our shapes, never a position), `ai/readers/` (plan, schedule, notes, sheets, boq) and
+    `ai/prepare.py`;
+  - `app/prepare.py` (`StoreProject`, `StoreBook`, and `accept`: names and tags become drawing
+    edits with a `review_note`, the rest model entries with one; a stale place is refused) and
+    `app/jobs.py` (`Runs`: one worker thread, the run written after each step, `waiting` until
+    `resume_at` on the daily limit or a busy service, resumed by a person after a restart; it
+    writes only `projects/<pid>/ai/`);
+  - routes `GET .../ai`, `PUT .../ai/consent` (`project.ai_consent`, owners only), `GET .../ai/plan`,
+    `POST .../ai/prepare|resume|stop|decide`; the older suggestion routes need the consent too;
+    the **Prepare (AI)** tab;
+  - `review_note` on levels, opening types, rooms, openings, walls, external faces and BOQ items
+    (`model/notes.py`; `takeoff/doubts.py` marks their lines NEEDS_REVIEW and never changes a
+    quantity; `REVIEW_NOTES_OPEN`). A note that starts with `notes.FROM_DRAWING` is renewed by
+    applying the drawing again, and stays cleared once a person cleared it;
+  - tests use `tests/ai_fakes.py` (`FakeClient` as `app.state.ai_model`); none calls the service.
+- The AI engine, Phase 2 (structural schedules, bars and scans; the same model and free tier):
+  - `ai/readers/structure.py`: structural schedules the reader did not read in full (an unusual
+    heading, rows with doubts), or could not see (a page without text, or 3+ unread stroke rows):
+    found with our lettered grid (`ai/readers/tables.py`, `pictures.grid_picture`) and read twice
+    from two pictures. The AI copies cells and bar notation as printed; BuildMetric parses them
+    (`structural_schedule.row_from_cells`, `rebar.parse_reinforcement`) and checks them
+    (`ai/checks.py`: the PDF's text on the row's line, `STRUCT_RANGES` (reading plausibility, not
+    rules), IS 1786 sizes, members drawn with the mark within `SIZE_TOLERANCE_MM`, the model, the
+    two readings, foot marks);
+  - accepted rows are drawing state (`entry["ai_rows"]`, `TranscribedRow`, at most 500), parsed at
+    every reading (`with_transcribed`: they replace the reader's rows of that kind and mark) and
+    drafted by applying the drawing: types `AI_INFERRED` with the row's `review_note` (cleared
+    stays cleared while the values stay), bars with `TRANSCRIBED_BARS_NOTE`; dropped on a new
+    revision (`ai_rows_dropped`), copied with a drawing; hints when the members are not in the model;
+  - `ai/readers/members.py`: marks of members without one, accepted as `TagStructure` edits with a
+    `review_note`, carried to the member geometry and to `Footing`/`Column` entries;
+    `takeoff/doubts.py` keeps their lines and their members' bar groups NEEDS_REVIEW;
+  - scans: a page with no text of its own (`common.textless`) is sent only after a person confirmed
+    for that revision that it shows no rates or amounts (`entry["ai_scan"]`,
+    `PUT .../ai/scans/{did}`, `project.ai`), and never when local Tesseract reads prices on it
+    (`StoreProject.local_text`, `LOCAL_PRICED`); rooms and openings only as traced at a person's
+    scale (a printed size only checks the traced one); door/window schedules on scans found with
+    the grid and read twice; `ai/readers/sheets.py` still refuses other pages without text.
+- The AI engine, Phase 3 (the check before issue; the same model and free tier):
+  - checks by code first, at no cost and with the AI off (`app/checker.py:run_checks`, run on
+    every `GET .../check`, reading only: `tests/test_guardrails.py`): the takeoff's
+    MISSING_INFO / NEEDS_REVIEW lines, issues (ERROR → `block`, WARNING → `check`, INFO →
+    `info`), unverified lines and lapsed verifications; drawings not read or applied, or read again
+    since applied (`entry["applied"]["reading"]` against `DrawingExtraction.fingerprint()`),
+    unnamed spaces, untagged or doubled openings, labels outside spaces, scale doubts, unmarked
+    members; `PLAUSIBLE_MM` (ranges of typing plausibility, not measurement rules) and height
+    relations; BOQ words pointing to another calculator or unit; undecided AI proposals; changes
+    since the latest baseline. `app/measure.py:take_off` is the takeoff the routes and the checker
+    share;
+  - the AI's check is a background run (`Runs`, purpose `check`, stored in `ai/checks/<id>.json`;
+    one run of either purpose per project) planned by `ai/check.py` over
+    `ai/readers/check_items.py` (each item with its calculator, finish, selectors and **the
+    quantities and line statuses BuildMetric computed**, `StoreProject.measured()`, descriptions
+    `without_prices`), `check_notes.py` (Prepare's notes question, answered from the cache, values
+    compared by code with `COMPARED` fields) and `check_names.py` (names and tags of applied plans
+    that no text on them confirms). Each answer is a `Doubt` whose verdict (`checked`,
+    `read_once`) code decides, or that code sets aside; its `basis` makes it stale
+    (`checker.doubt_stale`) when what it was about changes;
+  - `Finding` (key = hash of code, source, place, targets, items, basis or text); set aside by a
+    person with a note (`check/seen.json`, `project.verify`), never a `block`, and only while the
+    finding keeps its key. Routes `GET .../check`, `GET .../check/plan`, `POST .../check/ai`,
+    `POST .../check/ai/resume`, `PUT .../check/seen`; the **Check** tab (after Takeoff) with jumps
+    to the drawing, the item's lines and the entry's row, and what was not checked;
+  - one readiness (M12a): `GET .../preflight` is `checker.readiness` over `run_checks` (the same
+    findings, counted: `ready` = nothing to fix; `issue_ready` = besides, every line with a
+    quantity verified, the rule set CONFIRMED, no open finding to check; set-asides never hide
+    either). The Export dialog and the `#project-guide` strip show it, fetched again after each
+    save (`js/saving.js`: `modelChanged`, `refreshReadiness`); takeoff issues name items `boq:<code>`, so
+    their findings carry `items`. Every save drops `state.result` and the Takeoff tab measures
+    the saved model again (`takeoffNow`); Takeoff lists lines by status and items by words, and
+    its issues have the Check tab's jumps (`jumpButtons`, `openItem`).
+- The AI engine, Phase 4 (the project copilot; the same model and free tier):
+  - `ai/copilot.py` (`answer`: code looks up what the question names (`named`: lines, items,
+    entries, a drawing's shapes and room names) and sends it with an overview; the AI answers or
+    names up to `MAX_LOOKUPS` lookups (entry, item, line, list, rules, findings, changes,
+    drawing), which code runs before asking once more: two requests at most, `without_prices` on
+    every part, no picture). Code checks the answer: cites only of what was sent
+    (`cites_dropped`), figures not in what was sent (`unsupported_figures`), lists the AI wants
+    shown run by code (`shown`), changes checked by the `Desk` (`set` of a scalar field of an
+    `EDITABLE` entry, `finishes.<kind>`, `name_space`, `tag_opening`) and never applied;
+  - `app/copilot.py`: `StoreDesk` (the project read once per question: model, the reviewed
+    takeoff, `run_checks`, the rule set without `amounts.*`, readings, the latest baseline;
+    nothing of an estimate), `Copilot` (one worker thread; conversations in
+    `projects/<pid>/ai/copilot/<id>.json` through `Store.copilot_conversation(s)`; a turn left
+    `asking` by a restart shows `interrupted`) and `apply_changes` (only from `Copilot.decide`:
+    a field only if it is as proposed, with a `review_note`; names and tags through
+    `prepare.accept(note=, reason=)` as drawing edits whose note starts with `notes.FROM_DRAWING`);
+  - routes `GET .../copilot`, `GET .../copilot/{cid}` (`project.read`), `POST .../copilot`
+    (`project.ai`, consent, 409 while one question of the project is answered) and
+    `POST .../copilot/{cid}/decide` (`project.edit`); the **Copilot** drawer (a launcher at the bottom
+    right, open across the tabs; cites open the line, item, row or drawing); `tests/test_copilot.py`, guardrail
+    `test_asking_the_copilot_only_reads`.
+- The AI engine, Phase 5 (consultant memory and estimates of several blocks; no AI call of its own,
+  the same model and free tier, never the Batch API):
+  - `model/memory.py` (`Consultant`: `layers` and drawing-number `prefixes` to match by,
+    `conventions` by key, each with every `Variant` value and its `Source` projects, `best()` the
+    commonest, then the latest; a bounded `log`; `Provenance.MEMORY`) kept as `memory/<id>.json`
+    (`Store.consultant(s)`, `save_consultant`, `delete_consultant`; `transfer.ROOTS` has
+    `memory`, so migrate, export and full backups carry it; a selective backup does not);
+  - `app/memory.py` (code only: `tests/test_guardrails.py` allows of `buildmetric.ai` only
+    `without_prices` and the notes reader's `notes_block`): `candidates` (what stands checked:
+    entries without an open review note, layer roles in a drawing's `profile`, notes values a
+    person accepted and checked, quoted), written only by `remember` (a person's ticks; a project
+    remembered again replaces its own source); `recalls` (proposals, only from the project's
+    chosen consultant, `meta["consultant"]`, only where the project has nothing: a type or its
+    missing sizes, room fields by `room_name`, level fields, a BOQ item's mapping by unit and
+    description, a layer read otherwise, notes values whose quote is in this project's notes,
+    which win over a room's or level's remembered value); `accept` (never overwrites; a
+    `review_note` "From the consultant memory (…)", not `FROM_DRAWING`; layer roles into the
+    drawing's `profile`, read again) and `reject` (`projects/<pid>/memory/decisions.json`);
+    `suggest` (layer names, drawing-number prefixes; never chosen by code); `covered`, through
+    `StoreProject.remembered` and `readers.common.remembered`: BOQ items and notes Prepare does
+    not ask, room names and layers the suggestion routes do not send;
+  - routes `GET /api/memory[/{mid}]` (`signed_in`; sources of projects the person may not open
+    named "another project"), `PATCH|DELETE /api/memory/{mid}`, `POST .../forget` (`settings`),
+    `GET /api/projects/{pid}/memory` (`project.read`), `PUT .../memory/consultant`,
+    `POST .../memory/remember|decide` (`project.edit`);
+  - estimates: `GET /api/estimates/{eid}/ai` (each block's consent, drawings, `run_checks`
+    counts, consultant, recalls, runs, requests) and `.../ai/plan` (`estimate.read`);
+    `POST .../ai/prepare|check|stop`, `PUT .../consultant` (`estimate.edit`): a run per block
+    whose project allows AI (`Runs.start(estimate=, shared=)`, `Run.estimate`, `Run.shared`;
+    `StoreBook` takes another block's answer to the same question and keeps a copy with
+    `from_project`), on the one worker; `Runs` holds every queued run on the day's limit one
+    run found (`_limit_until`);
+  - UI: **Consultant memory** on the Prepare tab (works with AI off), the home page's list and
+    `#/memory/<mid>`, the estimate's **Readiness** tab; `tests/test_memory.py`, guardrail
+    `test_the_consultant_memory_sends_nothing_and_writes_only_on_a_click`.
+
+Not built: automatic whole-sheet takeoff from scans, sloping or curved walls within a plan (a
+plan turned as a whole is read, M14), and reinforcement read from sections or plans (only
+schedules are read). Phase 10 is built: M10a and M10c–M10i;
 M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applies.
 
 ## Non-negotiable engineering rules
@@ -392,9 +702,13 @@ M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applie
    the Excel writer, CLI, UI or AI code.
 2. **AI never produces a final quantity.** `buildmetric.ai` must not be imported by `takeoff/` or
    `excel/`. AI output is a suggestion with provenance `AI_INFERRED`, and it changes nothing until a
-   human accepts it. Send only short texts (BOQ descriptions, room names, layer names), never
-   drawings or quantities, and only when the user clicks. The drawing reader (`drawing/`,
-   `geometry/`) proposes model entries only; it never computes a quantity.
+   human accepts it, with a `review_note` that keeps its lines NEEDS_REVIEW. Nothing of a project is
+   sent without its owner's consent for that project (off by default) and a person's click, and only
+   through `ai/gateway.py`: parts of drawings, notes, BOQ descriptions, room and layer names, and
+   (only for the AI's check, Phase 3) the quantities and line statuses BuildMetric computed; never
+   agreement rates or quantities, amounts or priced sheets. `BUILDMETRIC_AI=off` turns it all off.
+   Reading a drawing (`drawing/`, `geometry/`) sends nothing, imports no AI and no network code, and
+   proposes model entries only; it never computes a quantity.
 3. **Never set `Status.VERIFIED` in code.** The one exception is `app/review.py:apply_review`. It
    re-applies a human's recorded verification, and only to the exact line fingerprint the human
    checked (`tests/test_guardrails.py` enforces this). Likewise, a rule set becomes `CONFIRMED`
@@ -416,7 +730,8 @@ M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applie
 
 The GitHub repository may be public. **Never commit client drawings, estimates, measurement
 workbooks, or anything derived from them** (names, drawing numbers, quantities). Real project data
-belongs in `benchmarks/private/` (git-ignored). Tests and examples use synthetic data only.
+belongs in `benchmarks/private/` (git-ignored), and nothing of it goes to the AI service without
+the written permission of the design consultant or the owner. Tests and examples use synthetic data only.
 
 API keys live only in `data/settings.json` (git-ignored) or the `GEMINI_API_KEY` environment
 variable. Never put a key in source, tests, docs or commits.
@@ -438,6 +753,7 @@ uv sync                                   # install
 uv run pytest                             # tests, the Playwright browser test included
 BUILDMETRIC_TEST_STORE=memory uv run pytest   # the same, the app on memory object stores
 uv run ruff check . && uv run ruff format --check .
+find src/buildmetric/app/static -name "*.js" -exec node --check {} \;   # every script, as modules
 uv run python -m buildmetric.licences --check   # third-party licences up to date (also with
                                                 # --extra hosted; --write needs the extra)
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json
@@ -468,7 +784,8 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
 ## Layout
 
 - `src/buildmetric/model/`: building input (`building.py`), estimates of several blocks
-  (`estimate.py`), enums, takeoff and estimate results, stored schema migrations (`migrations.py`).
+  (`estimate.py`), enums, takeoff and estimate results, stored schema migrations (`migrations.py`),
+  a consultant's memory (`memory.py`).
 - `src/buildmetric/rules/`: rule-set schema and YAML presets.
 - `src/buildmetric/takeoff/`: calculators (flooring, skirting, wall_finish for plaster, paint
   and dado, ceiling with beam sides, external for external plaster, brickwork, openings for
@@ -503,9 +820,11 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
 - `src/buildmetric/geometry/`: walls from parallel face pairs, rooms as closed spaces,
   openings, cut-outs and grid-relative wall descriptions; `exterior.py` (outlines of the
   outside faces) and `edits.py` (edits made on the drawing; they change the reading only).
-- `src/buildmetric/ai/`: the Gemini provider, settings (key in `data/`) and suggestion tasks.
+- `src/buildmetric/ai/`: the Gemini client, the gateway, the readers and their checks, settings
+  (key in `data/`) and the text suggestion tasks.
 - `src/buildmetric/app/`:
-  - `api.py`: the FastAPI app (projects, and estimates of several projects);
+  - `api.py`: the FastAPI app put together (`create_app`, its options and middleware); `routes/`:
+    its routes, one module an area (M17), `context.py` and `common.py` what they share;
   - `auth.py`: sign-in, sessions, roles and access (M10e); every `/api` route declares
     `need(action)`;
   - `store.py`: the project store (model history, audit log, evidence and review records,
@@ -514,11 +833,19 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
   - `hosted.py`: PostgreSQL and S3 object stores, their settings, `storage init|check` (M10d);
     `transfer.py`: copying a project store, checked object by object (`storage migrate|export`);
     `backup.py`: verified ZIP backups and restores (`storage backup|restore`, M10g);
+  - `prepare.py` and `jobs.py`: a stored project for the AI's readers, accepting proposals, and the
+    background runs (preparing and checking); `reading.py`: reading a stored drawing again with
+    everything kept with it; `checker.py`: the check before issue (findings by code, the AI's
+    doubts merged); `measure.py`: the project's takeoff as the routes and the checker run it;
+    `copilot.py`: the copilot's view of a project, its conversations and worker, and applying
+    the changes a person chose; `memory.py`: the consultant memory (what a project can teach,
+    what memory proposes, accepting it);
   - `review.py`: human verifications (also applied to each block of an estimate);
-  - `static/`: the no-build frontend. Drawing text is untrusted: insert it as text, never HTML.
+  - `static/`: the no-build frontend: `index.html`, `app.css`, the entry `app.js` and its ES
+    modules in `js/` (M17). Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.
 - `src/buildmetric/cli.py`: the `buildmetric` command.
 - `tests/`: synthetic-data tests.
-  - `tests/helpers.py` holds the model builders.
+  - `tests/helpers.py` holds the model builders; `tests/frontend.py` reads every script served.
   - `tests/drawing_builder.py` draws synthetic layered PDFs and DXFs at test time (no binary
     fixtures).

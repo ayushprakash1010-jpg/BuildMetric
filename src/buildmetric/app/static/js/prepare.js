@@ -123,7 +123,7 @@ export async function viewPrepare() {
         }
       }
     }
-    await loadProject(state.pid);
+    if (!(await loadProject(state.pid))) return; // the project was left meanwhile
     state.evidence = null;
     renderProblems();
     plan = null; // what is left to ask has changed
@@ -241,7 +241,7 @@ export async function viewPrepare() {
     try {
       await flush();
       await api("PUT", projectUrl(`/ai/scans/${encodeURIComponent(did)}`), { looked: yes });
-      await loadProject(state.pid);
+      if (!(await loadProject(state.pid))) return;
       plan = null;
       shownWork = "";
       drawWork();

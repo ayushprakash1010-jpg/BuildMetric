@@ -32,7 +32,9 @@ corrects; nothing uncertain is silently marked as verified.
   shapes. Text exported as lines (SHX fonts) is found, and read by the Tesseract OCR program if
   it is installed on your computer. Reading a drawing sends nothing anywhere.
 
-  It proposes model entries and never produces a quantity. Scanned drawings are not supported.
+  It proposes model entries and never produces a quantity. Scanned PDFs and images (PNG, JPEG,
+  TIFF) are supported as assisted drawings: you calibrate the scale, optionally run local Tesseract
+  crop OCR, and trace rooms, walls and openings manually.
   If the scale it reads is wrong, you set it: type it, measure a dimension line, or (for a DXF)
   use the dimension text instead of the stated units.
 - **Local web app.** Upload drawings and check what was read on an overlay. Click a room, wall
@@ -53,8 +55,10 @@ corrects; nothing uncertain is silently marked as verified.
   Each proposal is checked by code against the drawing and shown for you to accept or reject;
   accepted values stay NEEDS REVIEW until you clear their note. It is off for every project until
   you allow it, because it sends pictures of parts of the drawings to Google (with a free key,
-  Google may use them and people may read them). Quantities, rates and amounts are never sent, and
-  the AI never computes a quantity.
+  Google may use them and people may read them). Rates, amounts, agreement quantities and priced
+  sheets are never sent, and the AI never computes a quantity. When a person asks, the AI check
+  and the copilot do send BuildMetric's computed quantities (totals, line statuses and dimensions)
+  as text only; see [LICENSING.md](LICENSING.md).
 - **Benchmark:** `buildmetric compare` checks a takeoff against a reference abstract or
   measurement sheet, item by item; with `--floor GF`, one floor against the lines under that
   floor's sub-headings. With `--report out.md` it also compares the lines: lines of the same
@@ -125,8 +129,9 @@ when no browser can be started.
 
 ### Workflow in the app
 
-1. Create a project and upload a floor plan: a PDF from CAD (not a scan) or a DXF. For a
-   multi-page PDF, give the pages to read (e.g. `1,3-5` or `all`).
+1. Create a project and upload a floor plan: a vector PDF from CAD, a DXF (or a DWG via an
+   optional external converter), or a scanned PDF/image (assisted: calibrate scale and trace
+   manually). For a multi-page PDF, give the pages to read (e.g. `1,3-5` or `all`).
 2. Check what was read: rooms, walls, openings, schedule, tags and scale. Click a row to see
    it on the drawing.
 3. Fix what was read on the drawing where needed (name rooms, retag openings, draw what was

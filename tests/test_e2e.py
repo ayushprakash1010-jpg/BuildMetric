@@ -3335,3 +3335,223 @@ def test_stages_questions_finish_grid_and_undo(server, browser):
         assert errors == []
     finally:
         page.close()
+
+
+def _hold_first(page, url: str) -> list:
+    """The first request to ``url`` waits until the test lets it go; the later ones go through."""
+    held: list = []
+
+    def handle(route):
+        if held:
+            route.continue_()
+        else:
+            held.append(route)
+
+    page.route(url, handle)
+    return held
+
+
+def _until_held(page, held: list) -> None:
+    deadline = time.monotonic() + 20
+    while not held and time.monotonic() < deadline:
+        page.wait_for_timeout(10)
+    assert held, "the request to hold was never made"
+
+
+def _let_go(page, held: list, **answer) -> None:
+    """Answers the held request, then waits until the page has done all it does with the answer."""
+    url = held[0].request.url
+    with page.expect_response(url):
+        if answer:
+            held[0].fulfill(**answer)
+        else:
+            held[0].continue_()
+    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(150)
+
+
+@pytest.fixture
+def two_projects(server):
+    """Two projects, each with a room of its own name, and an estimate."""
+    ids = []
+    for name in ("Alpha", "Beta"):
+        pid = _send(server, "/api/projects", "POST", {"name": f"Race {name}"})["id"]
+        model = _api(server, f"/api/projects/{pid}")["model"]
+        model["levels"] = [{"id": "GF", "name": "Ground floor"}]
+        model["rooms"] = [
+            {
+                "id": "R1",
+                "name": f"Room {name}",
+                "level": "GF",
+                "length_mm": 4000,
+                "breadth_mm": 3000,
+            }
+        ]
+        _send(server, f"/api/projects/{pid}/model", "PUT", model)
+        ids.append(pid)
+    estimate = {
+        "info": {"name_of_work": "Race estimate"},
+        "blocks": [{"id": "A", "name": "Alpha", "project": ids[0]}],
+    }
+    eid = _send(server, "/api/estimates", "POST", estimate)["meta"]["id"]
+    return (*ids, eid)
+
+
+@pytest.fixture
+def race_page(browser):
+    context = browser.new_context()
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    yield page
+    context.close()
+    assert errors == []
+
+
+def _goto_hash(page, where: str) -> None:
+    page.evaluate("(where) => { location.hash = where; }", where)
+
+
+def _project_is_open(page, pid: str, name: str, tab: str) -> None:
+    """The project, its own model, its tab and its address, on the screen and in the state."""
+    assert page.evaluate("[state.pid, state.tab, state.eid]") == [pid, tab, None]
+    assert page.evaluate("state.model.rooms.map((r) => r.name)") == [f"Room {name}"]
+    assert page.evaluate("location.hash") == f"#/p/{pid}/{tab}"
+    assert page.locator("#project-name").text_content() == f"Race {name}"
+    assert page.locator(f"#subtabs a[data-tab={tab}].active").is_visible()
+    assert page.get_by_text("Something went wrong").count() == 0
+
+
+@pytest.mark.parametrize("waits_for", ["/api/auth/session", "/api/info", "/api/profiles"])
+@pytest.mark.parametrize("start", ["#/", "#/about", "#/e/none/blocks"])
+def test_a_link_opened_while_the_page_starts_is_kept(
+    server, race_page, two_projects, start, waits_for
+):
+    """The page starts on one address and waits for the server; another is asked for meanwhile. The
+    first call of route(), answered last, must not close the project opened by the second."""
+    page, (pid, _, _) = race_page, two_projects
+    held = _hold_first(page, f"**{waits_for}")
+    page.goto(f"{server}/{start}")
+    _until_held(page, held)
+    _goto_hash(page, f"#/p/{pid}/rooms")
+    page.get_by_role("heading", name="Rooms", exact=True).wait_for()
+    _project_is_open(page, pid, "Alpha", "rooms")
+    _let_go(page, held)
+    _project_is_open(page, pid, "Alpha", "rooms")
+
+
+def test_the_page_asked_for_last_is_shown_when_answers_come_out_of_order(
+    server, race_page, two_projects
+):
+    page, (alpha, beta, eid) = race_page, two_projects
+    rooms = page.get_by_role("heading", name="Rooms", exact=True)
+
+    def start(url: str, first: str) -> list:
+        """The page at home, then ``first`` asked for and its request held."""
+        page.unroute_all()
+        page.goto(f"{server}/#/about")
+        page.reload()
+        page.get_by_role("heading", name="About BuildMetric").first.wait_for()
+        held = _hold_first(page, f"**{url}")
+        _goto_hash(page, first)
+        _until_held(page, held)
+        return held
+
+    # One project, then another: the first one's answer comes last.
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, f"#/p/{beta}/rooms")
+    rooms.wait_for()
+    _let_go(page, held)
+    _project_is_open(page, beta, "Beta", "rooms")
+
+    # It comes last and is an error: not the newer page's, so not shown there.
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, f"#/p/{beta}/rooms")
+    rooms.wait_for()
+    _let_go(page, held, body="null")  # not a project: taking it fails
+    _project_is_open(page, beta, "Beta", "rooms")
+
+    # Another tab of the project still being read: it is read for that tab.
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, f"#/p/{alpha}/walls")
+    page.get_by_role("heading", name="Walls (brickwork)").wait_for()
+    _let_go(page, held)
+    _project_is_open(page, alpha, "Alpha", "walls")
+
+    # An estimate, then a project; a project, then an estimate.
+    held = start(f"/api/estimates/{eid}", f"#/e/{eid}/blocks")
+    _goto_hash(page, f"#/p/{alpha}/rooms")
+    rooms.wait_for()
+    _let_go(page, held)
+    _project_is_open(page, alpha, "Alpha", "rooms")
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, f"#/e/{eid}/charges")
+    page.wait_for_function("() => state.tab === 'charges'")
+    _let_go(page, held)
+    assert page.evaluate("[state.pid, state.model, state.eid]") == [None, None, eid]
+    assert page.locator("#project-name").text_content() == "Estimate: Race estimate"
+
+    # A project, then home.
+    held = start(f"/api/projects/{alpha}", f"#/p/{alpha}/rooms")
+    _goto_hash(page, "#/")
+    page.get_by_role("heading", name="New project", exact=True).wait_for()
+    _let_go(page, held)
+    assert page.evaluate("[state.pid, state.tab, state.model]") == [None, "home", None]
+    assert page.locator("#project-name").text_content() == ""
+
+
+def test_the_open_project_stays_whole_until_the_next_one_is_read(server, race_page, two_projects):
+    """While another project is read, the one open keeps its own id beside its own model: nothing
+    saved meanwhile goes into the other, and going back needs no reading again."""
+    page, (alpha, beta, _) = race_page, two_projects
+    page.goto(f"{server}/#/p/{alpha}/rooms")
+    page.get_by_role("heading", name="Rooms", exact=True).wait_for()
+    held = _hold_first(page, f"**/api/projects/{beta}")
+    _goto_hash(page, f"#/p/{beta}/rooms")
+    _until_held(page, held)
+    # An edit made just before its view was taken away is saved while the other is read.
+    page.evaluate("state.model.rooms[0].count = 3; state.dirty = true;")
+    page.evaluate("import('/js/saving.js').then((m) => m.flush())")
+    _goto_hash(page, f"#/p/{alpha}/walls")
+    page.get_by_role("heading", name="Walls (brickwork)").wait_for()
+    _let_go(page, held)
+    _project_is_open(page, alpha, "Alpha", "walls")
+    saved = [_api(server, f"/api/projects/{pid}")["model"]["rooms"][0] for pid in (alpha, beta)]
+    assert [(r["name"], r.get("count", 1)) for r in saved] == [("Room Alpha", 3), ("Room Beta", 1)]
+
+    # Read again after a change (loadProject, reloadProject) and answered once another is open:
+    # dropped, or its model would be saved into the other project.
+    for reading in ("loadProject(state.pid)", "reloadProject()"):
+        page.unroute_all()
+        _goto_hash(page, f"#/p/{alpha}/rooms")
+        page.wait_for_function(f"() => state.pid === '{alpha}' && state.tab === 'rooms'")
+        held = _hold_first(page, f"**/api/projects/{alpha}")
+        page.evaluate(
+            f"import('/js/router.js').then((m) => {{ window.read = m.{reading}; }}).then(() => 0)"
+        )
+        _until_held(page, held)
+        _goto_hash(page, f"#/p/{beta}/rooms")
+        page.wait_for_function(f"() => state.pid === '{beta}'")
+        _let_go(page, held)
+        assert page.evaluate("window.read") is False
+        _project_is_open(page, beta, "Beta", "rooms")
+
+
+def test_an_estimate_opened_again_while_it_is_saved_stays_open(server, race_page, two_projects):
+    page, (_, _, eid) = race_page, two_projects
+    page.goto(f"{server}/#/e/{eid}/blocks")
+    page.wait_for_function("() => state.eid && state.tab === 'blocks'")
+    held = _hold_first(page, f"**/api/estimates/{eid}")  # the next one: the save on leaving
+    page.evaluate("state.estimateDraft.info.name_of_work = 'Race estimate, edited'")
+    page.evaluate("state.estimateDirty = true")
+    _goto_hash(page, "#/")
+    _until_held(page, held)
+    assert held[0].request.method == "PUT"
+    _goto_hash(page, f"#/e/{eid}/charges")
+    page.wait_for_function("() => state.tab === 'charges'")
+    _let_go(page, held)
+    assert page.evaluate("[state.eid, state.tab, state.estimateDirty]") == [eid, "charges", False]
+    assert page.evaluate("state.estimateDraft.info.name_of_work") == "Race estimate, edited"
+    stored = _api(server, f"/api/estimates/{eid}")["estimate"]
+    assert stored["info"]["name_of_work"] == "Race estimate, edited"

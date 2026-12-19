@@ -210,7 +210,7 @@ function finishGrid() {
       if (keys.length) {
         const r = await api("POST", projectUrl("/memory/decide"), { keys, accept: true });
         n += r.done?.accepted?.length ?? 0;
-        await reloadProject();
+        if (!(await reloadProject())) return; // left meanwhile: never into another project's rooms
       }
       const byAi = cells.filter(([, , p]) => p.from === "AI");
       if (byAi.length) {

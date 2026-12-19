@@ -544,7 +544,13 @@ Built:
     passes a broken one. It finds no missing import: `tests/test_frontend_modules.py` does (each
     import a real export, each name of another module imported, every module reached from `app.js`
     and served as a script). Tests reading the frontend go through `tests/frontend.py`
-    (`scripts`, `constant`), never `app.js` alone.
+    (`scripts`, `constant`), never `app.js` alone;
+  - `route()` waits for the server several times, and only the newest call goes on: every wait in it
+    goes through `still(...)`, which stops a call once another page was asked for (its error is not
+    shown either). A project or an estimate is taken all at once when its answer comes, so
+    `state.pid` always names `state.model`; until then the one open stays open. `loadProject` and
+    `reloadProject` read the open project again and return false, changing nothing, when it was
+    left meanwhile: a caller that goes on with `state.model` or `state.meta` stops there.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

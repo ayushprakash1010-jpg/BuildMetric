@@ -1,9 +1,13 @@
 """Mechanical checks of the engineering rules in CLAUDE.md."""
 
 import ast
+import re
 from pathlib import Path
 
+from fastapi.routing import APIRoute
+
 import buildmetric
+from buildmetric.app import create_app, routes
 
 PACKAGE = Path(buildmetric.__file__).parent
 
@@ -83,10 +87,33 @@ def test_verified_is_applied_only_from_a_recorded_decision():
     assert "if mark in verified and line.status in VERIFIABLE" in source
 
 
+#: The app's routes (M17): api.py puts the app together, each module of routes/ is an area of it.
+#: A check on "the routes" reads them all, so none can hide in a module a check does not open.
+ROUTES = PACKAGE / "app" / "routes"
+ROUTE_MODULES = [PACKAGE / "app" / "api.py", *sorted(ROUTES.rglob("*.py"))]
+
+
+def _routes_source() -> str:
+    return "\n".join(path.read_text(encoding="utf-8") for path in ROUTE_MODULES)
+
+
+def test_every_module_of_routes_is_read_here_and_registered():
+    """The checks below read every route, and every area with routes is on the app."""
+    areas = {path.stem for path in ROUTES.glob("*.py")} - {"__init__", "common", "context"}
+    assert {area.__name__.rsplit(".", 1)[1] for area in routes.AREAS} == areas
+    assert len(routes.AREAS) == len(areas) > 10
+    declared = len(re.findall(r"@app\.(?:get|post|put|patch|delete)\(", _routes_source()))
+    served = [r for r in create_app(Path("unused")).routes if isinstance(r, APIRoute)]
+    assert declared == len(served) > 100
+    for path in _modules("app"):  # and no route is declared anywhere else
+        if path not in ROUTE_MODULES:
+            assert "@app." not in path.read_text(encoding="utf-8"), path
+
+
 #: Where a rule set may be marked CONFIRMED: the RuleSet method, called only by the app's
 #: confirm route with the engineer's name and date.
 RULESET = PACKAGE / "rules" / "ruleset.py"
-API = PACKAGE / "app" / "api.py"
+CONFIRM_ROUTE = ROUTES / "projects.py"
 
 
 def test_rule_sets_are_confirmed_only_by_a_named_person():
@@ -110,8 +137,8 @@ def test_rule_sets_are_confirmed_only_by_a_named_person():
             and isinstance(n.func, ast.Attribute)
             and n.func.attr == "confirmed"
         ]
-        assert not callers or path == API, path
-    source = ast.unparse(ast.parse(API.read_text(encoding="utf-8")))
+        assert not callers or path == CONFIRM_ROUTE, path
+    source = ast.unparse(ast.parse(CONFIRM_ROUTE.read_text(encoding="utf-8")))
     assert "rules.confirmed(body.confirmed_by, body.confirmed_on)" in source
     assert "if not body.checked:" in source
 
@@ -135,7 +162,7 @@ def test_the_app_reaches_stored_files_only_through_the_store():
     """M10c: the routes take drawings and workbooks from the store as bytes (or as a file for a
     ``with`` block), never by a path into the data folder, so a database or bucket store (M10d)
     works the same. Only the local object store (``app/objects.py``) touches the data folder."""
-    api = (PACKAGE / "app" / "api.py").read_text(encoding="utf-8")
+    api = _routes_source()
     for banned in ("FileResponse", "drawing_path", "revision_path", "export_dir", "data_dir /"):
         assert banned not in api, banned
     # The routes use the store's methods, never its object stores directly; the one exception is
@@ -157,8 +184,8 @@ def test_only_the_client_talks_to_the_ai_service():
         text = path.read_text(encoding="utf-8")
         if "generativelanguage" in text:
             assert path == PACKAGE / "ai" / "client.py", path
-        if "GeminiClient(" in text and path.name not in ("client.py", "api.py"):
-            raise AssertionError(path)
+        if "GeminiClient(" in text:
+            assert path in (PACKAGE / "ai" / "client.py", ROUTES / "context.py"), path
 
 
 def test_the_ai_never_sees_rates_or_changes_the_model():
@@ -235,7 +262,7 @@ def test_asking_the_copilot_only_reads():
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "apply_changes"
     }
     assert callers == {"decide"}
-    api = (PACKAGE / "app" / "api.py").read_text(encoding="utf-8")
+    api = _routes_source()
     assert api.count("copilot.decide(") == 1
     assert '"/api/projects/{pid}/copilot/{cid}/decide", dependencies=[need("project.edit")]' in api
     # The AI side never reaches the store, the model's files or a drawing.
@@ -298,7 +325,7 @@ def test_the_consultant_memory_sends_nothing_and_writes_only_on_a_click():
         and getattr(n.func, "id", None) in ("_apply_layers", "read_drawing")
     }
     assert callers == {"accept", "_apply_layers"}
-    api = (PACKAGE / "app" / "api.py").read_text(encoding="utf-8")
+    api = _routes_source()
     assert api.count("memory.accept(") == 1 and api.count("memory.remember(") == 1
     assert '"/api/projects/{pid}/memory/decide", dependencies=[need("project.edit")]' in api
     assert '"/api/projects/{pid}/memory/remember", dependencies=[need("project.edit")]' in api

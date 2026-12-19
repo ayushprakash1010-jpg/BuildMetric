@@ -514,12 +514,23 @@ Built:
     {at, by}, audited; not marked by default), `PUT .../ai/client-data` (`project.ai_consent`);
     `gateway.blocked(client_data, tier)` → `ClientDataOnFreeTier` (a `NotAllowed`) in
     `Gateway.ask` before the cache and the client (`Book.client_data()`), and a 403 in
-    `api._gateway`; `ai_view`, the copilot view and `/api/info` (`ai_tier`) show it; estimates skip
+    `Context.gateway`; `ai_view`, the copilot view and `/api/info` (`ai_tier`) show it; estimates skip
     such blocks; the Prepare tab's checkbox; `tests/test_ai_tier.py`;
   - hosted stores (`create_app(hosted=)`, else `BUILDMETRIC_STORE=hosted`): the AI settings come
     from the environment only (`settings.json` not read), `PUT /api/settings` is a 409
     (`HOSTED_SETTINGS`), `GET` gives `saved_here: false` and `hosted_notice`, shown on Settings in
     place of the key form.
+- The code split (M17; nothing a person or a client of the API sees changed):
+  - `app/api.py` (M17a) puts the app together: options, middleware, the errors every route answers
+    alike, the static files. The routes are in `app/routes/`, one module an area (`AREAS` in its
+    `__init__.py`: system, projects, samples, drawings, revisions, elevations, takeoff, settings,
+    ai, check, copilot, memory, estimate_ai, estimates, agreement, auth), each with
+    `register(app, ctx)`. Not `APIRouter`: this FastAPI nests an included router, so `app.routes`
+    would no longer list its routes and the `need(action)` test would read nothing. `context.py`
+    (`Context`: store, gate, accounts, `runs`, uploads, AI settings, `client`, `gateway`; `by`) is
+    what the areas share of one app, `common.py` the helpers several use. A new area goes into
+    `AREAS`; `tests/test_guardrails.py` reads every module of `routes/` (`_routes_source`) and
+    fails on an area not registered or a route declared elsewhere.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,
@@ -791,7 +802,8 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
 - `src/buildmetric/ai/`: the Gemini client, the gateway, the readers and their checks, settings
   (key in `data/`) and the text suggestion tasks.
 - `src/buildmetric/app/`:
-  - `api.py`: the FastAPI app (projects, and estimates of several projects);
+  - `api.py`: the FastAPI app put together (`create_app`, its options and middleware); `routes/`:
+    its routes, one module an area (M17), `context.py` and `common.py` what they share;
   - `auth.py`: sign-in, sessions, roles and access (M10e); every `/api` route declares
     `need(action)`;
   - `store.py`: the project store (model history, audit log, evidence and review records,

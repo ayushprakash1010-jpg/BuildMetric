@@ -3555,3 +3555,15 @@ def test_an_estimate_opened_again_while_it_is_saved_stays_open(server, race_page
     assert page.evaluate("state.estimateDraft.info.name_of_work") == "Race estimate, edited"
     stored = _api(server, f"/api/estimates/{eid}")["estimate"]
     assert stored["info"]["name_of_work"] == "Race estimate, edited"
+
+
+def test_account_and_users_routes_explain_when_sign_in_is_off(server, race_page):
+    """Hand-typed #/account and #/users show a clear notice (no JS error or 404) when sign-in
+    is turned off."""
+    for path, heading in (("#/account", "Your account"), ("#/users", "Users")):
+        race_page.goto(f"{server}/{path}")
+        race_page.get_by_role("heading", name=heading, exact=True).wait_for()
+        assert "Sign-in is turned off" in race_page.locator("main").inner_text()
+        assert "Back to Home" in race_page.locator("main").inner_text()
+        race_page.get_by_role("link", name="Back to Home").click()
+        race_page.get_by_role("heading", name="New project", exact=True).wait_for()

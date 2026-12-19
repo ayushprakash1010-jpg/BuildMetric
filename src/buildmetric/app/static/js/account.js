@@ -1,6 +1,6 @@
 // Sign-in, account and users (M10e)
 
-import { allowed, api } from "./api.js";
+import { allowed, api, signInRequired } from "./api.js";
 import { field, h, panel, table } from "./dom.js";
 import { render } from "./layout.js";
 import { toastError } from "./messages.js";
@@ -77,7 +77,10 @@ export async function signOut(e) {
 }
 
 export function viewAccount() {
-  const user = state.session.user;
+  const user = state.session?.user;
+  if (!signInRequired() || !user) {
+    return panel("Your account", h("p", { class: "muted" }, "Sign-in is turned off on this server, so there are no user accounts here. ", h("a", { href: "#/" }, "Back to Home")));
+  }
   const current = h("input", { type: "password", autocomplete: "current-password" });
   const next = h("input", { type: "password", autocomplete: "new-password" });
   const again = h("input", { type: "password", autocomplete: "new-password" });
@@ -110,6 +113,9 @@ export function viewAccount() {
 const ROLES = { owner: "everything: every project and estimate, users and settings", estimator: "creates and measures the projects and estimates given; does not verify lines or confirm rule sets", reviewer: "opens the projects and estimates given; verifies lines and confirms rule sets; changes nothing else" };
 
 export async function viewUsers() {
+  if (!signInRequired()) {
+    return panel("Users", h("p", { class: "muted" }, "Sign-in is turned off on this server, so there are no user accounts to manage. ", h("a", { href: "#/" }, "Back to Home")));
+  }
   const [r, activity] = await Promise.all([api("GET", "/api/users"), api("GET", "/api/users/activity?limit=100")]);
   const failed = h("div", { class: "err" });
   const act = async (method, url, body) => {

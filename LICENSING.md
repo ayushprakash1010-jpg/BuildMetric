@@ -43,8 +43,9 @@ their notice go with any copy given to someone. The exceptions:
   of trusted certificate authorities (`cacert.pem`, MPL-2.0), an unmodified data file the
   licence lets be shipped as it is. Running BuildMetric on your own computer never installs it.
 
-Programs BuildMetric can start but does not include: Tesseract OCR (Apache-2.0, optional). A DWG
-converter (M10h) will be another such program, run separately and never shipped with BuildMetric.
+Programs BuildMetric can start but does not include: Tesseract OCR (Apache-2.0, optional), and an
+optional external DWG converter (ODA File Converter or LibreDWG `dwg2dxf`, M10h), both run
+separately and never shipped with BuildMetric.
 
 ## What the GNU AGPL v3 of PyMuPDF means
 
@@ -72,7 +73,7 @@ they do:
    receives it.
 2. **Buy a commercial licence for PyMuPDF from Artifex.** BuildMetric's own code can then stay
    "all rights reserved".
-3. **Replace PyMuPDF** with permissively licensed libraries (planned as M10b, not built).
+3. **Replace PyMuPDF** with permissively licensed libraries (M10b — skipped; not built).
 
 Until one of these is chosen, a hosted copy is for you alone (the sign-in of M10e keeps others
 out), and demos to others are given as in case A. Giving someone else an account

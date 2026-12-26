@@ -233,7 +233,8 @@ def test_verifications_lapsed_and_changes_since_the_baseline(good):
     good.put(model)
     view = good.check()
     assert [f["text"] for f in of(view, "VERIFICATIONS_LAPSED")] == [
-        "1 earlier verification(s) no longer match: those lines changed since they were checked."
+        "1 earlier verification(s) no longer hold: those lines changed since they were checked, "
+        "or have a note that was not there then."
     ]
     changed = of(view, "CHANGED_SINCE_BASELINE")
     assert len(changed) == 1 and changed[0]["severity"] == "check"  # a verified line changed
@@ -241,6 +242,35 @@ def test_verifications_lapsed_and_changes_since_the_baseline(good):
     assert "1 item(s) changed; lines 0 added, 0 removed, 1 changed." in changed[0]["text"]
     assert "1 line(s) verified then are changed or removed." in changed[0]["text"]
     assert changed[0]["tab"] == "changes"
+
+
+def test_a_note_after_the_verification_reopens_the_line(good):
+    """The quantity stays, but the line is open again until a person has looked at the note."""
+    lines = good.client.post(good.url("/takeoff")).json()["items"][0]["lines"]
+    first = lines[0]
+    body = {"fingerprints": [first["fingerprint"]]}
+    good.client.post(good.url("/review"), json=body)
+    model = good.model()
+    room = next(r for r in model["rooms"] if r["id"] == first["sources"][0])
+    room["review_note"] = "Changed through the copilot: check it."
+    good.put(model)
+
+    def line():
+        found = good.client.post(good.url("/takeoff")).json()
+        (it,) = [x for x in found["items"][0]["lines"] if x["fingerprint"] == first["fingerprint"]]
+        return it, found["verifications_lapsed"]
+
+    now, lapsed = line()
+    assert (now["quantity"], now["status"], lapsed) == (first["quantity"], "NEEDS_REVIEW", 1)
+    assert now["notes"][-1].startswith("Verified 20") and "check the line again" in now["notes"][-1]
+    view = good.check()
+    assert of(view, "VERIFICATIONS_LAPSED") and view["ready"] is True  # nothing to fix, but
+    assert good.client.get(good.url("/preflight")).json()["issue_ready"] is False
+    # Checked with its note: verified again, and the open note is still listed.
+    assert good.client.post(good.url("/review"), json=body).json()["changed"] == 1
+    now, lapsed = line()
+    assert (now["status"], lapsed) == ("VERIFIED", 0)
+    assert of(good.check(), "REVIEW_NOTES_OPEN")
 
 
 def test_the_drawings_against_the_model(tmp_path, monkeypatch):

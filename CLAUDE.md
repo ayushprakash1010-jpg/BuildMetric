@@ -593,7 +593,11 @@ Built:
     (footing, column, frame beam, slab), of its type and of the level whose height it takes, on
     the bar bending schedule (`takeoff/bbs.py`) and on the steel items weighing them, whether
     their lengths are typed or `from_member`; `REVIEW_NOTES_OPEN` counts types, beams, slabs and
-    bar groups too.
+    bar groups too;
+  - a verification keeps the status and the notes the line had (`review.record`), and
+    `apply_review` does not apply it to a NEEDS_REVIEW line with a note not among them (nor one
+    recorded without notes, before this): the line stays NEEDS_REVIEW, says so in its notes and
+    counts as lapsed. `fingerprint` is unchanged; a cleared note never ends a verification.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

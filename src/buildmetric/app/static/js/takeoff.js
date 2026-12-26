@@ -94,7 +94,7 @@ export async function viewTakeoff() {
   return [
     panel(
       "Takeoff",
-      h("p", { class: "hint" }, "Quantities are computed by the takeoff engine from the model as saved, using the rule set; they are measured again after every change. Lines marked NEEDS REVIEW or MISSING INFO say why; MISSING INFO lines are left out of the totals until the input is given. Tick lines you have checked against the drawing and verify them; a verification lapses if the line changes."),
+      h("p", { class: "hint" }, "Quantities are computed by the takeoff engine from the model as saved, using the rule set; they are measured again after every change. Lines marked NEEDS REVIEW or MISSING INFO say why; MISSING INFO lines are left out of the totals until the input is given. Tick lines you have checked against the drawing and verify them; a verification lapses if the line changes or gets a new note."),
       h("div", { class: "row" }, h("button", { class: "primary", onclick: run }, "Run takeoff"), profilePicker(), h("button", { onclick: exportCheck }, "Export Excel…"), h("button", { onclick: () => fetchFile("/markup.pdf", "markup.pdf"), title: "The drawings with every room, wall and opening read from them outlined and labelled with the Refs of the lines that use it" }, "Marked-up drawing (PDF)"), h("a", { class: "button", href: projectUrl("/model.yaml") }, "Download model.yaml")),
       failed,
     ),
@@ -271,7 +271,7 @@ function resultView(r) {
     panel(
       "Abstract",
       h("p", { class: "notes" }, `Engine ${r.engine_version} · rule set ${r.ruleset.ref} `, badge(r.ruleset.status === "CONFIRMED" ? "CALCULATED" : "NEEDS_REVIEW"), ` ${r.ruleset.status}`),
-      r.verifications_lapsed ? h("p", { class: "err" }, `${r.verifications_lapsed} earlier verification(s) no longer match: those lines changed since they were checked.`) : null,
+      r.verifications_lapsed ? h("p", { class: "err" }, `${r.verifications_lapsed} earlier verification(s) no longer hold: those lines changed since they were checked, or have a note that was not there then.`) : null,
       h("div", { class: "row takeoff-filter" }, field("Show", show), field("Item", text), clear, count),
       h("table", {}, h("thead", {}, h("tr", {}, ["BOQ no.", "Description", "Unit", "Quantity", "By level", "Status"].map((t) => h("th", { class: t === "Quantity" ? "num" : null }, t)))), body),
     ),

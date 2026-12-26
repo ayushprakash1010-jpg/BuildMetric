@@ -708,7 +708,13 @@ measures again by hand). Each line shows its working (`Nos`, `L`, `B`, `H`) and 
 
 Tick the lines you have checked against the drawing and press **Verify ticked**. Lines that are
 still CALCULATED can be verified with **Verify all CALCULATED lines**. If a line changes later
-(a size, a count or a rule), its verification lapses and the line has to be checked again.
+(a size, a count or a rule), its verification lapses and the line has to be checked again. It
+lapses too when the line gets a doubt it did not have when you checked it (a review note on its
+room, its type or its item, say), though the quantity is the same: the line's notes then say when
+it was verified and that it has to be checked again. A line you verify with its note showing stays
+verified, and the open note stays listed on the **Check** tab until it is cleared. Verifications
+given before BuildMetric kept the notes with them do not cover a NEEDS REVIEW line: verify those
+lines once more.
 
 **Show** lists only the lines of one kind (to look at: MISSING INFO, NEEDS REVIEW and
 UNSUPPORTED; not verified; or one status), opening the items that have them; **Item** lists the
@@ -1284,7 +1290,7 @@ quantities of each BOQ item.
    yet (its model is not complete), the Abstract names the block and lists its problems.
 5. Click **Export Excel** for the workbook of all blocks (described below). Its Trace sheet
    says on which drawing each block's entries were read, and its Summary how many lines of
-   each block are verified and how many earlier verifications no longer match.
+   each block are verified and how many earlier verifications no longer hold.
 
 The app has no way to delete a project. If a project's folder is removed from the data folder
 by hand, its block shows "not found": remove the block from the estimate.

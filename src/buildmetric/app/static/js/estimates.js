@@ -426,7 +426,7 @@ function estimateResultView(r) {
         { class: "estimate-blocks", num: ["BOQ items", "Lines", "Verified", "Needs review", "Missing info", "Verifications lapsed"] },
       ),
       r.blocks.some((b) => b.verifications_lapsed)
-        ? h("p", { class: "err" }, "Some earlier verifications no longer match: those lines changed since they were checked. Check them again in the block's Takeoff tab.")
+        ? h("p", { class: "err" }, "Some earlier verifications no longer hold: those lines changed since they were checked, or have a note that was not there then. Check them again in the block's Takeoff tab.")
         : null,
     ),
     panel(

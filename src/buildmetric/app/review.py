@@ -3,8 +3,11 @@
 A reviewer checks a line against the drawing and marks it verified. The decision is stored with
 a fingerprint of everything the line says (location, Nos, L, B, H, quantity, sources); when any
 input changes, the line computes differently, the fingerprint no longer matches and the line is
-no longer shown as verified. This module is the only place a VERIFIED status is applied, and
-only from a stored human decision: no code decides that a line is right.
+no longer shown as verified. The notes the line had are kept with the decision: a doubt that comes
+later (a review note on what the line was measured from) changes no quantity and no fingerprint,
+but nobody has looked at it, so the verification does not cover the line until it is checked again.
+This module is the only place a VERIFIED status is applied, and only from a stored human decision:
+no code decides that a line is right.
 """
 
 from __future__ import annotations
@@ -49,19 +52,44 @@ def fingerprint(line: MeasurementLine) -> str:
 
 def apply_review(result: TakeoffResult, review: dict[str, Any]) -> tuple[TakeoffResult, int]:
     """Marks the lines a human verified. Returns the result and the number of verifications
-    that no longer match any line (their inputs changed since)."""
+    that no longer hold: no line matches them (their inputs changed since), or the line has a
+    doubt that was not there when it was checked. Such a line says so in its notes."""
     verified: dict[str, Any] = review.get("verified", {})
     matched: set[str] = set()
+    doubted: set[str] = set()
     for item in result.items:
         for line in item.lines:
             mark = fingerprint(line)
             if mark in verified and line.status in VERIFIABLE and line.quantity is not None:
+                if _new_doubt(line, verified[mark]):
+                    line.notes = [*line.notes, _checked_before(verified[mark])]
+                    doubted.add(mark)
+                    continue
                 # The one place VERIFIED is applied: a human recorded this exact line.
                 line.status = Status.VERIFIED
                 matched.add(mark)
         if item.lines:
             item.status = worst_status(ln.status for ln in item.lines)
-    return result, len(set(verified) - matched)
+    return result, len((set(verified) - matched) | doubted)
+
+
+def _new_doubt(line: MeasurementLine, seen: dict[str, Any]) -> bool:
+    """Whether the line needs review for something the person who verified it was not shown. A
+    verification stored before notes were kept with it does not say what was seen: it covers a
+    line without doubts only."""
+    if line.status != Status.NEEDS_REVIEW:
+        return False
+    if seen.get("status") != Status.NEEDS_REVIEW.value:
+        return True
+    return not set(line.notes) <= set(seen.get("notes") or [])
+
+
+def _checked_before(seen: dict[str, Any]) -> str:
+    when = str(seen.get("time") or "")[:10] or "earlier"
+    without = "before it had all these notes"
+    if "notes" not in seen:
+        without = "with no record of the notes it had then"
+    return f"Verified {when}, {without}: check the line again."
 
 
 def apply_block_reviews(
@@ -86,9 +114,13 @@ def record(
     by: str | None = None,
 ) -> list[str]:
     """Adds or removes human verifications (``by``: the login of the person, when signed in;
-    the fingerprint does not include it). Returns what was done, for the audit log."""
+    the fingerprint does not include it), each with the status and the notes the line had.
+    Returns what was done, for the audit log."""
     store = review.setdefault("verified", {})
     done = []
+    shown: dict[str, list[MeasurementLine]] = {}  # lines that say the same share one entry
+    for line in lines:
+        shown.setdefault(fingerprint(line), []).append(line)
     for line in lines:
         mark = fingerprint(line)
         label = f"{line.item_code} {line.level} {line.description or line.location}"
@@ -100,6 +132,8 @@ def record(
                 "line": label,
                 "quantity": str(line.quantity),
                 "note": note,
+                "status": worst_status(ln.status for ln in shown[mark]).value,
+                "notes": list(dict.fromkeys(n for ln in shown[mark] for n in ln.notes)),
             }
             if by is not None:
                 store[mark]["by"] = by

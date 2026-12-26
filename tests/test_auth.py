@@ -830,7 +830,8 @@ def test_audit_lines_are_as_before_with_sign_in_off(tmp_path):
     review = client.post(f"/api/projects/{pid}/takeoff").json()["items"][0]["lines"][0]
     client.post(f"/api/projects/{pid}/review", json={"fingerprints": [review["fingerprint"]]})
     stored = client.app.state.store.review(pid)["verified"]
-    assert [set(v) for v in stored.values()] == [{"time", "line", "quantity", "note"}]
+    kept = {"time", "line", "quantity", "note", "status", "notes"}  # and no "by"
+    assert [set(v) for v in stored.values()] == [kept]
 
 
 def test_who_froze_a_baseline_is_kept_with_it(team):

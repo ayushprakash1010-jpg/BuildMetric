@@ -315,8 +315,8 @@ def _takeoff(out: Checked, measured: Measured, review: dict[str, Any]) -> None:
         out.add(
             "check",
             "VERIFICATIONS_LAPSED",
-            f"{lapsed} earlier verification(s) no longer match: those lines changed since they "
-            "were checked.",
+            f"{lapsed} earlier verification(s) no longer hold: those lines changed since they "
+            "were checked, or have a note that was not there then.",
             tab="takeoff",
         )
     out.checked.append(

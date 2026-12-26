@@ -256,6 +256,50 @@ def test_clearing_a_note_keeps_verifications_and_a_verified_line_stays_verified(
     assert lapsed == 0 and item_result(again, "1").lines[0].status == Status.VERIFIED
 
 
+def _verified(result, code="1"):
+    review: dict = {}
+    record(review, item_result(result, code).lines, verified=True)
+    return review
+
+
+def test_a_new_note_ends_a_verification_given_before_it():
+    """The quantity is the same, but nobody has looked at what the note asks."""
+    review = _verified(takeoff(_model()))
+    result, lapsed = apply_review(takeoff(_model(R1=NOTE)), review)
+    (line,) = item_result(result, "1").lines  # R1 and R2 are alike: one line
+    assert (line.status, lapsed) == (Status.NEEDS_REVIEW, 1)
+    assert any(NOTE in n for n in line.notes)
+    # The line itself says that it was verified, and that this does not count any more.
+    assert any("check the line again" in n for n in line.notes)
+    # The note cleared: the line is as it was verified.
+    result, lapsed = apply_review(takeoff(_model()), review)
+    assert (item_result(result, "1").lines[0].status, lapsed) == (Status.VERIFIED, 0)
+
+
+def test_a_line_verified_with_its_note_stays_until_another_note_comes():
+    review = _verified(takeoff(_model(R1=NOTE)))
+    result, lapsed = apply_review(takeoff(_model(R1=NOTE)), review)
+    assert (item_result(result, "1").lines[0].status, lapsed) == (Status.VERIFIED, 0)
+    result, lapsed = apply_review(takeoff(_model(R1=NOTE, R2="Is it tiled?")), review)
+    assert (item_result(result, "1").lines[0].status, lapsed) == (Status.NEEDS_REVIEW, 1)
+    # Looked at again, with both notes.
+    review = _verified(takeoff(_model(R1=NOTE, R2="Is it tiled?")))
+    result, lapsed = apply_review(takeoff(_model(R2="Is it tiled?")), review)
+    assert (item_result(result, "1").lines[0].status, lapsed) == (Status.VERIFIED, 0)
+
+
+def test_a_verification_kept_without_its_notes_does_not_cover_a_doubt():
+    """Recorded before the notes were kept with it: whether the note was seen is not known."""
+    review = _verified(takeoff(_model()))
+    for entry in review["verified"].values():
+        entry.pop("notes")
+        entry.pop("status")
+    result, lapsed = apply_review(takeoff(_model()), review)
+    assert (item_result(result, "1").lines[0].status, lapsed) == (Status.VERIFIED, 0)
+    result, lapsed = apply_review(takeoff(_model(R1=NOTE)), review)
+    assert (item_result(result, "1").lines[0].status, lapsed) == (Status.NEEDS_REVIEW, 1)
+
+
 @pytest.mark.parametrize("key", ["level", "R1", "W1", "O1", "W-1", "item"])
 def test_every_note_reaches_a_line_or_an_issue_also_with_rounded_totals(key):
     result = takeoff(_model(**{key: NOTE}), rules({"rounding.round_at": "item_total"}))

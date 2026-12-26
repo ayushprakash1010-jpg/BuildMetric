@@ -98,11 +98,18 @@ function parse(c, raw) {
   return v;
 }
 
+// Runs once no mouse button is held: a click elsewhere ends an edit when it is pressed, and a row
+// that grew before it is released would move from under it, and lose the click.
+function whenReleased(run) {
+  setTimeout(() => (document.querySelector("body:active") ? whenReleased(run) : run()), 30);
+}
+
 function update(row, c, value, draw, el, onChange) {
   if (c.set) c.set(row, value);
   else if (value === null && c.dropEmpty) delete row[c.key];
   else row[c.key] = value;
   el.classList.toggle("bad", Boolean(c.required) && value === null);
+  whenReleased(() => el.closest("tr")?.querySelector(".source")?.replaceWith(source(row)));
   if (onChange) onChange();
   else changed();
   if (c.redraw) draw();
@@ -110,5 +117,32 @@ function update(row, c, value, draw, el, onChange) {
 
 export const levelOptions = () => (state.model.levels || []).map((l) => [l.id, `${l.id} – ${l.name ?? ""}`]);
 export const finishKeys = (calc) => (state.model.boq_items || []).filter((i) => i.calculator === calc).map((i) => i.finish);
-export const provCol = { label: "Source", key: "provenance", type: "readonly" };
+export const provCol = { label: "Source", key: "provenance", type: "custom", render: (row) => source(row), help: "Where the entry came from, and which of its values were changed by hand since it was read from a drawing: applying the drawing again keeps those" };
+
+// A value as it is compared with the drawing's (the same as model/hand.py): nothing is null
+// however it is written, and lists count by what is in them.
+function plain(v) {
+  if (v === undefined || v === null || v === false || v === "" || v === "none") return null;
+  if (Array.isArray(v)) return v.length ? v.map(plain).map(String).sort().join(" + ") : null;
+  if (typeof v === "object") return `${v.length_mm} x ${v.breadth_mm}${(v.count || 1) === 1 ? "" : ` (${v.count} nos)`}`;
+  return String(v);
+}
+
+// The values of an entry that are not what the drawing gave (as_read): [field, now, read].
+function byHand(row) {
+  const now = (k) => (k === "along" ? row.from_member?.along : row[k]);
+  return Object.entries(row.as_read || {})
+    .filter(([k]) => k !== "along" || row.from_member)
+    .map(([k, read]) => [k, plain(now(k)), plain(read)])
+    .filter(([, value, read]) => value !== read);
+}
+
+// Where an entry came from, and what of it was changed by hand.
+export function source(row) {
+  const changedByHand = byHand(row);
+  return h("span", { class: "prov source" }, fmt(row.provenance), changedByHand.length
+    ? h("span", { class: "by-hand", title: "Changed by hand: applying the drawing again keeps it" }, changedByHand.map(([k, now, read]) => h("span", {}, `${k.replace(/_mm$/, "").replaceAll("_", " ")} by hand: ${now ?? "none"} (${read === null ? "not read" : `read ${read}`})`)))
+    : null);
+}
+
 export const noteCol = { label: "Review note", key: "review_note", dropEmpty: true, width: 160, help: "What is still to be checked here: the lines measured from it stay NEEDS REVIEW until you clear this note" };

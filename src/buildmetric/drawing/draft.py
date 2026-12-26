@@ -13,7 +13,9 @@ entries, with a note.
 Edits a person made on the drawing are part of the reading (a space named or marked open to the
 sky, an opening tagged D4P "like D4"). Applying a drawing again replaces the entries read from it
 before, but keeps what a person set on them (finishes, heights, materials, sill finishes) where
-the same entry is read again, by id or by its place on the drawing. Entries read from another
+the same entry is read again, by id or by its place on the drawing. A size, count or type a person
+changed is kept too: each entry holds what the drawing gave it (``as_read``, ``model/hand.py``),
+and where the drawing says something else now a review note asks. Entries read from another
 drawing (``others``: a wing of the same floor on a sheet of its own) are never replaced, and a
 sheet with nothing to place on a level (a schedule alone) replaces nothing.
 """
@@ -29,6 +31,7 @@ from typing import Any
 
 from buildmetric.drawing.models import Box, DrawingExtraction, RoomLabel
 from buildmetric.geometry.models import SpaceGeom
+from buildmetric.model import hand
 from buildmetric.model import notes as review_notes
 from buildmetric.model.enums import Provenance
 
@@ -74,8 +77,6 @@ _KEPT_FIELDS = {
 }
 #: Entries whose ids are numbered in reading order: on a revision the same id may be another one.
 _POSITIONAL_IDS = ("walls", "external_faces")
-#: Fields the drawing may leave empty, filled from the earlier entry when it had them.
-_FILLED_FIELDS = {"rooms": ("name",), "openings": ("type", "wall_thickness_mm")}
 #: Label and drawn size may differ by this much (mm) before the difference is pointed out.
 _SIZE_TOLERANCE = 30
 #: A size label this many times larger than its closed space probably names a group of rooms.
@@ -191,6 +192,7 @@ def apply_extraction(
     replace: bool = False,
     previous_evidence: dict[str, list[Box]] | None = None,
     others: Mapping[str, str] | None = None,
+    same_reading: bool = False,
 ) -> Draft:
     """Returns the updated model (a copy), notes for the reviewer and the evidence boxes.
 
@@ -199,7 +201,9 @@ def apply_extraction(
     entry read again under another id (a room named on the drawing since). ``others`` (entry id
     -> the name of the other drawing it was read from) are never replaced. Without ``others``,
     which drawing gave an entry is not known: every entry read from a drawing on the level is
-    replaced. ``replace``: a person was asked (``DraftConflict`` says what happens)."""
+    replaced. ``replace``: a person was asked (``DraftConflict`` says what happens).
+    ``same_reading``: the drawing reads as it did when it was applied here before
+    (``hand.carry``)."""
     if not level or not re.fullmatch(r"[A-Za-z0-9_.-]+", level):
         raise ValueError("level id must be letters, digits, '-', '_' or '.'")
     out = copy.deepcopy(model)
@@ -226,8 +230,8 @@ def apply_extraction(
             conflict_text(
                 level,
                 "entries (rooms, openings, walls, external faces)",
-                "finishes, heights and other values set by hand are kept where the same entry is "
-                "read again.",
+                "finishes, heights, sizes and other values set by hand are kept where the same "
+                "entry is read again.",
                 owned,
                 recorded=others is not None,
             )
@@ -247,7 +251,7 @@ def apply_extraction(
         notes.append(f"Added level {level}: enter its plaster and brick heights.")
 
     evidence: dict[str, list[Box]] = {}
-    notes += _merge_opening_types(out, ex, evidence)
+    notes += _merge_opening_types(out, ex, evidence, same_reading)
     taken = {e.get("id") for key in _ENTITY_KEYS for e in out[key]}
     notes += _like_types(out, ex)
     if ex.geometry is not None:
@@ -255,14 +259,19 @@ def apply_extraction(
     else:
         built = _from_labels(ex, level, taken, evidence)
     rooms, openings, walls, faces, more_notes = built
+    new = {"rooms": rooms, "openings": openings, "walls": walls, "external_faces": faces}
+    for key, entries in new.items():
+        for entry in entries:
+            hand.record(key, entry)
     out["rooms"] += rooms
     out["openings"] += openings
     out["walls"] += walls
     out["external_faces"] += faces
     notes += more_notes
     if previous:
-        new = {"rooms": rooms, "openings": openings, "walls": walls, "external_faces": faces}
-        notes += _carry_over(out, earlier, new, previous_evidence or {}, evidence)
+        notes += _carry_over(
+            out, earlier, new, previous_evidence or {}, evidence, same_reading=same_reading
+        )
     if not out["external_faces"]:
         del out["external_faces"]
 
@@ -279,7 +288,10 @@ def apply_extraction(
 
 
 def _merge_opening_types(
-    model: dict[str, Any], ex: DrawingExtraction, evidence: dict[str, list[Box]]
+    model: dict[str, Any],
+    ex: DrawingExtraction,
+    evidence: dict[str, list[Box]],
+    same_reading: bool,
 ) -> list[str]:
     notes = []
     existing = {t.get("tag"): t for t in model["opening_types"]}
@@ -296,10 +308,12 @@ def _merge_opening_types(
         }
         old = existing.get(row.tag)
         if old is None:
+            hand.record("opening_types", entry)
             model["opening_types"].append(entry)
             existing[row.tag] = entry
             added += 1
             continue
+        hand.renew("opening_types", old, entry, same_reading=same_reading)
         differs = [
             k for k in ("kind", "width_mm", "height_mm", "sill_mm") if old.get(k) != entry[k]
         ]
@@ -678,7 +692,7 @@ def _like_types(model: dict[str, Any], ex: DrawingExtraction) -> list[str]:
         if source is None:
             notes.append(f"Opening type {tag} was given like {like}, which is not a type yet.")
             continue
-        entry = {k: v for k, v in source.items() if k not in ("tag", "provenance")}
+        entry = {k: v for k, v in source.items() if k not in ("tag", "provenance", "as_read")}
         entry = {"tag": tag, **entry, "provenance": Provenance.USER_INPUT.value}
         model["opening_types"].append(entry)
         types[tag] = entry
@@ -879,27 +893,42 @@ def _carry_over(
     new: dict[str, list[dict[str, Any]]],
     old_evidence: dict[str, list[Box]],
     new_evidence: dict[str, list[Box]],
+    *,
+    same_reading: bool = False,
 ) -> list[str]:
-    """Keeps what a person set on the entries read before (``_KEPT_FIELDS``) in the same entries
-    read again, found by id, exact boxes, or overlapping place on a revision; references to an
-    entry whose id changed are updated."""
-    renamed: dict[str, str] = {}
+    """Keeps what a person set on the entries read before (``_KEPT_FIELDS``, and the sizes,
+    counts and types changed by hand) in the same entries read again, found by id, exact boxes,
+    or overlapping place on a revision; references to an entry whose id changed are updated."""
     kept = 0
-    # Entries just read name each other by their new ids: only what was entered before (and
-    # steps carried from an earlier face, which name earlier openings) is renamed below.
-    fresh = {id(e) for entries in new.values() for e in entries}
-    carried_steps: list[dict[str, Any]] = []
-    for key, entries in new.items():
-        pairs = match_by_place(
+    pairs = {
+        key: match_by_place(
             earlier[key],
             entries,
             old_evidence,
             new_evidence,
             positional_ids=key in _POSITIONAL_IDS,
         )
-        for old, entry in pairs:
-            if old["id"] != entry["id"]:
-                renamed[old["id"]] = entry["id"]
+        for key, entries in new.items()
+    }
+    renamed: dict[str, str] = {
+        old["id"]: entry["id"]
+        for found in pairs.values()
+        for old, entry in found
+        if old["id"] != entry["id"]
+    }
+    ids = {
+        "spaces": {e.get("id") for e in model.get("rooms", [])},
+        "wall": {e.get("id") for e in model.get("walls", [])},
+        "openings": {e.get("id") for e in model.get("openings", [])},
+    }
+    said = HandNotes()
+    # Entries just read name each other by their new ids: only what was entered before (and
+    # steps carried from an earlier face, which name earlier openings) is renamed below.
+    fresh = {id(e) for entries in new.values() for e in entries}
+    carried_steps: list[dict[str, Any]] = []
+    for key, found in pairs.items():
+        said.lost(earlier[key], found)
+        for old, entry in found:
             carried = False
             for name in _KEPT_FIELDS[key]:
                 if old.get(name) not in (None, False, {}, []) and old.get(name) != entry.get(name):
@@ -907,25 +936,31 @@ def _carry_over(
                     carried = True
                     if name == "steps":
                         carried_steps += entry["steps"]
-            for name in _FILLED_FIELDS.get(key, ()):
-                if entry.get(name) is None and old.get(name) is not None:
-                    entry[name] = old[name]
-                    carried = True
-            _carry_note(key, old, entry)
+            before = copy.deepcopy(old)
+            hand.rename(key, before, renamed)
+            for name in hand.REFERENCES.get(key, ()):
+                # Rooms, a wall or openings chosen by hand that are gone: the drawing's again.
+                chosen = before.get(name) or []
+                if not set([chosen] if isinstance(chosen, str) else chosen) <= ids[name]:
+                    before[name] = copy.deepcopy(entry["as_read"][name])
+            changed = hand.carry(key, before, entry, same_reading=same_reading)
+            carried |= bool(changed.kept or changed.conflicts)
+            _carry_note(key, old, entry, changed.note)
+            said.add(entry["id"], changed)
             kept += carried
     for beam in model.get("beams", []):
         beam["room"] = renamed.get(beam.get("room"), beam.get("room"))
     for op in model.get("openings", []):
         if id(op) in fresh:
             continue
-        op["spaces"] = [renamed.get(s, s) for s in op.get("spaces", [])]
-        if op.get("wall"):
-            op["wall"] = renamed.get(op["wall"], op["wall"])
+        op["spaces"] = op.get("spaces", [])
+        hand.rename("openings", op, renamed)
     steps = list(carried_steps)
     for face in model.get("external_faces", []):
         if id(face) in fresh:
             continue
-        face["openings"] = [renamed.get(o, o) for o in face.get("openings", [])]
+        face["openings"] = face.get("openings", [])
+        hand.rename("external_faces", face, renamed)
         steps += face.get("steps", [])
     for step in steps:
         step["openings"] = [renamed.get(o, o) for o in step.get("openings", [])]
@@ -933,9 +968,10 @@ def _carry_over(
     if kept:
         notes.append(
             f"Kept what was set by hand on {kept} entr(y/ies) read again (finishes, heights, "
-            "materials, sill finishes, names and tags left empty by the drawing); sizes and "
-            "counts come from the drawing."
+            "materials, sill finishes, names and tags left empty by the drawing, sizes and counts "
+            "changed); every other size and count comes from the drawing."
         )
+    notes += said.notes()
     if renamed:
         notes.append(
             f"{len(renamed)} entr(y/ies) were read again under a new id (e.g. a room named on "
@@ -944,21 +980,66 @@ def _carry_over(
     return notes
 
 
-def _carry_note(key: str, old: dict[str, Any], entry: dict[str, Any]) -> None:
+@dataclass
+class HandNotes:
+    """What applying did with the values changed by hand, for the person who applies."""
+
+    kept: list[str] = field(default_factory=list)
+    asked: list[str] = field(default_factory=list)
+    gone: list[str] = field(default_factory=list)
+
+    def add(self, name: str, carried: hand.Carried) -> None:
+        if carried.kept:
+            self.kept.append(f"{name}: {', '.join(carried.kept)}")
+        if carried.note:
+            self.asked.append(f"{name}: {', '.join([*carried.conflicts, *carried.not_known])}")
+
+    def lost(
+        self,
+        earlier: list[dict[str, Any]],
+        found: list[tuple[dict[str, Any], dict[str, Any]]],
+    ) -> None:
+        """Entries changed by hand that were not read again: their values go with them."""
+        for old in earlier:
+            if not any(old is x for x, _ in found) and (text := hand.by_hand_text(old)):
+                self.gone.append(f"{old.get('id')}: {text}")
+
+    def notes(self) -> list[str]:
+        out = []
+        if self.kept:
+            out.append(f"Changed by hand, and kept: {'; '.join(self.kept)}.")
+        if self.asked:
+            out.append(
+                f"To decide (each has a review note): {'; '.join(self.asked)}. Their lines are "
+                "NEEDS_REVIEW until the note is cleared."
+            )
+        if self.gone:
+            out.append(
+                "Not read again, so what was changed by hand on them is gone (the model before is "
+                f"in the history): {'; '.join(self.gone)}."
+            )
+        return out
+
+
+def _carry_note(
+    key: str, old: dict[str, Any], entry: dict[str, Any], decide: str | None = None
+) -> None:
     """The review note of an entry read again. A doubt about the drawing's own reading (a name
     or tag read by AI) comes from the reading; it stays cleared when a person cleared it and the
     reading says the same of as many rooms or openings (one more, read by AI, is a new doubt).
-    Every other doubt of the earlier entry is kept with its values."""
+    Every other doubt of the earlier entry is kept with its values, and ``decide`` (what a
+    person has to decide about the values changed by hand) added."""
     read = entry.pop("review_note", None)
     said = {"rooms": "name", "openings": "type"}.get(key)
     if (
         read
         and said
-        and all(old.get(k) == entry.get(k) for k in (said, "count"))
+        and all(hand.as_drawn(old, k) == hand.as_drawn(entry, k) for k in (said, "count"))
         and not review_notes.from_drawing(old.get("review_note"))
     ):
         read = None
-    note = review_notes.join(read, review_notes.kept(old.get("review_note")))
+    had = review_notes.kept(old.get("review_note"))
+    note = review_notes.join(read, hand.without_note(had) if decide else had, decide)
     if note:
         entry["review_note"] = note
 

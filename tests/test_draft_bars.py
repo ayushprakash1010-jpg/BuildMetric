@@ -131,7 +131,7 @@ def test_footing_and_column_bars_from_a_schedule_only_sheet(sheet):
     ]
     # Footing bars end in the footing: laps and bearing 0; the direction from the header.
     f3 = by_id["FDN-F3-R1"]
-    assert {k: v for k, v in f3.items() if k != "review_note"} == {
+    assert {k: v for k, v in f3.items() if k not in ("review_note", "as_read")} == {
         "level": "FDN",
         "member": "FDN-F3",
         "mark": "F3 bottom along L 12Ø",
@@ -143,6 +143,13 @@ def test_footing_and_column_bars_from_a_schedule_only_sheet(sheet):
         "layer": "bottom",
         "provenance": SCHEDULE,
         "id": "FDN-F3-R1",
+    }
+    assert f3["as_read"] == {
+        "dia_mm": 12,
+        "per_member": None,
+        "spacing_mm": 150,
+        "layer": "bottom",
+        "along": "length",
     }
     assert note_of(f3) == (
         'From the footing schedule, F3 "Ø12 @ 150 C/C": straight bars (the notation gives no '

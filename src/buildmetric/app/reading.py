@@ -272,11 +272,13 @@ def apply_drawing(
     names = {d["id"]: title(d) for d in store.meta(pid)["drawings"]}
     owner = owners(store, pid)
     others = {k: names[of] for k, of in owner.items() if of != did}
+    records = {a["level"]: a for a in applications(entry, store.model(pid), owner)}
     elsewhere = {
-        a["level"]: {k: v for k, v in a.items() if k not in ("level", "left")}
-        for a in applications(entry, store.model(pid), owner)
-        if a["level"] != level
+        on: {k: v for k, v in a.items() if k not in ("level", "left")}
+        for on, a in records.items()
+        if on != level
     }
+    same_reading = records.get(level, {}).get("reading") == extraction.fingerprint()
     if extraction.kind == "structural":
         draft = apply_structure(
             store.model(pid),
@@ -287,6 +289,7 @@ def apply_drawing(
             others=others,
             columns_level=columns_level,
             bars=bars,
+            same_reading=same_reading,
         )
     else:
         draft = apply_extraction(
@@ -296,6 +299,7 @@ def apply_drawing(
             replace=replace,
             previous_evidence=before,
             others=others,
+            same_reading=same_reading,
         )
     store.save_model(pid, draft.model, reason=f"drawing applied to {level}: {entry['filename']}")
     # What was applied: the check before issue finds a drawing read again since, on every level.

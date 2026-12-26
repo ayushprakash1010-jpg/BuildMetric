@@ -297,6 +297,7 @@ function repeatColumnsPanel() {
         while (taken.has(cand)) { cand = `${target}-${scopedType}-${idx}`; idx += 1; }
         taken.add(cand);
         const clone = { ...structuredClone(c), id: cand, level: target, type: scopedType };
+        delete clone.as_read; // read on its own level's drawing, not on this one's
         m.columns.push(clone);
         copied += 1;
       }

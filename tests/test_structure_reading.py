@@ -283,6 +283,12 @@ def test_apply_structure(tmp_path):
         "breadth_mm": 1800,
         "depth_mm": 450,
         "provenance": "SCHEDULE_TABLE",
+        "as_read": {
+            "length_mm": 2000,
+            "breadth_mm": 1800,
+            "depth_mm": 450,
+            "slope_height_mm": None,
+        },
     }
     assert {t["tag"]: (t.get("width_mm"), t.get("diameter_mm")) for t in model["column_types"]} == {
         "C1": (300, None),

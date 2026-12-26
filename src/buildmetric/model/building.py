@@ -8,7 +8,7 @@ All lengths are integer millimetres.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -156,6 +156,11 @@ def _code_to_str(value: object) -> object:
 BoqCode = Annotated[str, BeforeValidator(_code_to_str)]
 
 
+#: What the drawing gave the entry's sizes, counts and types (``model/hand.py``): a value that
+#: differs is by hand. Written by applying a drawing, never by a person; None: not read from one.
+AsRead = dict[str, Any] | None
+
+
 class _Strict(BaseModel):
     # Unknown keys are errors: a misspelt key (e.g. "plaster_hieght_mm") must never be ignored.
     model_config = ConfigDict(extra="forbid")
@@ -201,6 +206,7 @@ class OpeningType(_Strict):
     #: A doubt recorded when the type was read (e.g. by AI): every line its size enters is
     #: NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @property
@@ -344,6 +350,7 @@ class Room(_Strict):
     #: A doubt recorded when the entry was read (e.g. a name or tag read by AI and accepted):
     #: its lines are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @property
@@ -370,6 +377,7 @@ class Opening(_Strict):
     #: A doubt recorded when the entry was read (e.g. a name or tag read by AI and accepted):
     #: its lines are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -387,6 +395,7 @@ class Wall(_Strict):
     #: A doubt recorded when the entry was read (e.g. a name or tag read by AI and accepted):
     #: its lines are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -435,6 +444,7 @@ class FootingType(_Strict):
     #: A doubt recorded when the type was read (the drawing and the schedule disagree): its
     #: lines are NEEDS_REVIEW with this note until a person verifies them or clears it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -488,6 +498,7 @@ class Footing(_Strict):
     #: A doubt recorded when it was read from a drawing (its mark read by AI): its lines are
     #: NEEDS_REVIEW with this note until a person verifies them or clears it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @property
@@ -504,6 +515,7 @@ class ColumnType(_Strict):
     diameter_mm: PositiveInt | None = None
     #: See FootingType.review_note.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -543,6 +555,7 @@ class Column(_Strict):
     label: str | None = None
     #: See Footing.review_note.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -571,6 +584,7 @@ class FrameBeam(_Strict):
     slab_thickness_mm: NonNegativeInt | None = None
     #: Doubt recorded when read from a drawing; clears once a person checks it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -615,6 +629,7 @@ class Slab(_Strict):
     edge_mm: PositiveInt | None = None
     #: Doubt recorded when read from a drawing; clears once a person checks it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -813,6 +828,7 @@ class BarGroup(_Strict):
     #: A doubt recorded when the group was drafted from a drawing: its bars are NEEDS_REVIEW
     #: with this note until a person checks them and clears it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -914,6 +930,7 @@ class ExternalFace(_Strict):
     #: A doubt recorded when the entry was read (e.g. a name or tag read by AI and accepted):
     #: its lines are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
+    as_read: AsRead = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")

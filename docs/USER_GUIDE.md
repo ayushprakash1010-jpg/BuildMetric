@@ -285,6 +285,25 @@ shifted slightly or grew on a revision. This holds also for a room whose id chan
 was named or resized on the drawing; the beams, openings and bar groups that refer to it are
 updated.
 
+**Sizes, counts and types you change are kept too.** Each entry read from a drawing remembers what
+the drawing said. Change a value (STORE read as 5700 long, measured on site as 5500) and:
+
+- the row's **Source** says so: `CAD_GEOMETRY`, *length by hand: 5500 (read 5700)*. The workbook's
+  Trace says the same for every line measured from it;
+- applying the drawing again keeps 5500, and its notes name what was kept;
+- if the drawing itself says something else by then (5100 on a revision), your value is kept and
+  the entry gets a **review note** with all three figures. Its lines are `NEEDS_REVIEW` until you
+  keep your value or enter the drawing's, and clear the note;
+- to go back to the drawing's value, type it in.
+
+This holds for rooms, openings (their type, count, rooms and wall), walls, external faces, footing
+and column types, footings, columns, frame beams, slabs, and the diameter, number, spacing, layer
+and direction of bars. Door and window types are never changed by applying (see below). What was
+changed by hand on an entry that is no longer read (a room that is gone) is named in the notes.
+Entries applied by an older BuildMetric have no such record until their drawing is applied again.
+If the drawing still reads as it did, what differs is taken as yours and kept. If it reads
+differently, the drawing's value is taken, and a review note gives the one it replaced.
+
 - **Uploading a drawing revision:** open the drawing and use the **Revision** panel. The
   previous PDF or DXF is archived (available to inspect or download), while your level, drawing
   kind, layer roles, scale, plan region, boundary lines and edits are carried over automatically.
@@ -320,8 +339,8 @@ adds:
 
 If you apply a drawing to the same level again, the entries read **from that drawing** are
 replaced. Entries you typed yourself are kept, and so are the values you set by hand on the
-entries read again (see Select and fix on the drawing). The app asks first, and says what is
-replaced and what stays.
+entries read again, sizes and counts included (see Select and fix on the drawing). The app asks
+first, and says what is replaced and what stays.
 
 **Several drawings on one level.** Entries read from another drawing are never replaced:
 
@@ -353,8 +372,8 @@ written, a zoned spacing, a diameter not read. Every drafted group has a **revie
 its bars are `NEEDS_REVIEW` until you check them against the drawings and clear it (in the
 **Reinforcement** tab, section 4, where you also complete what is missing). Applied
 again, the schedule's values come from it again (with a note where they changed, and the
-review note back), and what you entered on the groups is kept; bar groups you added yourself
-are never touched. Applying with bars turned off (`"bars": false`, or `--no-bars` in the CLI)
+review note back), and what you entered or changed on the groups is kept; bar groups you added
+yourself are never touched. Applying with bars turned off (`"bars": false`, or `--no-bars` in the CLI)
 leaves the bar groups as they are.
 
 ## 4. Fill in what the drawing does not say
@@ -713,8 +732,9 @@ lines). Then it writes the workbook, with these sheets:
 - Schedules
 - Review: every rule each quantity depended on, with its source
 - Trace: every line by its Ref, with the rooms, walls or openings it was measured from, how
-  each was obtained (read from the drawing text or geometry, or entered by you), the drawing and
-  page it was read from, and the rules applied
+  each was obtained (read from the drawing text or geometry, or entered by you), which values were
+  changed by hand since, with what the drawing says (`CAD_GEOMETRY [by hand: length_mm 5500
+  (read 5700)]`), the drawing and page it was read from, and the rules applied
 
 A workbook says whether it is a draft. Until every line with a quantity is verified, no line
 needs review or misses information, there is no error, and the rule set is confirmed, every sheet

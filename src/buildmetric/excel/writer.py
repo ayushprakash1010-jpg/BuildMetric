@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, fields
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import xlsxwriter
 from xlsxwriter.utility import xl_col_to_name
@@ -47,6 +48,7 @@ from buildmetric.model.enums import (
     by_steel_unit,
     worst_status,
 )
+from buildmetric.model.hand import by_hand_text
 from buildmetric.model.results import (
     AmountLine,
     AmountSection,
@@ -2525,8 +2527,14 @@ def _trace(
     row += 1
     for part in parts:
         model, where = part.result.model, part.where
+        types: list[tuple[list[Any], dict[str, Any]]] = [
+            (model.openings, {t.tag: t for t in model.opening_types}),
+            (model.footings, {t.tag: t for t in model.footing_types}),
+            (model.columns, {t.tag: t for t in model.column_types}),
+        ]
+        type_of = {e.id: known.get(e.type) for entries, known in types for e in entries}
         provenance = {
-            entity.id: entity.provenance.value
+            entity.id: _obtained(entity, type_of.get(entity.id))
             for entity in [
                 *model.rooms,
                 *model.walls,
@@ -2589,6 +2597,23 @@ def _trace(
                 ws.write_string(row, col, text, styles.get("text", fill))
             row += 1
     _print_setup(ws, landscape=True, profile=profile)
+
+
+def _obtained(entity: Any, its_type: Any) -> str:
+    """How an entry was obtained, and which of its values, or of its type's sizes, are not the
+    drawing's: changed by hand (``model/hand.py``), or a type a person entered."""
+    said = []
+    if text := by_hand_text(entity, skip=("name",)):
+        said.append(f"by hand: {text}")
+    if its_type is not None:
+        if text := by_hand_text(its_type):
+            said.append(f"type {its_type.tag} by hand: {text}")
+        elif (
+            its_type.provenance is Provenance.USER_INPUT
+            and entity.provenance is not Provenance.USER_INPUT
+        ):
+            said.append(f"type {its_type.tag} entered by hand")
+    return entity.provenance.value + (f" [{'; '.join(said)}]" if said else "")
 
 
 def _source_name(source: str) -> str:

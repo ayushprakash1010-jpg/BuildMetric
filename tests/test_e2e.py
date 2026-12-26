@@ -3124,6 +3124,59 @@ def test_takeoff_follows_every_save_and_the_guide_follows_the_check(server, brow
         page.close()
 
 
+def test_a_size_changed_by_hand_shows_in_its_source_and_stays(server, browser):
+    """A size typed over the drawing's shows in the row's Source at once, and applying the
+    drawing again from its page keeps it and names it in the notes."""
+    pid = _send(server, "/api/samples/project", "POST", {})["id"]
+    did = _api(server, f"/api/projects/{pid}")["meta"]["drawings"][0]["id"]
+    page, errors = _watched_page(browser)
+
+    def store():
+        rooms = page.locator("section.panel", has_text="One row per group of identical rooms")
+        return rooms.locator("table.edit tbody tr").nth(4)
+
+    try:
+        page.goto(f"{server}/#/p/{pid}/rooms")
+        length = store().locator("td").nth(4).locator("input")
+        length.wait_for()
+        assert length.input_value() == "5700"
+        assert store().locator(".by-hand").count() == 0
+        length.fill("5500")
+        length.press("Tab")
+        assert store().locator(".by-hand").inner_text() == "length by hand: 5500 (read 5700)"
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+        page.goto(f"{server}/#/p/{pid}/drawings/{did}")
+        page.get_by_role("button", name="Apply to model").click()
+        page.get_by_text("replaces them").first.wait_for(timeout=30000)
+        answer(page)
+        page.get_by_text(
+            "Changed by hand, and kept: GF-STORE-5700x3000: length_mm 5500 (the drawing says 5700)."
+        ).wait_for(timeout=60000)
+        open_tab(page, "rooms")
+        store().locator(".by-hand", has_text="length by hand: 5500 (read 5700)").wait_for()
+        # The drawing's value typed in is the drawing's again.
+        length = store().locator("td").nth(4).locator("input")
+        length.fill("5700")
+        length.press("Tab")
+        store().locator(".by-hand").wait_for(state="detached")
+        # Typed, then clicked elsewhere in the row at once: the Source that grows in between does
+        # not move the row from under the click.
+        store().locator("td").nth(5).locator("input").fill("2900")
+        box = store().locator("td").nth(7).locator("input").bounding_box()
+        page.mouse.move(box["x"] + 10, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        page.wait_for_timeout(200)
+        assert store().locator(".by-hand").count() == 0
+        page.mouse.up()
+        store().locator(".by-hand", has_text="breadth by hand: 2900 (read 3000)").wait_for()
+        # The one 409 is the question before applying again.
+        assert len(errors) == 1 and "409 (Conflict)" in errors[0], errors
+    finally:
+        page.close()
+
+
 def test_takeoff_filters_and_jumps_from_issues_and_findings(server, browser):
     """M12a: the Takeoff tab lists lines by status and items by words, and an issue (or a Check
     finding) about a BOQ item opens that item's lines, marked."""

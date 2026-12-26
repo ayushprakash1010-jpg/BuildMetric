@@ -570,7 +570,17 @@ Built:
     (`DRAWING_CHANGED_SINCE_APPLIED`, one a level) and applies it again as that level was;
   - applying never changes an opening type the model has: where a row of an applied drawing's
     schedule says another size, kind or sill, `SCHEDULE_SIZE_DIFFERS` says so until a person takes
-    it (the fix `take_schedule_size`) or sets it aside; `tests/test_stale_levels.py`.
+    it (the fix `take_schedule_size`) or sets it aside; `tests/test_stale_levels.py`;
+  - values changed by hand (`model/hand.py`): each entry read from a drawing keeps what it gave in
+    `as_read` (`hand.FIELDS` by list; in the model, so it travels with the history and exports),
+    written only by applying a drawing (`hand.record`, `renew`) and by `take_schedule_size`. A
+    value that differs is by hand (`by_hand`): the Trace ("CAD_GEOMETRY [by hand: length_mm 5500
+    (read 5700)]") and the tables' **Source** (`tables.js:source`, the same comparison) say so,
+    and `hand.carry` keeps it when the drawing is applied again, with a review note where the
+    drawing says something else than it did. Entries without `as_read` (older projects): kept
+    while the reading is the one applied (`same_reading`), else the drawing's with a review note.
+    A new field a drawing gives goes into `FIELDS`; a copy of an entry drops `as_read`;
+    `tests/test_hand_values.py`.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

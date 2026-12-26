@@ -82,7 +82,9 @@ def test_existing_opening_types_win(plan):
     draft = apply_extraction(model, plan, "FF")
     out, notes = draft.model, draft.notes
     d1 = [t for t in out["opening_types"] if t["tag"] == "D1"]
-    assert d1 == [{"tag": "D1", "kind": "door", "width_mm": 1200, "height_mm": 2100, "sill_mm": 0}]
+    entered = {"tag": "D1", "kind": "door", "width_mm": 1200, "height_mm": 2100, "sill_mm": 0}
+    read = {"kind": "door", "width_mm": 1000, "height_mm": 2100, "sill_mm": 0}
+    assert d1 == [{**entered, "as_read": read}]
     assert "Opening type D1 kept as entered; the schedule says width_mm=1000." in notes
 
 

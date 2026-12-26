@@ -30,6 +30,7 @@ from buildmetric.drawing.draft import (
     DRAWING_PROVENANCE,
     Draft,
     DraftConflict,
+    HandNotes,
     by_owner,
     conflict_text,
     match_by_place,
@@ -43,17 +44,19 @@ from buildmetric.drawing.models import (
     SlabScheduleRow,
 )
 from buildmetric.geometry.models import BeamGeom, ColumnGeom, FootingGeom, SlabGeom
+from buildmetric.model import hand
 from buildmetric.model import notes as review_notes
 from buildmetric.model.enums import Provenance
 
 #: mm: a drawn size and its schedule may differ by this much before it is a doubt.
 SIZE_TOLERANCE_MM = 25
-#: What a person sets on structural members read from a drawing: kept when read again.
+#: What a person sets on structural members read from a drawing: kept when read again (sizes,
+#: counts and types changed by hand are kept by ``hand.carry``).
 _KEPT = {
     "footings": ("excavation_depth_mm", "label"),
     "columns": ("height_mm", "slab_thickness_mm", "label"),
-    "frame_beams": ("width_mm", "depth_mm", "slab_thickness_mm", "on_ground", "landing", "mark"),
-    "slabs": ("thickness_mm", "edge_mm", "openings", "mark"),
+    "frame_beams": ("landing", "mark"),
+    "slabs": ("edge_mm", "mark"),
 }
 _INSTANCE_KEYS = ("footings", "columns", "frame_beams", "slabs")
 
@@ -68,11 +71,12 @@ def apply_structure(
     others: Mapping[str, str] | None = None,
     columns_level: str | None = None,
     bars: bool = True,
+    same_reading: bool = False,
 ) -> Draft:
     """Returns the updated model (a copy), notes for the reviewer and the evidence boxes (entry
-    id, type mark or bar group id -> where it is on the page). ``previous_evidence``, ``others``
-    and ``replace`` are as for ``draft.apply_extraction``; an entry whose drawing is not known is
-    replaced only where this drawing shows members of its kind.
+    id, type mark or bar group id -> where it is on the page). ``previous_evidence``, ``others``,
+    ``replace`` and ``same_reading`` are as for ``draft.apply_extraction``; an entry whose drawing
+    is not known is replaced only where this drawing shows members of its kind.
 
     When ``columns_level`` is passed, columns shown on the drawing go onto that level ("" skips
     drafting columns). Without ``columns_level``, columns shown on an upper-floor framing plan
@@ -91,10 +95,18 @@ def apply_structure(
     evidence: dict[str, list[Box]] = {}
     level_entry = next((lv for lv in out["levels"] if lv.get("id") == level), None)
 
-    _footing_types(out, ex, notes, evidence)
+    said = HandNotes()
+    _footing_types(out, ex, notes, evidence, said, same_reading)
     col_level, col_target_entry = _resolve_column_level(out, ex, level, columns_level, notes)
     tag_map = _column_types(
-        out, ex, col_level or level, col_target_entry or level_entry, notes, evidence
+        out,
+        ex,
+        col_level or level,
+        col_target_entry or level_entry,
+        notes,
+        evidence,
+        said,
+        same_reading,
     )
     beam_sched = _beam_schedule(ex, notes, evidence)
     slab_sched = _slab_schedule(ex, notes, evidence)
@@ -112,8 +124,18 @@ def apply_structure(
                     f"Level {level} already has {len(earlier_bars)} bar group(s) drafted from a "
                     "schedule. Applying again replaces them; values set by hand are kept."
                 )
-            draft_bar_groups(out, ex, level, col_level, notes, evidence, previous_evidence, others)
-        return Draft(out, notes, evidence)
+            draft_bar_groups(
+                out,
+                ex,
+                level,
+                col_level,
+                notes,
+                evidence,
+                previous_evidence,
+                others,
+                same_reading=same_reading,
+            )
+        return Draft(out, notes + said.notes(), evidence)
 
     shows = {
         "footings": ex.structure.footings,
@@ -157,8 +179,8 @@ def apply_structure(
             conflict_text(
                 where,
                 "structural member(s)",
-                "depths, heights and other values set by hand are kept where the same entry is "
-                "read again.",
+                "depths, heights, sizes and other values set by hand are kept where the same "
+                "entry is read again.",
                 owned,
                 recorded=others is not None,
                 extra=bar_text,
@@ -192,11 +214,26 @@ def apply_structure(
         "frame_beams": beams,
         "slabs": slabs,
     }
-    notes += _carry_over(out, earlier, new, previous_evidence or {}, evidence, auto_desc)
+    for key, entries in new.items():
+        for entry in entries:
+            hand.record(key, entry)
+    notes += _carry_over(
+        out, earlier, new, previous_evidence or {}, evidence, auto_desc, said, same_reading
+    )
     for key in _INSTANCE_KEYS:
         out[key] += new[key]
     if bars:
-        draft_bar_groups(out, ex, level, col_level, notes, evidence, previous_evidence, others)
+        draft_bar_groups(
+            out,
+            ex,
+            level,
+            col_level,
+            notes,
+            evidence,
+            previous_evidence,
+            others,
+            same_reading=same_reading,
+        )
     return Draft(out, notes, evidence)
 
 
@@ -237,28 +274,40 @@ def _resolve_column_level(
 
 
 def _merge_type(
-    types: list[dict[str, Any]],
+    out: dict[str, Any],
+    key: str,
     tag: str,
     read: dict[str, Any],
     notes: list[str],
+    said: HandNotes,
+    same_reading: bool,
     doubt: str | None = None,
 ) -> dict[str, Any]:
-    """The type of this mark with what was read; what was not read (None) is kept. ``doubt``:
-    the row was transcribed by AI (its note); without it the reader read the row itself."""
+    """The type of this mark with what was read; what was not read (None) and what a person
+    changed is kept (``hand.carry``). ``doubt``: the row was transcribed by AI (its note);
+    without it the reader read the row itself."""
+    types = out[key]
     entry = next((t for t in types if t.get("tag") == tag), None)
     new = entry is None
     if entry is None:
         entry = {"tag": tag}
         types.append(entry)
-    changed = [k for k, v in read.items() if v is not None and entry.get(k) not in (None, v)]
-    if changed:
-        was = ", ".join(f"{k} {entry[k]}" for k in changed)
-        notes.append(f"Type {tag}: {was} replaced by the schedule's values.")
-    same = not new and all(entry.get(k) == v for k, v in read.items() if v is not None)
-    for key, value in read.items():
-        if value is not None:
-            entry[key] = value
+    old = copy.deepcopy(entry)
+    same = not new and all(hand.as_drawn(old, k) == v for k, v in read.items() if v is not None)
+    hand.record(key, entry, read)
+    changed = hand.carry(key, old, entry, same_reading=same_reading)
+    for name in entry["as_read"]:
+        if entry.get(name) is None and name not in old:
+            entry.pop(name, None)
+    if changed.replaced:
+        notes.append(
+            f"Type {tag}: {', '.join(changed.replaced)} replaced by the schedule's values."
+        )
+    said.add(f"type {tag}", changed)
     had = entry.get("review_note")
+    if changed.note:
+        had = review_notes.join(hand.without_note(had), changed.note)
+        _set_note(entry, had)
     if doubt is None:
         entry["provenance"] = Provenance.SCHEDULE_TABLE.value
         _set_note(entry, review_notes.kept(had))
@@ -277,7 +326,12 @@ def _set_note(entry: dict[str, Any], note: str | None) -> None:
 
 
 def _footing_types(
-    out: dict[str, Any], ex: DrawingExtraction, notes: list[str], evidence: dict[str, list[Box]]
+    out: dict[str, Any],
+    ex: DrawingExtraction,
+    notes: list[str],
+    evidence: dict[str, list[Box]],
+    said: HandNotes,
+    same_reading: bool,
 ) -> None:
     seen: set[str] = set()
     for schedule in ex.structural_schedules:
@@ -299,16 +353,20 @@ def _footing_types(
                     f"Footing {row.tag} is sloped (D {row.total_depth_mm}, d {row.depth_mm}): "
                     "enter the size of its top (top_length_mm, top_breadth_mm)."
                 )
-            _merge_type(out["footing_types"], row.tag, read, notes, row.review_note)
+            _merge_type(
+                out, "footing_types", row.tag, read, notes, said, same_reading, row.review_note
+            )
             evidence[row.tag] = [row.bbox]
 
 
 def _same_column_section(existing: dict[str, Any], read: dict[str, Any]) -> bool:
     dims = ("width_mm", "depth_mm", "diameter_mm")
-    has_old = any(existing.get(k) is not None for k in dims)
+    # What the schedule said of it: a size changed by hand is still that type.
+    had = {k: hand.as_drawn(existing, k) for k in dims}
+    has_old = any(had[k] is not None for k in dims)
     has_new = any(read.get(k) is not None for k in dims)
     if has_old and has_new:
-        return all(existing.get(k) == read.get(k) for k in dims)
+        return all(had[k] == read.get(k) for k in dims)
     return True
 
 
@@ -319,6 +377,8 @@ def _column_types(
     level_entry: dict[str, Any] | None,
     notes: list[str],
     evidence: dict[str, list[Box]],
+    said: HandNotes,
+    same_reading: bool,
 ) -> dict[str, str]:
     rows: dict[str, list[ColumnScheduleRow]] = defaultdict(list)
     for schedule in ex.structural_schedules:
@@ -342,7 +402,9 @@ def _column_types(
                     f"Column {tag} changes size by floor ({ranges}); none is marked for level "
                     f"{level}: enter its size."
                 )
-                _merge_type(out["column_types"], tag, {}, notes, found[0].review_note)
+                _merge_type(
+                    out, "column_types", tag, {}, notes, said, same_reading, found[0].review_note
+                )
                 evidence[tag] = [r.bbox for r in found]
                 continue
             row = matching[0]
@@ -362,12 +424,13 @@ def _column_types(
                 f"Column {tag} on {level} is {_size_text(row)}, differing from other levels' "
                 f"{tag}: saved as type {target_tag}."
             )
-        entry = _merge_type(out["column_types"], target_tag, read, notes, row.review_note)
-        if row.diameter_mm is not None:
-            entry.pop("width_mm", None)
-            entry.pop("depth_mm", None)
-        elif row.width_mm is not None:
-            entry.pop("diameter_mm", None)
+        entry = _merge_type(
+            out, "column_types", target_tag, read, notes, said, same_reading, row.review_note
+        )
+        if any(v is not None for v in read.values()):
+            for name in read:  # rectangular or circular, not both
+                if entry.get(name) is None:
+                    entry.pop(name, None)
         evidence[target_tag] = [row.bbox]
     return tag_map
 
@@ -426,23 +489,24 @@ def _check_footing_type(
     ftype = next((t for t in out["footing_types"] if t.get("tag") == tag), None)
     drawn = sorted((members[0].length_mm, members[0].breadth_mm))
     if ftype is None:
-        out["footing_types"].append(
-            {
-                "tag": tag,
-                "length_mm": members[0].length_mm,
-                "breadth_mm": members[0].breadth_mm,
-                "depth_mm": None,
-                "provenance": Provenance.CAD_GEOMETRY.value,
-            }
-        )
+        ftype = {
+            "tag": tag,
+            "length_mm": members[0].length_mm,
+            "breadth_mm": members[0].breadth_mm,
+            "depth_mm": None,
+            "provenance": Provenance.CAD_GEOMETRY.value,
+        }
+        hand.record("footing_types", ftype)
+        out["footing_types"].append(ftype)
         notes.append(
             f"Footing {tag} is not in a schedule: its size is taken from the drawing "
             f"({members[0].length_mm} x {members[0].breadth_mm}); enter its depth."
         )
         return
-    if ftype.get("length_mm") is None or ftype.get("breadth_mm") is None:
+    size = [hand.as_drawn(ftype, k) for k in ("length_mm", "breadth_mm")]
+    if None in size:
         return
-    scheduled = sorted((ftype["length_mm"], ftype["breadth_mm"]))
+    scheduled = sorted(size)
     _record_doubt(ftype, tag, drawn, scheduled, members, source, notes, "x")
 
 
@@ -499,15 +563,19 @@ def _check_column_type(
             entry["diameter_mm"] = first.diameter_mm
         else:
             entry |= {"width_mm": first.width_mm, "depth_mm": first.depth_mm}
+        hand.record("column_types", entry)
         out["column_types"].append(entry)
         notes.append(f"Column {tag} is not in a schedule: its size is taken from the drawing.")
         return
-    if ctype.get("diameter_mm") and first.diameter_mm:
-        drawn, scheduled = [first.diameter_mm], [ctype["diameter_mm"]]
-    elif ctype.get("width_mm") and ctype.get("depth_mm") and first.width_mm:
+    width, depth, diameter = (
+        hand.as_drawn(ctype, k) for k in ("width_mm", "depth_mm", "diameter_mm")
+    )
+    if diameter and first.diameter_mm:
+        drawn, scheduled = [first.diameter_mm], [diameter]
+    elif width and depth and first.width_mm:
         drawn = sorted((first.width_mm, first.depth_mm or 0))
-        scheduled = sorted((ctype["width_mm"], ctype["depth_mm"]))
-    elif ctype.get("width_mm") or ctype.get("diameter_mm"):
+        scheduled = sorted((width, depth))
+    elif width or diameter:
         shape = "circular" if first.diameter_mm else "rectangular"
         _set_doubt(
             ctype,
@@ -546,9 +614,11 @@ def _record_doubt(
 
 
 def _set_doubt(entry: dict[str, Any], tag: str, text: str, notes: list[str]) -> None:
-    """The doubt replaces the earlier one; a note about an AI reading stays beside it."""
-    ai = [p for p in review_notes.parts(entry.get("review_note")) if review_notes.from_drawing(p)]
-    _set_note(entry, review_notes.join(text, *ai))
+    """The doubt replaces the earlier one; a note about an AI reading, or about a value changed
+    by hand, stays beside it."""
+    had = entry.get("review_note")
+    ai = [p for p in review_notes.parts(had) if review_notes.from_drawing(p)]
+    _set_note(entry, review_notes.join(text, *ai, hand.note_of(had)))
     notes.append(f"Type {tag}: {text} Its lines need review until verified or the note cleared.")
 
 
@@ -759,41 +829,42 @@ def _carry_over(
     new: dict[str, list[dict[str, Any]]],
     old_evidence: dict[str, list[Box]],
     new_evidence: dict[str, list[Box]],
-    auto_desc: dict[str, str] | None = None,
+    auto_desc: dict[str, str],
+    said: HandNotes,
+    same_reading: bool,
 ) -> list[str]:
-    auto_desc = auto_desc or {}
     renamed: dict[str, str] = {}
     kept = 0
     for key, entries in new.items():
-        for old, entry in match_by_place(earlier[key], entries, old_evidence, new_evidence):
+        pairs = match_by_place(earlier[key], entries, old_evidence, new_evidence)
+        said.lost(earlier[key], pairs)
+        for old, entry in pairs:
             if old["id"] != entry["id"]:
                 renamed[old["id"]] = entry["id"]
             carried = False
             for name in _KEPT[key]:
-                if name in ("on_ground", "landing"):
-                    if old.get(name) is True and not entry.get(name):
+                if name == "landing":
+                    if old.get(name) is True:
                         entry[name] = True
-                        carried = True
-                elif name == "openings":
-                    if old.get(name) and not entry.get(name):
-                        entry[name] = copy.deepcopy(old[name])
                         carried = True
                 elif old.get(name) is not None and entry.get(name) is None:
                     entry[name] = copy.deepcopy(old[name])
                     carried = True
+            changed = hand.carry(key, old, entry, same_reading=same_reading)
+            carried |= bool(changed.kept or changed.conflicts)
             if key in ("frame_beams", "slabs"):
                 old_desc = old.get("description")
+                sized = {"width_mm", "depth_mm"} & set(hand.by_hand(entry))
                 if (
                     old_desc
                     and old_desc != auto_desc.get(entry["id"])
-                    and not old_desc.startswith(("Beam (", "Slab ("))
+                    # Printed with its size: the person's words go with the person's size.
+                    and (sized or not old_desc.startswith(("Beam (", "Slab (")))
                 ):
                     entry["description"] = old_desc
                     carried = True
-            if key in ("footings", "columns") and entry.get("type") is None and old.get("type"):
-                entry["type"] = old["type"]
-                carried = True
-            _carry_note(key, old, entry)
+            _carry_note(key, old, entry, changed.note)
+            said.add(entry["id"], changed)
             kept += carried
     if renamed:
         for group in model.get("bar_groups") or []:
@@ -801,27 +872,33 @@ def _carry_over(
                 group["member"] = renamed[group["member"]]
             if group.get("members"):
                 group["members"] = [renamed.get(m, m) for m in group["members"]]
+    notes = said.notes()
     if kept:
-        return [
+        notes.insert(
+            0,
             f"Kept what was set by hand on {kept} structural member(s) read again "
-            "(depths, heights, slab thicknesses, beam/slab settings, labels, types chosen); "
-            "sizes and counts come from the drawing."
-        ]
-    return []
+            "(depths, heights, slab thicknesses, beam/slab settings, labels, types chosen, sizes "
+            "and counts changed); every other size and count comes from the drawing.",
+        )
+    return notes
 
 
-def _carry_note(key: str, old: dict[str, Any], entry: dict[str, Any]) -> None:
+def _carry_note(key: str, old: dict[str, Any], entry: dict[str, Any], decide: str | None) -> None:
     """A note about an AI reading (a mark, a schedule row) comes from the reading again; it
     stays cleared when a person cleared it and the reading drafts the entry the same (mark and
-    count). The other doubts are those of this reading."""
+    count). What a person has to decide about values changed by hand (``decide``) stays until
+    cleared. The other doubts are those of this reading."""
     said = "type" if key in ("footings", "columns") else "mark"
     read = entry.get("review_note")
     if (
         review_notes.from_drawing(read)
         and not review_notes.from_drawing(old.get("review_note"))
-        and all(old.get(k) == entry.get(k) for k in (said, "count"))
+        and all(hand.as_drawn(old, k) == hand.as_drawn(entry, k) for k in (said, "count"))
     ):
         _set_note(entry, review_notes.kept(read))
+    decide = decide or hand.note_of(old.get("review_note"))
+    if decide:
+        _set_note(entry, review_notes.join(entry.get("review_note"), decide))
 
 
 def _group_order(kv: tuple[Any, list[Any]]) -> tuple[int, str, int, str]:

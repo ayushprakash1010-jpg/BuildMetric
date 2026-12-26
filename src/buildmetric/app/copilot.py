@@ -129,7 +129,7 @@ _CLASSES: dict[str, type[BaseModel]] = {
     "boq_items": building.BoqItem,
 }
 #: Never changed through the copilot: what names an entry, and what says where it came from.
-_FIXED = {"id", "tag", "code", "review_note", "provenance"}
+_FIXED = {"id", "tag", "code", "review_note", "provenance", "as_read"}
 #: The columns a list shows of each collection (the fields filtered on are added).
 _COLUMNS: dict[str, list[str]] = {
     "levels": ["id", "name", "plaster_height_mm", "storey_height_mm"],
@@ -164,10 +164,10 @@ def _now() -> str:
 
 
 def _compact(entry: dict[str, Any]) -> dict[str, Any]:
-    """The entry without empty values."""
+    """The entry without empty values, and without the drawing's own beside them."""
     out = {}
     for k, v in entry.items():
-        if v is None or v == [] or v == {}:
+        if v is None or v == [] or v == {} or k == "as_read":
             continue
         out[k] = without_prices(v) if isinstance(v, str) else v
     return out

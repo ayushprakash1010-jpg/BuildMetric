@@ -444,6 +444,7 @@ def test_external_paint_independent_finish_and_surface_factor(tmp_path):
 
 def test_apply_extraction_carries_over_paint_steps_gables_and_remaps_openings():
     from buildmetric.drawing.draft import _carry_over
+    from buildmetric.model import hand
 
     old_model = {
         "rooms": [],
@@ -500,6 +501,8 @@ def test_apply_extraction_carries_over_paint_steps_gables_and_remaps_openings():
         "beams": [],
         "external_faces": [hand_face, new_face],
     }
+    hand.record("external_faces", new_face)
+    hand.record("openings", new_out["openings"][0])
     notes = _carry_over(
         new_out,
         {

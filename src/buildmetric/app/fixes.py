@@ -25,7 +25,7 @@ from pydantic import ValidationError
 from buildmetric.app.checker import SCHEDULE_FIELDS, Finding, Fix, schedule_row, size_words
 from buildmetric.app.reading import NotAgain, apply_again
 from buildmetric.app.store import Store
-from buildmetric.model import notes
+from buildmetric.model import hand, notes
 from buildmetric.model.building import TAGGED_CALCULATORS, BoqItem
 from buildmetric.model.enums import Provenance
 
@@ -91,6 +91,7 @@ def _schedule_size(
     changed = [f for f in SCHEDULE_FIELDS if said[f] not in (None, entry.get(f))]
     entry.update({f: said[f] for f in changed})
     entry["provenance"] = Provenance.SCHEDULE_TABLE.value
+    hand.record("opening_types", entry, said)
     return f"{row.tag} is {size_words(entry, changed)} now, as the schedule says"
 
 

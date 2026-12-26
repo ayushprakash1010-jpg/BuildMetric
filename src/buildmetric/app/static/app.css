@@ -124,6 +124,7 @@ tr.sub td { background: #fafbfc; }
 .s-UNSUPPORTED, .s-INFO { background: var(--grey); }
 .s-VERIFIED { background: #1565c0; }
 .prov { font-size: 10px; color: var(--muted); }
+.by-hand > span { display: block; color: var(--ink); }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 /* The home page's four steps: open while there is nothing yet, folded away after. */

@@ -28,6 +28,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from buildmetric.drawing.draft import HandNotes
 from buildmetric.drawing.models import (
     BarCallout,
     BeamScheduleRow,
@@ -37,6 +38,8 @@ from buildmetric.drawing.models import (
     FootingScheduleRow,
     SlabScheduleRow,
 )
+from buildmetric.model import hand
+from buildmetric.model import notes as review_notes
 from buildmetric.model.building import BAR_MEMBER_KEYS
 from buildmetric.model.enums import Provenance
 
@@ -109,6 +112,8 @@ def draft_bar_groups(
     evidence: dict[str, list[Box]],
     previous_evidence: dict[str, list[Box]] | None,
     others: Mapping[str, str] | None = None,
+    *,
+    same_reading: bool = False,
 ) -> None:
     """Drafts the bar groups of the members on the levels applied into ``out`` (in place)."""
     rows = _rows(ex)
@@ -149,6 +154,7 @@ def draft_bar_groups(
     without: set[str] = set()
     members_with = 0
     kept = 0
+    said = HandNotes()
     for kind, entry in _members(out, level, col_level):
         mark = _mark_of(kind, entry, rows, col_level)
         if mark is None or entry["id"] in given:
@@ -166,13 +172,14 @@ def draft_bar_groups(
         members_with += 1
         n = 0
         for callout in row.reinforcement:
-            for new, unread in _groups(kind, entry, mark, callout, out, doubts):
+            for new in _groups(kind, entry, mark, callout, out, doubts):
                 n += 1
                 pair = (new["member"], _base_mark(new["mark"]))
                 old = old_by_key.pop((*pair, seen[pair]), None)
                 seen[pair] += 1
+                hand.record("bar_groups", new)
                 if old is not None:
-                    group = _merge(old, new, unread, notes)
+                    group = _merge(old, new, notes, said, same_reading)
                     kept += 1
                 else:
                     new["id"] = _unique(f"{entry['id']}-R{n}", taken)
@@ -190,8 +197,10 @@ def draft_bar_groups(
     if kept:
         notes.append(
             f"Kept what was set by hand on {kept} bar group(s) drafted earlier (laps, bearing, "
-            "shapes, cleared notes); what the schedules give comes from them again."
+            "shapes, cleared notes, diameters and counts changed); what else the schedules give "
+            "comes from them again."
         )
+    notes += said.notes()
     if old_by_key:
         gone = ", ".join(sorted(str(g.get("id")) for g in old_by_key.values()))
         notes.append(
@@ -337,9 +346,9 @@ def _groups(
     callout: BarCallout,
     model: dict[str, Any],
     doubts: list[str],
-) -> list[tuple[dict[str, Any], set[str]]]:
-    """The groups one callout gives a member (both ways: two; top and bottom: two), each with
-    the fields the schedule leaves unread (kept from a person when applied again)."""
+) -> list[dict[str, Any]]:
+    """The groups one callout gives a member (both ways: two; top and bottom: two). What the
+    schedule leaves unread is left empty (kept from a person when applied again)."""
     info = _info(kind, entry, model)
     directions: list[str | None] = (
         ["length", "breadth"] if callout.direction == "both" else [callout.direction]
@@ -365,8 +374,7 @@ def _group(
     layer: str | None,
     info: _Info,
     doubts: list[str],
-) -> tuple[dict[str, Any], set[str]]:
-    unread: set[str] = set()
+) -> dict[str, Any]:
     notes = [*c.notes, *doubts]
     label: list[str] = []
     tie = kind in ("column", "beam") and (
@@ -395,8 +403,6 @@ def _group(
             along, note = _along(direction, c.role, info, kind)
             if note:
                 notes.append(note)
-            if along is None:
-                unread.add("along")
         elif kind == "column":
             along = "height"
         else:
@@ -419,8 +425,6 @@ def _group(
             label.insert(0, layer)
         if kind in ("footing", "slab") and along in ("length", "breadth"):
             label.append("along L" if along == "length" else "along B")
-    if c.dia_mm is None:
-        unread.add("dia_mm")
     group: dict[str, Any] = {
         "level": entry["level"],
         "member": entry["id"],
@@ -434,8 +438,6 @@ def _group(
         group["per_member"] = c.count
     elif c.spacing_mm is not None:
         group["spacing_mm"] = c.spacing_mm
-    else:
-        unread |= {"per_member", "spacing_mm"}
     group["laps"] = laps
     group["layer"] = layer if kind in ("footing", "slab") and layer else "none"
     given = "" if laps == 0 else "; laps and bearing into other members are not given"
@@ -445,7 +447,7 @@ def _group(
         "Check against the drawings, then clear this note."
     )
     group["provenance"] = _DRAFTED
-    return group, unread
+    return group
 
 
 def _along(
@@ -476,41 +478,36 @@ def _along(
 
 
 def _merge(
-    old: dict[str, Any], new: dict[str, Any], unread: set[str], notes: list[str]
+    old: dict[str, Any],
+    new: dict[str, Any],
+    notes: list[str],
+    said: HandNotes,
+    same_reading: bool,
 ) -> dict[str, Any]:
-    """A group drafted again: the schedule's values (but a value the schedule leaves unread
-    keeps what a person entered), everything else as the person left it. A cleared note stays
-    cleared unless the schedule now says something else."""
+    """A group drafted again: the schedule's values, but what the schedule leaves unread and
+    what a person changed is kept (``hand.carry``), and everything else is as the person left it.
+    A cleared note stays cleared unless the schedule now says something else."""
     merged = copy.deepcopy(old)
-    changed: list[str] = []
+    merged["as_read"] = new["as_read"]
+    changed = hand.carry("bar_groups", old, merged, same_reading=same_reading)
     for key in _READ:
-        if key in unread and old.get(key) is not None:
-            continue
-        value, was = new.get(key), old.get(key)
-        if value == was:
-            continue
-        if was is not None:
-            changed.append(f"{key} {was}")
-        if value is None:
+        if merged.get(key) is None:
             merged.pop(key, None)
-        else:
-            merged[key] = value
-    along = (new.get("from_member") or {}).get("along")
-    member_spec = merged.get("from_member")
-    if along is not None and isinstance(member_spec, dict) and member_spec.get("along") != along:
-        if member_spec.get("along") is not None:
-            changed.append(f"along {member_spec['along']}")
-        member_spec["along"] = along
-    merged["mark"] = new["mark"]
+    if merged.get("dia_mm") == new.get("dia_mm"):  # the mark is written with the diameter
+        merged["mark"] = new["mark"]
     merged["provenance"] = _DRAFTED
-    if changed or old.get("review_note"):
-        merged["review_note"] = new["review_note"]
+    if changed.replaced or changed.note or old.get("review_note"):
+        merged["review_note"] = review_notes.join(
+            new["review_note"], changed.note or hand.note_of(old.get("review_note"))
+        )
     else:
         merged.pop("review_note", None)  # cleared by a person, and the schedule says the same
-    if changed:
+    if changed.replaced:
         notes.append(
-            f"Bar group {old.get('id')}: {', '.join(changed)} replaced by the schedule's values."
+            f"Bar group {old.get('id')}: {', '.join(changed.replaced)} replaced by the schedule's "
+            "values."
         )
+    said.add(f"bar group {old.get('id')}", changed)
     return merged
 
 

@@ -10,7 +10,7 @@ import { ask, toast, toastError } from "./messages.js";
 import { go } from "./router.js";
 import { changed, flush, takeoffNow } from "./saving.js";
 import { state } from "./state.js";
-import { cell, levelOptions } from "./tables.js";
+import { cell, levelOptions, source } from "./tables.js";
 
 // The segments of each bar shape, as model/building.py BAR_SHAPES names them
 // (tests/test_reinforcement.py keeps the two in step).
@@ -237,7 +237,11 @@ export async function viewReinforcement() {
     drawMembers();
     select(copy.id, true);
   };
-  const duplicate = (g) => insertAfter(g, { ...structuredClone(g), id: nextBarId(g.member), provenance: "USER_INPUT" });
+  const duplicate = (g) => {
+    const copy = { ...structuredClone(g), id: nextBarId(g.member), provenance: "USER_INPUT" };
+    delete copy.as_read; // no drawing gave the copy
+    insertAfter(g, copy);
+  };
   const otherDirection = (g) => {
     const along = g.from_member?.along;
     if (along !== "length" && along !== "breadth") return;
@@ -246,6 +250,7 @@ export async function viewReinforcement() {
     copy.from_member.along = along === "length" ? "breadth" : "length";
     copy.mark = directionMark(g.mark, copy.from_member.along);
     copy.provenance = "USER_INPUT";
+    delete copy.as_read; // no drawing gave the copy
     // A span typed for one direction is not the other's: the member's other side is used.
     const span = copy.span_mm;
     delete copy.span_mm;
@@ -340,7 +345,7 @@ export async function viewReinforcement() {
         h("button", { class: "small", title: "The same bars running the other way (along B for along L)", disabled: along !== "length" && along !== "breadth", onclick: () => otherDirection(g) }, "Other direction"), " ",
         h("button", { class: "small", onclick: () => duplicate(g) }, "Duplicate"), " ",
         h("button", { class: "small", title: "The takeoff lines that weigh these bars", onclick: () => openLines(g) }, "Lines")),
-      h("td", {}, h("span", { class: "prov" }, fmt(g.provenance))),
+      h("td", {}, source(g)),
     );
   }
 

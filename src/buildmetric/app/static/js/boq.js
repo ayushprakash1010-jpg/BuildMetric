@@ -2,7 +2,7 @@
 
 import { addReviewNote, aiBlocked } from "./ai.js";
 import { api, projectUrl } from "./api.js";
-import { CALCULATORS, KINDS, UNITS } from "./constants.js";
+import { calculatorLabel, calculatorOptions, FINISH_CALCULATORS, isUnmapped, KINDS, TAGGED_CALCULATORS, UNITS } from "./constants.js";
 import { datalist, field, fmt, h, panel, pct, setChildren, table } from "./dom.js";
 import { render } from "./layout.js";
 import { itemLinesPanel } from "./lines.js";
@@ -47,7 +47,7 @@ export const wordList = (v) => {
 };
 
 // What an item's "also" parts measure, e.g. "skirting vitrified".
-const partsText = (i) => (i.also || []).map((p) => [p.calculator, p.finish, p.thickness_mm?.join("/"), p.tags?.join("/"), p.kinds?.join("/")].filter(Boolean).join(" ")).join("; ");
+const partsText = (i) => (i.also || []).map((p) => [calculatorLabel(p.calculator), p.finish, p.thickness_mm?.join("/"), p.tags?.join("/"), p.kinds?.join("/")].filter(Boolean).join(" ")).join("; ");
 
 export function viewBoq() {
   const m = state.model;
@@ -64,54 +64,76 @@ export function viewBoq() {
     render();
   } }, `Add typical ${label ? `${label} ` : ""}items`);
   const addTypical = h("span", { class: "row" }, addTypicalFrom(TYPICAL_ITEMS, ""), addTypicalFrom(TYPICAL_STRUCTURAL_ITEMS, "structural"));
-  const itemLines = itemLinesPanel();
+  let itemsTable = null;
+  const itemLines = itemLinesPanel((item) => itemsTable.redrawRow(item));
+  const uses = (...calcs) => (i) => calcs.includes(i.calculator);
+  const linesOf = (key) => (i) => (i[key]?.length ? `${i[key].length} (below)` : "");
+  const openings = uses("openings");
   return [
     panel(
       "BOQ items",
-      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key; external_plaster and external_paint measure external faces (Walls tab) via Finish and Paint finish. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75). Door/window items (openings) select opening types by tag (D1, D2) or kind (door, window) and give one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length. An item you have not got to yet can stay not_measured: it is listed without a quantity, never as 0, and the workbook stays a draft."),
+      h("p", { class: "hint" }, "Each item picks a calculator; More opens what else that calculator takes. An item you have not got to yet can stay Not measured yet: it is listed without a quantity, never as 0, and the workbook stays a draft."),
+      h("details", { class: "hint" }, h("summary", {}, "What each calculator measures"), h("ul", {},
+        h("li", {}, h("strong", {}, "Rooms"), " (flooring, wall plaster, wall paint, ...): the rooms whose finish for that calculator equals the item's finish key. ", h("strong", {}, "Wall plaster"), " and ", h("strong", {}, "wall paint"), " are separate finishes of a room."),
+        h("li", {}, h("strong", {}, "Outside faces"), ": the external faces (Walls tab) with this Finish (external plaster) or Paint finish (external paint)."),
+        h("li", {}, h("strong", {}, "Brickwork"), ": the walls of a material and thickness, e.g. 230 or 115, 75."),
+        h("li", {}, h("strong", {}, "Doors and windows"), ": the opening types with these tags (D1, D2) or of these kinds (door, window), one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length."),
+        h("li", {}, h("strong", {}, "Typed lines, From other items, Same as an item"), ": lines you type, another item's total, or another item's lines again."))),
       datalist("dl-finishes", allFinishes),
-      editTable(m.boq_items, [
-        { label: "BOQ no.", key: "code", required: true, width: 70 },
-        { label: "Description", key: "description", required: true, width: 320 },
-        { label: "Unit", key: "unit", type: "select", options: UNITS, required: true },
-        { label: "Calculator", key: "calculator", type: "select", options: CALCULATORS, required: true },
-        { label: "Finish key", key: "finish", list: "dl-finishes", width: 100 },
-        { label: "Material", key: "material", width: 70 },
-        { label: "Thickness (mm)", key: "thickness_mm", type: "intlist", width: 80 },
-        { label: "Tags", key: "tags", parse: wordList, dropEmpty: true, width: 90, help: "Door/window items: opening type tags, e.g. D1, D2. Footing and column items: footing or column type tags, e.g. FA, C1; lintel items: opening type tags (empty: all)" },
-        { label: "Kinds", key: "kinds", parse: (v) => wordList(v.toLowerCase()), dropEmpty: true, width: 90, help: `Door/window items: kinds of opening (${KINDS.join(", ")})` },
-        { label: "Frame (mm)", key: "frame_mm", type: "int", num: true, dropEmpty: true, width: 60, help: "Door/window items in Sqm: measure the shutter inside a frame this wide" },
-        { label: "Diameters (mm)", key: "diameters", type: "intlist", dropEmpty: true, width: 80, help: "Reinforcement items (MT or Kg): the bar diameters this item weighs from the bar bending schedule, e.g. 10, 12; empty: every diameter" },
-        {
-          label: "Same as",
-          key: "same_as",
-          type: "select",
-          options: (row) => (m.boq_items || []).filter((i) => i !== row && i.code !== null).map((i) => [String(i.code), `${i.code} – ${(i.description ?? "").slice(0, 40)}`]),
-          placeholder: "—",
-          dropEmpty: true,
-          width: 120,
-          help: "Calculator same_as: this item measures the lines of that item again, line for line, in the same unit (a primer or putty under a paint, a ceiling paint over the ceiling plaster)",
-        },
+      itemsTable = editTable(m.boq_items, [
+        { label: "BOQ no.", key: "code", required: true, width: 84 },
+        { label: "Description", key: "description", type: "long", required: true, width: 340 },
+        { label: "Unit", key: "unit", type: "select", options: UNITS, required: true, width: 84 },
+        { label: "Calculator", key: "calculator", type: "select", options: calculatorOptions, required: true, redraw: true, width: 186 },
+        { label: "Finish key", key: "finish", list: "dl-finishes", required: (i) => FINISH_CALCULATORS.includes(i.calculator), placeholder: (i) => (FINISH_CALCULATORS.includes(i.calculator) ? "e.g. vitrified" : "–"), width: 116, help: "The rooms (or outside faces) with this finish for the calculator are measured by the item. Other calculators have none" },
+        { label: "Material", key: "material", detail: uses("brickwork"), dropEmpty: true, placeholder: "any", width: 130, help: "Brickwork items: the walls of this material (empty: any)" },
+        { label: "Thickness (mm)", short: "Thickness", key: "thickness_mm", type: "intlist", detail: uses("brickwork"), dropEmpty: true, placeholder: "any", width: 130, help: "Brickwork items: the walls this thick, e.g. 230 or 115, 75 (empty: any)" },
+        { label: "Kinds", key: "kinds", parse: (v) => wordList(v.toLowerCase()), detail: openings, required: (i) => openings(i) && !i.tags?.length, redraw: true, dropEmpty: true, placeholder: "door, window", width: 190, help: `Door and window items: kinds of opening (${KINDS.join(", ")}); give kinds or tags` },
+        { label: "Tags", key: "tags", parse: wordList, detail: uses(...TAGGED_CALCULATORS), required: (i) => openings(i) && !i.kinds?.length, redraw: true, dropEmpty: true, placeholder: "D1, D2", width: 190, help: "Door and window items: opening type tags, e.g. D1, D2. Footing and column items: footing or column type tags, e.g. FA, C1; lintel items: opening type tags (empty: all)" },
+        { label: "Frame (mm)", short: "Frame", key: "frame_mm", type: "int", detail: (i) => openings(i) && i.unit === "Sqm", dropEmpty: true, placeholder: "none", width: 130, help: "Door and window items in Sqm: measure the shutter inside a frame this wide" },
         {
           label: "Count",
           type: "select",
+          detail: (i) => openings(i) && i.unit === "Nos",
           options: [["leaves", "leaves"]],
           placeholder: "openings",
-          help: "Door/window items in Nos: count openings, or the leaves of each",
+          width: 130,
+          help: "Door and window items in Nos: count openings, or the leaves of each",
           get: (i) => (i.per_leaf ? "leaves" : null),
           set: (i, v) => {
             if (v) i.per_leaf = true;
             else delete i.per_leaf;
           },
         },
-        { label: "Levels", key: "levels", parse: wordList, dropEmpty: true, width: 80, help: "Measure only these levels (e.g. FDN, PL for work up to plinth level); empty: every level. Extra and derived lines keep their own levels." },
-        { label: "Also measures", type: "readonly", get: (i) => partsText(i), help: "Further calculators under this item (set in the model file)" },
-        { label: "Extra lines", type: "readonly", get: (i) => (i.extra_lines?.length ? `${i.extra_lines.length} (below)` : "") },
-        { label: "Derived lines", type: "readonly", get: (i) => (i.derived?.length ? `${i.derived.length} (below)` : "") },
+        { label: "Diameters (mm)", short: "Diameters", key: "diameters", type: "intlist", detail: uses("reinforcement"), dropEmpty: true, placeholder: "every diameter", width: 150, help: "Reinforcement items (MT or Kg): the bar diameters this item weighs from the bar bending schedule, e.g. 10, 12; empty: every diameter" },
+        {
+          label: "Same as",
+          key: "same_as",
+          type: "select",
+          detail: uses("same_as"),
+          required: uses("same_as"),
+          options: (row) => (m.boq_items || []).filter((i) => i !== row && i.code !== null).map((i) => [String(i.code), `${i.code} – ${(i.description ?? "").slice(0, 60)}`]),
+          placeholder: "—",
+          dropEmpty: true,
+          width: 380,
+          help: "This item measures the lines of that item again, line for line, in the same unit (a primer or putty under a paint, a ceiling paint over the ceiling plaster)",
+        },
+        { label: "Levels", key: "levels", parse: wordList, detail: (i) => !isUnmapped(i), dropEmpty: true, placeholder: "every level", width: 150, help: "Measure only these levels (e.g. FDN, PL for work up to plinth level); empty: every level. Extra and derived lines keep their own levels." },
+        { label: "Also measures", short: "Also", type: "readonly", detail: () => false, get: (i) => partsText(i), width: 260, help: "Further calculators under this item (set in the model file)" },
+        { label: "Extra lines", type: "readonly", detail: uses("manual"), required: uses("manual"), get: linesOf("extra_lines"), placeholder: "none yet", help: "Typed in the panel Extra measurement lines below the table" },
+        { label: "Derived lines", type: "readonly", detail: uses("derived"), required: uses("derived"), get: linesOf("derived"), placeholder: "none yet", help: "Typed in the panel Extra measurement lines below the table" },
+        {
+          label: "Its lines",
+          type: "custom",
+          detail: uses("manual", "derived"),
+          width: 180,
+          render: (i) => h("button", { class: "small", type: "button", onclick: () => itemLines.show(i) }, "Edit its lines below"),
+        },
         noteCol,
       ], {
         newRow: () => ({ code: null, description: null, unit: "Sqm", calculator: null, finish: null }),
         addLabel: "Add item",
+        focus: (i) => (i.code === null ? null : String(i.code)),
         onChange: () => itemLines.refresh(),
         extra: addTypical,
       }),
@@ -142,7 +164,7 @@ function boqImport() {
   file.addEventListener("change", () => read(null));
   return panel(
     "Import items from the BOQ file",
-    h("p", { class: "hint" }, "Reads item numbers, descriptions and units from the department's BOQ (.xlsx or .csv). Quantities and rates in the file are ignored. The items arrive as not_measured: the takeoff lists them without a quantity, and measures each one once you choose its calculator (or ask the AI helper), a few at a time."),
+    h("p", { class: "hint" }, "Reads item numbers, descriptions and units from the department's BOQ (.xlsx or .csv). Quantities and rates in the file are ignored. The items arrive as Not measured yet: the takeoff lists them without a quantity, and measures each one once you choose its calculator (or ask the AI helper), a few at a time."),
     field("BOQ file", file),
     out,
   );
@@ -288,7 +310,7 @@ function boqSuggestions(suggestions) {
       h("td", {}, sg.code),
       h("td", {}, byCode.get(String(sg.code))?.description ?? ""),
       h("td", {}, sg.calculator
-        ? [h("strong", {}, sg.calculator), sg.finish ? ` · finish ${sg.finish}` : "", sg.material ? ` · ${sg.material}` : "", sg.thickness_mm ? ` · ${sg.thickness_mm.join(", ")} mm` : "", sg.kinds ? ` · ${sg.kinds.join(", ")}` : ""]
+        ? [h("strong", {}, calculatorLabel(sg.calculator)), sg.finish ? ` · finish ${sg.finish}` : "", sg.material ? ` · ${sg.material}` : "", sg.thickness_mm ? ` · ${sg.thickness_mm.join(", ")} mm` : "", sg.kinds ? ` · ${sg.kinds.join(", ")}` : ""]
         : h("span", { class: "muted" }, "BuildMetric has no calculator for it: it stays as not measured (tick to remove it from the list instead)")),
       h("td", { class: "num" }, pct(sg.confidence)),
       h("td", { class: "notes" }, sg.reason, sg.notes.length ? h("div", { class: "err" }, sg.notes.join(" ")) : null),

@@ -1,6 +1,6 @@
 // Extra lines and derived lines: the editors of the BOQ and Rooms tabs.
 
-import { LINE_FORMS, ROOM_CALCULATORS } from "./constants.js";
+import { calculatorLabel, LINE_FORMS, ROOM_CALCULATORS } from "./constants.js";
 import { field, h, panel, setChildren } from "./dom.js";
 import { state } from "./state.js";
 import { editTable, levelOptions } from "./tables.js";
@@ -19,8 +19,8 @@ function lineCols(withLevel) {
   };
   const mm = (label, key) => ({ label, key, type: "int", num: true, dropEmpty: true, width: 70 });
   return [
-    ...(withLevel ? [{ label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 }] : []),
-    { label: "Description", key: "description", required: true, width: 260 },
+    ...(withLevel ? [{ label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 }] : []),
+    { label: "Description", key: "description", type: "long", required: true, width: 240 },
     nos,
     mm("L (mm)", "length_mm"),
     mm("B (mm)", "breadth_mm"),
@@ -32,43 +32,45 @@ function lineCols(withLevel) {
       options: Object.entries(LINE_FORMS),
       placeholder: "Nos × L × B × H",
       dropEmpty: true,
-      width: 120,
+      width: 150,
       help: "How the quantity follows from L, B and H. A frustum (the sloped part of a footing) is L × B at the bottom, top L × B at the top, H high; a circle form takes the diameter as L.",
     },
     mm("Top L (mm)", "top_length_mm"),
     mm("Top B (mm)", "top_breadth_mm"),
     ...(withLevel ? [{ label: "Group", key: "group", dropEmpty: true, width: 100, help: "A group of the item's lines (e.g. Footings): the item shows a total for each group" }] : []),
-    { label: "Note", key: "note", dropEmpty: true, width: 160 },
+    { label: "Note", key: "note", type: "long", dropEmpty: true, width: 130 },
   ];
 }
 
 // Lines whose L is the total of another item, or of one group of its lines (filling as the
 // excavation less the concrete in it). The engine computes the quantity.
-function derivedEditor(item) {
+function derivedEditor(item, onChange) {
   item.derived = item.derived || [];
   const others = () => (state.model.boq_items || []).filter((i) => i !== item && i.code !== null).map((i) => [String(i.code), `${i.code} – ${(i.description ?? "").slice(0, 40)}`]);
   return editTable(item.derived, [
-    { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
-    { label: "Description", key: "description", required: true, width: 220 },
+    { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 },
+    { label: "Description", key: "description", type: "long", required: true, width: 220 },
     { label: "From item", key: "from_item", type: "select", options: others, required: true, width: 160 },
     { label: "From group", key: "from_group", dropEmpty: true, width: 100, help: "One group of that item's lines; empty for its whole total" },
     { label: "Factor", key: "factor", num: true, width: 60, help: "The line's Nos: -1 to deduct, 0.25 for a share", parse: (v) => (v === "" ? null : /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v) },
     { label: "Thickness (mm)", key: "thickness_mm", type: "int", num: true, dropEmpty: true, width: 70, help: "The line's B, only where it changes the unit: an item in Sqm into this item's Cum (a sub-base under the flooring), or one in Rmt into Sqm" },
     { label: "Group", key: "group", dropEmpty: true, width: 90 },
-    { label: "Note", key: "note", dropEmpty: true, width: 140 },
+    { label: "Note", key: "note", type: "long", dropEmpty: true, width: 140 },
   ], {
     newRow: () => ({ level: state.model.levels?.[0]?.id ?? null, description: null, from_item: null, factor: 1 }),
     addLabel: "Add derived line",
+    onChange,
     empty: "No derived lines for this item.",
   });
 }
 
-function linesEditor(owner, key, withLevel, empty) {
+function linesEditor(owner, key, withLevel, empty, onChange) {
   owner[key] = owner[key] || [];
   return editTable(owner[key], lineCols(withLevel), {
     newRow: () => ({ ...(withLevel ? { level: state.model.levels?.[0]?.id ?? null } : {}), description: null, nos: 1 }),
     addLabel: "Add line",
     empty,
+    onChange,
   });
 }
 
@@ -79,7 +81,8 @@ export function syncPickerOptions(pick, list, labelOf) {
   else if (list.length) pick.value = "0";
 }
 
-export function itemLinesPanel() {
+/** ``onChange(item)``: a line of the item was added, changed or taken out. */
+export function itemLinesPanel(onChange) {
   const box = h("div");
   const pick = h("select");
   let shownOwner;
@@ -90,7 +93,7 @@ export function itemLinesPanel() {
     setChildren(
       box,
       ...(item
-        ? [linesEditor(item, "extra_lines", true, "No extra lines for this item."), h("h4", {}, "Derived lines"), derivedEditor(item)]
+        ? [linesEditor(item, "extra_lines", true, "No extra lines for this item.", () => onChange?.(item)), h("h4", {}, "Derived lines"), derivedEditor(item, () => onChange?.(item))]
         : [h("p", { class: "muted" }, "Add a BOQ item first.")]),
     );
   };
@@ -109,13 +112,20 @@ export function itemLinesPanel() {
     box,
   );
   root.refresh = refresh;
+  root.show = (item) => {
+    refresh();
+    pick.value = String((state.model.boq_items || []).indexOf(item));
+    draw();
+    root.scrollIntoView({ block: "start" });
+    pick.focus({ preventScroll: true });
+  };
   return root;
 }
 
 export function roomLinesPanel() {
   const box = h("div");
   const pick = h("select");
-  const calc = h("select", {}, ROOM_CALCULATORS.map((c) => h("option", { value: c }, c.replace("_", " "))));
+  const calc = h("select", {}, ROOM_CALCULATORS.map((c) => h("option", { value: c }, calculatorLabel(c))));
   let shownOwner;
   let shownCalc;
   const draw = () => {

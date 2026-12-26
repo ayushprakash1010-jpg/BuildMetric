@@ -1,7 +1,24 @@
 // What the app offers: calculators, units, tabs and the stages that group them, and the line forms.
 
 export const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster", "ceiling_paint"];
-export const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_paint", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "reinforcement", "manual", "derived", "same_as", "not_measured"];
+// Every calculator as a person chooses one, in groups, by the name the model file, the workbook and
+// the API give it.
+const CALCULATOR_GROUPS = {
+  "Rooms": { flooring: "Flooring", skirting: "Skirting", dado: "Dado (wall tiles)", wall_plaster: "Wall plaster", wall_paint: "Wall paint", ceiling_plaster: "Ceiling plaster", ceiling_paint: "Ceiling paint" },
+  "Outside faces": { external_plaster: "External plaster", external_paint: "External paint" },
+  "Walls and openings": { brickwork: "Brickwork", openings: "Doors and windows" },
+  "Footings": { excavation: "Excavation", footing_pcc: "Footing PCC bed", footing_concrete: "Footing concrete", footing_formwork: "Footing formwork" },
+  "Frame": { column_concrete: "Column concrete", column_formwork: "Column formwork", beam_concrete: "Beam concrete", beam_formwork: "Beam formwork", slab_concrete: "Slab concrete", slab_formwork: "Slab formwork", lintel_concrete: "Lintel concrete", lintel_formwork: "Lintel formwork" },
+  "Stairs, edges and height": { stair_concrete: "Stair concrete", stair_formwork: "Stair formwork", landing_formwork: "Landing formwork", edge_formwork: "Edge formwork", extra_height_formwork: "Extra-height formwork" },
+  "Steel": { reinforcement: "Reinforcement" },
+  "Other": { manual: "Typed lines (manual)", derived: "From other items", same_as: "Same as an item", not_measured: "Not measured yet" },
+};
+export const calculatorLabel = (c) => Object.values(CALCULATOR_GROUPS).map((g) => g[c]).find(Boolean) || String(c ?? "").replaceAll("_", " ");
+export const calculatorOptions = Object.entries(CALCULATOR_GROUPS).map(([group, of]) => ({ group, options: Object.entries(of) }));
+// Those that measure what opts in by a finish key: rooms and external faces.
+export const FINISH_CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_paint"];
+// Those whose Tags choose by type: door and window, footing or column types.
+export const TAGGED_CALCULATORS = ["openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "lintel_concrete", "lintel_formwork"];
 // A BOQ item nobody chose a calculator for yet: listed in the takeoff without a quantity, never 0.
 export const isUnmapped = (item) => !item.calculator || item.calculator === "not_measured";
 export const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];

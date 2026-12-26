@@ -642,6 +642,15 @@ Built:
   - levels have their own tab (**Levels & heights**, first in the Model stage); the guide asks for a
     height only when something is measured by it (`layout.js:heightsWanted`). The home page says
     where the projects are kept (`/api/info` `kept`: `here` | `hosted`) and what the AI is sent;
+  - `tables.js:editTable`: a column with `detail` (true, or whether this row uses the field) is one
+    of the row's further fields, opened below it by **More** (**Fill in**, open by itself, while a
+    `required` one is missing) and said beside the button when set, so nothing set is hidden; a row
+    is drawn again alone, never while a person types in it; `moveByKey` (Enter, Shift+Enter, up and
+    down); options `[value, label, short]` show the short form when closed; `type: "long"` is a text
+    of several lines. Every column needs a `width`: `test_the_dense_tables_are_readable_on_a_laptop`
+    fails on a table that scrolls sideways or cuts a text off at 1280 or 1440 px. Calculators are
+    chosen by name (`CALCULATOR_GROUPS`; `tests/test_frontend_tables.py` checks them against the
+    model). A new row's id is `freeId`, never the count. Tests address a cell by `[data-col=key]`;
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

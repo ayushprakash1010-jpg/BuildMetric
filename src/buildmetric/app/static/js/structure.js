@@ -8,7 +8,7 @@ import { evidence, evidenceButton } from "./links.js";
 import { showBars } from "./reinforcement.js";
 import { changed } from "./saving.js";
 import { state } from "./state.js";
-import { editTable, levelOptions, noteCol, provCol } from "./tables.js";
+import { editTable, freeId, levelOptions, noteCol, provCol } from "./tables.js";
 
 export async function viewStructure() {
   const m = state.model;
@@ -31,7 +31,8 @@ export async function viewStructure() {
   const slabOpeningsCol = {
     label: "Openings",
     help: "Openings or cut-outs through the slab, e.g. 1000x800; Duct 600x600 x2",
-    width: 140,
+    type: "long",
+    width: 150,
     get: (sRow) => sRow.openings ?? null,
     show: (v) => (v || []).map((o) => `${o.description && o.description !== "Opening" ? `${o.description} ` : ""}${o.length_mm}x${o.breadth_mm}${o.count > 1 ? ` x${o.count}` : ""}`).join("; "),
     parse: (v) => {
@@ -69,7 +70,7 @@ export async function viewStructure() {
         { label: "Pedestal L", key: "pedestal_length_mm", type: "int", num: true, dropEmpty: true, width: 70 },
         { label: "Pedestal B", key: "pedestal_breadth_mm", type: "int", num: true, dropEmpty: true, width: 70 },
         { label: "Pedestal ht", key: "pedestal_height_mm", type: "int", num: true, dropEmpty: true, width: 70 },
-        { label: "Review note", key: "review_note", dropEmpty: true, width: 160 },
+        noteCol,
         provCol,
       ], {
         newRow: () => ({ tag: null, length_mm: null, breadth_mm: null, depth_mm: null }),
@@ -84,7 +85,7 @@ export async function viewStructure() {
       editTable(m.footings, [
         evidenceButton((f) => f.id),
         { label: "Id", key: "id", required: true, width: 110 },
-        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 },
         { label: "Type", key: "type", type: "select", options: footingTagOpts, required: true, width: 80 },
         { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
         { label: "Excavation depth (mm)", key: "excavation_depth_mm", type: "int", num: true, dropEmpty: true, width: 95 },
@@ -93,7 +94,7 @@ export async function viewStructure() {
         provCol,
         barsCol,
       ], {
-        newRow: () => ({ id: `FDN-F${m.footings.length + 1}`, level: m.levels?.[0]?.id ?? null, type: null, count: 1 }),
+        newRow: () => ({ id: freeId("FDN-F", m.footings), level: m.levels?.[0]?.id ?? null, type: null, count: 1 }),
         addLabel: "Add footing",
         focus: (f) => f.id,
         empty: "No footings.",
@@ -108,7 +109,7 @@ export async function viewStructure() {
         { label: "Width (mm)", key: "width_mm", type: "int", num: true, dropEmpty: true, width: 80 },
         { label: "Depth (mm)", key: "depth_mm", type: "int", num: true, dropEmpty: true, width: 80 },
         { label: "Diameter (mm)", key: "diameter_mm", type: "int", num: true, dropEmpty: true, width: 85 },
-        { label: "Review note", key: "review_note", dropEmpty: true, width: 180 },
+        noteCol,
         provCol,
       ], {
         newRow: () => ({ tag: null, width_mm: null, depth_mm: null }),
@@ -123,7 +124,7 @@ export async function viewStructure() {
       editTable(m.columns, [
         evidenceButton((c) => c.id),
         { label: "Id", key: "id", required: true, width: 110 },
-        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 },
         { label: "Type", key: "type", type: "select", options: columnTagOpts, required: true, width: 90 },
         { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
         { label: "Height (mm)", key: "height_mm", type: "int", num: true, dropEmpty: true, placeholder: "level's", width: 80 },
@@ -133,7 +134,7 @@ export async function viewStructure() {
         provCol,
         barsCol,
       ], {
-        newRow: () => ({ id: `C${m.columns.length + 1}`, level: m.levels?.[0]?.id ?? null, type: null, count: 1 }),
+        newRow: () => ({ id: freeId("C", m.columns), level: m.levels?.[0]?.id ?? null, type: null, count: 1 }),
         addLabel: "Add column",
         focus: (c) => c.id,
         onChange: () => repeatCols.refresh(),
@@ -147,8 +148,8 @@ export async function viewStructure() {
       editTable(m.frame_beams, [
         evidenceButton((b) => b.id),
         { label: "Id", key: "id", required: true, width: 110 },
-        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
-        { label: "Description", key: "description", required: true, width: 170 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 },
+        { label: "Description", key: "description", type: "long", required: true, width: 170 },
         { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 75 },
         { label: "b (mm)", key: "width_mm", type: "int", num: true, dropEmpty: true, width: 65 },
         { label: "D (mm)", key: "depth_mm", type: "int", num: true, dropEmpty: true, width: 65 },
@@ -156,12 +157,12 @@ export async function viewStructure() {
         { label: "On ground", key: "on_ground", type: "checkbox" },
         { label: "Landing", key: "landing", type: "checkbox" },
         { label: "Slab thk (mm)", key: "slab_thickness_mm", type: "int", num: true, dropEmpty: true, width: 80 },
-        { label: "Review note", key: "review_note", dropEmpty: true, width: 150 },
+        noteCol,
         { label: "Mark", key: "mark", dropEmpty: true, width: 60, help: "The beam's mark in the schedule (FB1): its bars are drafted from that row" },
         provCol,
         barsCol,
       ], {
-        newRow: () => ({ id: `FB${m.frame_beams.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, count: 1, on_ground: false, landing: false }),
+        newRow: () => ({ id: freeId("FB", m.frame_beams), level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, count: 1, on_ground: false, landing: false }),
         addLabel: "Add beam",
         focus: (b) => b.id,
         empty: "No frame beams.",
@@ -173,20 +174,20 @@ export async function viewStructure() {
       editTable(m.slabs, [
         evidenceButton((sRow) => sRow.id),
         { label: "Id", key: "id", required: true, width: 110 },
-        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
-        { label: "Description", key: "description", required: true, width: 170 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 },
+        { label: "Description", key: "description", type: "long", required: true, width: 170 },
         { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 75 },
         { label: "B (mm)", key: "breadth_mm", type: "int", required: true, num: true, width: 75 },
         { label: "Thk (mm)", key: "thickness_mm", type: "int", num: true, dropEmpty: true, width: 70 },
         { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
         slabOpeningsCol,
         { label: "Free edge (mm)", key: "edge_mm", type: "int", num: true, dropEmpty: true, width: 80 },
-        { label: "Review note", key: "review_note", dropEmpty: true, width: 150 },
+        noteCol,
         { label: "Mark", key: "mark", dropEmpty: true, width: 60, help: "The slab's mark in the schedule (S1): its bars are drafted from that row" },
         provCol,
         barsCol,
       ], {
-        newRow: () => ({ id: `S${m.slabs.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, breadth_mm: null, count: 1, openings: [] }),
+        newRow: () => ({ id: freeId("S", m.slabs), level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, breadth_mm: null, count: 1, openings: [] }),
         addLabel: "Add slab",
         focus: (sRow) => sRow.id,
         empty: "No slabs.",
@@ -197,15 +198,15 @@ export async function viewStructure() {
       h("p", { class: "hint" }, "Flights, steps and landings in each staircase, measured on the level it starts from."),
       stairsTable = editTable(m.staircases, [
         { label: "Id", key: "id", required: true, width: 90 },
-        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 135 },
-        { label: "Description", key: "description", required: true, width: 180 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 },
+        { label: "Description", key: "description", type: "long", required: true, width: 170 },
         { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
         { label: "Waist (mm)", key: "waist_mm", type: "int", num: true, dropEmpty: true, width: 80 },
         { label: "Parts", type: "readonly", get: (stRow) => `${(stRow.flights || []).length} flight(s), ${(stRow.landings || []).length} landing(s)` },
         provCol,
         barsCol,
       ], {
-        newRow: () => ({ id: `ST${m.staircases.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, count: 1, waist_mm: null, flights: [], landings: [] }),
+        newRow: () => ({ id: freeId("ST", m.staircases), level: m.levels?.[0]?.id ?? null, description: null, count: 1, waist_mm: null, flights: [], landings: [] }),
         addLabel: "Add staircase",
         focus: (stRow) => stRow.id,
         onChange: () => stairParts.refresh(),
@@ -218,15 +219,15 @@ export async function viewStructure() {
       h("p", { class: "hint" }, "Areas propped higher than formwork.extra_height_above_mm (stages computed per formwork.extra_height_stage_mm)."),
       editTable(m.extra_height_areas, [
         { label: "Id", key: "id", required: true, width: 90 },
-        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 70 },
-        { label: "Description", key: "description", required: true, width: 180 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 },
+        { label: "Description", key: "description", type: "long", required: true, width: 170 },
         { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 75 },
         { label: "B (mm)", key: "breadth_mm", type: "int", required: true, num: true, width: 75 },
         { label: "Count", key: "count", type: "int", required: true, num: true, width: 55 },
         { label: "Prop ht (mm)", key: "prop_height_mm", type: "int", num: true, dropEmpty: true, width: 85 },
         provCol,
       ], {
-        newRow: () => ({ id: `EH${m.extra_height_areas.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, breadth_mm: null, count: 1 }),
+        newRow: () => ({ id: freeId("EH", m.extra_height_areas), level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, breadth_mm: null, count: 1 }),
         addLabel: "Add extra-height area",
         focus: (a) => a.id,
         empty: "No extra-height areas.",

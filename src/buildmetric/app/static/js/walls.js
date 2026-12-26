@@ -6,7 +6,7 @@ import { render } from "./layout.js";
 import { evidence, evidenceButton, heightsLink, levelsFirst } from "./links.js";
 import { changed } from "./saving.js";
 import { state } from "./state.js";
-import { editTable, finishKeys, levelOptions, noteCol, provCol } from "./tables.js";
+import { editTable, finishKeys, freeId, levelOptions, noteCol, provCol } from "./tables.js";
 
 // The grid line a wall read from the drawing lies on ("Grid no. - B/1 to 2"), if any.
 function wallGridLine(w) {
@@ -90,8 +90,8 @@ export async function viewWalls() {
     editTable(m.walls, [
       evidenceButton((w) => w.id),
       { label: "Id", key: "id", required: true, width: 90 },
-      { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 115 },
-      { label: "Description", key: "description", required: true, width: 220 },
+      { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 },
+      { label: "Description", key: "description", type: "long", required: true, width: 240 },
       { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 80 },
       { label: "Thickness (mm)", key: "thickness_mm", type: "int", required: true, num: true, width: 80 },
       { label: "Height (mm)", key: "height_mm", type: "int", num: true, width: 80, help: "Overrides the level's brick height" },
@@ -100,7 +100,7 @@ export async function viewWalls() {
       noteCol,
       provCol,
     ], {
-      newRow: () => ({ id: `W${m.walls.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, thickness_mm: 230, material: "brick", count: 1 }),
+      newRow: () => ({ id: freeId("W", m.walls), level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, thickness_mm: 230, material: "brick", count: 1 }),
       addLabel: "Add wall",
       focus: (w) => w.id,
       onChange: () => bulk.refresh(),
@@ -141,8 +141,8 @@ function facesPanel(onFacesChange) {
   const tableEl = editTable(faces, [
     evidenceButton((f) => f.id),
     { label: "Id", key: "id", required: true, width: 70 },
-    { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 115 },
-    { label: "Description", key: "description", required: true, width: 170 },
+    { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 64 },
+    { label: "Description", key: "description", type: "long", required: true, width: 150 },
     { label: "Length (mm)", key: "length_mm", type: "int", required: true, num: true, width: 85 },
     { label: "Height (mm)", key: "height_mm", type: "int", num: true, dropEmpty: true, width: 80, help: "Uniform height (leave empty when using steps or gable_only; else overrides the level's external height)" },
     { label: "Count", key: "count", type: "int", num: true, dropEmpty: true, placeholder: "1", width: 50, help: "Identical outlines (e.g. 3 ducts alike)" },
@@ -151,7 +151,8 @@ function facesPanel(onFacesChange) {
     {
       label: "Openings in it",
       key: "openings",
-      width: 180,
+      type: "long",
+      width: 170,
       help: "Opening entries (ids) in these faces, each with its whole count",
       parse: (v) => wordList(v) || [],
     },
@@ -159,7 +160,7 @@ function facesPanel(onFacesChange) {
     noteCol,
     provCol,
   ], {
-    newRow: () => ({ id: `X${faces.length + 1}`, level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, openings: [] }),
+    newRow: () => ({ id: freeId("X", faces), level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, openings: [] }),
     addLabel: "Add external face",
     focus: (f) => f.id,
     onChange: () => onFacesChange?.(),

@@ -2,7 +2,7 @@
 
 import { addReviewNote, aiBlocked } from "./ai.js";
 import { allowed, api, projectUrl } from "./api.js";
-import { ROOM_CALCULATORS } from "./constants.js";
+import { calculatorLabel, ROOM_CALCULATORS } from "./constants.js";
 import { datalist, field, h, natural, panel, pct, setChildren, table } from "./dom.js";
 import { render } from "./layout.js";
 import { roomLinesPanel } from "./lines.js";
@@ -11,17 +11,18 @@ import { toast, toastError } from "./messages.js";
 import { reloadProject } from "./router.js";
 import { changed, flush, saveWithReason } from "./saving.js";
 import { state } from "./state.js";
-import { editTable, finishKeys, levelOptions, noteCol, provCol } from "./tables.js";
+import { editTable, finishKeys, freeId, levelOptions, noteCol, provCol } from "./tables.js";
 
 export async function viewRooms() {
   const m = state.model;
   m.rooms = m.rooms || [];
   await evidence();
   const finishCols = ROOM_CALCULATORS.map((calc) => ({
+    key: calc,
     label: calc.replace("_", " "),
-    help: `Finish key measured by a ${calc} BOQ item`,
+    help: `Finish key measured by a ${calculatorLabel(calc)} BOQ item`,
     list: `fin-${calc}`,
-    width: 90,
+    width: 72,
     get: (r) => r.finishes?.[calc] ?? null,
     set: (r, v) => {
       r.finishes = r.finishes || {};
@@ -32,7 +33,9 @@ export async function viewRooms() {
   const cutouts = {
     label: "Cut-outs",
     help: "Parts of L × B that are not floor, e.g. 3000x2000; 600x300 (deducted from floor and ceiling)",
-    width: 110,
+    detail: true,
+    placeholder: "none",
+    width: 220,
     get: (r) => r.cutouts ?? null,
     show: (v) => (v || []).map((c) => `${c.length_mm}x${c.breadth_mm}${c.count > 1 ? ` x${c.count}` : ""}`).join("; "),
     parse: (v) => {
@@ -56,27 +59,27 @@ export async function viewRooms() {
   return [
     panel(
       "Rooms",
-      h("p", { class: "hint" }, "One row per group of identical rooms (Count). Finishes link a room to BOQ items: a room with flooring = vitrified is measured by the flooring item whose finish is vitrified. A room with no finishes is not measured. ◎ shows where the room was read. The height of its walls is the level's plaster height (", heightsLink(), ") unless Plaster ht says otherwise."),
+      h("p", { class: "hint" }, "One row per group of identical rooms (Count). Finishes link a room to BOQ items: a room with flooring = vitrified is measured by the flooring item whose finish is vitrified. A room with no finishes is not measured. ◎ shows where the room was read. The height of its walls is the level's plaster height (", heightsLink(), ") unless its own Plaster ht (More) says otherwise."),
       levelsFirst(),
       ROOM_CALCULATORS.map((c) => datalist(`fin-${c}`, finishKeys(c))),
       editTable(m.rooms, [
         evidenceButton((r) => r.id),
-        { label: "Id", key: "id", required: true, width: 150 },
-        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 135 },
-        { label: "Name", key: "name", required: true, width: 120 },
-        { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 70 },
-        { label: "B (mm)", key: "breadth_mm", type: "int", required: true, num: true, width: 70 },
-        { label: "Count", key: "count", type: "int", required: true, num: true, width: 50 },
-        { label: "Plaster ht", key: "plaster_height_mm", type: "int", num: true, help: "Overrides the level's plaster height", width: 70 },
-        { label: "Skirting ht", key: "skirting_height_mm", type: "int", num: true, width: 70 },
-        { label: "Dado ht", key: "dado_height_mm", type: "int", num: true, width: 70 },
+        { label: "Id", key: "id", required: true, width: 182 },
+        { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 58 },
+        { label: "Name", key: "name", required: true, width: 92 },
+        { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 54 },
+        { label: "B (mm)", key: "breadth_mm", type: "int", required: true, num: true, width: 54 },
+        { label: "Count", key: "count", type: "int", required: true, num: true, width: 44 },
         ...finishCols,
+        { label: "Plaster ht", key: "plaster_height_mm", type: "int", detail: true, placeholder: "level's", help: "Overrides the level's plaster height", width: 130 },
+        { label: "Skirting ht", key: "skirting_height_mm", type: "int", detail: true, placeholder: "rule set's", width: 130 },
+        { label: "Dado ht", key: "dado_height_mm", type: "int", detail: true, placeholder: "rule set's", width: 130 },
         cutouts,
-        { label: "Wall lengths", key: "wall_lengths_mm", type: "intlist", dropEmpty: true, width: 110, help: "For non-rectangular rooms: each wall face length (replaces 2 × (L + B))" },
-        noteCol,
+        { label: "Wall lengths", key: "wall_lengths_mm", type: "intlist", detail: true, dropEmpty: true, placeholder: "2 × (L + B)", width: 260, help: "For non-rectangular rooms: each wall face length (replaces 2 × (L + B))" },
+        { ...noteCol, detail: true, width: 380 },
         provCol,
       ], {
-        newRow: () => ({ id: `R${m.rooms.length + 1}`, level: m.levels?.[0]?.id ?? null, name: null, length_mm: null, breadth_mm: null, count: 1, finishes: {} }),
+        newRow: () => ({ id: freeId("R", m.rooms), level: m.levels?.[0]?.id ?? null, name: null, length_mm: null, breadth_mm: null, count: 1, finishes: {} }),
         addLabel: "Add room",
         focus: (r) => r.id,
         onChange: () => {
@@ -110,7 +113,7 @@ function beamsPanel() {
       { label: "Count", key: "count", type: "int", num: true, dropEmpty: true, placeholder: "1", width: 50, help: "Beams like this in each room of the row" },
       provCol,
     ], {
-      newRow: () => ({ id: `B${m.beams.length + 1}`, room: null, length_mm: null, depth_mm: null }),
+      newRow: () => ({ id: freeId("B", m.beams), room: null, length_mm: null, depth_mm: null }),
       addLabel: "Add beam",
       focus: (b) => b.id,
       empty: "No beams.",

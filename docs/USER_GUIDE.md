@@ -489,7 +489,20 @@ it is filled in. The line under it (the guide) names the next step.
     app" below).
 
   For each item, choose the calculator that measures it and the finish key it applies to. An
-  item that BuildMetric does not measure can be removed or entered as a manual item.
+  item that BuildMetric does not measure can be removed or entered as a manual item. The list
+  names the calculators in groups (**Wall plaster**, **Wall paint**, **Doors and windows**, ...);
+  this guide gives the name the model file uses (`wall_plaster`, `wall_paint`, `openings`).
+
+  **More**, at the end of a row, opens the fields that calculator takes: material and thickness for
+  brickwork, kinds, tags and frame for doors and windows, diameters for steel, levels for any. What
+  is set there is said beside the button, so nothing set is hidden. It reads **Fill in** and opens
+  by itself while something the calculator needs is missing. The Rooms and Openings tables have it
+  too, for a room's own heights, cut-outs and wall lengths, an opening's wall thickness, and the
+  review note.
+
+  In every table, **Enter** keeps what you typed and goes to the same column of the next row,
+  **Shift+Enter** to the row before, and the up and down arrows do the same where the cell has no
+  list of its own; **Tab** goes along the row.
 
   - **Items not measured yet** (calculator `not_measured`): the items of an imported BOQ arrive
     like this, so a tender of 60 items needs no choice before the takeoff runs. Such an item is

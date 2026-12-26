@@ -6,7 +6,7 @@ import { render } from "./layout.js";
 import { ask, toastError } from "./messages.js";
 import { changed, flush, modelChanged } from "./saving.js";
 import { state } from "./state.js";
-import { editTable, noteCol } from "./tables.js";
+import { editTable, freeId, noteCol } from "./tables.js";
 
 export function viewProject() {
   const m = state.model;
@@ -65,7 +65,7 @@ export function viewLevels() {
       { label: "External height (mm)", key: "external_height_mm", type: "int", num: true, dropEmpty: true, help: "Of the outside faces: floor to floor; for the top level, to the top of the parapet" },
       { label: "Storey height (mm)", key: "storey_height_mm", type: "int", num: true, dropEmpty: true, help: "Of the columns: floor to floor (a column's own height overrides it)" },
       noteCol,
-    ], { newRow: () => ({ id: `L${m.levels.length + 1}`, name: null, plaster_height_mm: null, brick_height_mm: null }), addLabel: "Add level", empty: "No level yet: add one for each floor (for example GF, Ground floor), or apply a floor plan to a level on the Drawings tab." }),
+    ], { newRow: () => ({ id: freeId("L", m.levels), name: null, plaster_height_mm: null, brick_height_mm: null }), addLabel: "Add level", focus: (l) => l.id, empty: "No level yet: add one for each floor (for example GF, Ground floor), or apply a floor plan to a level on the Drawings tab." }),
     h("ul", { class: "hint heights" },
       h("li", {}, h("strong", {}, "Plaster height"), ": the walls plastered and painted inside, floor to slab soffit. A room can have its own."),
       h("li", {}, h("strong", {}, "Brick height"), ": the brickwork, floor to beam bottom. A wall can have its own."),

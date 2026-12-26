@@ -143,7 +143,10 @@ export function problemLine(text) {
   const [, key, index, name, path, said] = at;
   const words = path.split(" > ").filter(Boolean).map((k) => k.replace(/_mm\b/, "").replaceAll("_", " "));
   const who = index === undefined ? (key === "project" ? what : `${what}s`) : `${what} ${Number(index) + 1}${name ? ` (${name})` : ""}`;
-  const open = () => (name && inModel(name) ? showRow(name) : goOrRender(tab));
+  const open = () => {
+    state.rowFocus = name || null;
+    goOrRender(tab);
+  };
   return [`${[who, ...words].join(", ")}: ${said}`, h("button", { class: "small", title: "Open where it is put right", onclick: open }, "Open")];
 }
 

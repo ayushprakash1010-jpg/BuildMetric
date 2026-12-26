@@ -20,6 +20,9 @@ a { color: var(--accent); cursor: pointer; }
 h2 { font-size: 18px; margin: 0 0 12px; }
 h3 { font-size: 15px; margin: 18px 0 8px; }
 p.hint { color: var(--muted); margin: 4px 0 12px; max-width: 80ch; }
+details.hint { color: var(--muted); margin: 0 0 12px; max-width: 100ch; }
+details.hint summary { cursor: pointer; }
+details.hint ul { margin: 6px 0 0; padding-left: 18px; }
 
 .topbar {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px;
@@ -109,11 +112,29 @@ table { border-collapse: collapse; width: 100%; }
 th, td { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfc; position: sticky; top: 0; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.edit { font-size: 13px; }
 table.edit td { padding: 2px; }
-table.edit input, table.edit select { width: 100%; border-color: transparent; background: transparent; }
-table.edit input:focus, table.edit select:focus { border-color: var(--accent); background: #fff; outline: none; }
-table.edit input.bad, table.edit select.bad { border-color: var(--bad); }
+table.edit input, table.edit select, table.edit textarea { width: 100%; padding: 5px 4px; border-color: transparent; background: transparent; }
+table.edit select { text-overflow: ellipsis; }
+table.edit textarea { display: block; resize: none; field-sizing: content; min-height: 30px; max-height: 96px; overflow-y: auto; line-height: 1.35; }
+table.edit input:hover, table.edit select:hover, table.edit textarea:hover { border-color: var(--line); }
+table.edit input:focus, table.edit select:focus, table.edit textarea:focus { border-color: var(--accent); background: #fff; outline: none; }
+table.edit textarea:focus { max-height: 220px; }
+table.edit input.bad, table.edit select.bad, table.edit textarea.bad { border-color: var(--bad); }
 table.edit td.num input { text-align: right; }
+table.edit td.more { min-width: 118px; }
+.more-button { white-space: nowrap; }
+.more-button.bad { border-color: var(--bad); color: var(--bad); font-weight: 600; }
+.more-said { margin-top: 2px; font-size: 11px; line-height: 1.3; color: var(--muted); max-width: 260px; }
+.more-said > span { display: block; overflow-wrap: anywhere; }
+.more-said b { font-weight: 600; }
+.more-said .more-note { color: var(--warn); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+tr.detail > td { background: #f8fafc; padding: 8px 10px 10px 34px; }
+.details { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 14px; }
+.details label.field { max-width: 100%; }
+.details label.field input:not([type=checkbox]), .details label.field select, .details label.field textarea { min-width: 0; font-size: 13px; border-color: var(--line); background: #fff; color: var(--ink); }
+.details label.field .bad:not([type=checkbox]):not(:focus) { border-color: var(--bad); }
+.details .prov { font-size: 12px; padding: 6px 0; }
 .nowrap { white-space: nowrap; }
 .table-wrap { overflow: auto; max-height: 70vh; border: 1px solid var(--line); border-radius: 4px; }
 tr.clickable { cursor: pointer; }
@@ -184,7 +205,7 @@ a.button.small { padding: 2px 8px; font-size: 12px; }
 .ov-selected.line { fill: none; }
 .ov-drawn { fill: rgba(255,111,0,.12); stroke: #ff6f00; stroke-width: 3; stroke-dasharray: 5 3; vector-effect: non-scaling-stroke; }
 tr.focus td { background: #fff3c4 !important; }
-tr.focus td input, tr.focus td select { background: #fff3c4; }
+tr.focus td input, tr.focus td select, tr.focus td textarea { background: #fff3c4; }
 
 /* A reading that looks like another kind of drawing (structural / architectural). */
 .warn-text {

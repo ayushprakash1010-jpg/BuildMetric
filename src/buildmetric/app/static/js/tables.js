@@ -4,69 +4,203 @@ import { fmt, h, setChildren } from "./dom.js";
 import { changed } from "./saving.js";
 import { state } from "./state.js";
 
+// The rows whose further fields a person opened or closed, for as long as the page is open.
+const opened = new WeakSet();
+const closed = new WeakSet();
+
+const valueOf = (row, c) => (c.get ? c.get(row) : row[c.key]);
+const blank = (v) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && !v.length);
+const isRequired = (row, c) => (typeof c.required === "function" ? c.required(row) : Boolean(c.required));
+const wanting = (row, c) => isRequired(row, c) && blank(valueOf(row, c));
+const nameOf = (c) => c.key || c.label;
+
+/** A table of rows a person edits in place. A column with ``detail`` (true, or whether this row
+ *  uses the field) is not a column: it is one of the row's further fields, opened below the row
+ *  by its last button. What is set there is said beside the button, so nothing set is hidden, and
+ *  a field still needed opens them. */
 export function editTable(list, cols, opts = {}) {
+  const more = cols.some((c) => c.detail);
+  // The source of a row with further fields is said with them: one narrow column less.
+  const beside = more ? cols.find((c) => c === provCol) : null;
+  const main = cols.filter((c) => !c.detail && c !== beside);
   const tbody = h("tbody");
-  const head = h("tr", {}, cols.map((c) => h("th", { class: c.num ? "num" : null, title: c.help || null }, c.label)), h("th"));
+  const drawn = new Map(); // row -> its tr, and that of its further fields
+  const head = h(
+    "tr",
+    {},
+    main.map((c) => h("th", { class: c.num ? "num" : null, title: c.help || null }, c.label)),
+    more ? h("th", { title: "Fields fewer rows need: what is set is said here" }, beside ? "Source, more" : "More") : null,
+    h("th"),
+  );
   const notify = () => {
     changed();
     opts.onChange?.();
   };
-  const draw = () => {
-    setChildren(
-      tbody,
-      ...list.map((row, i) =>
-        h(
-          "tr",
-          { class: opts.focus && state.rowFocus && opts.focus(row) === state.rowFocus ? "focus" : null },
-          cols.map((c) => h("td", { class: c.num ? "num" : null, style: c.width ? `min-width:${c.width}px` : null }, cell(row, c, draw, notify))),
-          h(
-            "td",
-            {},
-            h("button", {
-              class: "small danger",
-              title: "Delete row",
-              onclick: () => {
-                list.splice(i, 1);
-                draw();
-                notify();
-              },
-            }, "×"),
-          ),
-        ),
-      ),
+  const fields = (row) => cols.filter((c) => c.detail && (c.detail === true || c.detail(row) || !blank(valueOf(row, c))));
+  const isOpen = (row, shown) => {
+    if (!opened.has(row) && !closed.has(row) && shown.some((c) => wanting(row, c))) opened.add(row);
+    return shown.length > 0 && opened.has(row);
+  };
+  const cellOf = (row, c) => cell(row, c, () => whenReleased(() => redraw(row)), () => {
+    notify();
+    whenReleased(() => refresh(row));
+  });
+  // What of the further fields is set, in words, and the source.
+  const said = (row) => {
+    const shown = fields(row);
+    const set = shown.filter((c) => !blank(valueOf(row, c)) && c.type !== "custom");
+    return h("div", { class: "more-said" },
+      beside ? source(row) : null,
+      set.map((c) => h("span", { class: c === noteCol ? "more-note" : null, title: `${c.label}: ${brief(row, c)}` }, h("b", {}, c.short || c.label), " ", brief(row, c))));
+  };
+  const toggle = (row, shown, open) => {
+    const needs = shown.filter((c) => wanting(row, c)).map((c) => c.label);
+    return h("button", {
+      class: `small more-button${needs.length ? " bad" : ""}`,
+      "aria-expanded": String(open),
+      title: needs.length ? `Still needed: ${needs.join(", ")}` : shown.map((c) => c.label).join(", "),
+      onclick: () => {
+        opened[open ? "delete" : "add"](row);
+        closed[open ? "add" : "delete"](row);
+        redraw(row);
+      },
+    }, needs.length ? "Fill in " : "More ", h("span", { "aria-hidden": "true" }, open ? "▴" : "▾"));
+  };
+  const build = (row) => {
+    const shown = fields(row);
+    const open = isOpen(row, shown);
+    const tr = h(
+      "tr",
+      { class: opts.focus && state.rowFocus && opts.focus(row) === state.rowFocus ? "focus" : null },
+      main.map((c) => h("td", { class: c.num ? "num" : null, style: c.width ? `min-width:${c.width}px` : null }, cellOf(row, c))),
+      more ? h("td", { class: "more" }, shown.length ? toggle(row, shown, open) : null, said(row)) : null,
+      h("td", {}, h("button", { class: "small danger", title: "Delete row", onclick: () => remove(row) }, "×")),
     );
-    if (!list.length) tbody.append(h("tr", {}, h("td", { colspan: cols.length + 1, class: "muted" }, opts.empty || "Nothing yet.")));
+    const sub = open
+      ? h("tr", { class: "detail" }, h("td", { colspan: main.length + 2 }, h("div", { class: "details" }, shown.map((c) => h(
+        "label",
+        { class: "field", title: c.help || null, style: `width:${Math.max(c.width || 0, 130)}px` },
+        c.label,
+        cellOf(row, c),
+      )))))
+      : null;
+    return { tr, sub };
+  };
+  // One row drawn again, the person left in the cell they are in; while they type in it, only
+  // once they leave it.
+  let typing = null;
+  const waiting = new Set();
+  const redraw = (row) => {
+    const old = drawn.get(row);
+    if (!old?.tr.isConnected) return;
+    const has = (el) => Boolean(el) && (old.tr.contains(el) || Boolean(old.sub?.contains(el)));
+    if (has(typing)) {
+      waiting.add(row);
+      return;
+    }
+    const at = document.activeElement;
+    const inside = has(at);
+    const [col, from, to] = inside ? [at.dataset.col, at.selectionStart, at.selectionEnd] : [];
+    const button = inside && at.classList.contains("more-button");
+    const now = build(row);
+    drawn.set(row, now);
+    old.sub?.remove();
+    old.tr.replaceWith(now.tr, ...(now.sub ? [now.sub] : []));
+    if (!inside) return;
+    const back = [now.tr, now.sub].filter(Boolean).map((el) => el.querySelector(button ? ".more-button" : `[data-col="${CSS.escape(col || "")}"]`)).find(Boolean);
+    back?.focus();
+    if (back?.setSelectionRange && typeof from === "number") back.setSelectionRange(from, to);
+  };
+  // What is said of the row beside its cells: they stay as they are, a person may be in one.
+  const refresh = (row) => {
+    const now = drawn.get(row);
+    if (!now?.tr.isConnected) return;
+    if (more) now.tr.querySelector(".more-said").replaceWith(said(row));
+    else now.tr.querySelector(".source")?.replaceWith(source(row));
+  };
+  const remove = (row) => {
+    const at = list.indexOf(row);
+    list.splice(at, 1);
+    draw();
+    notify();
+    drawn.get(list[Math.min(at, list.length - 1)])?.tr.querySelector("button.danger").focus();
+  };
+  const draw = () => {
+    drawn.clear();
+    setChildren(tbody, ...list.map((row) => {
+      const now = build(row);
+      drawn.set(row, now);
+      return [now.tr, now.sub];
+    }));
+    if (!list.length) tbody.append(h("tr", {}, h("td", { colspan: main.length + 2, class: "muted" }, opts.empty || "Nothing yet.")));
   };
   draw();
+  tbody.addEventListener("keydown", moveByKey);
+  tbody.addEventListener("input", (e) => {
+    if (e.target.matches("input:not([type=checkbox]), textarea")) typing = e.target;
+  });
+  tbody.addEventListener("focusout", () => {
+    typing = null;
+    for (const row of waiting) whenReleased(() => redraw(row));
+    waiting.clear();
+  });
   const add = opts.newRow
     ? h("button", {
         onclick: () => {
-          list.push(opts.newRow());
+          const row = opts.newRow();
+          list.push(row);
           draw();
           notify();
+          drawn.get(row).tr.querySelector("[data-col]")?.focus();
         },
       }, opts.addLabel || "Add row")
     : null;
   const wrap = h("div", {}, h("div", { class: "table-wrap" }, h("table", { class: "edit" }, h("thead", {}, head), tbody)), h("div", { class: "row", style: "margin-top:8px" }, add, opts.extra));
   wrap.redraw = draw;
+  wrap.redrawRow = redraw;
   return wrap;
+}
+
+// Enter goes to the same column of the next row (Shift+Enter: the one before), as in a
+// spreadsheet; so do the arrows up and down, where they mean nothing in the cell itself (a list
+// to choose from keeps them, and a text of several lines does until its first or last).
+function moveByKey(e) {
+  const el = e.target;
+  const col = el.dataset?.col;
+  if (!col || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+  let step = 0;
+  if (e.key === "Enter") step = e.shiftKey ? -1 : 1;
+  else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !e.shiftKey && el.matches("input:not([type=checkbox]):not([list]), textarea")) {
+    step = e.key === "ArrowDown" ? 1 : -1;
+    if (el.matches("textarea") && (el.selectionStart !== el.selectionEnd || el.selectionStart !== (step > 0 ? el.value.length : 0))) return;
+  }
+  if (!step) return;
+  e.preventDefault(); // Enter in a text of several lines too: a description is one paragraph
+  const tr = el.closest("tr");
+  const rows = [...tr.parentElement.children].filter((r) => (r === tr) || r.classList.contains("detail") === tr.classList.contains("detail"));
+  const next = rows[rows.indexOf(tr) + step]?.querySelector(`[data-col="${CSS.escape(col)}"]`);
+  if (!next) return el.dispatchEvent(new Event("change", { bubbles: true })); // the last row: kept, not left
+  next.focus();
+  next.select?.();
+}
+
+// A set field in a few words.
+function brief(row, c) {
+  if (c.type === "checkbox") return "yes";
+  const v = valueOf(row, c);
+  const text = c.show ? c.show(v) : Array.isArray(v) ? v.join(", ") : fmt(v);
+  return text.length > 90 ? `${text.slice(0, 88)}…` : text;
 }
 
 export function cell(row, c, draw, onChange) {
   if (c.type === "custom") return c.render(row, draw);
-  const value = c.get ? c.get(row) : row[c.key];
-  if (c.type === "readonly") return h("span", { class: "prov" }, fmt(value));
+  const value = valueOf(row, c);
+  const placeholder = (typeof c.placeholder === "function" ? c.placeholder(row) : c.placeholder) || null;
+  if (c.type === "readonly") return h("span", { class: "prov" }, fmt(value) || placeholder);
   const missing = value === null || value === undefined || value === "";
   let el;
   if (c.type === "select") {
-    const options = (typeof c.options === "function" ? c.options(row) : c.options).map((o) => (Array.isArray(o) ? o : [o, o]));
-    el = h(
-      "select",
-      { onchange: (e) => update(row, c, e.target.value || null, draw, e.target, onChange) },
-      c.noBlank ? null : h("option", { value: "" }, c.placeholder || "—"),
-      options.map(([v, label]) => h("option", { value: v, selected: v === value }, label)),
-    );
-    if (!missing && !options.some(([v]) => v === value)) el.append(h("option", { value, selected: true }, `${value} (unknown)`));
+    el = choice(row, c, value, missing, placeholder, draw, onChange);
   } else if (c.type === "checkbox") {
     el = h("input", {
       type: "checkbox",
@@ -76,21 +210,73 @@ export function cell(row, c, draw, onChange) {
     });
   } else {
     const textVal = c.show ? c.show(value) : Array.isArray(value) ? value.join(", ") : fmt(value);
-    el = h("input", {
-      value: textVal,
+    const long = c.type === "long";
+    el = h(long ? "textarea" : "input", {
+      ...(long ? { rows: 1 } : { value: textVal }),
       list: c.list || null,
-      placeholder: c.placeholder || null,
+      placeholder,
       title: c.key === "review_note" && textVal ? textVal : null,
       inputmode: c.type === "int" ? "numeric" : null,
       onchange: (e) => update(row, c, parse(c, e.target.value), draw, e.target, onChange),
     });
+    if (long) {
+      el.value = textVal;
+      grow(el);
+    }
   }
-  if (c.required && missing) el.classList.add("bad");
+  el.dataset.col = nameOf(c);
+  if (missing && isRequired(row, c)) el.classList.add("bad");
   return el;
 }
 
+// A choice. Options are values, [value, label] or [value, label, short], or { group, options }
+// of them; the short form is what the closed cell shows, the labels what the open list does.
+function choice(row, c, value, missing, placeholder, draw, onChange) {
+  const el = h("select", { onchange: (e) => update(row, c, e.target.value || null, draw, e.target, onChange) });
+  const all = [];
+  const fill = (open) => {
+    const now = el.childElementCount ? el.value || null : value;
+    const given = typeof c.options === "function" ? c.options(row) : c.options;
+    const option = (o) => {
+      const [v, label, short] = Array.isArray(o) ? o : [o, o];
+      all.push(String(v));
+      return h("option", { value: v, title: short ? label : null, selected: String(v) === String(now) }, open ? label : short ?? label);
+    };
+    all.length = 0;
+    setChildren(
+      el,
+      c.noBlank ? null : h("option", { value: "" }, placeholder || "—"),
+      given.map((o) => (o?.group ? h("optgroup", { label: o.group }, o.options.map(option)) : option(o))),
+    );
+    if (blank(now)) el.value = "";
+    else if (!all.includes(String(now))) el.append(h("option", { value: now, selected: true }, `${now} (unknown)`));
+    const at = given.flatMap((o) => o?.group ? o.options : [o]).find((o) => Array.isArray(o) && String(o[0]) === String(now));
+    if (at?.[2]) el.title = at[1];
+  };
+  fill(false);
+  if (typeof c.options === "function") {
+    // What can be chosen may have changed since the row was drawn; the list opens in full words.
+    el.addEventListener("pointerdown", () => fill(true));
+    el.addEventListener("keydown", (e) => (e.key === " " || (e.altKey && e.key.startsWith("Arrow"))) && fill(true));
+    el.addEventListener("blur", () => fill(false));
+    el.addEventListener("change", () => fill(false));
+  }
+  return el;
+}
+
+// A text of several lines as high as it is, up to the height its style allows.
+function grow(el) {
+  if (CSS.supports("field-sizing", "content")) return;
+  const fit = () => {
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight + 2}px`;
+  };
+  el.addEventListener("input", fit);
+  requestAnimationFrame(fit);
+}
+
 function parse(c, raw) {
-  const v = raw.trim();
+  const v = c.type === "long" ? raw.replace(/\s*[\r\n]+\s*/g, " ").trim() : raw.trim();
   if (c.parse) return c.parse(v);
   if (v === "") return null;
   if (c.type === "int") return /^\d+$/.test(v) ? Number(v) : v;
@@ -105,17 +291,25 @@ function whenReleased(run) {
 }
 
 function update(row, c, value, draw, el, onChange) {
+  if (JSON.stringify(value) === JSON.stringify(valueOf(row, c) ?? null)) return; // nothing changed
   if (c.set) c.set(row, value);
   else if (value === null && c.dropEmpty) delete row[c.key];
   else row[c.key] = value;
-  el.classList.toggle("bad", Boolean(c.required) && value === null);
-  whenReleased(() => el.closest("tr")?.querySelector(".source")?.replaceWith(source(row)));
+  el.classList.toggle("bad", value === null && isRequired(row, c));
   if (onChange) onChange();
   else changed();
   if (c.redraw) draw();
 }
 
-export const levelOptions = () => (state.model.levels || []).map((l) => [l.id, `${l.id} – ${l.name ?? ""}`]);
+/** The first of W1, W2, ... that no row has: after a row is deleted, the count is a taken id. */
+export function freeId(prefix, ...lists) {
+  const taken = new Set(lists.flat().map((x) => String(x?.id)));
+  let n = lists.flat().length + 1;
+  while (taken.has(`${prefix}${n}`)) n++;
+  return `${prefix}${n}`;
+}
+
+export const levelOptions = () => (state.model.levels || []).map((l) => [l.id, `${l.id} – ${l.name ?? ""}`, l.id]);
 export const finishKeys = (calc) => (state.model.boq_items || []).filter((i) => i.calculator === calc).map((i) => i.finish);
 export const provCol = { label: "Source", key: "provenance", type: "custom", render: (row) => source(row), help: "Where the entry came from, and which of its values were changed by hand since it was read from a drawing: applying the drawing again keeps those" };
 
@@ -145,4 +339,4 @@ export function source(row) {
     : null);
 }
 
-export const noteCol = { label: "Review note", key: "review_note", dropEmpty: true, width: 160, help: "What is still to be checked here: the lines measured from it stay NEEDS REVIEW until you clear this note" };
+export const noteCol = { label: "Review note", key: "review_note", type: "long", dropEmpty: true, width: 140, short: "Note", help: "What is still to be checked here: the lines measured from it stay NEEDS REVIEW until you clear this note" };

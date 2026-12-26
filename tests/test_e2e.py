@@ -291,17 +291,19 @@ def test_journey(server, browser, tmp_path):
     rows.nth(0).locator("td").nth(4).locator("input").fill("vitrified")
     rows.nth(0).locator("td").nth(4).locator("input").press("Tab")
     rows.nth(1).locator("td").nth(3).locator("select").select_option("manual")
-    # Door shutters: every door, measured inside a 50 mm frame (columns Kinds and Frame).
+    # Door shutters: every door, measured inside a 50 mm frame (Kinds and Frame, opened by the
+    # calculator, which needs one of Kinds and Tags).
     rows.nth(2).locator("td").nth(3).locator("select").select_option("openings")
-    for column, value in ((8, "Door"), (9, "50")):
-        rows.nth(2).locator("td").nth(column).locator("input").fill(value)
-        rows.nth(2).locator("td").nth(column).locator("input").press("Tab")
+    shutters = panel("BOQ items").locator("tr.detail .details").last
+    for field, value in (("Kinds", "Door"), ("Frame (mm)", "50")):
+        shutters.get_by_label(field).fill(value)
+        shutters.get_by_label(field).press("Tab")
     lines = panel("Extra measurement lines")
     lines.locator("select").first.select_option(index=1)
     lines.get_by_role("button", name="Add line").click()
     line = lines.locator("table.edit tbody tr").first
-    line.locator("td").nth(1).locator("input").fill("Sleeves through the slab")
-    line.locator("td").nth(1).locator("input").press("Tab")
+    line.locator("[data-col=description]").fill("Sleeves through the slab")
+    line.locator("[data-col=description]").press("Tab")
     line.locator("td").nth(2).locator("input").fill("4")
     line.locator("td").nth(2).locator("input").press("Tab")
     saved()
@@ -323,8 +325,8 @@ def test_journey(server, browser, tmp_path):
     extra.get_by_role("button", name="Add line").click()
     row = extra.locator("table.edit tbody tr").first
     for column, value in ((0, "Ledge"), (2, "1000"), (3, "300")):
-        row.locator("td").nth(column).locator("input").fill(value)
-        row.locator("td").nth(column).locator("input").press("Tab")
+        row.locator("td").nth(column).locator("[data-col]").fill(value)
+        row.locator("td").nth(column).locator("[data-col]").press("Tab")
     saved()
 
     pid = page.evaluate("state.pid")
@@ -672,7 +674,7 @@ def test_framing_journey(server, browser, tmp_path):
     assert beams.locator("table.edit tbody tr").count() == 2
     for idx in range(2):
         note_in = (
-            beams.locator("table.edit tbody tr").nth(idx).locator("td").nth(11).locator("input")
+            beams.locator("table.edit tbody tr").nth(idx).locator("td").nth(11).locator("textarea")
         )
         assert "Drawn" in note_in.input_value()
         note_in.fill("")
@@ -1865,12 +1867,12 @@ def test_external_gables_steps_and_paint_journey(server, browser, tmp_path):
     faces.wait_for(timeout=30000)
     faces.get_by_role("button", name="Add external face").click()
     face_row = faces.locator("tbody tr").first
-    face_inputs = face_row.locator("input")
-    face_inputs.nth(1).fill("West gable facade")  # Description
-    face_inputs.nth(2).fill("10000")  # Length (mm)
-    face_inputs.nth(5).fill("ext")  # Finish (plaster)
-    face_inputs.nth(6).fill("apex")  # Paint finish
-    face_inputs.nth(6).press("Tab")
+    face_inputs = face_row.locator("[data-col]")
+    face_inputs.nth(2).fill("West gable facade")  # Description
+    face_inputs.nth(3).fill("10000")  # Length (mm)
+    face_inputs.nth(6).fill("ext")  # Finish (plaster)
+    face_inputs.nth(7).fill("apex")  # Paint finish
+    face_inputs.nth(7).press("Tab")
     saved()
 
     # Reload hash/tab so External face steps & gables refreshes its selector with X1.
@@ -3109,8 +3111,9 @@ def test_takeoff_follows_every_save_and_the_guide_follows_the_check(server, brow
         cells = rooms.locator("table.edit tbody tr").first.locator("td")
         cells.nth(4).locator("input").fill("4000")  # L (mm)
         cells.nth(4).locator("input").press("Tab")
-        cells.nth(7).locator("input").fill("2700")  # Plaster ht
-        cells.nth(7).locator("input").press("Tab")
+        rooms.locator("table.edit .more-button").first.click()
+        rooms.locator(".details").get_by_label("Plaster ht").fill("2700")
+        rooms.locator(".details").get_by_label("Plaster ht").press("Tab")
         saved()
         open_tab(page, "takeoff")
         # Flooring 1 x 4.000 x 3.200 = 12.800; plaster 2 x 4.000 x 2.700 = 21.600 plus
@@ -3271,9 +3274,8 @@ def test_takeoff_filters_and_jumps_from_issues_and_findings(server, browser):
         # Flooring 11.520 (GF) + 1 x 3.000 x 3.000 = 9.000 (FF) = 20.520; plaster 40.800 on GF,
         # the store's walls MISSING INFO (no plaster height on FF), left out of the total.
         page.locator("tr[data-item='1'] td.total", has_text="20.520").wait_for(timeout=30000)
-        guide.get_by_text(re.compile(r"^Next: Fix 1 finding\(s\) that must be fixed")).wait_for(
-            timeout=30000
-        )
+        # The guide names the height rather than counting a finding.
+        guide.get_by_text("Next: Give the plaster height of FF").wait_for(timeout=30000)
         assert "Ready" not in guide.inner_text()
 
         # MISSING INFO lines only: item 2 opens by itself, with its one such line.
@@ -3818,6 +3820,143 @@ def test_a_first_project_is_led_to_its_levels_and_heights(server, browser):
         height.fill("3000")
         height.press("Tab")
         guide.get_by_text("Give the plaster height").wait_for(state="detached", timeout=30000)
+        assert errors == []
+    finally:
+        page.close()
+
+
+# What of the edit tables on the page does not fit: each table's name, whether it scrolls sideways,
+# and the texts cut off in its cells (a closed list: its choice).
+_TABLES = """() => {
+  const pen = document.createElement('canvas').getContext('2d');
+  return [...document.querySelectorAll('table.edit')].filter((t) => t.offsetParent).map((t) => {
+    const cut = [...t.querySelectorAll('input:not([type=checkbox]), select')].filter((el) => {
+      const css = getComputedStyle(el);
+      pen.font = css.font;
+      const text = el.matches('select') ? el.selectedOptions[0]?.textContent ?? '' : el.value;
+      const arrow = el.matches('select') ? 18 : 0;
+      const room = el.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
+      return pen.measureText(text).width > room - arrow + 1;
+    }).map((el) => el.value);
+    return {
+      name: t.closest('section.panel').querySelector('h2, h3').textContent,
+      scrolls: t.scrollWidth > t.closest('.table-wrap').clientWidth + 1,
+      cut,
+    };
+  });
+}"""
+
+
+@pytest.mark.parametrize("width", [1280, 1440])
+def test_the_dense_tables_are_readable_on_a_laptop(server, browser, width):
+    """At 1280 and 1440 px no table of the model scrolls sideways or cuts a text off, in the
+    sample project (the rooms' and openings' ids are long, as read from a drawing) and in the
+    sample frame."""
+    import yaml
+
+    sample = _send(server, "/api/samples/project", "POST", {})["id"]
+    frame = _send(server, "/api/projects", "POST", {"name": f"E2E frame {width}"})["id"]
+    model = yaml.safe_load(Path("examples/sample_frame.yaml").read_text(encoding="utf-8"))
+    _send(server, f"/api/projects/{frame}/model", "PUT", model)
+    page, errors = _watched_page(browser)
+    page.set_viewport_size({"width": width, "height": 800})
+    try:
+        for pid, tabs in ((sample, ("rooms", "openings", "walls", "boq")), (frame, ("structure",))):
+            page.goto(f"{server}/#/p/{pid}/{tabs[0]}")
+            # The project before stays open until this one is read: its tabs are not these.
+            page.wait_for_function("(pid) => window.state?.pid === pid", arg=pid)
+            for tab in tabs:
+                open_tab(page, tab)
+                page.locator("table.edit tbody [data-col]").first.wait_for(timeout=30000)
+                found = page.evaluate(_TABLES)
+                assert found and not [t for t in found if t["scrolls"] or t["cut"]], (tab, found)
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_boq_rows_open_what_their_calculator_takes_and_keys_move(server, browser):
+    """The BOQ table: calculators by their names in groups, the fields a calculator takes under
+    More (opened when one is needed, said beside it when set), and Enter, Shift+Enter and the
+    arrows going up and down a column without losing what was typed."""
+    from tests.helpers import item, opening_type
+
+    items = [
+        item("3", "wall_plaster", finish="p"),
+        item("4", "wall_paint", finish="q"),
+        item("5", "brickwork", unit="Cum", material="brick", thickness_mm=[230]),
+        item("6", "not_measured"),
+    ]
+    model = _office_model(items=items, opening_types=[opening_type("D1", "door", 1000, 2100)])
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E BOQ rows"})["id"]
+    body = model.model_dump(mode="json", exclude_defaults=True)
+    _send(server, f"/api/projects/{pid}/model", "PUT", body)
+    page, errors = _watched_page(browser)
+    items = lambda: _api(server, f"/api/projects/{pid}")["model"]["boq_items"]  # noqa: E731
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    try:
+        page.goto(f"{server}/#/p/{pid}/boq")
+        rows = page.locator("table.edit").first.locator("tbody tr:not(.detail)")
+        kinds = rows.locator("select[data-col=calculator]")
+        kinds.first.wait_for(timeout=30000)
+        shown = [kinds.nth(i).evaluate("(s) => s.selectedOptions[0].textContent") for i in range(4)]
+        office = [i["calculator"] for i in items()]
+        at = office.index("wall_plaster")
+        assert "Wall plaster" in shown and "Wall paint" in shown
+        assert kinds.first.locator("optgroup").count() > 3
+
+        # What is set is said without opening the row; nothing needed, nothing open.
+        brick = rows.nth(office.index("brickwork"))
+        assert "Material brick" in brick.locator(".more-said").inner_text()
+        assert "Thickness 230" in brick.locator(".more-said").inner_text()
+        assert page.locator("tr.detail").count() == 0
+
+        # Doors and windows needs Kinds or Tags: its fields open, marked, and stay open.
+        waiting = rows.nth(office.index("not_measured"))
+        waiting.locator("select[data-col=calculator]").select_option("openings")
+        fields = page.locator("tr.detail .details")
+        fields.get_by_label("Kinds").wait_for()
+        assert waiting.locator(".more-button").inner_text().startswith("Fill in")
+        assert "bad" in fields.get_by_label("Tags").get_attribute("class")
+        fields.get_by_label("Kinds").click()
+        page.keyboard.type("Door")
+        page.keyboard.press("Tab")
+        page.keyboard.type("D1")  # typed at once, while the row is drawn again: kept
+        page.keyboard.press("Tab")
+        page.locator(".more-said", has_text="Kinds door").wait_for()
+        page.locator(".more-said", has_text="Tags D1").wait_for()
+        assert "bad" not in (fields.get_by_label("Tags").get_attribute("class") or "")
+        assert waiting.locator(".more-button").inner_text().startswith("More")
+        saved()
+        done = items()[office.index("not_measured")]
+        assert (done["calculator"], done["kinds"], done["tags"]) == ("openings", ["door"], ["D1"])
+
+        # Enter keeps what was typed and goes down the column, Shift+Enter up; so do the arrows.
+        codes = rows.locator("[data-col=code]")
+        codes.nth(at).click()
+        page.keyboard.press("Control+a")
+        page.keyboard.type("1.10")
+        page.keyboard.press("Enter")
+        here = "() => document.activeElement.dataset.col + ' ' + document.activeElement.value"
+        assert page.evaluate(here) == f"code {codes.nth(at + 1).input_value()}"
+        page.keyboard.press("Shift+Enter")
+        assert page.evaluate(here) == "code 1.10"
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowUp")
+        assert page.evaluate(here) == "code 1.10"
+        # A description is one paragraph: Enter leaves it, and adds no line to it.
+        text = rows.nth(at).locator("[data-col=description]")
+        text.fill("Plaster 12 mm thick")
+        text.press("Enter")
+        assert page.evaluate("() => document.activeElement.dataset.col") == "description"
+        saved()
+        stored = items()[at]
+        assert (stored["code"], stored["description"]) == ("1.10", "Plaster 12 mm thick")
         assert errors == []
     finally:
         page.close()

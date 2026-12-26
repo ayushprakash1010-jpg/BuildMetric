@@ -3,7 +3,7 @@
 import { addReviewNote, aiBlocked } from "./ai.js";
 import { api, projectUrl } from "./api.js";
 import { calculatorLabel, calculatorOptions, FINISH_CALCULATORS, isUnmapped, KINDS, TAGGED_CALCULATORS, UNITS } from "./constants.js";
-import { datalist, field, fmt, h, panel, pct, setChildren, table } from "./dom.js";
+import { datalist, field, h, panel, pct, setChildren, table } from "./dom.js";
 import { render } from "./layout.js";
 import { itemLinesPanel } from "./lines.js";
 import { unitOf } from "./clipboard.js";
@@ -202,6 +202,15 @@ export function sheetPicker(r, reread) {
   );
 }
 
+/** The number of a row read from a BOQ file; for a part without one, whose part it is. */
+export function itemNumber(row) {
+  if (row.code) return row.code;
+  return h("span", { class: "err" }, row.part_of ? `part of ${row.part_of}: no number` : "—");
+}
+
+/** The unit of a row read from a BOQ file, or what stands there instead of one. */
+export const unitRead = (row) => row.unit ?? h("span", { class: "err" }, row.unit_text ? `${row.unit_text} ?` : "no unit");
+
 function importPreview(r, reread) {
   const m = state.model;
   const have = new Set(m.boq_items.map((i) => String(i.code)));
@@ -223,26 +232,30 @@ function importPreview(r, reread) {
     render();
   };
   const where = r.sheets.length ? ` on sheet${many ? "s" : ""} ${r.sheets.join(", ")}` : "";
+  // The headings of the file are shown over their items; a project does not keep them.
+  const over = (row, before) => row.heading && row.heading !== before?.heading
+    ? [h("tr", { class: "heading-row" }, h("td", { colspan: many ? 5 : 4 }, row.heading))]
+    : [];
   return h(
     "div",
     {},
     reread ? sheetPicker(r, reread) : null,
     h("p", { class: "notes" }, `${r.rows.length} item(s) found${where}; ${r.skipped_headings} heading line(s) skipped. `, r.notes.join(" ")),
-    h("div", { class: "table-wrap", style: "max-height:40vh" }, table(["", "BOQ no.", "Description", "Unit", ...(many ? ["Sheet, row"] : [])], r.rows.map((row, i) => h(
+    h("div", { class: "table-wrap", style: "max-height:40vh" }, table(["", "BOQ no.", "Description", "Unit", ...(many ? ["Sheet, row"] : [])], r.rows.flatMap((row, i) => [...over(row, r.rows[i - 1]), h(
       "tr",
       {},
       h("td", {}, h("input", { type: "checkbox", checked: ticked.has(i), onchange: (e) => (e.target.checked ? ticked.add(i) : ticked.delete(i)) })),
       h(
         "td",
         {},
-        fmt(row.code),
+        itemNumber(row),
         have.has(String(row.code)) ? h("span", { class: "prov" }, " already in") : null,
         row.clash ? h("span", { class: "warn" }, " number used twice") : null,
       ),
       h("td", {}, row.description),
-      h("td", {}, row.unit ?? h("span", { class: "err" }, `${row.unit_text} ?`)),
+      h("td", {}, unitRead(row)),
       many ? h("td", { class: "muted" }, `${row.sheet}, ${row.row}`) : null,
-    )))),
+    )]))),
     h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: add }, "Add ticked items")),
   );
 }

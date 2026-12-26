@@ -190,3 +190,310 @@ def test_a_title_over_a_list_without_descriptions_is_no_header():
 )
 def test_units_as_rates_are_written(written, unit):
     assert normal_unit(written) == unit
+
+
+# -- parts of an item: the item's own text comes with them -----------------------------------------
+
+
+def read(rows, **kw):
+    return read_boq(book(rows, **kw), "boq.xlsx")
+
+
+def test_the_parts_of_an_e_tender_item_say_what_they_are_parts_of():
+    found = read_boq(book(E_TENDER, TWO_DECIMALS), "BOQ_1.xlsx")
+    assert [(r.code, r.description) for r in found.rows] == [
+        ("1.01", "Earth work in excavation by mechanical means over areas: All kinds of soil"),
+        ("2.01", "Cement plaster of mix 1:6 (1 cement : 6 fine sand): 12 mm thick"),
+        (
+            "2.10",
+            "Cement plaster of mix 1:6 (1 cement : 6 fine sand): 15 mm thick on the rough side",
+        ),
+        ("3", "Mirror polishing"),
+    ]
+    assert [(r.own, r.part_of) for r in found.rows] == [
+        ("All kinds of soil", "1"),
+        ("12 mm thick", "2"),
+        ("15 mm thick on the rough side", "2"),
+        (None, None),
+    ]
+    # The text is in the description: it is no heading as well, and no line was skipped.
+    assert [r.heading for r in found.rows] == [None] * 4
+    assert found.skipped_headings == 0
+    assert (
+        "3 item(s) are parts of an item above them, whose text is put before theirs." in found.notes
+    )
+
+
+def test_parts_of_parts_and_the_heads_of_a_schedule():
+    rows = [
+        HEAD,
+        ["13", "FINISHING", None, None],
+        ["13.1", "12 mm cement plaster of mix :", None, None],
+        ["13.1.1", "1:4 (1 cement : 4 fine sand)", "sqm", 10],
+        ["13.1.2", "1:6 (1 cement : 6 fine sand)", "sqm", 20],
+        ["13.10", "Neat cement punning", "sqm", 30],  # not a part of 13.1
+        ["14", "Sub Head: Repairs to buildings", None, None],
+        ["14.1", "Repairs to plaster", None, None],
+        ["14.1.1", "With cement mortar", None, None],
+        ["14.1.1.1", "1:4", "sqm", 5],
+    ]
+    found = read(rows)
+    assert [(r.code, r.description, r.heading) for r in found.rows] == [
+        ("13.1.1", "12 mm cement plaster of mix: 1:4 (1 cement : 4 fine sand)", "FINISHING"),
+        ("13.1.2", "12 mm cement plaster of mix: 1:6 (1 cement : 6 fine sand)", "FINISHING"),
+        ("13.10", "Neat cement punning", "FINISHING"),
+        (
+            "14.1.1.1",
+            "Repairs to plaster: With cement mortar: 1:4",
+            "Sub Head: Repairs to buildings",
+        ),
+    ]
+    assert found.rows[3].part_of == "14.1.1"
+    assert found.skipped_headings == 2  # the two heads
+
+
+def test_lettered_parts_get_the_number_of_their_item():
+    rows = [
+        HEAD,
+        ["5.1", "Reinforced cement concrete M25 in:", None, None],
+        ["(a)", "Foundations", "cum", 10],
+        ["(b)", "Walls", "cum", 20],
+        ["5.2", "Centering and shuttering for:", None, None],
+        ["a)", "Foundations", "sqm", 30],
+        ["b)", "Slabs:", None, None],
+        ["i)", "Up to 3.5 m high", "sqm", 40],
+        ["ii)", "Above 3.5 m", "sqm", 50],
+        ["c)", "Stairs", "sqm", 60],
+    ]
+    found = read(rows)
+    assert [(r.code, r.description) for r in found.rows] == [
+        ("5.1(a)", "Reinforced cement concrete M25 in: Foundations"),
+        ("5.1(b)", "Reinforced cement concrete M25 in: Walls"),
+        ("5.2(a)", "Centering and shuttering for: Foundations"),
+        ("5.2(b)(i)", "Centering and shuttering for: Slabs: Up to 3.5 m high"),
+        ("5.2(b)(ii)", "Centering and shuttering for: Slabs: Above 3.5 m"),
+        ("5.2(c)", "Centering and shuttering for: Stairs"),
+    ]
+    assert not any(r.clash for r in found.rows)
+
+
+def test_a_description_over_several_rows_is_one_item():
+    rows = [
+        HEAD,
+        ["5.1", "Providing and laying in position specified grade of", None, None],
+        [None, "reinforced cement concrete, excluding the cost of", None, None],
+        [None, "Centering, shuttering, finishing and reinforcement", "cum", 40],
+        ["5.2", "Damp proof course 40 mm thick", "sqm", 8],
+        [None, "with a coat of bitumen over it", None, None],
+        ["5.3", "Curing", "sqm", 9],
+    ]
+    found = read(rows)
+    assert [(r.code, r.description, r.qty) for r in found.rows] == [
+        (
+            "5.1",
+            "Providing and laying in position specified grade of reinforced cement concrete, "
+            "excluding the cost of Centering, shuttering, finishing and reinforcement",
+            D(40),
+        ),
+        ("5.2", "Damp proof course 40 mm thick with a coat of bitumen over it", D(8)),
+        ("5.3", "Curing", D(9)),
+    ]
+    assert found.rows[0].part_of is None
+    assert found.skipped_headings == 0
+
+
+def test_parts_without_numbers_say_whose_they_are():
+    rows = [
+        HEAD,
+        ["7", "Cement plaster 1:6", None, None],
+        [None, "12 mm thick", "sqm", 10],
+        [None, "15 mm thick", "sqm", 20],
+        ["8", "Cement plaster 1:4", None, None],
+        [None, "12 mm thick", "sqm", 30],
+        [None, "15 mm thick", "sqm", 40],
+    ]
+    found = read(rows)
+    assert [(r.code, r.part_of, r.description) for r in found.rows] == [
+        (None, "7", "Cement plaster 1:6: 12 mm thick"),
+        (None, "7", "Cement plaster 1:6: 15 mm thick"),
+        (None, "8", "Cement plaster 1:4: 12 mm thick"),
+        (None, "8", "Cement plaster 1:4: 15 mm thick"),
+    ]
+    assert found.repeats == 0
+
+
+def test_a_list_without_any_numbers_keeps_the_text_above_its_parts():
+    rows = [
+        ["Description", "Unit"],
+        ["Cement plaster 1:6", None],
+        ["12 mm thick", "sqm"],
+        ["Cement plaster 1:4", None],
+        ["12 mm thick", "sqm"],
+    ]
+    found = read(rows)  # the two were one item, the second dropped as a repeat of the first
+    assert [r.description for r in found.rows] == [
+        "Cement plaster 1:6: 12 mm thick",
+        "Cement plaster 1:4: 12 mm thick",
+    ]
+
+
+def test_the_lines_of_a_measurement_sheet_are_not_the_text_of_an_item():
+    rows = [
+        ["Item No.", "Description", "Nos", "Length", "Quantity", "Unit"],
+        ["5.1", "Tile flooring", None, None, None, None],
+        [None, "Room 1", 1, 3.6, 11.52, None],
+        [None, "Room 2", 1, 4.0, 12.8, None],
+        [None, "Total", None, None, 24.32, "Sqm"],
+        ["5.2", "Skirting", None, None, None, "Rmt"],
+        [None, "Same as item 5.1", 1, 4.0, 4.0, "Rmt"],
+    ]
+    found = read(rows)
+    assert [(r.code, r.part_of, r.description) for r in found.rows] == [
+        (None, None, "Total"),
+        ("5.2", None, "Skirting"),
+        (None, None, "Same as item 5.1"),
+    ]
+
+
+def test_an_abstract_that_gives_only_the_parts_words_repeats_the_item():
+    boq = [
+        HEAD,
+        ["13.1", "Cement plaster of mix 1:6", None, None],
+        ["13.1.1", "12 mm thick", "sqm", 10],
+    ]
+    workbook = openpyxl.load_workbook(io.BytesIO(book(boq, name="BOQ")))
+    for title, rows in {"Abstract": [HEAD, boq[2]], "Bill": boq}.items():
+        sheet = workbook.create_sheet(title)
+        for row in rows:
+            sheet.append(row)
+    out = io.BytesIO()
+    workbook.save(out)
+    found = read_boq(out.getvalue(), "boq.xlsx")
+    assert [(r.sheet, r.code) for r in found.rows] == [("BOQ", "13.1.1")]
+    assert found.repeats == 2
+
+
+def test_numbered_lines_that_give_no_item_are_named():
+    rows = [
+        HEAD,
+        ["1", "Kota stone flooring", None, None],  # its unit was forgotten, and its quantity
+        ["2", "Marble flooring", None, 25],  # its unit was forgotten
+        ["3", "Skirting", "rmt", 10],
+        ["4", "EARTH WORK", None, None],
+        ["4.1", "Excavation", "cum", 5],
+    ]
+    found = read(rows)
+    assert [(r.code, r.unit, r.unit_text, r.qty) for r in found.rows] == [
+        ("2", None, None, D(25)),
+        ("3", "Rmt", "rmt", D(10)),
+        ("4.1", "Cum", "cum", D(5)),
+    ]
+    assert "No unit in the file (choose it by hand): item 2." in found.notes
+    assert (
+        "Left out, with neither a unit nor parts below them: item 1. Add them by hand if they are "
+        "items." in found.notes
+    )
+
+
+def codes(rows):
+    return [(r.code, r.description) for r in read(rows).rows]
+
+
+def test_letters_within_letters():
+    rows = [
+        HEAD,
+        ["5.2", "Shuttering for", None, None],
+        ["b)", "Slabs", None, None],
+        ["i)", "Flat", None, None],
+        ["(a)", "Up to 3.5 m", None, None],
+        ["c)", "Stairs", "sqm", 60],
+        ["5.3", "Curing", "sqm", 1],
+        ["a)", "Extra", "sqm", 1],  # below an item, not below a text: whose it is, is not known
+    ]
+    assert codes(rows) == [
+        ("5.2(c)", "Shuttering for: Stairs"),
+        ("5.3", "Curing"),
+        ("a)", "Extra"),
+    ]
+
+
+def test_letters_below_a_text_without_a_number():
+    rows = [
+        HEAD,
+        [None, "Cement plaster in", None, None],
+        ["a)", "Rooms", "sqm", 1],
+        ["b)", "Lobbies", "sqm", 1],
+    ]
+    assert codes(rows) == [("a)", "Cement plaster in: Rooms"), ("b)", "Cement plaster in: Lobbies")]
+
+
+def test_a_note_is_nobodys_item():
+    rows = [
+        HEAD,
+        ["6", "Brick work", None, None],
+        ["6.1", "In foundations", "cum", 1],
+        [None, "Note: the rate is for all heights", None, None],
+        ["6.2", "In walls", "cum", 1],
+        [None, "Note: the rate includes scaffolding", None, None],
+        [None, "Loose line", "cum", 1],
+    ]
+    assert codes(rows) == [
+        ("6.1", "Brick work: In foundations"),
+        ("6.2", "Brick work: In walls"),
+        (None, "Loose line"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "head"),
+    [
+        ("EARTH WORK", True),
+        ("Sub Head: Finishing", True),
+        ("Sub-head No. 4 Concrete", True),
+        ("Part A", True),
+        ("Schedule II - Civil works", True),
+        ("Part replacement of damaged plaster in patches", False),
+        ("Schedule 40 pipes of galvanised iron", False),
+        ("Earth work", False),  # it may say what its parts are: kept
+        ("RCC M25 IN FOUNDATIONS", False),
+    ],
+)
+def test_what_is_a_head_of_the_schedule_and_what_the_text_of_an_item(text, head):
+    rows = [HEAD, ["1", text, None, None], ["1.1", "Part one", "sqm", 1]]
+    row = read(rows).rows[0]
+    assert (row.heading, row.description) == (
+        (text, "Part one") if head else (None, f"{text}: Part one")
+    )
+
+
+def test_in_a_sheet_typed_in_capitals_capitals_say_nothing():
+    rows = [
+        HEAD,
+        ["1", "DAMP PROOF COURSE IN CEMENT CONCRETE", None, None],
+        ["1.1", "40 MM THICK", "sqm", 1],
+        ["1.2", "50 MM THICK", "sqm", 1],
+    ]
+    assert codes(rows) == [
+        ("1.1", "DAMP PROOF COURSE IN CEMENT CONCRETE: 40 MM THICK"),
+        ("1.2", "DAMP PROOF COURSE IN CEMENT CONCRETE: 50 MM THICK"),
+    ]
+
+
+def test_parts_of_one_item_that_are_over_several_rows_themselves():
+    rows = [
+        HEAD,
+        ["13", "Cement plaster", None, None],
+        ["13.1", "12 mm thick of mix 1:6 on the", None, None],
+        [None, "Fair side of walls.", "sqm", 1],
+        ["13.2", "15 mm thick", "sqm", 1],
+    ]
+    found = read(rows)
+    assert [(r.code, r.description, r.own, r.part_of) for r in found.rows] == [
+        (
+            "13.1",
+            "Cement plaster: 12 mm thick of mix 1:6 on the Fair side of walls.",
+            "12 mm thick of mix 1:6 on the Fair side of walls.",
+            "13",
+        ),
+        ("13.2", "Cement plaster: 15 mm thick", "15 mm thick", "13"),
+    ]

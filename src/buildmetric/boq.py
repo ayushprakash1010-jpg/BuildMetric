@@ -3,7 +3,8 @@
 The item list is read for a project's BOQ items: which calculator measures each item is decided
 by a human (optionally from an AI suggestion). Where the sheet has them, each item's quantity,
 rate and amount are read too, exactly as written (for an estimate's agreement): a cell that is
-not a number is kept as text, never guessed, and nothing is computed here.
+not a number is kept as text, never guessed, and nothing is computed here. A part of an item
+("12 mm thick" under "Cement plaster 1:6") is read with the text of its item before its own.
 """
 
 from __future__ import annotations
@@ -53,6 +54,19 @@ _SERIAL = re.compile(r"s\.?\s*no|sl\.?\s*no|serial|^\s*no\.?\s*$", re.I)
 #: of the department's.
 _LINE_COUNT = re.compile(r"item\s*\d+", re.I)
 _MAKE = re.compile(r"\bmake\b|\bbrand\b", re.I)
+#: The number of a part that has only a letter: "(a)", "b)", "ii.".
+_LETTER = re.compile(r"\(?\s*([a-z]|[ivx]{2,5})\s*[).]?", re.I)
+_ROMAN = re.compile(r"[ivx]+", re.I)
+#: A line over a part of the schedule, not the text of an item: "Sub Head: Finishing", "Part A",
+#: and a few words in capitals without a figure ("EARTH WORK").
+_HEAD = re.compile(
+    r"sub\s*-?\s*head\b|(section|schedule|chapter|annexure|part)\s*[-:]?\s*"
+    r"([a-z]|\d{1,3}|[ivx]+)\s*([-:.(\u2013]|$)",
+    re.I,
+)
+_HEAD_WORDS = 8
+_NOTE = re.compile(r"\W*(note|n\.\s*b)\b", re.I)
+_TOTAL = re.compile(r"\W*(grand\s+|sub\s*-?\s*)?total\b", re.I)
 _HEADER_SEARCH_ROWS = 40
 #: Quantity, rate and amount columns ("Qty", "BOQ Qty", "Agreement Quantity", "Rate (Rs.)",
 #: "Amount").
@@ -116,8 +130,13 @@ class BoqRow(BaseModel):
     qty_text: str | None = None
     rate_text: str | None = None
     amount_text: str | None = None
-    #: The heading line (a description without a unit) last met above the item on its sheet.
+    #: The heading line (a description without a unit) last met above the item on its sheet, other
+    #: than the texts put before its own.
     heading: str | None = None
+    #: A part of an item: its own words, which ``description`` has after the text of its item, and
+    #: the number of that item (None when it has none).
+    own: str | None = None
+    part_of: str | None = None
 
 
 class BoqImport(BaseModel):
@@ -163,7 +182,8 @@ def read_boq(
     left_out: list[str] = []
     headings = repeats = 0
     header_found = False
-    by_code: dict[str, str] = {}
+    by_code: dict[str, set[str]] = {}
+    alone: list[str] = []
     descriptions: set[str] = set()
     column_notes: list[str] = []
     figures = False
@@ -177,21 +197,24 @@ def read_boq(
                 left_out.append(sheet)
                 continue
         header_found = True
-        rows, skipped, header = found
+        rows, skipped, header, bare = found
+        alone += bare
         headings += skipped
         figures = figures or any(key in header.read for key in _FIGURES)
         column_notes += header.notes(sheet)
         fresh = 0
         for row in rows:
             key = row.description.casefold()
-            seen = by_code.get(row.code) == key if row.code else key in descriptions
+            # An abstract often gives a part's own words only: the same number says whose it is.
+            words = {key, (row.own or row.description).casefold()}
+            seen = bool(words & by_code.get(row.code, set())) if row.code else key in descriptions
             if seen:
                 repeats += 1
                 continue
             if row.code in by_code:
                 row.clash = True
             elif row.code:
-                by_code[row.code] = key
+                by_code[row.code] = words
             descriptions.add(key)
             out.append(row)
             fresh += 1
@@ -201,7 +224,8 @@ def read_boq(
         if left_out:
             raise ValueError("choose at least one sheet to read the items from")
         raise ValueError("no header row with Description and Unit columns was found on any sheet")
-    notes = _notes(out, sheets, repeats) + column_notes
+    alone = [code for code in alone if code not in by_code]
+    notes = _notes(out, sheets, repeats, alone) + column_notes
     if left_out:
         notes.insert(0, f"Sheets left out by choice: {', '.join(left_out)}.")
     return BoqImport(
@@ -216,7 +240,7 @@ def read_boq(
     )
 
 
-def _notes(rows: list[BoqRow], sheets: list[str], repeats: int) -> list[str]:
+def _notes(rows: list[BoqRow], sheets: list[str], repeats: int, alone: list[str]) -> list[str]:
     notes = []
     if len(sheets) > 1:
         notes.append(f"Items were read from sheets {', '.join(sheets)}.")
@@ -230,6 +254,19 @@ def _notes(rows: list[BoqRow], sheets: list[str], repeats: int) -> list[str]:
         notes.append(
             f"Item number(s) {', '.join(clashes)} appear with different descriptions. Only one "
             "item per number can be added; the later rows start unticked."
+        )
+    parts = sum(1 for r in rows if r.own is not None)
+    if parts:
+        notes.append(
+            f"{parts} item(s) are parts of an item above them, whose text is put before theirs."
+        )
+    unitless = [r.code for r in rows if r.unit_text is None and r.code]
+    if unitless:
+        notes.append(f"No unit in the file (choose it by hand): item {_some(unitless)}.")
+    if alone:
+        notes.append(
+            f"Left out, with neither a unit nor parts below them: item {_some(alone)}. Add them "
+            "by hand if they are items."
         )
     unknown = sorted({r.unit_text for r in rows if r.unit is None and r.unit_text})
     if unknown:
@@ -250,6 +287,10 @@ def _notes(rows: list[BoqRow], sheets: list[str], repeats: int) -> list[str]:
     elif without:
         notes.append("The items have no item numbers; enter them.")
     return notes
+
+
+def _some(codes: list[str]) -> str:
+    return ", ".join(codes[:8]) + (f" and {len(codes) - 8} more" if len(codes) > 8 else "")
 
 
 def read_sheets(data: bytes, filename: str) -> list[tuple[str | None, list[list[Any]]]]:
@@ -363,46 +404,198 @@ def _from_rows(
     sheet: str | None,
     *,
     mode: Literal["agreement", "original"] = "agreement",
-) -> tuple[list[BoqRow], int, _Header] | None:
-    """The item rows below the header, the count of heading lines skipped and the header; None
-    when the sheet has none."""
+) -> tuple[list[BoqRow], int, _Header, list[str]] | None:
+    """The item rows below the header, the count of heading lines skipped, the header, and the
+    numbers of lines that give no item; None when the sheet has no header."""
     header = _find(rows, mode=mode)
     if header is None:
         return None
     columns = header.read
-    out: list[BoqRow] = []
-    headings = 0
-    heading: str | None = None
+    described = [_cell(r, columns["description"]) for r in rows if _cell(r, columns["unit"])]
+    items = _Items(capitals=2 * sum(1 for text in described if text.isupper()) > len(described))
     for index, row in enumerate(rows[header.at + 1 :], start=header.at + 2):
-        description = _cell(row, columns["description"])
+        description = " ".join(_cell(row, columns["description"]).split())
         if not description or _counts_columns(row):
             continue
-        unit_text = _cell(row, columns["unit"])
-        if not unit_text:
-            headings += 1  # sub-head or note line, e.g. "Flooring:"
-            heading = " ".join(description.split())
-            continue
-        figures: dict[str, Any] = {}
-        for key in _FIGURES:
-            if key in columns:
-                figures[key], figures[f"{key}_text"] = _figure(row, columns[key])
+        unit_text = _cell(row, columns["unit"]) or None
         code = _code(row, columns.get("code"))
         if code is not None and isinstance(row[columns["code"]], date | time):
             code = None
             header.dated.append(index)
-        out.append(
+        figures: dict[str, Any] = {}
+        for key in _FIGURES:
+            if key in columns:
+                figures[key], figures[f"{key}_text"] = _figure(row, columns[key])
+        if unit_text is None and not (code and figures.get("qty")):
+            if code is None and _measures(row, columns["description"]):
+                items.line_of_measurement()
+            else:
+                items.text(description, code)
+            continue
+        items.item(
             BoqRow(
                 code=code,
-                description=" ".join(description.split()),
+                description=description,
                 unit=normal_unit(unit_text),
                 unit_text=unit_text,
                 row=index,
                 sheet=sheet,
-                heading=heading,
                 **figures,
             )
         )
-    return out, headings, header
+    items.finish()
+    return items.rows, items.headings, header, items.alone
+
+
+def _measures(row: list[Any], description: int) -> bool:
+    """Whether a row without a number and a unit has figures: a line of measurement."""
+    found = (_figure(row, i)[0] for i in range(len(row)) if i != description)
+    return any(found)
+
+
+@dataclass(eq=False)
+class _Above:
+    """A line of text without a unit: a head of the schedule, or the text of an item whose parts
+    (with their units) come below it."""
+
+    text: str
+    code: str | None
+    head: bool
+    #: A part's letter, when that is all its number is: "b" of 5.2(b).
+    letter: str | None = None
+    parts: list[BoqRow] = field(default_factory=list)
+
+
+class _Items:
+    """The items of a sheet, read line by line, each with the text above it that it is part of.
+
+    A line belongs to the numbered text above it when its own number goes on from that one's
+    (13.4.1 or 13.4(a) from 13.4; never 13.10 from 13.1), or is only a letter. One without a number
+    belongs to the text just above. Whatever else stands above an item is its heading."""
+
+    def __init__(self, capitals: bool) -> None:
+        #: The sheet is typed in capitals: they do not mark its heads.
+        self.capitals = capitals
+        self.rows: list[BoqRow] = []
+        #: Numbered text the lines below may be parts of, each a part of the one before.
+        self.open: list[_Above] = []
+        #: What a line without a number would be a part of; empty after a line that ends it.
+        self.near: list[_Above] = []
+        #: Texts that no item has before its own so far, in order.
+        self.apart: list[_Above] = []
+        self.every: list[_Above] = []
+        #: The item or text on the line above, that a line may go on with.
+        self.last: BoqRow | _Above | None = None
+        self.measured = 0
+        self.of: list[tuple[BoqRow, list[_Above]]] = []
+        #: The numbers of lines that turned out to give no item.
+        self.alone: list[str] = []
+
+    @property
+    def headings(self) -> int:
+        return len(self.apart) + self.measured
+
+    def text(self, text: str, code: str | None) -> None:
+        if code is None and self._goes_on(text):
+            return
+        above = _Above(text, code, self._head(text))
+        if code is not None:
+            above.code, above.letter = self._number(code)
+            self.open.append(above)
+            self.near = list(self.open)
+        else:
+            self.near = [] if above.head or _NOTE.match(text) else [above]
+        self.apart.append(above)
+        self.every.append(above)
+        self.last = above
+
+    def line_of_measurement(self) -> None:
+        self.measured += 1
+        self.near, self.last = [], None
+
+    def item(self, row: BoqRow) -> None:
+        if row.code is None:
+            of = [] if _TOTAL.match(row.description) else self.near
+        else:
+            if _LETTER.fullmatch(row.code) and not self.open:
+                of = self.near
+            else:
+                row.code, _ = self._number(row.code)
+                of, self.near = self.open, []
+        of = [above for above in of if not above.head]
+        for above in of:
+            if not above.parts:
+                self.apart.remove(above)
+            above.parts.append(row)
+        if self.apart:
+            row.heading = self.apart[-1].text
+        if of:
+            self.of.append((row, of))
+        self.rows.append(row)
+        self.last = row
+
+    def finish(self) -> None:
+        """Puts the text of its item before each part, now that every line is read."""
+        for row, of in self.of:
+            item, words = of[-1], row.description
+            if row.code is None and item.code is not None and len(item.parts) == 1:
+                # The one line with a unit under a numbered text: the item, over several rows.
+                row.code, words, of = item.code, f"{item.text} {words}", of[:-1]
+            row.description = ": ".join([*(a.text.rstrip(" .:;,-\u2013\u2014") for a in of), words])
+            if of:
+                row.own, row.part_of = words, of[-1].code
+        self.alone = [
+            a.code for a in self.every if a.code and not a.letter and not a.parts and not a.head
+        ]
+
+    def _number(self, code: str) -> tuple[str, str | None]:
+        """The number of a line, and its letter when that is all it has: then the number of its
+        item goes before it, 5.1(a). Closes the texts it is no part of."""
+        found = _LETTER.fullmatch(code)
+        if found is None or not self.open:
+            while self.open and not _goes_on_from(code, self.open[-1].code or ""):
+                self.open.pop()
+            return code, None
+        letter = found[1]
+        roman = bool(_ROMAN.fullmatch(letter))
+        for n, above in enumerate(self.open):  # b) after a) ends it and what is within it
+            if above.letter is not None and bool(_ROMAN.fullmatch(above.letter)) == roman:
+                del self.open[n:]
+                break
+        return f"{self.open[-1].code}({letter})", letter
+
+    def _head(self, text: str) -> bool:
+        if _HEAD.match(text):
+            return True
+        capitals = text.isupper() and not self.capitals and not re.search(r"\d", text)
+        return capitals and len(text.split()) <= _HEAD_WORDS
+
+    def _goes_on(self, text: str) -> bool:
+        """Whether a line without a number and a unit goes on with the line above it: always
+        below the text of a numbered item, elsewhere only when it starts in lower case."""
+        last = self.last
+        if last is None or _NOTE.match(text) or self._head(text):
+            return False
+        if isinstance(last, _Above) and last.head:
+            return False
+        if (isinstance(last, BoqRow) or last.code is None) and not text[0].islower():
+            return False
+        if isinstance(last, BoqRow):
+            last.description += f" {text}"
+        else:
+            last.text += f" {text}"
+        return True
+
+
+def _goes_on_from(code: str, item: str) -> bool:
+    """Whether ``code`` numbers a part of ``item``: 13.4.1, 13.4(a), 13.4a and 1.01 (of 1), never
+    13.10 of 13.1."""
+    part, whole = (re.sub(r"\s+|[).]+$|^\(", "", c).casefold() for c in (code, item))
+    whole = re.sub(r"^(\d+)\.0+$", r"\1", whole)  # "5.0", the head of 5.1
+    rest = part.removeprefix(whole)
+    if not whole or rest == part or not rest:
+        return False
+    return rest[0] in ".-/(" or rest[0].isalpha() or (whole[-1].isalpha() and rest[0].isdigit())
 
 
 def _find(

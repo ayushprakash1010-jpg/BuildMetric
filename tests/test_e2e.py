@@ -4141,3 +4141,82 @@ def test_the_abstract_of_cost_shows_its_totals(server, browser, width):
         assert errors == []
     finally:
         page.close()
+
+
+def test_an_e_tender_sheet_is_imported_with_the_text_of_its_items(server, browser, tmp_path):
+    """Finding 11: the items of a portal's item-rate sheet came in as item2, item4, ... with
+    "12 mm thick" for a description. They have their numbers and say what they are parts of."""
+    from tests.test_boq_layouts import E_TENDER, TWO_DECIMALS, book
+
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E e-tender"})["id"]
+    boq = tmp_path / "BOQ_1.xlsx"
+    boq.write_bytes(book(E_TENDER, TWO_DECIMALS))
+    page, errors = _watched_page(browser)
+    try:
+        page.goto(f"{server}/#/p/{pid}/boq")
+        importer = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Import items from the BOQ file", exact=True)
+        )
+        importer.locator("input[type=file]").set_input_files(str(boq))
+        importer.get_by_text("4 item(s) found").wait_for()
+        importer.get_by_text("'Item Code / Make' only counts the lines").wait_for()
+        page.get_by_role("button", name="Add ticked items").click()
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+            " && state.model.boq_items.length === 4"
+        )
+        stored = _api(server, f"/api/projects/{pid}")["model"]["boq_items"]
+        assert [(i["code"], i["description"], i["calculator"]) for i in stored] == [
+            (
+                "1.01",
+                "Earth work in excavation by mechanical means over areas: All kinds of soil",
+                "not_measured",
+            ),
+            (
+                "2.01",
+                "Cement plaster of mix 1:6 (1 cement : 6 fine sand): 12 mm thick",
+                "not_measured",
+            ),
+            (
+                "2.10",
+                "Cement plaster of mix 1:6 (1 cement : 6 fine sand): 15 mm thick on the rough side",
+                "not_measured",
+            ),
+            ("3", "Mirror polishing", "not_measured"),
+        ]
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_the_import_preview_shows_headings_and_whose_part_a_line_is(server, browser, tmp_path):
+    from tests.test_boq_layouts import HEAD, book
+
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E parts"})["id"]
+    boq = tmp_path / "parts.xlsx"
+    rows = [
+        HEAD,
+        [None, "FINISHING", None, None],
+        ["7", "Cement plaster 1:6", None, None],
+        [None, "12 mm thick", "sqm", 10],
+        [None, "15 mm thick", "sqm", 20],
+        ["8", "Marble flooring", None, 25],
+    ]
+    boq.write_bytes(book(rows))
+    page, errors = _watched_page(browser)
+    try:
+        page.goto(f"{server}/#/p/{pid}/boq")
+        importer = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Import items from the BOQ file", exact=True)
+        )
+        importer.locator("input[type=file]").set_input_files(str(boq))
+        importer.get_by_text("3 item(s) found").wait_for()
+        assert importer.locator("tr.heading-row").all_inner_texts() == ["FINISHING"]
+        lines = importer.locator("tbody tr:not(.heading-row)")
+        assert "part of 7: no number" in lines.nth(0).inner_text()
+        assert "Cement plaster 1:6: 15 mm thick" in lines.nth(1).inner_text()
+        assert "no unit" in lines.nth(2).inner_text()
+        assert [box.is_checked() for box in lines.locator("input").all()] == [False, False, True]
+        assert errors == []
+    finally:
+        page.close()

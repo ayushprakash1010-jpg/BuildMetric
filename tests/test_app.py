@@ -723,6 +723,8 @@ def test_boq_import_preview(client):
         "rate_text": None,
         "amount_text": None,
         "heading": None,
+        "own": None,  # not a part of an item above it
+        "part_of": None,
     }
     assert response.json()["sheets"] == []  # a CSV has no sheets
     model = client.get(f"/api/projects/{pid}").json()["model"]

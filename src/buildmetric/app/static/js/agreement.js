@@ -4,7 +4,7 @@
 // with them; the Abstract shows the figures the server returns.
 
 import { api, estimateUrl } from "./api.js";
-import { sheetPicker } from "./boq.js";
+import { itemNumber, sheetPicker, unitRead } from "./boq.js";
 import { field, h, panel, setChildren, table } from "./dom.js";
 import {
   addForm, estimateErrorBox, estimateNotice, figureInput, listButtons, missing, replaceEstimate,
@@ -220,9 +220,9 @@ function agreementPreview(r, file, sheets, reread, update) {
       "tr",
       { "data-key": row.key },
       h("td", {}, h("input", { type: "checkbox", checked: ticked.has(row.key), disabled: !row.addable, title: row.why, onchange: (e) => (e.target.checked ? ticked.add(row.key) : ticked.delete(row.key)) })),
-      h("td", {}, row.code || h("span", { class: "err" }, "—"), stateLabel(row.state)),
+      h("td", {}, itemNumber(row), stateLabel(row.state)),
       h("td", {}, row.description),
-      h("td", {}, row.unit ?? h("span", { class: "err" }, `${row.unit_text} ?`)),
+      h("td", {}, unitRead(row)),
       h("td", { class: "num" }, figure(row.qty, row.qty_text, row.state === "update" ? row.current_qty : null)),
       h("td", { class: "num" }, figure(row.rate, row.rate_text, row.state === "update" ? row.current_rate : null)),
       h("td", { class: "num" }, figure(row.amount, row.amount_text)),

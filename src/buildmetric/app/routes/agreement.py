@@ -312,7 +312,9 @@ def _agreement_preview(
         if not row.code:
             state, why = "no_code", "no item number: add the item by hand"
         elif row.unit is None:
-            state, why = "unit_unknown", f"unit '{row.unit_text}' is not one the estimate knows"
+            state, why = "unit_unknown", "no unit in the file: add the item by hand"
+            if row.unit_text:
+                why = f"unit '{row.unit_text}' is not one the estimate knows"
         elif negative:
             state, why = "negative", "; ".join(negative)
         elif current is not None and not update:

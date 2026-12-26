@@ -511,6 +511,15 @@ it is filled in. The line under it (the guide) names the next step.
     you to enter, and the preview names the row. In a model or estimate file you write yourself,
     `code: 9.10` is item 9.10 with or without quotes. Only a number that has lost its last zero
     before BuildMetric reads it (a program that wrote 9.1 for 9.10) cannot be told from 9.1.
+  - A part of an item comes with the text of its item: `13.4.1 | 1:6 | sqm` under `13.4 | 12 mm
+    cement plaster of mix` is read as `12 mm cement plaster of mix: 1:6`. A line is a part of the
+    numbered text above it when its number goes on from that one's (13.4.1 or 1.01, never 13.10
+    from 13.1) or is only a letter: `(a)` under 5.1 becomes 5.1(a). A description written over
+    several rows is one item. Parts without a number say whose they are, and start unticked. Heads
+    of the schedule (`Sub Head: Finishing`, `EARTH WORK`) are shown over their items and are not
+    put in their descriptions.
+  - A numbered line without a unit is never dropped without a word: with a quantity it is listed for
+    you to choose the unit, and one with nothing below it is named above the list.
   - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`, `per sqm`) are recognised; a unit
     such as `100 sqm` is not, because its rate is for a hundred: choose the unit yourself. `MT` (and
     `M.T.`, `tonne`) is read as the metric tonne, as estimates use it, never as metres.

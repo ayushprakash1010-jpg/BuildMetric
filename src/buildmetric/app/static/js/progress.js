@@ -2,7 +2,7 @@
 
 import { isHeading } from "./agreement.js";
 import { api, estimateUrl } from "./api.js";
-import { sheetPicker } from "./boq.js";
+import { itemNumber, sheetPicker, unitRead } from "./boq.js";
 import { field, fmt, h, natural, panel, setChildren, table } from "./dom.js";
 import {
   addForm, DECIMAL_TEXT, estimateErrorBox, estimateNotice, figureText, listButtons, replaceEstimate,
@@ -242,9 +242,9 @@ function originalPreview(r, file, sheets, reread) {
     "tr",
     { "data-key": row.key },
     h("td", {}, h("input", { type: "checkbox", checked: ticked.has(row.key), disabled: !row.addable, title: row.why, onchange: (e) => (e.target.checked ? ticked.add(row.key) : ticked.delete(row.key)) })),
-    h("td", {}, row.code || "—", LABELS[row.state] ? h("span", { class: LABELS[row.state][0] }, LABELS[row.state][1]) : null),
+    h("td", {}, itemNumber(row), LABELS[row.state] ? h("span", { class: LABELS[row.state][0] }, LABELS[row.state][1]) : null),
     h("td", {}, row.description),
-    h("td", {}, row.unit ?? (row.unit_text || "")),
+    h("td", {}, unitRead(row)),
     h("td", { class: "num" }, row.qty ?? (row.qty_text ? `${row.qty_text} ?` : "")),
     h("td", { class: "num" }, row.rate ?? (row.rate_text ? `${row.rate_text} ?` : "")),
     h("td", { class: "num" }, row.amount ?? (row.amount_text ? `${row.amount_text} ?` : "")),

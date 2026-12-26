@@ -485,6 +485,32 @@ def _import(client, eid, **form):
     return client.post(f"/api/estimates/{eid}/boq/import", files=files, data=form)
 
 
+def test_the_agreement_has_the_text_of_the_items_its_lines_are_parts_of(client):
+    eid = _estimate(client, ("A", _project(client, "Block A project", BLOCK_A)))
+    text = (
+        "Item No.,Description,Unit,Qty,Rate\n,FINISHING,,,\n13.4,Cement plaster of mix 1:6,,,\n"
+        "13.4.1,12 mm thick,sqm,100,250\n13.4.2,15 mm thick,sqm,50,290\n14.1,Kota stone,,20,900\n"
+    )
+    url = f"/api/estimates/{eid}/boq/import"
+    preview = client.post(url, files={"file": ("a.csv", text)}).json()["rows"]
+    assert [(r["code"], r["addable"], r["why"]) for r in preview] == [
+        ("13.4.1", True, None),
+        ("13.4.2", True, None),
+        ("14.1", False, "no unit in the file: add the item by hand"),
+    ]
+    done = client.post(url, files={"file": ("a.csv", text)}, data={"apply": "true"}).json()
+    agreement = done["estimate"]["estimate"]["agreement"]
+    assert [r.get("heading") or r["description"] for r in agreement] == [
+        "FINISHING",
+        "Cement plaster of mix 1:6: 12 mm thick",
+        "Cement plaster of mix 1:6: 15 mm thick",
+    ]
+    assert [(r["code"], r["qty"], r["rate"]) for r in agreement[1:]] == [
+        ("13.4.1", "100", "250"),
+        ("13.4.2", "50", "290"),
+    ]
+
+
 def test_a_boq_file_is_previewed_for_the_agreement_without_storing_anything(client):
     a = _project(client, "Block A project", BLOCK_A)
     b = _project(client, "Block B project", BLOCK_B)

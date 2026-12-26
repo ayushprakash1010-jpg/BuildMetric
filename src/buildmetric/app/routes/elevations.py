@@ -160,7 +160,7 @@ def register(app: FastAPI, ctx: Context) -> None:
         # plan finds the face again by those boxes. Only a face created here, or one without
         # evidence, gets the elevation's boxes.
         ev = dict(store.evidence(pid))
-        keep = not created and target["id"] in ev
+        keep = not created and target["id"] in store.places(pid)
         if body.evidence_boxes and keep:
             notes.append(
                 f"Kept the evidence of {target['id']} on the drawing it was read from; the "

@@ -3214,6 +3214,32 @@ def test_a_size_changed_by_hand_shows_in_its_source_and_stays(server, browser):
         page.close()
 
 
+def test_deleting_an_applied_drawing_says_what_it_gave_and_the_check_lists_it(server, browser):
+    """Audit finding 16: the question counts the entries read from the drawing, and once it is
+    deleted the Check tab lists them (they used to lose their places without a word)."""
+    pid = _send(server, "/api/samples/project", "POST", {})["id"]
+    page, errors = _watched_page(browser)
+    try:
+        page.goto(f"{server}/#/p/{pid}/drawings")
+        row = page.locator("table tr", has=page.get_by_role("button", name="Delete"))
+        row.get_by_role("button", name="Delete").click()
+        question = page.locator(".ask")
+        # 29 entries of the floor and the schedule's six types.
+        question.get_by_text("35 entries of the model were read from it (applied to GF)").wait_for()
+        question.get_by_text("upload a revision instead").wait_for()
+        answer(page, yes=False)
+        assert row.count() == 1
+        row.get_by_role("button", name="Delete").click()
+        answer(page)
+        page.wait_for_function("() => window.state.meta.drawings.length === 0")
+        open_tab(page, "check")
+        page.get_by_text("Entries read from").wait_for(timeout=30000)
+        page.get_by_text("29 on GF and 6 type(s)").wait_for()
+        assert errors == []
+    finally:
+        page.close()
+
+
 def test_takeoff_filters_and_jumps_from_issues_and_findings(server, browser):
     """M12a: the Takeoff tab lists lines by status and items by words, and an issue (or a Check
     finding) about a BOQ item opens that item's lines, marked."""

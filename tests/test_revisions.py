@@ -584,7 +584,8 @@ def test_revision_invalid_upload_rolls_back_and_preserves_siblings(client, tmp_p
     assert sib_read.json()["entry"]["spaces"] == 14
 
     # Deleting `did` cleans up its revision archive without breaking `sibling`.
-    assert client.delete(f"/api/projects/{pid}/drawings/{did}").status_code == 204
+    url = f"/api/projects/{pid}/drawings/{did}"
+    assert client.delete(url, params={"confirm": True}).status_code == 204
     blobs = client.app.state.store.blobs
     assert blobs.files(f"projects/{pid}/drawings/revisions/{did}") == []
     assert client.post(f"/api/projects/{pid}/drawings/{sibling}/read").status_code == 200

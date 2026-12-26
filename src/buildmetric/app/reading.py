@@ -147,13 +147,44 @@ def title(entry: dict[str, Any]) -> str:
 def owners(store: Store, pid: str) -> dict[str, str]:
     """Model entry id (or type) -> the drawing of the project it was read from, by the places
     kept with the project. An elevation gives a face its place, never the face: it owns none.
-    An entry that is not here was read from a drawing deleted since, or before places were
-    kept."""
+    An entry that is not here was read from a drawing deleted since (``deleted_drawings`` names
+    it), or before places were kept."""
     drawings = {d["id"] for d in store.meta(pid)["drawings"] if d.get("kind") != "elevation"}
     return {
         entity: at["drawing"]
         for entity, at in store.evidence(pid).items()
         if isinstance(at, dict) and at.get("drawing") in drawings
+    }
+
+
+def shares(model: dict[str, Any], ids: set[str]) -> str:
+    """Of these entries, how many are on each level, and how many are types: "29 on GF, 8 on FF
+    and 6 type(s)"."""
+    on: Counter[str] = Counter()
+    for key in ENTITY_KEYS:
+        for e in model.get(key) or []:
+            if isinstance(e, dict) and str(e.get("id")) in ids:
+                on[str(e.get("level"))] += 1
+    order = {str(lv.get("id")): i for i, lv in enumerate(model.get("levels") or [])}
+    parts = [f"{on[lv]} on {lv}" for lv in sorted(on, key=lambda x: order.get(x, len(order)))]
+    types = sum(
+        1
+        for key in TYPE_KEYS
+        for t in model.get(key) or []
+        if isinstance(t, dict) and str(t.get("tag")) in ids
+    )
+    if types:
+        parts.append(f"{types} type(s)")
+    return " and ".join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
+
+
+def given_by(store: Store, pid: str, did: str) -> set[str]:
+    """The entries (ids, and tags of types) of the model whose place is on this drawing."""
+    ids = entity_ids(store.model(pid))
+    return {
+        entity
+        for entity, at in store.evidence(pid).items()
+        if entity in ids and isinstance(at, dict) and at.get("drawing") == did
     }
 
 
@@ -176,6 +207,8 @@ def needs_asking(store: Store, pid: str, did: str, levels: set[str]) -> bool:
 
 #: Lists whose entries stand on the level a drawing is applied to (columns may stand on another).
 _ON_LEVEL = ("rooms", "openings", "walls", "external_faces", "footings", "frame_beams", "slabs")
+#: Lists of what a drawing places.
+PLACED_KEYS = (*_ON_LEVEL, "columns")
 
 
 def applications(
@@ -194,7 +227,7 @@ def applications(
     if last:
         records[last["level"]] = last
     left: Counter[tuple[str, str]] = Counter()
-    for key in (*_ON_LEVEL, "columns"):
+    for key in PLACED_KEYS:
         for e in model.get(key) or []:
             if isinstance(e, dict) and owner.get(str(e.get("id"))) == entry["id"]:
                 left[("columns" if key == "columns" else "", str(e.get("level")))] += 1
@@ -305,7 +338,7 @@ def apply_drawing(
     # What was applied: the check before issue finds a drawing read again since, on every level.
     placed = {
         e.get("id")
-        for key in (*_ON_LEVEL, "columns")
+        for key in PLACED_KEYS
         for e in draft.model.get(key) or []
         if e.get("id") in draft.evidence
     }

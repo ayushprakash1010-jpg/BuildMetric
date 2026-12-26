@@ -39,11 +39,12 @@ from buildmetric.ai import checks as reading
 from buildmetric.ai.proposals import Doubt, Run
 from buildmetric.app.measure import Measured
 from buildmetric.app.prepare import stale
-from buildmetric.app.reading import applications, owners
+from buildmetric.app.reading import PLACED_KEYS, applications, entity_ids, owners, shares
 from buildmetric.app.reading import title as _title
 from buildmetric.app.review import apply_review
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import normal_unit
+from buildmetric.drawing.draft import DRAWING_PROVENANCE
 from buildmetric.drawing.models import DrawingExtraction, ScheduleRow
 from buildmetric.model.building import FINISH_CALCULATORS
 from buildmetric.model.enums import Severity, Status
@@ -218,6 +219,7 @@ def run_checks(store: Store, pid: str, measured: Measured) -> Checked:
     _takeoff(out, measured, store.review(pid))
     _issue_fixes(out, model)
     _drawings(out, store, pid, model)
+    _drawings_gone(out, store, pid, model)
     _drawn_twice(out, store, pid, model)
     _wall_columns(out, store, pid, model)
     _plausible(out, model)
@@ -386,6 +388,63 @@ def _level_named(model: dict[str, Any], text: str | None) -> str | None:
         in {str(lv["id"]).casefold(), " ".join(str(lv.get("name") or "").split()).casefold()}
     ]
     return found[0] if len(found) == 1 else None
+
+
+def _drawings_gone(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> None:
+    """Entries read from a drawing the project does not have: deleted since, or not recorded
+    (deleted before that was kept, or a model file drafted elsewhere). They are measured as
+    before, but nothing shows where they come from."""
+    ids, deleted = entity_ids(model), store.deleted_drawings(pid)
+    known = {*deleted, *(d["id"] for d in store.meta(pid)["drawings"])}
+    read_from = {
+        entity: at["drawing"]
+        for entity, at in store.evidence(pid).items()
+        if isinstance(at, dict) and at.get("drawing") in known
+    }
+    gone: dict[str, list[str]] = {}
+    for entity, did in read_from.items():
+        if entity in ids and did in deleted:
+            gone.setdefault(did, []).append(entity)
+    unknown = [
+        str(e["id"])
+        for key in PLACED_KEYS
+        for e in model.get(key) or []
+        if isinstance(e, dict)
+        and e.get("id")
+        and e.get("provenance") in DRAWING_PROVENANCE
+        and str(e["id"]) not in read_from
+    ]
+    after = "They are measured as before, but nothing shows their place"
+    for did, entries in gone.items():
+        name = f"{deleted[did]['title']}, deleted on {deleted[did]['at']}"
+        out.add(
+            "check",
+            "DRAWING_DELETED",
+            f"Entries read from {name}: {shares(model, set(entries))}. {after} and they cannot "
+            "be checked against it.",
+            reasons=[
+                "Upload the drawing again and apply it (it replaces them, after asking), or set "
+                "this aside if they were checked."
+            ],
+            targets=entries[:50],
+            basis=[did, *sorted(entries)],
+            tab="drawings",
+        )
+    if unknown:
+        out.add(
+            "check",
+            "DRAWING_NOT_RECORDED",
+            f"Entries read from a drawing, but not from one of this project's: "
+            f"{shares(model, set(unknown))}. {after}.",
+            reasons=[
+                "The drawing was deleted before BuildMetric kept which one it was, or the model "
+                "was drafted outside this project. Upload it and apply it, or set this aside if "
+                "they were checked."
+            ],
+            targets=unknown[:50],
+            basis=sorted(unknown),
+            tab="drawings",
+        )
 
 
 def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> None:

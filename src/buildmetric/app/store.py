@@ -288,6 +288,16 @@ class Store:
     def evidence(self, pid: str) -> dict[str, Any]:
         return self._json(f"{self._project(pid)}/evidence.json", {})
 
+    def places(self, pid: str) -> dict[str, Any]:
+        """The evidence, without that of entries read from a drawing deleted since, which nothing
+        can show."""
+        deleted = self.deleted_drawings(pid)
+        return {
+            entity: at
+            for entity, at in self.evidence(pid).items()
+            if isinstance(at, dict) and at.get("drawing") not in deleted
+        }
+
     def save_evidence(self, pid: str, evidence: dict[str, Any]) -> None:
         self._put_json(f"{self._project(pid)}/evidence.json", evidence)
 
@@ -518,12 +528,22 @@ class Store:
                 return entry
         raise NotFound(f"drawing {did}")
 
-    def delete_drawing(self, pid: str, did: str) -> None:
+    def deleted_drawings(self, pid: str) -> dict[str, dict[str, str]]:
+        """Drawings a person deleted: id -> ``title`` (file and page) and ``at`` (the date). The
+        places of the entries read from them still name them by id."""
+        return self.meta(pid).get("drawings_deleted") or {}
+
+    def delete_drawing(self, pid: str, did: str, *, title: str | None = None) -> None:
+        """``title``: what it is called from now on, where entries of the model were read from it
+        (a drawing a person deletes; none for an upload that could not be read)."""
         meta = self.meta(pid)
         entry = next((d for d in meta["drawings"] if d["id"] == did), None)
         if entry is None:
             raise NotFound(f"drawing {did}")
         meta["drawings"] = [d for d in meta["drawings"] if d["id"] != did]
+        if title is not None:
+            gone = {"title": title, "at": datetime.now().date().isoformat()}
+            meta.setdefault("drawings_deleted", {})[did] = gone
         folder = f"{self._project(pid)}/drawings"
         for suffix in (".json", ".png"):
             self._delete(f"{folder}/{did}{suffix}")

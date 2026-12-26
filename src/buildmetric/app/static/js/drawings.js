@@ -98,8 +98,20 @@ export async function viewDrawings() {
             h("td", { class: "num" }, fmt(d.issues)),
             h("td", {}, fmt(appliedLevels(d).join(", "))),
             h("td", {}, h("button", { class: "small danger", onclick: async () => {
-              if (!(await ask(`Delete ${d.filename} (page ${d.page + 1})? The model is not changed: what was read from it stays, without its place on a drawing${d.level ? ", and applying another drawing to the level then asks to replace it. For a new issue of this drawing, upload a revision instead" : ""}.`, { yes: "Delete", danger: true }))) return;
-              await api("DELETE", projectUrl(`/drawings/${d.id}`));
+              // The entries read from it (evidence lists those in the model only). The server
+              // deletes such a drawing with confirm only: asked here, or refused.
+              const given = Object.values(state.evidence || {}).filter((at) => at.drawing === d.id).length;
+              const levels = appliedLevels(d).join(", ");
+              const question = given
+                ? `${given} entries of the model were read from it${levels ? ` (applied to ${levels})` : ""}. They stay and are measured as before, but nothing shows their place any more and they cannot be checked against the drawing: the Check tab lists them, and applying another drawing to the level asks to replace them. For a new issue of this drawing, upload a revision instead.`
+                : "Nothing in the model was read from it.";
+              if (!(await ask(`Delete ${d.filename} (page ${d.page + 1})? ${question}`, { yes: "Delete", danger: true }))) return;
+              try {
+                await api("DELETE", projectUrl(`/drawings/${d.id}${given ? "?confirm=true" : ""}`));
+              } catch (e) {
+                toastError(e.message);
+                return;
+              }
               await loadProject(state.pid);
               state.evidence = null;
               go("drawings");

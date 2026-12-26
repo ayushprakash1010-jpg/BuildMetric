@@ -245,6 +245,7 @@ def test_the_checker_only_reads():
         "ai_run",
         "baseline",
         "check_seen",
+        "deleted_drawings",
         "evidence",
         "extraction",
         "list_baselines",
@@ -285,7 +286,7 @@ def test_asking_the_copilot_only_reads():
     a route that needs ``project.edit``); the worker keeps only the conversation."""
     tree = ast.parse((PACKAGE / "app" / "copilot.py").read_text(encoding="utf-8"))
     top = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef | ast.FunctionDef)}
-    reads = {"baseline", "evidence", "extraction", "list_baselines", "meta", "model", "ruleset"}
+    reads = {"baseline", "places", "extraction", "list_baselines", "meta", "model", "ruleset"}
     assert _store_calls(top["StoreDesk"]) <= reads, _store_calls(top["StoreDesk"]) - reads
     methods = {n.name: n for n in top["Copilot"].body if isinstance(n, ast.FunctionDef)}
     kept = {"copilot_conversation", "copilot_conversations", "save_copilot_conversation"}

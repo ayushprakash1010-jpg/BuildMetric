@@ -597,7 +597,13 @@ Built:
   - a verification keeps the status and the notes the line had (`review.record`), and
     `apply_review` does not apply it to a NEEDS_REVIEW line with a note not among them (nor one
     recorded without notes, before this): the line stays NEEDS_REVIEW, says so in its notes and
-    counts as lapsed. `fingerprint` is unchanged; a cleared note never ends a verification.
+    counts as lapsed. `fingerprint` is unchanged; a cleared note never ends a verification;
+  - deleting a drawing that gave entries (`reading.given_by`) needs `DELETE ...?confirm=true` (a
+    409 says how many, `reading.shares`; the app's question counts them too). Their evidence stays
+    as it was, naming a drawing kept only in `meta["drawings_deleted"]` (id -> `title`, `at`;
+    `Store.deleted_drawings`): nobody owns them and `Store.places` leaves them out, while the
+    Check tab lists them (`DRAWING_DELETED`; entries of a drawing provenance with no known drawing
+    are `DRAWING_NOT_RECORDED`) and the Trace says "(deleted since)".
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

@@ -11,9 +11,18 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from buildmetric.app.auth import need
-from buildmetric.app.reading import MAX_EDITS, NotAgain, NotApplicable, apply_again, read_drawing
+from buildmetric.app.reading import (
+    MAX_EDITS,
+    NotAgain,
+    NotApplicable,
+    apply_again,
+    given_by,
+    read_drawing,
+    shares,
+)
 from buildmetric.app.reading import apply_drawing as apply_stored_drawing
 from buildmetric.app.reading import entity_ids as _entity_ids
+from buildmetric.app.reading import title as drawing_title
 from buildmetric.app.routes.common import Finite
 from buildmetric.app.routes.context import Context
 from buildmetric.app.store import NotFound, Store
@@ -280,12 +289,21 @@ def register(app: FastAPI, ctx: Context) -> None:
     @app.delete(
         "/api/projects/{pid}/drawings/{did}", status_code=204, dependencies=[need("project.edit")]
     )
-    def delete_drawing(pid: str, did: str) -> Response:
+    def delete_drawing(pid: str, did: str, confirm: bool = False) -> Response:
+        """A drawing that gave entries of the model is deleted with ``confirm`` only."""
         entry = store.drawing_entry(pid, did)
-        store.delete_drawing(pid, did)
-        evidence = {k: v for k, v in store.evidence(pid).items() if v.get("drawing") != did}
-        store.save_evidence(pid, evidence)
-        store.audit(pid, "drawing deleted", entry["filename"])
+        given = shares(store.model(pid), given_by(store, pid, did))
+        if given and not confirm:
+            raise HTTPException(
+                409,
+                f"{drawing_title(entry)} gave entries of the model ({given}). They stay if it is "
+                "deleted, and are measured as before, but nothing shows their place any more and "
+                "they cannot be checked against it. For a new issue of this drawing, upload a "
+                "revision instead.",
+            )
+        store.delete_drawing(pid, did, title=drawing_title(entry))
+        left = [f"stays in the model, read from it: {given}"] if given else []
+        store.audit(pid, "drawing deleted", [entry["filename"], *left])
         return Response(status_code=204)
 
     @app.get("/api/projects/{pid}/drawings/{did}", dependencies=[need("project.read")])
@@ -331,7 +349,7 @@ def register(app: FastAPI, ctx: Context) -> None:
     @app.get("/api/projects/{pid}/evidence", dependencies=[need("project.read")])
     def evidence(pid: str) -> dict[str, Any]:
         ids = _entity_ids(store.model(pid))
-        return {k: v for k, v in store.evidence(pid).items() if k in ids}
+        return {k: v for k, v in store.places(pid).items() if k in ids}
 
 
 # -- helpers --------------------------------------------------------------------------------------

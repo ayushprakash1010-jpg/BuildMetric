@@ -322,7 +322,7 @@ class StoreDesk:
         self.problems = (
             [] if measured.result is not None else (measured.problems or [measured.message])
         )
-        self.evidence: dict[str, Any] = store.evidence(pid)
+        self.evidence: dict[str, Any] = store.places(pid)
         self.rules: RuleSet | None = None
         if measured.result is not None:
             self.rules = measured.result.ruleset

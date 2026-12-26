@@ -48,8 +48,15 @@ def run_takeoff(store: Store, pid: str) -> TakeoffResult:
 def drawing_places(store: Store, pid: str) -> dict[str, str]:
     """Model entity id -> the drawing file and page it was read from, for the Trace sheet."""
     names = {d["id"]: d.get("filename", d["id"]) for d in store.meta(pid)["drawings"]}
+    deleted = store.deleted_drawings(pid)
+
+    def said(at: dict[str, Any]) -> str:
+        if at["drawing"] in deleted:
+            return f"{deleted[at['drawing']]['title']} (deleted since)"
+        return f"{names.get(at['drawing'], at['drawing'])} p.{int(at.get('page', 0)) + 1}"
+
     return {
-        entity: f"{names.get(at['drawing'], at['drawing'])} p.{int(at.get('page', 0)) + 1}"
+        entity: said(at)
         for entity, at in store.evidence(pid).items()
         if isinstance(at, dict) and at.get("drawing")
     }

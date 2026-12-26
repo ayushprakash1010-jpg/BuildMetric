@@ -356,6 +356,12 @@ first, and says what is replaced and what stays.
   applied it) are replaced, after the question names them. A sheet that shows nothing of the
   kind (a schedule) leaves them.
 
+**Delete** on the list of drawings says first how many entries of the model were read from the
+drawing. They stay and are measured as before, but nothing shows their place on a drawing any
+more: the **Check** tab lists them (**Entries read from … deleted on …**) until you upload and
+apply the drawing again or set the finding aside, and the workbook's Trace sheet names the
+drawing with "(deleted since)".
+
 A structural drawing whose schedules give reinforcement also drafts **bar groups** for the
 members on the level (footings, frame beams and slabs on it; columns on the columns' level),
 matched by the footing or column type, or by the **Mark** of a frame beam or slab (`FB1`,
@@ -786,6 +792,8 @@ run each time the tab opens; they cost nothing and send nothing, also with the A
   name, openings without a tag or read twice, room labels standing in no closed space, a doubtful
   scale, footings, columns, beams and slabs without a mark, and a DXF's external references not
   bound;
+- entries read from a drawing that was deleted since, or that the project never had (a model file
+  drafted elsewhere): they are measured, but cannot be checked against their drawing;
 - rooms, footings, columns, beams and slabs of one level read at the same place from two drawings
   (a new issue applied beside the old one): they are measured twice. The two drawings are set over
   one another by the page they share or their grid lines; without those, entries written alike on

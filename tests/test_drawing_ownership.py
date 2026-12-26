@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 
+from buildmetric.app.routes.common import drawing_places
 from buildmetric.app.store import starter_model
 from buildmetric.drawing import DraftConflict, apply_extraction, extract_drawing
 from buildmetric.drawing.draft_structure import apply_structure
@@ -174,11 +175,73 @@ def test_two_wings_are_not_a_floor_drawn_twice(wings):
 # -- entries whose drawing is not known ----------------------------------------------------------
 
 
+def _delete(p, did, **params):
+    return p.client.delete(p.url(f"/drawings/{did}"), params=params)
+
+
+def test_deleting_a_drawing_that_gave_entries_asks_first(sample):
+    evidence = sample.client.get(sample.url("/evidence")).json()
+    r = _delete(sample, sample.did)
+    assert r.status_code == 409
+    said = r.json()["detail"]
+    # The floor's 29 entries (rooms, openings, walls, a face) and the schedule's six types.
+    assert "29 on GF" in said and "6 type(s)" in said and "revision" in said
+    assert sample.client.get(sample.url("/evidence")).json() == evidence  # nothing is deleted
+    assert sample.store.meta(sample.pid)["drawings"]
+
+
+def test_a_drawing_that_gave_nothing_is_deleted_at_once(sample, tmp_path):
+    other = sample.upload(drawing_builder.build_floor_plan(tmp_path / "ff.pdf"))
+    assert _delete(sample, other).status_code == 204
+    assert of(sample.check(), "DRAWING_DELETED") == []
+
+
+def test_entries_of_a_deleted_drawing_are_found_by_the_check(sample, tmp_path):
+    """They are still measured, but nothing shows their place any more: it used to go unsaid."""
+    before, totals = sample.model(), _totals(sample)
+    title = sample.store.drawing_entry(sample.pid, sample.did)["filename"]
+    assert of(sample.check(), "DRAWING_DELETED") == []
+    assert _delete(sample, sample.did, confirm=True).status_code == 204
+    assert sample.model() == before and _totals(sample) == totals
+    (found,) = of(sample.check(), "DRAWING_DELETED")
+    assert found["severity"] == "check"
+    assert found["text"].startswith(f"Entries read from {title}, page 1, deleted on 20")
+    assert ": 29 on GF and 6 type(s). " in found["text"]
+    assert set(found["targets"]) == {
+        *(e["id"] for entries in _on(before).values() for e in entries),
+        *(t["tag"] for t in before["opening_types"]),
+    }
+    # No place on a drawing is offered for them, and the Trace says where they came from.
+    assert sample.client.get(sample.url("/evidence")).json() == {}
+    places = drawing_places(sample.store, sample.pid)
+    assert places[before["rooms"][0]["id"]] == f"{title}, page 1 (deleted since)"
+    # The drawing uploaded and applied again: they have their places back.
+    path = tmp_path / "gf.pdf"
+    path.write_bytes(plan.sample_plan_pdf())
+    assert _apply(sample, sample.upload(path), replace=True).status_code == 200
+    assert of(sample.check(), "DRAWING_DELETED") == []
+
+
+def test_entries_read_from_a_drawing_not_recorded_are_found_by_the_check(sample):
+    """Deleted before that was kept, or a model file drafted elsewhere."""
+    assert of(sample.check(), "DRAWING_NOT_RECORDED") == []
+    sample.store.save_evidence(sample.pid, {})
+    (found,) = of(sample.check(), "DRAWING_NOT_RECORDED")
+    assert found["severity"] == "check" and "project's: 29 on GF. " in found["text"]
+    # Entries typed by hand were read from no drawing.
+    model = sample.model()
+    for entries in _on(model).values():
+        for entry in entries:
+            entry["provenance"] = "USER_INPUT"
+    sample.put(model)
+    assert of(sample.check(), "DRAWING_NOT_RECORDED") == []
+
+
 def test_entries_of_a_deleted_drawing_are_replaced_after_asking(sample, tmp_path):
     """Delete the old issue, upload the new one, apply: the level is not doubled. Values set by
     hand are kept, and the question says whose entries go."""
     before, totals = sample.model(), _totals(sample)
-    assert sample.client.delete(sample.url(f"/drawings/{sample.did}")).status_code == 204
+    assert _delete(sample, sample.did, confirm=True).status_code == 204
     path = tmp_path / "gf-R1.pdf"
     path.write_bytes(plan.sample_plan_pdf())
     new = sample.upload(path)

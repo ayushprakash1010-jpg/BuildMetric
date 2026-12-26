@@ -1,6 +1,7 @@
 """Stored models are YAML: read and written in C where PyYAML has it, and parsed once for all the
 steps of one request (a 300-room model took 2.5 s for each edit, nearly all of it parsing)."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -188,3 +189,14 @@ def test_yaml_that_is_no_model_is_refused_as_yaml():
     for source in ("? [a, b]\n: 1", "a: [1", "{a: 1}: 2", "a: !!python/object:os.system {}"):
         with pytest.raises(yaml.YAMLError):
             yamlio.load(source)
+
+
+def test_yaml_is_read_and_written_in_one_place():
+    """Read otherwise, an item number loses its last zero, and a large model takes seconds."""
+    elsewhere = [
+        path.name
+        for path in (ROOT / "src").rglob("*.py")
+        if path.name != "yamlio.py"
+        and re.search(r"\byaml\.(safe_|full_|unsafe_)?(load|dump)", path.read_text("utf-8"))
+    ]
+    assert elsewhere == []

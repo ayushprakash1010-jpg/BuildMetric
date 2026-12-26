@@ -661,6 +661,38 @@ Built:
     marked; what no pasted column says (level, count, material) is shown as the same for every
     row, so a table's `paste.newRow` must not assume a value a person has not seen; one save with
     a reason, so Undo takes them out. `tests/test_paste_rows.py` (Node);
+- Drafting variants, BOQ files and speed (audit of December 2026, step 4; no rule or calculator
+  changed):
+  - tags (`drawing/patterns.py`): `D-1` and `D1` are one tag (`tag_key`, `written_tag`), shown as the
+    schedule writes it (`as_scheduled`); outside the schedule a hyphenated text is a tag only on a
+    layer named for tags, or with a prefix of the schedule or D, W, V (LAB-2 stays a room name).
+    Compare tags by `tag_key`, never as text;
+  - rows for several (`drawing/groups.py`: `several_tags`): `C1,C4,C9`, `D1 & D2`, `C1 TO C4` are a
+    row each, a cell wrapped over lines is joined; what cannot be split for certain is in the
+    schedule's `unread` (finding, Check code `SCHEDULE_ROWS_NOT_READ`), never dropped;
+  - metres: `scale.calibrate` takes `3.60` and `3.60 m` with the mm dimensions, and says how many
+    were in metres; schedule sizes and sills go through `patterns.parse_length` (mm, metres, feet
+    and inches, to whole mm);
+  - DXF: text in a mirrored or turned block is set upright where CAD shows it (`dxf._readable`,
+    `_restack`); units stated in the header that the dimensions, or the size of the plan, contradict
+    are doubted by name (`extract._units_doubt`, `ScaleEstimate.doubt`, Check code
+    `SCALE_UNITS_DOUBT`) and never changed; `ACAD_TABLE`, `MULTILEADER` and `MLINE` are drawn through
+    ezdxf's `virtual_entities`, what is not drawn is named (`not_drawn`, Check code `DXF_NOT_DRAWN`);
+  - `boq.py`: an item number is what its cell shows (`ShownNumber`: 13.1 shown as "13.10"), never
+    rounded; `_number_column` passes over a column that only counts lines (`item1`) or is empty for
+    the serial number; `_Items` puts the text of an item before its parts (`BoqRow.own`, `part_of`;
+    13.4.1 of 13.4, `(a)` of 5.1 as 5.1(a)), keeps heads as `heading`, and names numbered lines that
+    give no item; old `.xls` files are refused in plain words by their first bytes (no library reads
+    them here). Imported items stay `not_measured`;
+  - `yamlio.py` is the only place that reads or writes YAML (a test fails otherwise): LibYAML where
+    PyYAML has it, and item numbers (`code`, `same_as`, `from_item`, the keys of a bill's
+    `quantities`) as the file writes them: `code: 9.10` is "9.10". `load_stored` parses a stored file
+    once for as long as its bytes are the same and gives each caller a copy; a number that comes as a
+    float (JSON, Python) has lost its last zero already;
+  - speed: `dxf.convert_dxf` sets what it has drawn aside every `_AT_ONCE` lines or texts and writes
+    each to the page once (PyMuPDF appends to one text and reads the page through at every commit:
+    never commit a shape per entity); `tests/test_dxf.py` counts the commits, `tests/test_yamlio.py`
+    how often an edit parses the model. `tests/test_drafting_variants.py`, `tests/test_boq_layouts.py`.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,
@@ -962,6 +994,7 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
   - `static/`: the no-build frontend: `index.html`, `app.css`, the entry `app.js` and its ES
     modules in `js/` (M17). Drawing text is untrusted: insert it as text, never HTML.
 - `src/buildmetric/boq.py`: BOQ import. `src/buildmetric/benchmark.py`: compare with a reference.
+- `src/buildmetric/yamlio.py`: reading and writing YAML (every module goes through it).
 - `src/buildmetric/cli.py`: the `buildmetric` command.
 - `tests/`: synthetic-data tests.
   - `tests/helpers.py` holds the model builders; `tests/frontend.py` reads every script served.

@@ -16,12 +16,13 @@ import { viewDrawings } from "./drawings.js";
 import { viewBlocks, viewEstimateAbstract, viewReadiness } from "./estimates.js";
 import { viewHistory } from "./history.js";
 import { viewHome } from "./home.js";
+import { problemLine } from "./links.js";
 import { viewMaterials } from "./materials.js";
 import { viewMemory } from "./memory.js";
 import { viewOpenings } from "./openings.js";
 import { viewPrepare } from "./prepare.js";
 import { viewProgress } from "./progress.js";
-import { viewProject } from "./project.js";
+import { viewLevels, viewProject } from "./project.js";
 import { viewReinforcement } from "./reinforcement.js";
 import { viewRooms } from "./rooms.js";
 import { go } from "./router.js";
@@ -112,6 +113,7 @@ export function render() {
     project: viewProject,
     drawings: viewDrawings,
     prepare: viewPrepare,
+    levels: viewLevels,
     rooms: viewRooms,
     openings: viewOpenings,
     walls: viewWalls,
@@ -146,9 +148,9 @@ export function renderProblems() {
     box.replaceChildren(
       h(
         "details",
-        {},
+        { open: Boolean(box.querySelector("details")?.open) }, // a save draws the list again: open stays open
         h("summary", {}, `${problems.length} thing(s) not finished in the model: the takeoff measures the rest, and says what it leaves out`),
-        h("ul", {}, problems.map((p) => h("li", {}, p))),
+        h("ul", {}, problems.map((p) => h("li", {}, ...problemLine(p)))),
       ),
     );
   }
@@ -177,6 +179,7 @@ export function renderProjectGuide() {
   // A room with no finish at all is measured by no finish item. A room without one finish (no
   // dado in an office) is often right: the check before issue lists the rooms no item measures.
   const bare = finishItems.length ? rooms.filter((r) => !Object.values(r.finishes || {}).some(Boolean)) : [];
+  const heights = heightsWanted(m);
   const unapplied = drawings.filter((d) => d.kind !== "elevation" && !d.applied);
   // Past the model's own steps, the server's check before issue says what is left (/preflight).
   const ready = state.readiness;
@@ -185,14 +188,17 @@ export function renderProjectGuide() {
   let cls = "guide-step";
   let targets = [];
   if (!drawings.length && !hasEntries) {
-    text = "Next: Upload CAD or PDF drawings";
-    targets = [["drawings", "Open Drawings"]];
+    text = "Next: Upload CAD or PDF drawings (or enter the building by hand, its levels first)";
+    targets = [["drawings", "Open Drawings"], ["levels", "Open Levels & heights"]];
   } else if (drawings.length && !hasEntries) {
     text = "Next: Prepare with AI or apply drawings to levels";
     targets = [["prepare", "Open Prepare (AI)"], ["drawings", "Open Drawings"]];
   } else if (unapplied.length) {
     text = `Next: Apply ${unapplied.length} drawing(s) to level(s)`;
     targets = [["drawings", "Open Drawings"]];
+  } else if (!(m.levels || []).length) {
+    text = "Next: Add the levels (floors): every room, wall and opening belongs to one";
+    targets = [["levels", "Open Levels & heights"]];
   } else if (!boq.length) {
     text = "Next: Import or add BOQ items to measure";
     targets = [["boq", "Open BOQ items"]];
@@ -202,6 +208,9 @@ export function renderProjectGuide() {
   } else if (bare.length) {
     text = `Next: Assign finishes to ${bare.length} room(s) that have none`;
     targets = [["prepare", "Open Prepare (AI)"], ["rooms", "Open Rooms"]];
+  } else if (heights.length) {
+    text = `Next: Give the ${heights.join("; ")}: what is measured by a height waits for it`;
+    targets = [["levels", "Open Levels & heights"]];
   } else if ((state.problems || []).length) {
     text = `Next: Finish the ${state.problems.length} thing(s) listed above (the takeoff leaves them out until then)`;
     targets = [["check", "Open Check"], ["takeoff", "Open Takeoff"]];
@@ -236,4 +245,22 @@ export function renderProjectGuide() {
     h("button", { class: "small", type: "button", onclick: () => go(tab) }, label));
   box.hidden = false;
   box.replaceChildren(h("span", { class: cls }, text), ...actions);
+}
+
+// The levels' heights that something on them is measured by and that are not given anywhere: a
+// plan shows no height, so a level read from a drawing has none until a person gives it.
+function heightsWanted(m) {
+  const items = m.boq_items || [];
+  const uses = (...calcs) => items.some((i) => calcs.includes(i.calculator));
+  const plastered = (r) => ["wall_plaster", "wall_paint"].some((k) => r.finishes?.[k] && uses(k));
+  const out = [];
+  for (const level of m.levels || []) {
+    const on = (list) => (list || []).filter((x) => x.level === level.id);
+    const wanted = [];
+    if (!level.plaster_height_mm && on(m.rooms).some((r) => !r.plaster_height_mm && plastered(r))) wanted.push("plaster");
+    if (!level.brick_height_mm && uses("brickwork") && on(m.walls).some((w) => !w.height_mm)) wanted.push("brick");
+    if (!level.external_height_mm && on(m.external_faces).some((f) => (f.finish || f.paint_finish) && !f.height_mm && !f.steps?.length && !f.gable_only)) wanted.push("external");
+    if (wanted.length) out.push(`${wanted.join(" and ")} height of ${level.id}`);
+  }
+  return out;
 }

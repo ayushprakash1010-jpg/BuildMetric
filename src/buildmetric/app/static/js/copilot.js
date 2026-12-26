@@ -126,7 +126,8 @@ async function openRef(r) {
   await flush();
   if (r.kind === "line") return openLine(r.ref);
   if (r.kind === "item") return openItem(r.ref);
-  if (r.kind === "level" || r.kind === "rule") return go("project");
+  if (r.kind === "level") return go("levels");
+  if (r.kind === "rule") return go("project");
   if (r.kind === "drawing") return go("drawings", r.ref);
   if (r.kind === "shape") return go("drawings", r.drawing);
   if (r.kind === "finding") return go("check");

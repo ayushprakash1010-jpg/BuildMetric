@@ -28,6 +28,8 @@ person or by sharing your screen, asks nothing more. Before anyone else uses it 
 
 The home page starts with **How it works**: the four steps (drawings, model, takeoff and check,
 verify and export). It is open while there is no project or estimate yet, and folded away after.
+Under **New project** it says where your projects are kept, and whether the AI is available: it is
+off for each project until you allow it there.
 
 **Sample data** makes a new copy of BuildMetric's samples on each click, so you can try every
 step before you have a drawing of your own. Every value in them is invented (synthetic), and they
@@ -55,9 +57,9 @@ the top shows the stages; the row under it, the tabs of the stage open:
 |---|---|
 | **1 Drawings** | Drawings |
 | **2 BOQ** | BOQ items, Prepare (AI) |
-| **3 Model** | Rooms, Openings, Walls, Structure, Reinforcement |
+| **3 Model** | Levels & heights, Rooms, Openings, Walls, Structure, Reinforcement |
 | **4 Takeoff & Check** | Takeoff, Check |
-| **More** | Project settings (levels, the rule set, the model file), Changes, History |
+| **More** | Project settings (the rule set, the model file), Changes, History |
 
 **Prepare (AI)** is in the BOQ stage because it reads both what came before it, the drawings and
 the BOQ, and what it proposes is then reviewed in the Model stage. A stage's link opens the tab of
@@ -387,9 +389,10 @@ leaves the bar groups as they are.
 
 ## 4. Fill in what the drawing does not say
 
-The banner at the top lists what is still missing.
+The banner at the top lists what is still missing, in words, each with an **Open** button to where
+it is filled in. The line under it (the guide) names the next step.
 
-- **Project**: for each level, set the plaster height, brick height, **external height** (for
+- **Levels & heights**: for each level, set the plaster height, brick height, **external height** (for
   outside wall faces), and **storey height** (default height for columns).
 - **Structure**: review **Footing types (schedule)**, **Footings** (`excavation_depth_mm`),
   **Column types (schedule)**, **Columns**, **Frame beams**, **Slabs**, **Staircases** (with

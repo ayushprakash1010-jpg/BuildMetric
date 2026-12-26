@@ -40,6 +40,7 @@ from buildmetric.app.routes.common import estimate_projects
 from buildmetric.app.routes.context import Context
 from buildmetric.app.routes.settings import HOSTED_SETTINGS
 from buildmetric.app.store import NotFound, Store
+from buildmetric.inputs import plain_message
 from buildmetric.model.migrations import SchemaVersionError
 
 __all__ = [
@@ -339,7 +340,9 @@ def create_app(
     @app.exception_handler(RequestValidationError)
     def _invalid(_: Request, exc: RequestValidationError) -> JSONResponse:
         # Without the input echoed back: a NaN in it cannot be written as JSON.
-        detail = [{"loc": e["loc"], "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
+        detail = [
+            {"loc": e["loc"], "msg": plain_message(e), "type": e["type"]} for e in exc.errors()
+        ]
         return JSONResponse({"detail": detail}, status_code=422)
 
     ctx = Context(

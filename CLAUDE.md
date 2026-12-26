@@ -425,11 +425,11 @@ Built:
     person has to decide, `needs_asking`), also `ApplyDrawing.again` for Prepare's **Accept and
     apply to <level>**.
 - UX simplification, feedback and undo (M13; no route but `?undo=` added, nothing measured):
-  - the project's 13 tabs in four stages and More (`STAGES` in `js/constants.js`,
+  - the project's 14 tabs in four stages and More (`STAGES` in `js/constants.js`,
     `#tabs a[data-stage]` and `#subtabs a[data-tab]` in `index.html`;
     `tests/test_frontend_m13.py` keeps them alike):
-    Drawings; BOQ (BOQ items, Prepare (AI)); Model (Rooms, Openings, Walls, Structure,
-    Reinforcement); Takeoff & Check; More (Project settings, Changes, History). `#/p/<id>/<tab>`
+    Drawings; BOQ (BOQ items, Prepare (AI)); Model (Levels & heights, Rooms, Openings,
+    Walls, Structure, Reinforcement); Takeoff & Check; More (Project settings, Changes, History). `#/p/<id>/<tab>`
     addresses are unchanged; a stage link opens its tab last open (`state.stageTab`); the
     browser tests open tabs with `test_e2e.open_tab`;
   - no `alert()`, `confirm()` or `prompt()` (a test fails on one): `toast(message, kind)` and
@@ -634,6 +634,14 @@ Built:
     is none, another schema. The command line stays strict. A new list of the model needs a name
     in `partial._NAMES` and its calculators in `takeoff/unfinished.py`; `tests/test_unfinished.py`
     blanks every field of the examples and fails on a changed total that says CALCULATED.
+- First steps and dense tables (audit of December 2026, step 3; nothing measured changed):
+  - no validator's words reach a person: `inputs.plain_message` words every kind of error ("not
+    filled in", "must be a whole number, not '3.2m'"), `describe_errors` keeps the place in front
+    (`rooms[1] R2 > name: ...`), which the banner shows as "Room 2 (R2), name: ..." with an **Open**
+    button (`links.js:problemLine`); `tests/test_plain_words.py` blanks and mistypes every field;
+  - levels have their own tab (**Levels & heights**, first in the Model stage); the guide asks for a
+    height only when something is measured by it (`layout.js:heightsWanted`). The home page says
+    where the projects are kept (`/api/info` `kept`: `here` | `hosted`) and what the AI is sent;
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

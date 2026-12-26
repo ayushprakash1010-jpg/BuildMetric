@@ -51,6 +51,7 @@ STAGE_OF = {
     "drawings": "drawings",
     "boq": "boq",
     "prepare": "boq",
+    "levels": "model",
     "rooms": "model",
     "openings": "model",
     "walls": "model",
@@ -260,11 +261,12 @@ def test_journey(server, browser, tmp_path):
     page.get_by_text("room group(s) from").wait_for(timeout=30000)
 
     # -- levels and the rule set ------------------------------------------------------------
-    open_tab(page, "project")
+    open_tab(page, "levels")
     gf = panel("Levels").locator("tbody tr").first
     for column, value in ((1, "Ground floor"), (2, "3000"), (3, "2800")):
         gf.locator("td").nth(column).locator("input").fill(value)
         gf.locator("td").nth(column).locator("input").press("Tab")
+    open_tab(page, "project")
     rules = panel("Measurement rules")
     rules.get_by_text("DRAFT_UNCONFIRMED").first.wait_for()
     assert not re.search(r"(?m)^\s*null\s*$", rules.inner_text())
@@ -517,8 +519,8 @@ def test_structural_journey(server, browser, tmp_path):
     panel("Use in the model").get_by_role("button", name="Apply to model").click()
     panel("Use in the model").get_by_text("Footing F1 is sloped").wait_for(timeout=30000)
 
-    # Set storey height on FDN and add GF level in Project tab.
-    open_tab(page, "project")
+    # Set storey height on FDN and add GF level on the Levels & heights tab.
+    open_tab(page, "levels")
     levels = panel("Levels")
     fdn_row = levels.locator("table.edit tbody tr").first
     fdn_row.locator("td").nth(5).locator("input").fill("1200")
@@ -614,7 +616,7 @@ def test_framing_journey(server, browser, tmp_path):
     page.get_by_text("Upload a vector PDF").wait_for()
 
     # Add GF and FF levels with storey heights before applying the FF framing plan.
-    open_tab(page, "project")
+    open_tab(page, "levels")
     levels = panel("Levels")
     levels.get_by_role("button", name="Add level").click()
     gf_row = levels.locator("table.edit tbody tr").nth(0)
@@ -755,7 +757,7 @@ def test_reinforcement_journey(server, browser, tmp_path):
     use.get_by_text("Footing F1 is sloped").wait_for(timeout=30000)
 
     # FDN's storey height (the columns' height) and F1's sloped top complete the members.
-    open_tab(page, "project")
+    open_tab(page, "levels")
     fdn = panel("Levels").locator("table.edit tbody tr").first
     fdn.locator("td").nth(5).locator("input").fill("1200")
     fdn.locator("td").nth(5).locator("input").press("Tab")
@@ -2300,7 +2302,7 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         new_proj.locator("input").first.fill("Live Reactivity Check")
         new_proj.get_by_role("button", name="Create", exact=True).click()
         page.locator("#tabs a[data-stage=more]").wait_for(timeout=30000)
-        open_tab(page, "project")
+        open_tab(page, "levels")
         page.get_by_role("button", name="Add level", exact=True).click()
 
         # Rooms: adding a room immediately populates Extra lines for a room on the same tab.
@@ -2328,7 +2330,7 @@ def test_dependent_panels_live_refresh_and_static_no_cache(browser, server):
         assert "1 step(s)" in faces_panel.inner_text()
 
         # Structure: 2nd level for Repeat columns; verify checkbox & Staircase Parts.
-        open_tab(page, "project")
+        open_tab(page, "levels")
         page.get_by_role("button", name="Add level", exact=True).click()
         open_tab(page, "structure")
         assert not re.search(r"(?m)^\s*null\s*$", page.locator("#main").inner_text())
@@ -3756,6 +3758,66 @@ def test_a_blank_wall_row_does_not_stop_the_takeoff(server, browser):
         issue.get_by_role("button").first.click()
         page.wait_for_function("() => location.hash.endsWith('/walls')")
         page.locator("tr.focus input").first.wait_for()
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_a_first_project_is_led_to_its_levels_and_heights(server, browser):
+    """A new project says in plain words what to add and where; levels and their heights have a
+    tab of their own in the Model stage; the guide asks for a height only when something waits
+    for it; the home page says what stays on this computer as it is, with the AI and without."""
+    from tests.helpers import item, room
+
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E first steps"})["id"]
+    page, errors = _watched_page(browser)
+    guide = page.locator("#project-guide")
+    problems = page.locator("#problems")
+    try:
+        # The AI can be allowed on this server: not everything stays here, and the page says so.
+        page.goto(server)
+        kept = page.locator("p[data-kept=here]")
+        kept.get_by_text("Projects are kept on this computer.").wait_for(timeout=30000)
+        assert "are sent to Google's Gemini when someone presses an AI button" in kept.inner_text()
+
+        page.goto(f"{server}/#/p/{pid}/rooms")
+        page.locator(".levels-first").get_by_text("No level (floor) yet").wait_for(timeout=30000)
+        problems.locator("summary").click()
+        said = problems.inner_text()
+        assert "Levels: add at least one level (floor), with its id and name" in said
+        assert "BOQ items: add at least one BOQ item" in said
+        assert "validation" not in said and "[0]" not in said
+        problems.locator("li", has_text="Levels").get_by_role("button", name="Open").click()
+        page.wait_for_function("() => location.hash.endsWith('/levels')")
+        assert page.locator("#subtabs a[data-tab=levels]").inner_text() == "Levels & heights"
+        page.get_by_role("button", name="Add level", exact=True).click()
+        row = page.locator("table.edit tbody tr").first
+        row.locator("td").nth(0).locator("input").fill("GF")
+        row.locator("td").nth(0).locator("input").press("Tab")
+        problems.locator("li", has_text="Level 1 (GF), name: not filled in").wait_for()
+        row.locator("td").nth(1).locator("input").fill("Ground floor")
+        row.locator("td").nth(1).locator("input").press("Tab")
+        problems.locator("li", has_text="Level 1").wait_for(state="detached")
+
+        # Flooring needs no height: the guide does not ask for one. Wall plaster does.
+        model = _api(server, f"/api/projects/{pid}")["model"]
+        model["rooms"] = [room("R1", 3600, 3200, finishes={"flooring": "vit"})]
+        model["boq_items"] = [item("1", "flooring", finish="vit")]
+        _send(server, f"/api/projects/{pid}/model", "PUT", model)
+        page.reload()
+        guide.locator("span").first.wait_for(timeout=30000)
+        assert "height of GF" not in guide.inner_text()
+        model["rooms"][0]["finishes"]["wall_plaster"] = "p"
+        model["boq_items"].append(item("2", "wall_plaster", finish="p"))
+        _send(server, f"/api/projects/{pid}/model", "PUT", model)
+        page.goto(f"{server}/#/p/{pid}/takeoff")
+        page.reload()
+        guide.get_by_text("Next: Give the plaster height of GF").wait_for(timeout=30000)
+        guide.get_by_role("button", name="Open Levels & heights").click()
+        height = page.locator("table.edit tbody tr").first.locator("td").nth(2).locator("input")
+        height.fill("3000")
+        height.press("Tab")
+        guide.get_by_text("Give the plaster height").wait_for(state="detached", timeout=30000)
         assert errors == []
     finally:
         page.close()

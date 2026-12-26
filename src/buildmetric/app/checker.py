@@ -85,7 +85,7 @@ _ENTRY = {
 }
 #: The part of the model a problem is about -> the tab that shows it.
 _TABS = {
-    "levels": "project",
+    "levels": "levels",
     "rooms": "rooms",
     "beams": "rooms",
     "openings": "openings",
@@ -104,7 +104,8 @@ _TABS = {
     "lintels": "structure",
     "bar_groups": "reinforcement",
 }
-_PROBLEM = re.compile(r"^(?P<key>[a-z_]+)\[\d+\](?: (?P<id>[^\s>:]+))?")
+#: "rooms[3] R4 > name: ...", or of a whole list "levels: ...".
+_PROBLEM = re.compile(r"^(?P<key>[a-z_]+)(?:\[\d+\](?: (?P<id>[^\s>:]+))?|(?=:))")
 #: Problems of an incomplete model listed one by one; the rest are counted.
 MAX_PROBLEMS = 40
 #: Entries named in one finding's text; the rest are counted.
@@ -1081,7 +1082,7 @@ def _plausible(out: Checked, model: dict[str, Any]) -> None:
                     f"{_ENTRY[key]} {name}: {words} {value} mm is unlikely ({low}-{high} mm is "
                     "usual): a slip of the keyboard?",
                     targets=[name],
-                    tab=None if key != "levels" else "project",
+                    tab=None if key != "levels" else "levels",
                 )
     levels = {str(lv.get("id")): lv for lv in model.get("levels") or [] if isinstance(lv, dict)}
     for room in model.get("rooms") or []:

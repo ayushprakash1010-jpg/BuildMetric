@@ -42,6 +42,7 @@ from buildmetric.app.reading import applied_levels
 from buildmetric.app.store import NotFound, Store
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.geometry.models import TagOpening
+from buildmetric.inputs import plain_message
 from buildmetric.model import building, notes
 from buildmetric.model.enums import LineForm
 from buildmetric.model.results import MeasurementLine
@@ -102,7 +103,7 @@ _WORDS: dict[str, str] = {
     "boq_items": "Item",
 }
 _TABS = {
-    "levels": "project",
+    "levels": "levels",
     "opening_types": "openings",
     "rooms": "rooms",
     "openings": "openings",
@@ -1203,8 +1204,7 @@ def _plural(collection: str) -> str:
 
 def _first(exc: Exception) -> str:
     if isinstance(exc, ValidationError):
-        err = exc.errors()[0]
-        return str(err.get("msg", "not valid"))
+        return plain_message(exc.errors()[0])
     return str(exc)
 
 

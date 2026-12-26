@@ -2,7 +2,7 @@
 
 import { KINDS } from "./constants.js";
 import { datalist, h, panel } from "./dom.js";
-import { evidence, evidenceButton } from "./links.js";
+import { evidence, evidenceButton, levelsFirst } from "./links.js";
 import { state } from "./state.js";
 import { editTable, finishKeys, levelOptions, noteCol, provCol } from "./tables.js";
 
@@ -48,6 +48,7 @@ export async function viewOpenings() {
     panel(
       "Openings",
       h("p", { class: "hint" }, "Count openings of one type that connect the same rooms. Room 1 and Room 2 are the rooms on either side (one room for an external wall). Wall thickness is needed for door sills and jambs when no host wall is given. Split a row to assign different rooms."),
+      levelsFirst(),
       datalist("fin-floor-op", finishKeys("flooring")),
       editTable(m.openings, [
         evidenceButton((o) => o.id),

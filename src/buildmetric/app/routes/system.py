@@ -45,6 +45,9 @@ def register(app: FastAPI, ctx: Context) -> None:
             "profiles": list_profiles(),
             "layer_roles": list(ROLES),
             "max_upload_mb": upload_mb,
+            # Where the projects are: in the data folder of the computer that runs BuildMetric, or
+            # on hosted stores.
+            "kept": "hosted" if ctx.on_hosted else "here",
             "ai_enabled": ai_on,
             "ai_tier": ctx.tier(),  # the owner's statement of the key's plan, as Settings shows it
         }

@@ -6,7 +6,7 @@ import { ROOM_CALCULATORS } from "./constants.js";
 import { datalist, field, h, natural, panel, pct, setChildren, table } from "./dom.js";
 import { render } from "./layout.js";
 import { roomLinesPanel } from "./lines.js";
-import { evidence, evidenceButton } from "./links.js";
+import { evidence, evidenceButton, heightsLink, levelsFirst } from "./links.js";
 import { toast, toastError } from "./messages.js";
 import { reloadProject } from "./router.js";
 import { changed, flush, saveWithReason } from "./saving.js";
@@ -56,7 +56,8 @@ export async function viewRooms() {
   return [
     panel(
       "Rooms",
-      h("p", { class: "hint" }, "One row per group of identical rooms (Count). Finishes link a room to BOQ items: a room with flooring = vitrified is measured by the flooring item whose finish is vitrified. A room with no finishes is not measured. ◎ shows where the room was read."),
+      h("p", { class: "hint" }, "One row per group of identical rooms (Count). Finishes link a room to BOQ items: a room with flooring = vitrified is measured by the flooring item whose finish is vitrified. A room with no finishes is not measured. ◎ shows where the room was read. The height of its walls is the level's plaster height (", heightsLink(), ") unless Plaster ht says otherwise."),
+      levelsFirst(),
       ROOM_CALCULATORS.map((c) => datalist(`fin-${c}`, finishKeys(c))),
       editTable(m.rooms, [
         evidenceButton((r) => r.id),

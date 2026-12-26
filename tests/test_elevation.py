@@ -286,6 +286,14 @@ def test_elevation_proposals_only_and_explicit_apply_endpoint(tmp_path):
     ]
     refused = client.post(url, json={"level": "GF", "gables": two, "gable_only": True})
     assert refused.status_code == 400 and "different bases" in refused.json()["detail"]
+    # Onto a face still unfinished: refused in words (it was an error of the server).
+    kept = client.get(f"/api/projects/{pid}").json()["model"]
+    blank = {**kept["external_faces"][0], "id": "GF-X9", "description": None}
+    unfinished = {**kept, "external_faces": [*kept["external_faces"], blank]}
+    client.put(f"/api/projects/{pid}/model", json=unfinished)
+    onto = client.post(url, json={"level": "GF", "target_face_id": "GF-X9", "height_mm": 3000})
+    assert (onto.status_code, onto.json()["detail"]) == (422, "description: not filled in")
+    client.put(f"/api/projects/{pid}/model", json=kept)
     # Reading a plan of GF again replaces what was read from drawings, never this face.
     from buildmetric.drawing import apply_extraction
     from tests.test_revisions import _arch_extraction, _space

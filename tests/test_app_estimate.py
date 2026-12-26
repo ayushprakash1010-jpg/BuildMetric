@@ -269,8 +269,8 @@ def test_an_estimate_is_stored_only_when_valid(client, tmp_path):
     assert refused(body({"id": "X", "name": "X", "project": "no-such-project"})) == [
         "block X: project no-such-project not found"
     ]
-    assert refused(body()) == ["blocks: List should have at least 1 item after validation, not 0"]
-    assert any("Extra inputs" in p for p in refused({**body(one), "rates": {}}))
+    assert refused(body()) == ["blocks: add at least one block"]
+    assert any("not a field BuildMetric knows" in p for p in refused({**body(one), "rates": {}}))
     colon = refused(body({**one, "id": "A:1"}))
     assert colon[0].endswith("Excel does not allow them in sheet names")
     assert client.get("/api/estimates").json() == []  # nothing was stored

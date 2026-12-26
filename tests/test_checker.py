@@ -193,7 +193,12 @@ def test_an_incomplete_model_must_be_fixed_and_says_what_was_not_checked(good):
     view = good.check()
     blocking = [f for f in view["findings"] if f["severity"] == "block"]
     assert {f["code"] for f in blocking} == {"MODEL_INCOMPLETE"}
-    assert any(f["text"].startswith("levels") and f["tab"] == "project" for f in blocking)
+    assert any(f["text"].startswith("levels") and f["tab"] == "levels" for f in blocking)
+    good.put({**model, "boq_items": []})
+    blocking = [f for f in good.check()["findings"] if f["severity"] == "block"]
+    assert {f["tab"] for f in blocking} >= {"levels", "boq"}
+    good.put(model)
+    blocking = [f for f in good.check()["findings"] if f["severity"] == "block"]
     assert any("the takeoff cannot run" in x for x in view["not_checked"])
     # A finding that must be fixed is not set aside.
     r = good.seen(blocking)

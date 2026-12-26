@@ -148,7 +148,7 @@ def register(app: FastAPI, ctx: Context) -> None:
         try:
             ExternalFace.model_validate(target)
         except ValidationError as exc:
-            raise HTTPException(422, describe_errors(exc)) from exc
+            raise HTTPException(422, "; ".join(describe_errors(exc, target))) from exc
 
         if body.set_level_external_height_mm is not None:
             levels[body.level]["external_height_mm"] = body.set_level_external_height_mm

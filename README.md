@@ -48,7 +48,8 @@ corrects; nothing uncertain is silently marked as verified.
   rule set (by name and date); an edited rule set has its own name. Then run the takeoff,
   verify lines, and download the workbook (with a Trace sheet: what each line was measured
   from) and a marked-up drawing (each room, wall and opening labelled with its line Refs).
-  Every change is kept in the project history. Everything stays on your computer.
+  Every change is kept in the project history. Everything stays on your computer unless you
+  allow the optional AI helper for a project.
 - **Optional AI helper** (Google Gemini, your own key; the free tier is enough). **Prepare
   project** proposes what the reader left open: room names, door and window tags, schedule rows,
   heights from the notes, the calculator of each BOQ item, and which other pages of a PDF to add.

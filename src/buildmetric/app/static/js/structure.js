@@ -119,7 +119,7 @@ export async function viewStructure() {
     ),
     panel(
       "Columns",
-      h("p", { class: "hint" }, "Height defaults to the level's Storey height (Project tab). Slab thickness is subtracted when concrete.column_height is to_slab_soffit."),
+      h("p", { class: "hint" }, "Height defaults to the level's Storey height (Levels & heights tab). Slab thickness is subtracted when concrete.column_height is to_slab_soffit."),
       editTable(m.columns, [
         evidenceButton((c) => c.id),
         { label: "Id", key: "id", required: true, width: 110 },

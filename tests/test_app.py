@@ -251,7 +251,7 @@ def test_model_yaml_round_trip(client):
         files={"file": ("m.yaml", b"project: {name_of_work: A, building: B}\nlevels: []\n")},
     )
     assert upload.status_code == 200
-    assert "boq_items: Field required" in upload.json()["problems"]
+    assert "boq_items: add at least one BOQ item" in upload.json()["problems"]
     bad = client.post(
         f"/api/projects/{pid}/model.yaml", files={"file": ("m.yaml", b"- just a list")}
     )

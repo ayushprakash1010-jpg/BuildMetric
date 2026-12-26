@@ -97,6 +97,9 @@ button, .button {
 button.primary, .button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 button.danger { color: var(--bad); }
 button.small { padding: 2px 8px; font-size: 12px; }
+button.linklike { padding: 0; border: 0; background: none; color: var(--accent); text-decoration: underline; }
+.problems li button.small { margin-left: 8px; padding: 0 6px; font-size: 11px; }
+ul.heights { color: var(--muted); padding-left: 18px; max-width: 80ch; }
 button:disabled { opacity: .5; cursor: default; }
 input, select, textarea { font: inherit; padding: 5px 6px; border: 1px solid var(--line); border-radius: 4px; background: #fff; }
 label.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }

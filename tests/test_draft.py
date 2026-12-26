@@ -54,8 +54,8 @@ def test_draft_entries(plan):
 def test_unknowns_stay_unknown_so_validation_fails_loudly(plan):
     model = apply_extraction(starter_model("Synthetic"), plan, "GF").model
     _, problems = validate_model_data(model)
-    assert "rooms[0] GF-UNNAMED-2600x2100 > name: Input should be a valid string" in problems
-    assert "boq_items: List should have at least 1 item after validation, not 0" in problems
+    assert "rooms[0] GF-UNNAMED-2600x2100 > name: not filled in" in problems
+    assert "boq_items: add at least one BOQ item" in problems
 
 
 def test_reapplying_needs_confirmation_and_keeps_user_entries(plan):

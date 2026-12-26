@@ -3,6 +3,7 @@
 import { allowed, api, signInRequired } from "./api.js";
 import { field, h, panel } from "./dom.js";
 import { toastError } from "./messages.js";
+import { state } from "./state.js";
 
 export async function viewHome() {
   const [projects, estimates, consultants] = await Promise.all([api("GET", "/api/projects"), api("GET", "/api/estimates"), api("GET", "/api/memory")]);
@@ -22,7 +23,8 @@ export async function viewHome() {
     allowed("project.create")
       ? panel(
           "New project",
-          h("p", { class: "hint" }, signInRequired() ? "Upload the floor plans (PDF exported from CAD, or DXF), check what was read, fill in what the drawing does not say, then run the takeoff. You and the owners can open the projects you create." : "Everything stays on this computer. Upload the floor plans (PDF exported from CAD, or DXF), check what was read, fill in what the drawing does not say, then run the takeoff."),
+          h("p", { class: "hint" }, `Upload the floor plans (PDF exported from CAD, or DXF), check what was read, fill in what the drawing does not say, then run the takeoff.${signInRequired() ? " You and the owners can open the projects you create." : ""}`),
+          h("p", { class: "hint", "data-kept": state.info?.kept || "" }, whereKept()),
           h("div", { class: "row" }, field("Name of work", name), field("Building", building), h("button", { class: "primary", onclick: create }, "Create")),
         )
       : null,
@@ -52,6 +54,18 @@ export async function viewHome() {
         : h("p", { class: "muted" }, "Nothing remembered yet: on a checked project's Prepare tab, open \"Remember from this project\"."),
     ),
   ];
+}
+
+// Where the projects are kept, and what of them leaves: said as it is on this server.
+function whereKept() {
+  const kept = state.info?.kept === "hosted"
+    ? "Projects are kept in this server's database and file storage."
+    : signInRequired()
+      ? "Projects are kept on the computer that runs BuildMetric."
+      : "Projects are kept on this computer.";
+  return state.info?.ai_enabled
+    ? `${kept} The AI is off for each project until ${signInRequired() ? "an owner allows" : "you allow"} it there; from then on, parts of its drawings, notes and BOQ descriptions are sent to Google's Gemini when someone presses an AI button, and at no other time.`
+    : `${kept} The AI is turned off here: nothing is sent to it.`;
 }
 
 // The four steps of a takeoff, on the home page: shown open while there is nothing yet, folded

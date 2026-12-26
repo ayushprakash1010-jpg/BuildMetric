@@ -112,7 +112,7 @@ def _raw(**parts):
 def test_problems_name_the_entry_and_list_every_broken_reference():
     model, problems = validate_model_data(_raw(rooms=[room("R1"), {**room("R2"), "name": None}]))
     assert model is None
-    assert problems == ["rooms[1] R2 > name: Input should be a valid string"]
+    assert problems == ["rooms[1] R2 > name: not filled in"]
 
     raw = _raw(rooms=[room("R1", level="XX")], openings=[opening("O1", "D2", spaces=["R9"])])
     assert validate_model_data(raw)[1] == [

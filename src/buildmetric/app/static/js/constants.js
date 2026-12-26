@@ -6,14 +6,14 @@ export const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_p
 export const isUnmapped = (item) => !item.calculator || item.calculator === "not_measured";
 export const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];
 export const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
-export const TABS = ["project", "drawings", "prepare", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "check", "changes", "history"];
+export const TABS = ["project", "drawings", "prepare", "levels", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "check", "changes", "history"];
 
 // A project's tabs in four stages, in the order of the work, and More (as index.html lists them).
 // Every tab keeps its own #/p/<id>/<tab> address; a stage's link opens the tab of it last open.
 export const STAGES = {
   drawings: ["drawings"],
   boq: ["boq", "prepare"],
-  model: ["rooms", "openings", "walls", "structure", "reinforcement"],
+  model: ["levels", "rooms", "openings", "walls", "structure", "reinforcement"],
   takeoff: ["takeoff", "check"],
   more: ["project", "changes", "history"],
 };

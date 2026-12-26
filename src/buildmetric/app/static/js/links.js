@@ -51,6 +51,7 @@ function tabOf(id) {
   const m = state.model;
   const has = (key) => (m[key] || []).some((e) => e.id === id);
   const hasType = (key) => (m[key] || []).some((t) => t.tag === id);
+  if (has("levels")) return "levels";
   if (has("bar_groups")) return "reinforcement";
   if (has("rooms") || has("beams")) return "rooms";
   if (has("walls") || has("external_faces")) return "walls";
@@ -94,7 +95,7 @@ export function openItem(code) {
 }
 
 // Model entries a finding or an issue can open the row of.
-const ENTRY_LISTS = ["rooms", "beams", "walls", "external_faces", "openings", "footings", "columns", "frame_beams", "slabs", "staircases", "extra_height_areas", "bar_groups"];
+const ENTRY_LISTS = ["levels", "rooms", "beams", "walls", "external_faces", "openings", "footings", "columns", "frame_beams", "slabs", "staircases", "extra_height_areas", "bar_groups"];
 const TYPE_LISTS = ["opening_types", "footing_types", "column_types"];
 const inModel = (id) => ENTRY_LISTS.some((k) => (state.model[k] || []).some((e) => e.id === id))
   || TYPE_LISTS.some((k) => (state.model[k] || []).some((t) => t.tag === id));
@@ -118,6 +119,42 @@ export function jumpButtons({ drawing = null, boxes = [], items = [], targets = 
   if (tab && !out.length && tab !== state.tab) out.push(h("button", { class: "small", onclick: () => go(tab) }, `Open the ${label} tab`));
   return out;
 }
+
+// The lists of a model as its problems name them: the tab with their rows, and one in words.
+const LISTS = {
+  project: ["project", "Project"], levels: ["levels", "Level"], opening_types: ["openings", "Opening type"],
+  rooms: ["rooms", "Room"], openings: ["openings", "Opening"], walls: ["walls", "Wall"], beams: ["rooms", "Ceiling beam"],
+  external_faces: ["walls", "External face"], footing_types: ["structure", "Footing type"], footings: ["structure", "Footing"],
+  column_types: ["structure", "Column type"], columns: ["structure", "Column"], frame_beams: ["structure", "Beam"],
+  slabs: ["structure", "Slab"], lintels: ["structure", "Lintel rule"], staircases: ["structure", "Staircase"],
+  extra_height_areas: ["structure", "Extra-height area"], bar_groups: ["reinforcement", "Bar group"], boq_items: ["boq", "BOQ item"],
+};
+
+/** A problem of the model as a person reads it ("Room 2 (R2), name: not filled in", where the
+ *  server says "rooms[1] R2 > name: not filled in"), and a button to where it is put right. */
+export function problemLine(text) {
+  const at = /^([a-z_]+)(?:\[(\d+)\](?: ([^>:]*?))?)?((?: > [^>:]+)*): ([\s\S]*)$/.exec(text);
+  const [tab, what] = (at && LISTS[at[1]]) || [];
+  if (!tab) {
+    // An entry that does not fit the others: "room R2: unknown level 'GF'".
+    const id = /^[a-z][a-z -]*? (\S+): /.exec(text)?.[1];
+    return [text, id && inModel(id) ? h("button", { class: "small", title: "Open its row", onclick: () => showRow(id) }, "Open") : null];
+  }
+  const [, key, index, name, path, said] = at;
+  const words = path.split(" > ").filter(Boolean).map((k) => k.replace(/_mm\b/, "").replaceAll("_", " "));
+  const who = index === undefined ? (key === "project" ? what : `${what}s`) : `${what} ${Number(index) + 1}${name ? ` (${name})` : ""}`;
+  const open = () => (name && inModel(name) ? showRow(name) : goOrRender(tab));
+  return [`${[who, ...words].join(", ")}: ${said}`, h("button", { class: "small", title: "Open where it is put right", onclick: open }, "Open")];
+}
+
+/** On a tab whose rows belong to a level, while the model has none: a level comes first. */
+export function levelsFirst() {
+  if ((state.model.levels || []).length) return null;
+  return h("p", { class: "warn levels-first" }, "No level (floor) yet: every row here belongs to one. ", h("button", { class: "small", onclick: () => go("levels") }, "Add the levels"));
+}
+
+/** The way from a tab to the heights its rows are measured by. */
+export const heightsLink = () => h("button", { class: "linklike", type: "button", onclick: () => go("levels") }, "Levels & heights");
 
 export function evidenceButton(idOf) {
   return {

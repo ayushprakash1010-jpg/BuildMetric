@@ -117,7 +117,11 @@ def test_a_null_list_is_refused_with_or_without_a_schema_version(tmp_path):
             broken = {**raw, key: None}
             model, problems = validate_model_data(broken)
             assert model is None, (version, key)
-            assert problems == [f"{key}: Input should be a valid list"], (version, key, problems)
+            assert problems == [f"{key}: must be a list ([] when there is none)"], (
+                version,
+                key,
+                problems,
+            )
             path = tmp_path / f"{key}_{version}.yaml"
             path.write_text(yaml.safe_dump(broken, sort_keys=False), encoding="utf-8")
             with pytest.raises(ValidationError, match=key):
@@ -142,7 +146,7 @@ def test_a_null_list_is_refused_with_or_without_a_schema_version(tmp_path):
     )
     resp = TestClient(create_app(data, store=store)).post(f"/api/projects/{pid}/takeoff")
     assert resp.status_code == 422
-    assert "openings: Input should be a valid list" in resp.json()["detail"]["problems"]
+    assert "openings: must be a list ([] when there is none)" in resp.json()["detail"]["problems"]
 
 
 def test_store_upgrade_schemas_snapshots_audits_and_refuses_atomically(tmp_path, capsys):

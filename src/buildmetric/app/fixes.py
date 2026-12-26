@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from buildmetric.app.checker import SCHEDULE_FIELDS, Finding, Fix, schedule_row, size_words
 from buildmetric.app.reading import NotAgain, apply_again
 from buildmetric.app.store import Store
+from buildmetric.inputs import plain_message
 from buildmetric.model import hand, notes
 from buildmetric.model.building import TAGGED_CALCULATORS, BoqItem
 from buildmetric.model.enums import Provenance
@@ -113,7 +114,7 @@ def _switch(model: dict[str, Any], finding: Finding, fix: Fix) -> str:
     try:
         BoqItem.model_validate(item)
     except ValidationError as exc:
-        problem = exc.errors()[0].get("msg", str(exc))
+        problem = plain_message(exc.errors()[0])
         raise FixRefused(f"item {code} cannot be measured by {said} as it is: {problem}") from exc
     return f"item {code} measured by {said} (was {before})"
 

@@ -3,7 +3,7 @@
 import { wordList } from "./boq.js";
 import { datalist, field, h, natural, panel, setChildren } from "./dom.js";
 import { render } from "./layout.js";
-import { evidence, evidenceButton } from "./links.js";
+import { evidence, evidenceButton, heightsLink, levelsFirst } from "./links.js";
 import { changed } from "./saving.js";
 import { state } from "./state.js";
 import { editTable, finishKeys, levelOptions, noteCol, provCol } from "./tables.js";
@@ -85,7 +85,8 @@ export async function viewWalls() {
   facesRef = facesPanel(() => faceShapes.refresh());
   return [bulk, panel(
     "Walls (brickwork)",
-    h("p", { class: "hint" }, "Walls are measured by brickwork items selected by material and thickness. Walls read from the drawing are split at junctions; each junction square is counted once (at a corner in the horizontal wall, at a T junction in the wall running through), also where the walls were drawn as overlapping rectangles. Material is brick unless you say otherwise."),
+    h("p", { class: "hint" }, "Walls are measured by brickwork items selected by material and thickness. Walls read from the drawing are split at junctions; each junction square is counted once (at a corner in the horizontal wall, at a T junction in the wall running through), also where the walls were drawn as overlapping rectangles. Material is brick unless you say otherwise. A wall is as high as the level's brick height (", heightsLink(), ") unless Height says otherwise."),
+    levelsFirst(),
     editTable(m.walls, [
       evidenceButton((w) => w.id),
       { label: "Id", key: "id", required: true, width: 90 },

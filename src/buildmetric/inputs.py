@@ -1,8 +1,10 @@
-"""Loading and validating building models and estimates."""
+"""Loading and validating building models and estimates, and saying what is wrong with one in plain
+words: a person who fills in a table reads these, never the validator's own."""
 
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,38 @@ from buildmetric.rules import RuleSet, load_ruleset
 
 _MODEL_ERROR_PREFIX = "invalid building model:"
 _ENTRY_KEYS = ("id", "tag", "code")
+_MISSING = "not filled in"
+_WHOLE = "must be a whole number"
+_NUMBER = "must be a number"
+_LIST = "must be a list ([] when there is none)"
+_ENTRY = "must be an entry with its fields"
+#: A list that cannot be empty: what to add to it.
+_ADD_FIRST = {
+    "levels": "add at least one level (floor), with its id and name",
+    "boq_items": "add at least one BOQ item",
+    "blocks": "add at least one block",
+}
+#: What the validator refuses, by its own name for it. A value left out is ``_MISSING`` whatever
+#: was expected, except where a list or an entry was.
+_WORDS = {
+    "string_type": "must be text",
+    "int_type": _WHOLE,
+    "int_parsing": _WHOLE,
+    "int_from_float": _WHOLE,
+    "int_parsing_size": "is too large",
+    "float_type": _NUMBER,
+    "float_parsing": _NUMBER,
+    "decimal_type": _NUMBER,
+    "decimal_parsing": _NUMBER,
+    "finite_number": _NUMBER,
+    "bool_type": "must be yes or no (true or false)",
+    "bool_parsing": "must be yes or no (true or false)",
+    "date_type": "must be a date (YYYY-MM-DD)",
+    "date_parsing": "must be a date (YYYY-MM-DD)",
+    "date_from_datetime_parsing": "must be a date (YYYY-MM-DD)",
+}
+#: A value refused is repeated as it was given up to this many characters.
+_SHOWN = 40
 
 
 def load_model(path: str | Path) -> tuple[ProjectModel, str]:
@@ -95,10 +129,10 @@ def validate_model_data(raw: Any) -> tuple[ProjectModel | None, list[str]]:
 
 def describe_errors(exc: ValidationError, raw: dict[str, Any]) -> list[str]:
     """One readable line per problem, naming entries by id where possible:
-    "rooms[3] GF-ROOM-3600x3000 > name: Input should be a valid string"."""
+    "rooms[3] GF-ROOM-3600x3000 > name: not filled in"."""
     problems: list[str] = []
     for err in exc.errors():
-        message = str(err["msg"]).removeprefix("Value error, ")
+        message = plain_message(err)
         if message.startswith(_MODEL_ERROR_PREFIX):
             problems += [
                 line.strip().removeprefix("- ")
@@ -109,6 +143,54 @@ def describe_errors(exc: ValidationError, raw: dict[str, Any]) -> list[str]:
         where = _location(err["loc"], raw)
         problems.append(f"{where}: {message}" if where else message)
     return problems
+
+
+def plain_message(err: Mapping[str, Any]) -> str:
+    """One error of the validator (``ValidationError.errors()``) in plain words. What
+    BuildMetric's own checks say is kept as it is, and so is a kind of error not listed here."""
+    kind, given, ctx = str(err["type"]), err.get("input"), err.get("ctx") or {}
+    loc = err.get("loc") or ()
+    empty = kind == "too_short" and ctx.get("actual_length") == 0
+    if (empty or kind == "missing") and loc and loc[-1] in _ADD_FIRST:
+        return _ADD_FIRST[str(loc[-1])]
+    if kind == "missing":
+        return _MISSING
+    if kind == "extra_forbidden":
+        return "not a field BuildMetric knows: check its spelling, or take it out"
+    if kind == "list_type":
+        return _LIST
+    if kind in ("model_type", "dict_type", "model_attributes_type"):
+        return _ENTRY
+    if given is None or given == "" or (kind == "string_too_short" and not str(given).strip()):
+        return _MISSING
+    said = _said(given)
+    if kind in _WORDS:
+        return f"{_WORDS[kind]}{said}"
+    if kind in ("literal_error", "enum"):
+        return f"must be one of {ctx['expected']}{said}"
+    if kind == "greater_than":
+        return f"must be more than {ctx['gt']}{said}"
+    if kind == "greater_than_equal":
+        return f"must be {ctx['ge']} or more{said}"
+    if kind == "less_than":
+        return f"must be less than {ctx['lt']}{said}"
+    if kind == "less_than_equal":
+        return f"must be {ctx['le']} or less{said}"
+    if kind == "too_short":
+        return f"needs at least {ctx['min_length']} entries, not {ctx['actual_length']}"
+    if kind == "too_long":
+        return f"can have at most {ctx['max_length']} entries, not {ctx['actual_length']}"
+    if kind == "string_too_long":
+        return f"can have at most {ctx['max_length']} characters, not {len(str(given))}"
+    return str(err["msg"]).removeprefix("Value error, ")
+
+
+def _said(given: Any) -> str:
+    """ ", not '3.2m'": the value refused, when it is one a person typed."""
+    if isinstance(given, bool) or not isinstance(given, str | int | float):
+        return ""
+    text = repr(given) if isinstance(given, str) else str(given)
+    return f", not {text}" if len(text) <= _SHOWN else ""
 
 
 def _location(loc: tuple[Any, ...], raw: dict[str, Any]) -> str:

@@ -14,7 +14,7 @@ from __future__ import annotations
 import itertools
 import re
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 
 from buildmetric.drawing.layers import guess_role
@@ -24,6 +24,7 @@ from buildmetric.drawing.patterns import (
     NUMBER_RE,
     STATED_SCALE_RE,
     parse_imperial_mm,
+    parse_metres_mm,
     plain_text,
 )
 from buildmetric.drawing.pdf import Mark, Segment, Span
@@ -106,6 +107,10 @@ def calibrate(
         for s in spans
         if on_dim_layer(s.layer) and NUMBER_RE.fullmatch(s.text) and int(s.text)
     ]
+    # Metres beside them are the same lengths (3.60 with 230): read together, and whatever
+    # is no dimension (a level, an area) agrees with nothing.
+    metres = [(s, mm) for s in spans if on_dim_layer(s.layer) and (mm := parse_metres_mm(s.text))]
+    metric += metres
     imperial = [
         (s, mm)
         for s in spans
@@ -121,7 +126,9 @@ def calibrate(
     else:
         numbers = metric
     lines = [g for g in segments if on_dim_layer(g.layer)]
-    pairs = _pairs(numbers, lines, marks)
+    in_metres = {id(s) for s, _ in metres} if numbers is metric else set()
+    paired = _pairs(numbers, lines, marks)
+    pairs = [(value, length) for value, length, _ in paired]
     estimate = ScaleEstimate(stated=stated, samples=len(pairs))
     if not pairs:
         estimate.note = "No dimension text could be paired with a dimension line."
@@ -141,6 +148,18 @@ def calibrate(
     estimate.ratio = round(ratio, 2)
     estimate.mm_per_pt = ratio * PT_TO_PAPER_MM
     estimate.note = f"1:{ratio:.2f} from {len(best)} of {len(pairs)} dimensions."
+    if in_metres:
+        agreeing = Counter(best)
+        written = sum(
+            1
+            for value, length, text in paired
+            if id(text) in in_metres
+            and length - overrun > 0.5
+            and (value / (length - overrun), value) in agreeing
+        )
+        if written:
+            how = f"{written} written" if written < len(best) else "written"
+            estimate.note = f"{estimate.note[:-1]} ({how} in metres)."
     if overrun:
         estimate.note += (
             f" The dimension lines run {abs(overrun):.2f} mm (on paper) "
@@ -248,8 +267,8 @@ def _split_chains(lines: list[Segment], marks: Sequence[Mark]) -> list[Segment]:
 
 def _pairs(
     numbers: list[tuple[Span, int]], lines: list[Segment], marks: Sequence[Mark] = ()
-) -> list[tuple[int, float]]:
-    """(dimension value, paper length in mm) for each number paired with its line."""
+) -> list[tuple[int, float, Span]]:
+    """(dimension value, paper length in mm, its text) for each number paired with its line."""
     eff_lines = _split_chains(lines, marks)
     by_row: dict[tuple[bool, int], list[Segment]] = defaultdict(list)
     for g in eff_lines:
@@ -307,9 +326,9 @@ def _pairs(
                 if abs(l_across - r_across) <= 1.0:
                     l_lo = left.x0 if horizontal else left.y0
                     r_hi = right.x1 if horizontal else right.y1
-                    pairs.append((value, (r_hi - l_lo) * PT_TO_PAPER_MM))
+                    pairs.append((value, (r_hi - l_lo) * PT_TO_PAPER_MM, text))
                     continue
 
         if best is not None:
-            pairs.append((value, best[2] * PT_TO_PAPER_MM))
+            pairs.append((value, best[2] * PT_TO_PAPER_MM, text))
     return pairs

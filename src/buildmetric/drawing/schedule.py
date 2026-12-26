@@ -16,8 +16,8 @@ from buildmetric.drawing.groups import RowTags, first_tag, join_wrapped, several
 from buildmetric.drawing.models import Schedule, ScheduleRow
 from buildmetric.drawing.patterns import (
     NONE_RE,
-    NUMBER_RE,
     kind_for_tag,
+    parse_length,
     parse_size,
     written_tag,
 )
@@ -95,9 +95,7 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
     band = [
         s
         for s in region
-        if heading.y1 - 1 <= s.cy <= first_top
-        and s not in names
-        and not NUMBER_RE.fullmatch(s.text)
+        if heading.y1 - 1 <= s.cy <= first_top and s not in names and parse_length(s.text) is None
     ]
     headers = _connected(band, kept[0][0].x0, 6 * unit)
     high_first = bool(height_first(h.text for h in headers))
@@ -221,7 +219,7 @@ def _column(headers: list[Span], word: str, skip: tuple[str, ...] = ()) -> Span 
 def _cell(
     region: list[Span], headers: list[Span], column: Span | None, band: tuple[float, float]
 ) -> Span | None:
-    """The value in ``column`` on this row: a number or a "none" mark nearest to that header."""
+    """The value in ``column`` on this row: a length or a "none" mark nearest to that header."""
     if column is None:
         return None
     middle = (band[0] + band[1]) / 2
@@ -229,7 +227,7 @@ def _cell(
         span
         for span in region
         if band[0] <= span.cy <= band[1]
-        and (NUMBER_RE.fullmatch(span.text) or NONE_RE.fullmatch(span.text))
+        and (parse_length(span.text) is not None or NONE_RE.fullmatch(span.text))
         and min(headers, key=lambda h: abs(h.cx - span.cx)) is column
     ]
     return min(cells, key=lambda s: abs(s.cy - middle), default=None)
@@ -276,7 +274,9 @@ def _row(
         else:
             notes.append("Sill level not found in the schedule; enter it.")
             review = True
-    if sill is not None and lintel is not None and lintel - sill != height:
+    # Feet and inches are each rounded to a whole mm: 7'-0" - 3'-0" is 4'-0", though 1 mm apart.
+    feet = any("'" in c.text or '"' in c.text for c in (*cells, sill_cell, lintel_cell) if c)
+    if sill is not None and lintel is not None and abs(lintel - sill - height) > int(feet):
         notes.append(
             f"Lintel {lintel} - sill {sill} = {lintel - sill}, but the height is {height}."
         )
@@ -300,6 +300,4 @@ def _row(
 
 
 def _number(cell: Span | None) -> int | None:
-    if cell is None or not NUMBER_RE.fullmatch(cell.text):
-        return None
-    return int(cell.text)
+    return parse_length(cell.text) if cell is not None else None

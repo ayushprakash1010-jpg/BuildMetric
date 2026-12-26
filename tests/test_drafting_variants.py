@@ -12,7 +12,9 @@ from buildmetric.drawing import extract_drawing
 from buildmetric.drawing.draft import apply_extraction
 from buildmetric.drawing.groups import several_tags
 from buildmetric.drawing.labels import find_room_labels, find_tags
-from buildmetric.drawing.pdf import read_page
+from buildmetric.drawing.patterns import parse_length
+from buildmetric.drawing.pdf import Segment, Span, read_page
+from buildmetric.drawing.scale import PT_TO_PAPER_MM, calibrate
 from tests.drawing_builder import build_floor_plan, build_schedule_sheet, retext
 from tests.test_checker import Project, of
 
@@ -418,3 +420,138 @@ def test_a_group_whose_marks_all_have_rows_of_their_own(tmp_path):
     (schedule,) = ex.structural_schedules
     assert [(r.tag, r.depth_mm) for r in schedule.columns] == [("C1", 600), ("C2", 750)]
     assert schedule.grouped == ["'C1 TO C2' as none (C1, C2 have rows of their own)"]
+
+
+# -- metres, and feet and inches -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("form", ["{:.2f}", "{:.2f} m", "{:.2f}M", "{:.3f}", "{:g} M"])
+def test_dimensions_in_metres_give_the_scale(plain, tmp_path, form):
+    """The plan's dimensions (3600 to 11790 mm) written 3.60, 11.79 m, ..."""
+
+    def change(text):
+        dims = ("3600", "3900", "3200", "1800", "3000", "11790")
+        return form.format(int(text) / 1000) if text in dims else text
+
+    with retext(change):
+        path = build_floor_plan(tmp_path / "metres.pdf")
+    ex = extract_drawing(path)
+    assert ex.scale.ratio == plain.scale.ratio
+    assert (ex.scale.agreeing, ex.scale.samples) == (plain.scale.agreeing, plain.scale.samples)
+    assert ex.scale.note == f"{plain.scale.note[:-1]} (written in metres)."
+    assert _openings(ex) == _openings(plain)
+    assert [(s.name, s.length_mm, s.breadth_mm) for s in ex.geometry.spaces] == [
+        (s.name, s.length_mm, s.breadth_mm) for s in plain.geometry.spaces
+    ]
+
+
+def _dimensioned(*values, ratio=100.0, y=100.0, layer="A-DIMS"):
+    """Dimension lines at 1:ratio, each with its text over the middle: (text, real mm)."""
+    spans, lines, x = [], [], 50.0
+    for text, mm in values:
+        length = mm / ratio / PT_TO_PAPER_MM
+        lines.append(Segment(x, y, x + length, y, layer))
+        middle = x + length / 2
+        spans.append(Span(text, middle - 5, y - 7, middle + 5, y - 1, layer, 6.0, True))
+        x += length + 60
+    return spans, lines
+
+
+def test_short_lengths_in_mm_beside_long_ones_in_metres():
+    spans, lines = _dimensioned(
+        ("3.60", 3600), ("230", 230), ("4.25", 4250), ("115", 115), ("2.90", 2900), ("750", 750)
+    )
+    found = calibrate(spans, lines)
+    assert (found.ratio, found.agreeing, found.samples) == (100.0, 6, 6)
+    assert found.note == "1:100.00 from 6 of 6 dimensions (3 written in metres)."
+
+
+def test_levels_and_stray_decimals_do_not_move_the_scale():
+    """Millimetre dimensions with levels (3.60, 0.45) and an area on the same layer."""
+    spans, lines = _dimensioned(
+        ("3600", 3600), ("4250", 4250), ("2900", 2900), ("750", 750), ("1800", 1800)
+    )
+    strays, under = _dimensioned(
+        ("3.60", 1000), ("0.45", 900), ("+3.60", 1200), ("12.96", 700), ("0.45", 400), y=300
+    )
+    found = calibrate(spans + strays, lines + under)
+    assert (found.ratio, found.agreeing) == (100.0, 5)
+    assert "metres" not in found.note
+    # Alone they agree on nothing, and no scale is made of them.
+    assert calibrate(strays, under).ratio is None
+
+
+@pytest.mark.parametrize(
+    ("text", "mm"),
+    [
+        ("900", 900),
+        ("0.90", 900),
+        ("0.9 M", 900),
+        ("2.105 m", 2105),
+        ("0", 0),
+        ("3'-0\"", 914),  # 36 in x 25.4 = 914.4
+        ("2'-6 1/2\"", 775),  # 30.5 in x 25.4 = 774.7
+        ('36"', 914),
+        ("7'", 2134),  # 84 in x 25.4 = 2133.6
+        ("900 LVL", None),
+        ("-", None),
+        ("D1", None),
+    ],
+)
+def test_a_length_in_a_schedule_cell(text, mm):
+    assert parse_length(text) == mm
+
+
+def _sized(tmp_path, rows):
+    return {
+        r.tag: r
+        for r in extract_drawing(build_schedule_sheet(tmp_path / "s.pdf", rows)).schedule_rows
+    }
+
+
+def test_sills_and_lintels_in_metres(tmp_path):
+    rows = _sized(
+        tmp_path,
+        [
+            ("D1", "1.00 X 2.10", "-", "2.10"),
+            ("W1", "1.50 X 1.20", "0.90", "2.10"),
+            ("W2", "1.20 X 1.20", "0.9 M", "2.1 M"),
+            ("W3", "1.20 X 1.50", "0.90", "2.10"),  # 2100 - 900 is not 1500
+        ],
+    )
+    assert [(r.width_mm, r.height_mm, r.sill_mm, r.lintel_mm) for r in rows.values()] == [
+        (1000, 2100, 0, 2100),
+        (1500, 1200, 900, 2100),
+        (1200, 1200, 900, 2100),
+        (1200, 1500, 900, 2100),
+    ]
+    assert not rows["W1"].notes and not rows["W2"].notes
+    assert rows["W3"].notes == ["Lintel 2100 - sill 900 = 1200, but the height is 1500."]
+
+
+def test_sills_and_lintels_in_feet_and_inches(tmp_path):
+    rows = _sized(
+        tmp_path,
+        [
+            ("D1", "3'-0\" X 7'-0\"", "-", "7'-0\""),
+            # 5'-0" = 1524; 4'-0" = 1219.2; 3'-0" = 914.4; 7'-0" = 2133.6 mm. Each is rounded
+            # on its own: 2134 - 914 = 1220 is the height, not a disagreement of 1 mm.
+            ("W1", "5'-0\" X 4'-0\"", "3'-0\"", "7'-0\""),
+            ("W2", "5'-0\" X 4'-0\"", "2'-0\"", "7'-0\""),
+        ],
+    )
+    assert [(r.width_mm, r.height_mm, r.sill_mm, r.lintel_mm) for r in rows.values()] == [
+        (914, 2134, 0, 2134),
+        (1524, 1219, 914, 2134),
+        (1524, 1219, 610, 2134),
+    ]
+    assert not rows["W1"].notes and not rows["W1"].needs_review
+    assert rows["W2"].notes == ["Lintel 2134 - sill 610 = 1524, but the height is 1219."]
+
+
+def test_one_mm_apart_in_a_schedule_in_mm_is_still_said(tmp_path):
+    rows = _sized(
+        tmp_path,
+        [("D1", "900X2100", "-", "2100"), ("W1", "1500X1200", "900", "2101")],
+    )
+    assert rows["W1"].notes == ["Lintel 2101 - sill 900 = 1201, but the height is 1200."]

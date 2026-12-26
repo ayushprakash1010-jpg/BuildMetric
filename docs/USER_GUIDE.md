@@ -174,6 +174,10 @@ Some things are read from how plans are usually drafted:
   `C6 TO C8`) are read as a row for each, and the Findings list them. A type with a row of its
   own keeps it when a range goes over it. A row whose marks cannot be told for sure (`C1-4`,
   `F6 (2 NOS)`) is not read: the Findings and the Check tab name it, to enter by hand.
+- **Metres and feet**: dimensions in metres (`3.60`, `3.6 m`) give the scale like those in mm,
+  also beside short ones in mm (`230`); the scale's note says how many were in metres. Sills,
+  lintels, widths and heights of a schedule may be `900`, `0.90`, `0.9 m` or `3'-0"`. A level
+  (`+3.60`) is no dimension.
 - **Faces a few mm out of line** are ignored when listing a room's wall lengths.
 - **Hairline gaps**: a space that would be closed but for a gap under 50 mm (a line that stops
   just short of the one it meets, or two lines drawn side by side) is read as closed. No door or

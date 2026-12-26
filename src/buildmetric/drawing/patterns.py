@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection
+from decimal import Decimal
 
 from buildmetric.model.enums import OpeningKind
 
@@ -117,6 +118,31 @@ def tag_order(tag: str) -> tuple[str, int, str]:
 def is_opening_prefix(tag: str) -> bool:
     """D, W or V: the letters that say door, window or ventilator by themselves."""
     return tag_prefix(tag) in _KIND_BY_PREFIX
+
+
+#: A length in metres: "3.60", "3.605"; with its unit also "3.6 m" and "4 M".
+METRE_RE = re.compile(r"(\d{1,3}\.\d{2,3})|(\d{1,3}(?:\.\d{1,3})?)\s*M", re.I)
+#: Inches alone: 36", 7.5".
+INCH_RE = re.compile(r"""(\d{1,3}(?:\.\d+)?)\s*(?:"|'')""")
+
+
+def parse_metres_mm(text: str) -> int | None:
+    """A length written in metres, in mm: "3.60" and "3.6 m" are 3600. A bare number needs its
+    centimetres ("3.6" may be a grade or an area)."""
+    m = METRE_RE.fullmatch(plain_text(text).strip())
+    return int(Decimal(m.group(1) or m.group(2)) * 1000) if m else None
+
+
+def parse_length(text: str) -> int | None:
+    """One length of a schedule cell in whole mm: "900", "0.90" (metres), 3'-0", 36"."""
+    text = plain_text(text).strip()
+    if NUMBER_RE.fullmatch(text):
+        return int(text)
+    if (mm := parse_metres_mm(text)) is not None:
+        return mm
+    if m := INCH_RE.fullmatch(text):
+        return round(float(m.group(1)) * 25.4)
+    return parse_imperial_mm(text)
 
 
 #: Sizes in metres: "4.20 x 3.00", "4.2M X 3.0M".

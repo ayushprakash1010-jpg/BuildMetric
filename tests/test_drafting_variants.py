@@ -4,18 +4,25 @@ hyphen, several tags in one schedule row, metres, mirrored blocks. Synthetic dra
 import re
 from collections import Counter
 
+import ezdxf
 import pymupdf
 import pytest
 
 from buildmetric.app.store import starter_model
 from buildmetric.drawing import extract_drawing
 from buildmetric.drawing.draft import apply_extraction
+from buildmetric.drawing.dxf import convert_dxf
 from buildmetric.drawing.groups import several_tags
 from buildmetric.drawing.labels import find_room_labels, find_tags
 from buildmetric.drawing.patterns import parse_length
 from buildmetric.drawing.pdf import Segment, Span, read_page
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, calibrate
-from tests.drawing_builder import build_floor_plan, build_schedule_sheet, retext
+from tests.drawing_builder import (
+    build_floor_dxf,
+    build_floor_plan,
+    build_schedule_sheet,
+    retext,
+)
 from tests.test_checker import Project, of
 
 
@@ -555,3 +562,94 @@ def test_one_mm_apart_in_a_schedule_in_mm_is_still_said(tmp_path):
         [("D1", "900X2100", "-", "2100"), ("W1", "1500X1200", "900", "2101")],
     )
     assert rows["W1"].notes == ["Lintel 2101 - sill 900 = 1201, but the height is 1200."]
+
+
+# -- mirrored and turned blocks ------------------------------------------------------------------
+
+_MIDDLE = ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER
+
+
+def _flat_in_a_block(path, *, labels="mtext", **insert):
+    """The sample plan's DXF with the plan drawn in a block and inserted once (its schedule and
+    title stay beside it). ``labels="text"`` writes each room's name and size as two TEXTs."""
+    doc = ezdxf.readfile(build_floor_dxf(path))
+    msp, block = doc.modelspace(), doc.blocks.new("FLAT")
+    for e in list(msp):
+        if e.dxftype() == "TEXT" and e.dxf.insert.x > 13900:
+            continue
+        if e.dxftype() == "MTEXT" and labels == "text":
+            lines, at = e.plain_text(split=True), e.dxf.insert
+            for i, line in enumerate(reversed(lines)):
+                block.add_text(line, height=150, dxfattribs={"layer": "A-TEXT"}).set_placement(
+                    (at.x, at.y - 125 + 250 * i), align=_MIDDLE
+                )
+            msp.delete_entity(e)
+        else:
+            msp.move_to_layout(e, block)
+    msp.add_blockref("FLAT", insert.pop("at", (0, 0)), dxfattribs=insert)
+    doc.saveas(path)
+    return path
+
+
+def _read_dxf(path):
+    pdf, info = convert_dxf(path.read_bytes())
+    path.with_suffix(".pdf").write_bytes(pdf)
+    return extract_drawing(path.with_suffix(".pdf"), known_ratio=info.ratio)
+
+
+def _rooms(ex):
+    return sorted((s.name, s.length_mm, s.breadth_mm) for s in ex.geometry.spaces)
+
+
+@pytest.fixture(scope="module")
+def flat(tmp_path_factory):
+    return _read_dxf(_flat_in_a_block(tmp_path_factory.mktemp("flat") / "flat.dxf"))
+
+
+@pytest.mark.parametrize("labels", ["mtext", "text"])
+@pytest.mark.parametrize(
+    "insert",
+    [
+        {"xscale": -1, "at": (12000, 0)},
+        {"yscale": -1, "at": (0, -9000)},
+        {"xscale": -1, "rotation": 180, "at": (0, -9000)},
+        {"rotation": 180, "at": (12000, -9000)},
+        {"xscale": -1, "yscale": -1, "at": (12000, -9000)},
+    ],
+    ids=["left to right", "top to bottom", "mirrored and turned", "turned", "both ways"],
+)
+def test_a_flat_inserted_mirrored_or_turned_keeps_its_names_and_tags(
+    flat, tmp_path, insert, labels
+):
+    ex = _read_dxf(_flat_in_a_block(tmp_path / "m.dxf", labels=labels, **insert))
+    assert {name for name, _, _ in _rooms(flat)} >= {"OFFICE", "TOILET", "CORRIDOR"}
+    assert _rooms(ex) == _rooms(flat)
+    assert _openings(ex) == _openings(flat)
+    assert ex.tag_counts() == flat.tag_counts()
+    # Every label stands in its own room, none beside the plan.
+    assert not any("outside" in i for i in ex.issues)
+
+
+def test_a_mirrored_text_stands_where_the_block_has_it(tmp_path):
+    """Block text at x 1000 to the right, inserted mirrored at x 10000: it ends at 9000, and
+    reads from left to right. One drawn backwards in CAD likewise."""
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 4
+    msp, block = doc.modelspace(), doc.blocks.new("B")
+    msp.add_line((0, 0), (10000, 0), dxfattribs={"layer": "L"})
+    msp.add_line((0, 0), (0, 10000), dxfattribs={"layer": "L"})
+    block.add_text("KITCHEN", height=200).set_placement((1000, 2000))
+    msp.add_blockref("B", (10000, 0), dxfattribs={"xscale": -1})
+    msp.add_text("PANTRY", height=200, dxfattribs={"text_generation_flag": 2}).set_placement(
+        (5000, 4000)
+    )
+    path = tmp_path / "t.dxf"
+    doc.saveas(path)
+    pdf, info = convert_dxf(path.read_bytes())
+    path.with_suffix(".pdf").write_bytes(pdf)
+    mm = info.ratio * PT_TO_PAPER_MM  # per page point; the page starts 36 pt before the lines
+    spans = {s.text: s for s in read_page(path.with_suffix(".pdf")).spans}
+    kitchen, pantry = spans["KITCHEN"], spans["PANTRY"]
+    assert (kitchen.x1 - 36) * mm == pytest.approx(9000, abs=30)
+    assert (pantry.x1 - 36) * mm == pytest.approx(5000, abs=30)
+    assert kitchen.x0 < kitchen.x1 and kitchen.horizontal

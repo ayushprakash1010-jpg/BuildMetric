@@ -178,6 +178,8 @@ Some things are read from how plans are usually drafted:
   also beside short ones in mm (`230`); the scale's note says how many were in metres. Sills,
   lintels, widths and heights of a schedule may be `900`, `0.90`, `0.9 m` or `3'-0"`. A level
   (`+3.60`) is no dimension.
+- **A flat inserted as a mirrored or turned block** (DXF): its room names, sizes and tags are
+  read where the block puts them, and drawn so that they can be read on the page.
 - **Faces a few mm out of line** are ignored when listing a room's wall lengths.
 - **Hairline gaps**: a space that would be closed but for a gap under 50 mm (a line that stops
   just short of the one it meets, or two lines drawn side by side) is read as closed. No door or

@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import pymupdf
 from pydantic import BaseModel, Field
 
-from buildmetric.drawing.patterns import plain_text
+from buildmetric.drawing.patterns import parse_size, plain_text, written_tag
 from buildmetric.drawing.pdf import Span
 from buildmetric.drawing.titleblock import TitleBlock, read_title_block
 
@@ -88,6 +88,9 @@ class DxfConversion(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+Vec = tuple[float, float]
+
+
 @dataclass
 class _Line:
     layer: str
@@ -105,6 +108,9 @@ class _Text:
     #: Anchor of (x, y) on the text: horizontal 0/0.5/1, vertical 0 = baseline .. 1 = cap top.
     fx: float
     fy: float
+    #: The lines of one text of a block inserted upside down, drawn upright: the same object on
+    #: each (see ``_restack``).
+    turned: object | None = None
 
 
 class DxfError(ValueError):
@@ -146,6 +152,7 @@ def convert_dxf(data: bytes) -> tuple[bytes, DxfConversion]:
             lines.append(item)
         else:
             texts.append(item)
+    _restack(texts)
     title, title_layout, paper = _paper_title(doc, hidden, xrefs)
     if xrefs:
         n = len(xrefs)
@@ -264,7 +271,7 @@ def _walk(
             elif kind in _EXPLODE_TYPES:
                 yield from _walk(e.virtual_entities(), layer, depth + 1, skipped, xrefs)
             elif kind in _TEXT_TYPES:
-                text = _text(e, layer)
+                text = _text(e, layer, in_block=depth > 0)
                 if text is not None:
                     yield from text
             elif kind in _CURVE_TYPES:
@@ -414,8 +421,46 @@ def _unicode_font() -> tuple[str, pymupdf.Font] | None:
     return None
 
 
-def _text(e, layer: str) -> list[_Text] | None:
+def _directions(e) -> tuple[Vec, Vec]:
+    """Which way a text runs, and which way its letters stand up, in the drawing (unit vectors):
+    left-handed for a mirrored one (a block inserted with a negative scale, or a text drawn
+    backwards or upside down)."""
+    from ezdxf.math import Vec3
+
+    if e.dxftype() == "MTEXT":
+        along = Vec3(e.dxf.get("text_direction") or Vec3.from_deg_angle(e.dxf.get("rotation", 0.0)))
+        up = Vec3(e.dxf.get("extrusion", (0, 0, 1))).cross(along)
+    else:
+        along = Vec3.from_deg_angle(e.dxf.get("rotation", 0.0))
+        up = along.orthogonal()
+        flags = e.dxf.get("text_generation_flag", 0)
+        along, up = (-along if flags & 2 else along), (-up if flags & 4 else up)
+        ocs = e.ocs()
+        along, up = ocs.to_wcs(along), ocs.to_wcs(up)
+    along, up = along.normalize(), up.normalize()
+    return (along.x, along.y), (up.x, up.y)
+
+
+def _readable(along: Vec, up: Vec, in_block: bool) -> tuple[bool, bool]:
+    """Whether a text is drawn turned about, end for end and top to bottom, so that it can be
+    read on the page: a mirrored one always; one upside down in an inserted block (a flat turned
+    half round) too. Its place stays the same."""
+    eps = 1e-6
+    if along[0] * up[1] - along[1] * up[0] < 0:  # mirrored: turning one way about undoes it
+        rightwards = along[0] > eps or (abs(along[0]) <= eps and along[1] > 0)
+        return not rightwards, rightwards
+    upside_down = in_block and up[1] < -math.cos(math.radians(45)) - eps
+    return upside_down, upside_down
+
+
+def _text(e, layer: str, in_block: bool = False) -> list[_Text] | None:
     kind = e.dxftype()
+    along, up = _directions(e)
+    end_for_end, top_to_bottom = _readable(along, up, in_block)
+    if end_for_end:
+        along = (-along[0], -along[1])
+    angle = math.degrees(math.atan2(along[1], along[0])) if end_for_end or top_to_bottom else None
+    turned = object() if top_to_bottom and up[1] < 0 else None
     if kind == "MTEXT":
         height = e.dxf.get("char_height", 2.5)
         lines = [decoded for ln in e.plain_text(split=True) if (decoded := _decode_dxf_text(ln))]
@@ -423,7 +468,8 @@ def _text(e, layer: str) -> list[_Text] | None:
             return None
         attach = e.dxf.get("attachment_point", 1)
         col, row = (attach - 1) % 3, (attach - 1) // 3  # 0 left/top .. 2 right/bottom
-        angle = e.get_rotation()
+        col, row = (2 - col if end_for_end else col), (2 - row if top_to_bottom else row)
+        angle = e.get_rotation() if angle is None else angle
         ix, iy = e.dxf.insert.x, e.dxf.insert.y
         pitch = height * _LINE_SPACING
         block = height + pitch * (len(lines) - 1)
@@ -442,6 +488,7 @@ def _text(e, layer: str) -> list[_Text] | None:
                     angle,
                     col / 2,
                     0.0,
+                    turned,
                 )
             )
         return out
@@ -459,7 +506,60 @@ def _text(e, layer: str) -> list[_Text] | None:
         fy = {1: -0.25, 2: 0.5, 3: 1.0}.get(valign, 0.0)
         if halign == 4:  # "middle": centred both ways
             fy = 0.5
-    return [_Text(layer, text, point.x, point.y, height, e.dxf.get("rotation", 0.0), fx, fy)]
+    fx, fy = (1 - fx if end_for_end else fx), (1 - fy if top_to_bottom else fy)
+    point = e.ocs().to_wcs(point)
+    angle = e.dxf.get("rotation", 0.0) if angle is None else angle
+    return [_Text(layer, text, point.x, point.y, height, angle, fx, fy, turned)]
+
+
+def _restack(texts: list[_Text]) -> None:
+    """The texts of a block inserted upside down stand in the wrong order when each is drawn
+    upright: a room's name under its size. A size label with the texts just above and below it is
+    put in the order of the block again, in the same place on the drawing."""
+    lines: dict[int, list[_Text]] = {}
+    for t in texts:
+        if t.turned is not None and written_tag(plain_text(t.text)) is None:
+            lines.setdefault(id(t.turned), []).append(t)
+    units = sorted((_box_of(unit), i, unit) for i, unit in enumerate(lines.values()))
+    stack_of = list(range(len(units)))
+
+    def root(i: int) -> int:
+        while stack_of[i] != i:
+            i = stack_of[i]
+        return i
+
+    # From the lowest up: a text joins the stack of one its own width overlaps, within the
+    # distance at which a name is read as a label's (``labels._name_above``).
+    for i, ((bottom, left, _, right, height), _, _) in enumerate(units):
+        for j in range(i - 1, -1, -1):
+            low, x0, top, x1, h = units[j][0]
+            if bottom - low > 40 * max(h, height):
+                break
+            if bottom - top <= 2.5 * max(h, height) and min(x1, right) > max(x0, left):
+                stack_of[root(i)] = root(j)
+    stacks: dict[int, list[tuple[tuple[float, ...], list[_Text]]]] = {}
+    for i, (box, _, unit) in enumerate(units):
+        stacks.setdefault(root(i), []).append((box, unit))
+    for stack in stacks.values():
+        if len(stack) < 2 or not any(parse_size(t.text) for _, unit in stack for t in unit):
+            continue
+        ends = min(box[0] for box, _ in stack) + max(box[2] for box, _ in stack)
+        for box, unit in stack:
+            for t in unit:
+                t.y += ends - box[0] - box[2]
+
+
+def _box_of(unit: list[_Text]) -> tuple[float, float, float, float, float]:
+    """Bottom, left, top, right (the width is approximate) and letter height of a text's lines."""
+    height = max(t.height for t in unit)
+    widths = [0.6 * t.height * len(t.text) for t in unit]
+    return (
+        min(t.y - t.fy * t.height for t in unit),
+        min(t.x - t.fx * w for t, w in zip(unit, widths, strict=True)),
+        max(t.y + (1 - t.fy) * t.height for t in unit),
+        max(t.x + (1 - t.fx) * w for t, w in zip(unit, widths, strict=True)),
+        height,
+    )
 
 
 def _drop_far_away(lines: list[_Line], texts: list[_Text]) -> tuple[list[_Line], list[_Text], int]:

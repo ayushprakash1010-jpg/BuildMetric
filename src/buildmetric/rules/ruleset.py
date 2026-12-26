@@ -14,9 +14,9 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from buildmetric import yamlio
 from buildmetric.model.enums import OpeningKind
 from buildmetric.units import Dec
 
@@ -514,4 +514,4 @@ def load_ruleset(name_or_path: str | Path) -> RuleSet:
             available = ", ".join(list_presets())
             raise ValueError(f"unknown rule-set preset '{name_or_path}' (available: {available})")
         text = resource.read_text(encoding="utf-8")
-    return RuleSet.model_validate(yaml.safe_load(text))
+    return RuleSet.model_validate(yamlio.load(text))

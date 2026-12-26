@@ -28,7 +28,7 @@ Licence texts copied from the packages installed for: win-amd64. A copy built fo
 | pymupdf | 1.28.2 | AGPL-3.0-only OR LicenseRef-Artifex-Commercial | MuPDF and the libraries MuPDF builds in (listed in MuPDF's source, thirdparty/): AGPL-3.0-only OR LicenseRef-Artifex-Commercial | used under the GNU AGPL v3: nothing to do while BuildMetric runs on your own computer; before anyone else uses it over a network, or is given a copy, read LICENSING.md; part of PyMuPDF, under the same terms |
 | pyparsing | 3.3.3 | MIT |  |  |
 | python-multipart | 0.0.34 | Apache-2.0 |  |  |
-| pyyaml | 6.0.4 | MIT |  |  |
+| pyyaml | 6.0.4 | MIT | LibYAML (built into its wheels): MIT |  |
 | shapely | 2.2.0 | BSD-3-Clause | GEOS (a separate library file): LGPL-2.1-only; Microsoft Visual C++ runtime (Windows wheels only): LicenseRef-MSVC-Redistributable | used unchanged as the separate library file Shapely ships, which a user can replace; Microsoft's distributable-code terms let the runtime be shipped with a program |
 | starlette | 1.10.0 | BSD-3-Clause |  |  |
 | typing-extensions | 4.16.0 | PSF-2.0 |  |  |

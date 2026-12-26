@@ -8,8 +8,7 @@ import hashlib
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-import yaml
-
+from buildmetric import yamlio
 from buildmetric.app.store import Store
 from buildmetric.model.results import TakeoffResult
 from buildmetric.partial import measurable
@@ -45,7 +44,7 @@ def take_off(store: Store, pid: str) -> Measured:
     takeoff says so (``buildmetric.partial``). No result only when there is nothing to measure
     (no level, no BOQ item) or the file is not one BuildMetric reads."""
     data = store.model_bytes(pid)
-    found = measurable(yaml.safe_load(data))
+    found = measurable(yamlio.load_stored(data))
     if found.model is None:
         return Measured(message="the model is not complete", problems=found.problems)
     preset = preset_of(store, pid)

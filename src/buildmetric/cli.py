@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 from pydantic import ValidationError
 
-from buildmetric import __version__
+from buildmetric import __version__, yamlio
 from buildmetric.excel import (
     list_profiles,
     load_profile,
@@ -654,7 +654,7 @@ def _extract(args: argparse.Namespace) -> int:
             return EXIT_INPUT_ERROR
         args.draft.parent.mkdir(parents=True, exist_ok=True)
         args.draft.write_text(
-            yaml.safe_dump(draft.model, sort_keys=False, allow_unicode=True, width=100),
+            yamlio.dump(draft.model),
             encoding="utf-8",
         )
         for note in draft.notes:
@@ -714,7 +714,7 @@ def _structural_extract(
             return EXIT_INPUT_ERROR
         args.draft.parent.mkdir(parents=True, exist_ok=True)
         args.draft.write_text(
-            yaml.safe_dump(draft.model, sort_keys=False, allow_unicode=True, width=100),
+            yamlio.dump(draft.model),
             encoding="utf-8",
         )
         for note in draft.notes:

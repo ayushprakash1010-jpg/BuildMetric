@@ -12,6 +12,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import ValidationError
 
+from buildmetric import yamlio
 from buildmetric.app.auth import need
 from buildmetric.app.review import apply_block_reviews
 from buildmetric.app.routes.common import (
@@ -200,7 +201,7 @@ def stored_estimate(store: Store, eid: str, data: bytes | None = None) -> Estima
     is a 422 that says what is wrong with it."""
     data = store.estimate_bytes(eid) if data is None else data
     try:
-        raw = yaml.safe_load(data)
+        raw = yamlio.load(data)
         return Estimate.model_validate(raw)
     except yaml.YAMLError as exc:
         problems = [f"not valid YAML: {exc}"]

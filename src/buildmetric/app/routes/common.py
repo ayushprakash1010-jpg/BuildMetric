@@ -16,6 +16,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
+from buildmetric import yamlio
 from buildmetric.app.auth import Gate, user_of
 from buildmetric.app.measure import take_off
 from buildmetric.app.store import Store
@@ -127,7 +128,7 @@ def estimate_projects(store: Store, eid: str) -> list[str] | None:
     """The projects an estimate's blocks name, read from its file without validating it (for
     who may open it); None when the file cannot be read."""
     try:
-        raw = yaml.safe_load(store.estimate_bytes(eid))
+        raw = yamlio.load(store.estimate_bytes(eid))
     except yaml.YAMLError:
         return None
     blocks = raw.get("blocks") if isinstance(raw, dict) else None

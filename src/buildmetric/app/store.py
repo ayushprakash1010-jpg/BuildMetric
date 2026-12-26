@@ -57,9 +57,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import yaml
 from pydantic import ValidationError
 
+from buildmetric import yamlio
 from buildmetric.app.objects import LocalObjects, ObjectInfo, ObjectStore
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.model import memory as memory_model
@@ -176,7 +176,7 @@ class Store:
     # -- model ---------------------------------------------------------------------------------
 
     def model(self, pid: str) -> dict[str, Any]:
-        raw = yaml.safe_load(self.model_bytes(pid))
+        raw = yamlio.load_stored(self.model_bytes(pid))
         if not isinstance(raw, dict):
             return {}
         upgraded, _ = upgrade_model_data(raw)
@@ -198,7 +198,7 @@ class Store:
         self._save_meta(pid, self.meta(pid))
 
     def _write_model(self, pid: str, model: dict[str, Any]) -> None:
-        text = yaml.safe_dump(model, sort_keys=False, allow_unicode=True, width=100)
+        text = yamlio.dump(model)
         self._put(f"projects/{pid}/model.yaml", text.encode("utf-8"))
 
     # -- rule set ----------------------------------------------------------------------------------
@@ -209,7 +209,7 @@ class Store:
         whether it is the project's."""
         raw = self._get(f"{self._project(pid)}/ruleset.yaml")
         if raw is not None:
-            own = RuleSet.model_validate(yaml.safe_load(raw))
+            own = RuleSet.model_validate(yamlio.load(raw))
             if own.id == preset or (own.based_on or "").split("@")[0] == preset:
                 return own, True
         return load_ruleset(preset), False
@@ -220,7 +220,7 @@ class Store:
         if rules is None:
             self._delete(key)
             return
-        text = yaml.safe_dump(rules.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
+        text = yamlio.dump(rules.model_dump(mode="json"))
         self._put(key, text.encode("utf-8"))
 
     # -- history and audit -----------------------------------------------------------------------
@@ -283,7 +283,7 @@ class Store:
         raw = self._get(f"{prefix}/history/{hid}.yaml") if _HISTORY_RE.fullmatch(hid) else None
         if raw is None:
             raise NotFound(f"version {hid}")
-        loaded = yaml.safe_load(raw)
+        loaded = yamlio.load(raw)
         if not isinstance(loaded, dict):
             return {}
         upgraded, _ = upgrade_model_data(loaded)
@@ -780,7 +780,7 @@ class Store:
     def estimate(self, eid: str) -> Estimate:
         """The stored estimate, validated again (the file may have been edited by hand:
         ``yaml.YAMLError`` or ``pydantic.ValidationError`` then)."""
-        raw = yaml.safe_load(self.estimate_bytes(eid))
+        raw = yamlio.load(self.estimate_bytes(eid))
         if not isinstance(raw, dict):
             raise ValueError(f"estimate {eid}: expected a YAML mapping")
         upgraded, _ = upgrade_estimate_data(raw)
@@ -792,7 +792,7 @@ class Store:
 
     def _write_estimate(self, eid: str, estimate: Estimate) -> None:
         data = estimate.model_dump(mode="json", exclude_none=True)
-        text = yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=100)
+        text = yamlio.dump(data)
         prefix = f"estimates/{eid}"
         self._put(f"{prefix}/estimate.yaml", text.encode("utf-8"))
         meta = json.loads(self._need(f"{prefix}/meta.json"))
@@ -861,7 +861,7 @@ class Store:
         rows: list[dict[str, Any]] = []
         for meta in self.list_projects():
             pid = meta["id"]
-            raw = yaml.safe_load(self.model_bytes(pid))
+            raw = yamlio.load(self.model_bytes(pid))
             if not isinstance(raw, dict):
                 rows.append(
                     {
@@ -910,7 +910,7 @@ class Store:
                 )
         for meta in self.list_estimates():
             eid = meta["id"]
-            raw = yaml.safe_load(self.estimate_bytes(eid))
+            raw = yamlio.load(self.estimate_bytes(eid))
             if not isinstance(raw, dict):
                 rows.append(
                     {
@@ -979,7 +979,7 @@ class Store:
             if row["status"] == "needs_upgrade":
                 if row["kind"] == "project":
                     pid = row["id"]
-                    raw = yaml.safe_load(self.model_bytes(pid))
+                    raw = yamlio.load(self.model_bytes(pid))
                     upgraded, notes = upgrade_model_data(raw)
                     self.snapshot(pid, f"schema upgrade to {CURRENT_MODEL_SCHEMA}")
                     self.audit(pid, "schema upgrade", notes)
@@ -989,7 +989,7 @@ class Store:
                     item["notes"] = notes
                 else:
                     eid = row["id"]
-                    raw = yaml.safe_load(self.estimate_bytes(eid))
+                    raw = yamlio.load(self.estimate_bytes(eid))
                     upgraded, notes = upgrade_estimate_data(raw)
                     est = Estimate.model_validate(upgraded)
                     self._write_estimate(eid, est)

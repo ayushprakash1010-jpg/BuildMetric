@@ -8,9 +8,9 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-import yaml
 from pydantic import ValidationError
 
+from buildmetric import yamlio
 from buildmetric.model.building import ProjectModel
 from buildmetric.model.estimate import Estimate
 from buildmetric.model.migrations import (
@@ -59,7 +59,7 @@ _SHOWN = 40
 def load_model(path: str | Path) -> tuple[ProjectModel, str]:
     """Returns the validated model and the SHA-256 of the file (recorded in outputs)."""
     data = Path(path).read_bytes()
-    raw = yaml.safe_load(data)
+    raw = yamlio.load(data)
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected a YAML mapping at the top level")
     upgraded, _ = upgrade_model_data(raw)
@@ -68,7 +68,7 @@ def load_model(path: str | Path) -> tuple[ProjectModel, str]:
 
 def is_estimate_file(path: str | Path) -> bool:
     """An estimate file lists blocks; a building model lists levels."""
-    raw = yaml.safe_load(Path(path).read_bytes())
+    raw = yamlio.load(Path(path).read_bytes())
     return isinstance(raw, dict) and "blocks" in raw and "levels" not in raw
 
 
@@ -81,7 +81,7 @@ def load_estimate(
     folder), else the one its model names (a preset, or a file relative to the model)."""
     path = Path(path)
     data = path.read_bytes()
-    raw = yaml.safe_load(data)
+    raw = yamlio.load(data)
     if not isinstance(raw, dict):
         raise ValueError(f"{path}: expected a YAML mapping at the top level")
     upgraded, _ = upgrade_estimate_data(raw)
@@ -98,7 +98,7 @@ def load_estimate(
         try:
             model, sha256 = load_model(model_path)
         except ValidationError as exc:
-            problems = describe_errors(exc, yaml.safe_load(model_path.read_bytes()))
+            problems = describe_errors(exc, yamlio.load(model_path.read_bytes()))
             raise ValueError(
                 f"block {block.id} ({model_path}): invalid building model: " + "; ".join(problems)
             ) from exc

@@ -12,6 +12,7 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Query, Request, Up
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
 
+from buildmetric import yamlio
 from buildmetric.app.auth import need
 from buildmetric.app.routes.common import preset_of, safe_name
 from buildmetric.app.routes.context import Context
@@ -85,7 +86,7 @@ def register(app: FastAPI, ctx: Context) -> None:
     def upload_model(pid: str, file: Annotated[UploadFile, File()]) -> dict[str, Any]:
         store.meta(pid)
         try:
-            raw = yaml.safe_load(file.file.read())
+            raw = yamlio.load(file.file.read())
         except yaml.YAMLError as exc:
             raise HTTPException(400, f"not valid YAML: {exc}") from exc
         if not isinstance(raw, dict):
@@ -150,7 +151,7 @@ def register(app: FastAPI, ctx: Context) -> None:
     @app.get("/api/projects/{pid}/ruleset.yaml", dependencies=[need("project.read")])
     def download_ruleset(pid: str) -> Response:
         rules, _ = store.ruleset(pid, preset_of(store, pid))
-        text = yaml.safe_dump(rules.model_dump(mode="json"), sort_keys=False, allow_unicode=True)
+        text = yamlio.dump(rules.model_dump(mode="json"))
         return Response(
             text.encode("utf-8"),
             media_type="application/x-yaml",
@@ -163,7 +164,7 @@ def register(app: FastAPI, ctx: Context) -> None:
         confirmation is given here, by name and date, after the rules are checked."""
         preset = preset_of(store, pid)
         try:
-            rules = RuleSet.model_validate(yaml.safe_load(file.file.read(1024 * 1024)))
+            rules = RuleSet.model_validate(yamlio.load(file.file.read(1024 * 1024)))
         except yaml.YAMLError as exc:
             raise HTTPException(400, f"not valid YAML: {exc}") from exc
         except ValidationError as exc:

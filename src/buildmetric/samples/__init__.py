@@ -16,7 +16,7 @@ from __future__ import annotations
 from importlib import resources
 from typing import Any
 
-import yaml
+from buildmetric import yamlio
 
 PACKAGE = "buildmetric.samples"
 #: The sample files, by name.
@@ -36,7 +36,7 @@ def sample_bytes(name: str) -> bytes:
 
 
 def sample_data(name: str) -> dict[str, Any]:
-    raw = yaml.safe_load(sample_bytes(name))
+    raw = yamlio.load(sample_bytes(name))
     if not isinstance(raw, dict):  # pragma: no cover - the files are packaged
         raise ValueError(f"{name}: expected a YAML mapping")
     return raw

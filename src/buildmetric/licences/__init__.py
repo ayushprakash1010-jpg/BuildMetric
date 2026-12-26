@@ -141,7 +141,7 @@ RUNTIME: dict[str, Package] = {
     ),
     "pyparsing": Package("MIT", "MIT"),
     "python-multipart": Package("Apache-2.0", "Apache-2.0"),
-    "pyyaml": Package("MIT", "MIT"),
+    "pyyaml": Package("MIT", "MIT", parts=(Part("LibYAML (built into its wheels)", "MIT"),)),
     "shapely": Package(
         "BSD-3-Clause",
         "BSD-3-Clause",

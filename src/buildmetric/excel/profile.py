@@ -11,8 +11,9 @@ from importlib import resources
 from pathlib import Path
 from typing import Literal
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from buildmetric import yamlio
 
 PROFILE_PACKAGE = "buildmetric.excel.presets"
 DEFAULT_PROFILE_ID = "buildmetric_pwd_default"
@@ -164,7 +165,7 @@ def _load_packaged(name: str) -> TemplateProfile:
     if not resource.is_file():
         available = ", ".join(list_profiles())
         raise ValueError(f"unknown template profile '{name}' (available: {available})")
-    return TemplateProfile.model_validate(yaml.safe_load(resource.read_text(encoding="utf-8")))
+    return TemplateProfile.model_validate(yamlio.load(resource.read_text(encoding="utf-8")))
 
 
 DEFAULT_PROFILE = _load_packaged(DEFAULT_PROFILE_ID)
@@ -177,7 +178,7 @@ def load_profile(name_or_path: str | Path | None) -> TemplateProfile:
     text_arg = str(name_or_path)
     path = Path(text_arg)
     if path.suffix.lower() in {".yaml", ".yml"} or path.exists():
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        raw = yamlio.load(path.read_text(encoding="utf-8"))
         return TemplateProfile.model_validate(raw)
     return _load_packaged(text_arg)
 

@@ -6,6 +6,8 @@ The plan is drawn at exactly 1:100: one PDF point is 25.4 / 72 * 100 = 35.2778 m
 from __future__ import annotations
 
 import itertools
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pymupdf
@@ -56,6 +58,22 @@ DIMENSIONS = [
 ]
 #: Dimension lines extended 5 pt past each extension line (another CAD style): never agree.
 OVERSHOOT_DIMENSIONS = [(1000, 100, 790), (2000, 200, 790)]
+
+
+@contextmanager
+def retext(change: Callable[[str], str]) -> Iterator[None]:
+    """Drawings built inside it have each text written as ``change`` gives it (D1 as D-1): the
+    same drawing in another office's hand."""
+    real = pymupdf.Page.insert_text
+
+    def written(self, point, text, *args, **kwargs):
+        return real(self, point, change(text) if isinstance(text, str) else text, *args, **kwargs)
+
+    pymupdf.Page.insert_text = written
+    try:
+        yield
+    finally:
+        pymupdf.Page.insert_text = real
 
 
 def build_plan(path: Path, *, with_schedule: bool = True, height_first: bool = False) -> Path:

@@ -33,7 +33,7 @@ from buildmetric.ai.readers.common import (
     title,
 )
 from buildmetric.drawing.models import DrawingExtraction
-from buildmetric.drawing.patterns import is_tag, parse_size, plain_text
+from buildmetric.drawing.patterns import as_scheduled, parse_size, plain_text, written_tag
 from buildmetric.drawing.pdf import Mark, Span
 from buildmetric.geometry.models import OpeningGeom
 
@@ -302,9 +302,10 @@ def _openings(
             continue
         kind = raw.get("kind")
         tag = plain_text(text_of(raw.get("tag"), 20) or "").upper().replace(" ", "")
-        if not is_tag(tag):
+        if not written_tag(tag):
             untagged.setdefault(str(kind), []).append(op)
             continue
+        tag = as_scheduled(tag, widths)
         swing = checks.swing_at(op, marks, g.mm_per_pt)
         found = checks.check_tag(tag, op, widths, spans, taken, swing)
         if kind == "not_an_opening":

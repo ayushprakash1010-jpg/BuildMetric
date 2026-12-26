@@ -23,6 +23,7 @@ from buildmetric.drawing.models import (
 )
 from buildmetric.drawing.ocr import ENV as OCR_ENV
 from buildmetric.drawing.ocr import OcrError, TextReader, find_reader, read_stroke_text
+from buildmetric.drawing.patterns import tag_order
 from buildmetric.drawing.pdf import Segment, Span, read_page
 from buildmetric.drawing.rotation import Frame, Turned, dominant_angle
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, calibrate
@@ -705,6 +706,16 @@ def _issues(ex: DrawingExtraction) -> list[str]:
     unused = [r.tag for r in rows if r.tag not in counts]
     if unused:
         issues.append(f"Schedule tag(s) not found on this plan: {', '.join(unused)}.")
+
+    otherwise = sorted(
+        {(t.written, t.tag) for t in ex.tags if t.written}, key=lambda pair: tag_order(pair[1])
+    )
+    if otherwise:
+        issues.append(
+            "The plan writes some tags otherwise than the schedule: "
+            f"{', '.join(f'{written} for {tag}' for written, tag in otherwise)}. "
+            "Each was read as the same tag."
+        )
 
     unnamed = sum(1 for room in ex.rooms if room.name is None)
     if unnamed:

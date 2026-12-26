@@ -7,11 +7,11 @@ builder (``draft.py``) turns it into building-model entries with CAD provenance.
 from __future__ import annotations
 
 import hashlib
-import re
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from buildmetric.drawing.patterns import tag_order
 from buildmetric.drawing.titleblock import TitleBlock
 from buildmetric.geometry.models import (
     DrawingEdit,
@@ -209,6 +209,8 @@ class TagHit(BaseModel):
     layer: str
     bbox: Box
     in_schedule: bool
+    #: What the plan writes, where that is not the schedule's own spelling (D1 for D-1).
+    written: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class RoomLabel(BaseModel):
@@ -321,11 +323,4 @@ class DrawingExtraction(BaseModel):
         counts: dict[str, int] = {}
         for hit in self.tags:
             counts[hit.tag] = counts.get(hit.tag, 0) + 1
-        return dict(sorted(counts.items(), key=lambda kv: _tag_sort_key(kv[0])))
-
-
-def _tag_sort_key(tag: str) -> tuple[str, int, str]:
-    # D2 before D10; W5 before W5'.
-    m = re.match(r"([A-Za-z]*)(\d*)(.*)", tag)
-    assert m is not None  # the pattern matches any string
-    return (m.group(1), int(m.group(2) or 0), m.group(3))
+        return dict(sorted(counts.items(), key=lambda kv: tag_order(kv[0])))

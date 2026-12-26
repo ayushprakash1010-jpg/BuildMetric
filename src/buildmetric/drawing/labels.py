@@ -3,7 +3,16 @@
 from __future__ import annotations
 
 from buildmetric.drawing.models import Box, RoomLabel, TagHit
-from buildmetric.drawing.patterns import NUMBER_RE, is_tag, kind_for_tag, parse_size, tag_prefix
+from buildmetric.drawing.patterns import (
+    NUMBER_RE,
+    as_scheduled,
+    is_opening_prefix,
+    is_tag,
+    kind_for_tag,
+    parse_size,
+    tag_prefix,
+    written_tag,
+)
 from buildmetric.drawing.pdf import Span
 
 #: Size labels below this (mm) are details (e.g. a 150x150 shaft), not rooms.
@@ -18,21 +27,37 @@ def find_tags(spans: list[Span], schedule_tags: set[str], exclude: list[Box]) ->
     looks like a door/window/ventilator tag, or has a scheduled tag's prefix; it then shows up
     as a missing schedule row rather than being dropped. Grid labels (X1, Y12) on other layers
     are ignored.
+
+    A tag with a hyphen (D-1) is counted alike, but not for its layer alone, unless that is
+    named like "TAG": A-1, S-1, WD-01 and M-20 are grid, sheet and grade labels. A tag the plan
+    writes with a hyphen the schedule does not have, or without the one it has, is the
+    schedule's when only one of its tags can be meant.
     """
-    candidates = [s for s in spans if is_tag(s.text) and not _inside(s, exclude)]
-    tag_layers = {s.layer for s in candidates if s.text in schedule_tags and s.layer}
-    tag_layers |= {s.layer for s in candidates if "TAG" in s.layer.upper()}
+    candidates = [
+        (s, tag) for s in spans if (tag := written_tag(s.text)) and not _inside(s, exclude)
+    ]
+    named = {s.layer for s, _ in candidates if "TAG" in s.layer.upper()}
+    holding = {s.layer for s, tag in candidates if tag in schedule_tags and s.layer}
     prefixes = {tag_prefix(t) for t in schedule_tags}
     hits = []
-    for span in candidates:
-        known = span.text in schedule_tags
-        if (
-            known
-            or span.layer in tag_layers
-            or tag_prefix(span.text) in prefixes
-            or kind_for_tag(span.text) is not None
-        ):
-            hits.append(TagHit(tag=span.text, layer=span.layer, bbox=span.bbox, in_schedule=known))
+    for span, printed in candidates:
+        tag = as_scheduled(printed, schedule_tags)
+        known = tag in schedule_tags
+        by_name = (
+            is_opening_prefix(tag)
+            if "-" in tag
+            else span.layer in holding or kind_for_tag(tag) is not None
+        )
+        if known or span.layer in named or tag_prefix(tag) in prefixes or by_name:
+            hits.append(
+                TagHit(
+                    tag=tag,
+                    layer=span.layer,
+                    bbox=span.bbox,
+                    in_schedule=known,
+                    written=printed if printed != tag else None,
+                )
+            )
     return hits
 
 
@@ -89,9 +114,11 @@ def _line_above(below: Span, spans: list[Span], *, max_gap: float) -> Span | Non
 
 
 def _is_name(text: str) -> bool:
+    hyphenated = written_tag(text)  # D-2 is a door; LAB-2 is a room
     return (
         any(ch.isalpha() for ch in text)
         and not is_tag(text)
+        and not (hyphenated and is_opening_prefix(hyphenated))
         and parse_size(text) is None
         and not NUMBER_RE.fullmatch(text)
     )

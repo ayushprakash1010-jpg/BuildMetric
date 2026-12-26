@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from buildmetric.drawing.models import Box, DrawingExtraction, RoomLabel
+from buildmetric.drawing.patterns import tag_order
 from buildmetric.geometry.models import SpaceGeom
 from buildmetric.model import hand
 from buildmetric.model import notes as review_notes
@@ -477,7 +478,7 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
     # person removed.
     used = {o.tag_hit for o in g.openings if o.tag_hit is not None} | set(g.dismissed_tags)
     left_over = Counter(h.tag for i, h in enumerate(ex.tags) if i not in used)
-    for tag, left in sorted(left_over.items(), key=lambda kv: _tag_order(kv[0])):
+    for tag, left in sorted(left_over.items(), key=lambda kv: tag_order(kv[0])):
         if left > 0:
             entry = _opening_entry(
                 _unique(f"{level}-{tag}-UNPLACED", taken), tag, level, left, [], None
@@ -670,12 +671,6 @@ def _room_id(level: str, name: str | None, length: int, breadth: int, taken: set
 
 def _slug(text: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "-", text.upper()).strip("-") or "X"
-
-
-def _tag_order(tag: str) -> tuple[str, int, str]:
-    m = re.match(r"([A-Za-z]*)(\d*)(.*)", tag)
-    assert m is not None  # the pattern matches any string
-    return (m.group(1), int(m.group(2) or 0), m.group(3))
 
 
 def _like_types(model: dict[str, Any], ex: DrawingExtraction) -> list[str]:

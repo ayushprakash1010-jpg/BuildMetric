@@ -30,7 +30,7 @@ from buildmetric.ai.readers.common import (
     textless,
     title,
 )
-from buildmetric.drawing.patterns import is_tag, kind_for_tag, plain_text
+from buildmetric.drawing.patterns import kind_for_tag, plain_text, written_tag
 from buildmetric.drawing.pdf import PageContent, Span
 from buildmetric.model.enums import OpeningKind
 
@@ -148,7 +148,7 @@ def _read_rows(
     same = 0
     for raw in rows(answer, "rows"):
         tag = _tag(raw)
-        if not is_tag(tag):
+        if not written_tag(tag):
             out.unread.append(f"A row whose tag was read as '{tag or '?'}': enter it by hand.")
             continue
         value, found = _row(tag, raw, unit, spans)

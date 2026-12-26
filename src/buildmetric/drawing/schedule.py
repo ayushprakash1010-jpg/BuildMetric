@@ -13,7 +13,13 @@ import statistics
 from collections.abc import Iterable
 
 from buildmetric.drawing.models import Schedule, ScheduleRow
-from buildmetric.drawing.patterns import NONE_RE, NUMBER_RE, is_tag, kind_for_tag, parse_size
+from buildmetric.drawing.patterns import (
+    NONE_RE,
+    NUMBER_RE,
+    kind_for_tag,
+    parse_size,
+    written_tag,
+)
 from buildmetric.drawing.pdf import Span
 from buildmetric.model.enums import OpeningKind
 
@@ -58,7 +64,7 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
     pairs: list[tuple[Span, Span | None]] = list(_tag_size_pairs(region))
     if not pairs:
         # Width and height in columns of their own: the rows are the tags, sizes come later.
-        pairs = [(s, None) for s in region if is_tag(s.text)]
+        pairs = [(s, None) for s in region if written_tag(s.text)]
     if not pairs:
         return None
 
@@ -90,7 +96,7 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
         s
         for s in region
         if heading.y1 - 1 <= s.cy <= first_top
-        and not is_tag(s.text)
+        and not written_tag(s.text)
         and not NUMBER_RE.fullmatch(s.text)
     ]
     headers = _connected(band, kept[0][0].x0, 6 * unit)
@@ -138,7 +144,7 @@ def _tag_size_pairs(region: list[Span]) -> list[tuple[Span, Span]]:
     sizes = [s for s in region if parse_size(s.text)]
     pairs = []
     for tag in region:
-        if not is_tag(tag.text):
+        if not written_tag(tag.text):
             continue
         tol = 0.8 * max(tag.height, 1.0)
         candidates = [
@@ -203,14 +209,15 @@ def _row(
     sill_cell: Span | None,
     lintel_cell: Span | None,
 ) -> ScheduleRow:
-    kind = kind_for_tag(tag.text)
+    name = written_tag(tag.text) or tag.text
+    kind = kind_for_tag(name)
     notes: list[str] = []
     review = False
     if kind is None:
-        notes.append(f"Kind of opening for tag {tag.text} is not known; choose it.")
+        notes.append(f"Kind of opening for tag {name} is not known; choose it.")
         review = True
     if not width or not height:
-        notes.append(f"Width or height of {tag.text} could not be read; enter it.")
+        notes.append(f"Width or height of {name} could not be read; enter it.")
         review = True
 
     sill = _number(sill_cell)
@@ -245,7 +252,7 @@ def _row(
     x1 = max(s.x1 for s in (tag, *cells))
     y1 = max(s.y1 for s in (tag, *cells))
     return ScheduleRow(
-        tag=tag.text,
+        tag=name,
         kind=kind,
         width_mm=width,
         height_mm=height,

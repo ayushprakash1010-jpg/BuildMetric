@@ -166,6 +166,10 @@ Some things are read from how plans are usually drafted:
   (leaf and swing) or a window is drawn across the gap on a door or window layer, the opening
   is taken as wide as that drawing. Such openings carry a note, "Found from the drawing on
   layer ...": check their widths.
+- **Tags with a hyphen** (`D-1`, `SD-3`) are read like `D1`, and kept as the schedule writes
+  them. Where the plan writes `D1` and the schedule `D-1`, they are read as one tag, the
+  schedule's, and the Findings say so. A hyphenated grid, sheet or grade label (`A-1`, `WD-01`,
+  `M-20`) is not taken for a tag.
 - **Faces a few mm out of line** are ignored when listing a room's wall lengths.
 - **Hairline gaps**: a space that would be closed but for a gap under 50 mm (a line that stops
   just short of the one it meets, or two lines drawn side by side) is read as closed. No door or

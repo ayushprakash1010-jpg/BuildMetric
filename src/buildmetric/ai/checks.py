@@ -14,7 +14,13 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from buildmetric.ai.proposals import Verdict
 from buildmetric.boq import normal_unit
 from buildmetric.drawing.draft_structure import SIZE_TOLERANCE_MM
-from buildmetric.drawing.patterns import kind_for_tag, parse_size, plain_text
+from buildmetric.drawing.patterns import (
+    kind_for_tag,
+    parse_size,
+    plain_text,
+    tag_key,
+    written_tag,
+)
 from buildmetric.drawing.pdf import Mark, Span
 from buildmetric.drawing.rebar import IS1786_SIZES
 from buildmetric.drawing.structural_schedule import mark_family, normal_mark
@@ -204,7 +210,11 @@ def check_tag(
             found.against.append(
                 f"It is drawn {op.width_mm} mm wide, and {tag} is {width} mm in the schedule."
             )
-    beside = [s for s in spans if s.text == tag and _gap(s, op.bbox) <= NEAR_PT]
+    beside = [
+        s
+        for s in spans
+        if tag_key(written_tag(s.text) or s.text) == tag_key(tag) and _gap(s, op.bbox) <= NEAR_PT
+    ]
     free = [s for s in beside if (s.x0, s.y0, s.x1, s.y1) not in taken]
     if free:
         found.agree.append(f"The drawing's own text says {tag} beside it.")

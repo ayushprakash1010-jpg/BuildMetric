@@ -26,10 +26,10 @@ from buildmetric.drawing.labels import find_room_labels
 from buildmetric.drawing.models import Box
 from buildmetric.drawing.patterns import (
     SIZE_RE,
-    is_tag,
     kind_for_tag,
     parse_size,
     plain_text,
+    written_tag,
 )
 from buildmetric.drawing.pdf import Span, open_page
 from buildmetric.drawing.schedule import find_schedules, height_first
@@ -340,7 +340,7 @@ def _crop_schedule_fallback(spans: list[Span]) -> tuple[list[dict[str, Any]], st
     seen: set[str] = set()
     for span in spans:
         tokens = span.text.split()
-        tag = next((tok for tok in tokens if is_tag(tok)), None)
+        tag = next((found for tok in tokens if (found := written_tag(tok))), None)
         size = parse_size(span.text)
         if size is None:
             matched = SIZE_RE.search(span.text)

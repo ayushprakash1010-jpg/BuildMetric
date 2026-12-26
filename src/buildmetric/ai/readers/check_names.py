@@ -36,7 +36,7 @@ from buildmetric.ai.readers.common import (
 )
 from buildmetric.ai.readers.plan import _labels
 from buildmetric.drawing.models import DrawingExtraction
-from buildmetric.drawing.patterns import is_tag, plain_text
+from buildmetric.drawing.patterns import plain_text, tag_key, written_tag
 from buildmetric.drawing.pdf import Span
 
 _PROMPT = """Picture 1 is part of a floor plan. Picture 2 is the same picture with marks added by
@@ -221,7 +221,7 @@ def _opening(
     oid: str, tag: str, printed: str | None, box: tuple[float, float, float, float], spans: list
 ) -> Doubt | None:
     read = plain_text(printed or "").upper().replace(" ", "")
-    if not is_tag(read) or read == tag:
+    if not written_tag(read) or tag_key(read) == tag_key(tag):
         return None
     beside = [s for s in spans if s.text == read and checks._gap(s, box) <= checks.NEAR_PT]
     return Doubt(

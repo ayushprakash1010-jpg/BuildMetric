@@ -7,6 +7,7 @@ they live here and not in a rule set. Anything they cannot decide is left for a 
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 
 from buildmetric.model.enums import OpeningKind
 
@@ -35,6 +36,8 @@ def plain_text(text: str) -> str:
 
 #: Door/window tags: D1, W5', SD3, V10, D4A.
 TAG_RE = re.compile(r"[A-Z]{1,3}\d{1,3}[A-Z]?'?")
+#: The same tags written with a hyphen: D-1, W-12, SD-3A.
+HYPHEN_TAG_RE = re.compile(r"([A-Z]{1,3})\s?-\s?(\d{1,3}[A-Z]?'?)")
 #: Sizes: "3600X3000", "1000 X 2100", "1200x 900", "900×2100".
 SIZE_RE = re.compile(r"(\d{3,5})\s*[Xx×]\s*(\d{3,5})")
 #: Plain numbers in schedule columns and dimension text.
@@ -78,6 +81,42 @@ def kind_for_tag(tag: str) -> OpeningKind | None:
 
 def is_tag(text: str) -> bool:
     return TAG_RE.fullmatch(text) is not None
+
+
+def written_tag(text: str) -> str | None:
+    """The tag a text is, as printed: D1, D-1 ("D - 1" without its spaces); None for any other
+    text. A hyphenated one may as well be a grid, sheet or concrete grade label (A-1, WD-01,
+    M-20): outside a schedule, ask ``is_opening_prefix`` or the schedule too."""
+    if is_tag(text):
+        return text
+    m = HYPHEN_TAG_RE.fullmatch(text)
+    return f"{m.group(1)}-{m.group(2)}" if m else None
+
+
+def tag_key(tag: str) -> str:
+    """The same for a tag written with and without its hyphen (D-1, D1)."""
+    return tag.replace("-", "")
+
+
+def as_scheduled(tag: str, scheduled: Collection[str]) -> str:
+    """The schedule's spelling of a tag written with or without its hyphen, when only one of
+    the scheduled tags can be meant; the tag itself otherwise."""
+    if tag in scheduled:
+        return tag
+    meant = [t for t in scheduled if tag_key(t) == tag_key(tag)]
+    return meant[0] if len(meant) == 1 else tag
+
+
+def tag_order(tag: str) -> tuple[str, int, str]:
+    """Sorts tags by their numbers: D2 before D10 (D-2 before D-10), W5 before W5'."""
+    m = re.match(r"([A-Za-z]*)-?(\d*)(.*)", tag)
+    assert m is not None  # the pattern matches any string
+    return (m.group(1), int(m.group(2) or 0), m.group(3))
+
+
+def is_opening_prefix(tag: str) -> bool:
+    """D, W or V: the letters that say door, window or ventilator by themselves."""
+    return tag_prefix(tag) in _KIND_BY_PREFIX
 
 
 #: Sizes in metres: "4.20 x 3.00", "4.2M X 3.0M".

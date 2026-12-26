@@ -49,7 +49,7 @@ function millimetres(text, unit) {
 const UNIT_WORDS = {
   Sqm: "sqm m2 sqmt sqmtr sqmeter sqmetre squaremetre squaremeter",
   Cum: "cum m3 cumt cumtr cumeter cumetre cubicmetre cubicmeter",
-  Rmt: "rmt rm rmtr runningmetre runningmeter metre meter metres meters mtr mtrs m",
+  Rmt: "rmt rm rmtr rmetre rmeter runningmetre runningmeter metre meter metres meters mtr mtrs m",
   Nos: "nos no no's each number numbers",
   Kg: "kg kgs kilogram kilograms",
   MT: "mt mts tonne tonnes metrictonne metrictonnes metricton metrictons",
@@ -57,7 +57,8 @@ const UNIT_WORDS = {
 };
 
 export function unitOf(text) {
-  const word = text.normalize("NFKC").toLowerCase().replace(/[\s.]+/g, "");
+  const plain = text.normalize("NFKC").toLowerCase().trim();
+  const word = plain.replace(/^per\s+/, "").replace(/[\s.]+/g, ""); // a rate "per sqm"
   return Object.keys(UNIT_WORDS).find((unit) => UNIT_WORDS[unit].split(" ").includes(word));
 }
 

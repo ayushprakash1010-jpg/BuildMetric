@@ -500,14 +500,19 @@ it is filled in. The line under it (the guide) names the next step.
     measurement sheet) is read once. Untick a sheet under **Sheets to read** to leave it out
     (for example a measurement sheet whose lines would otherwise be listed).
   - Rows without an item number usually belong to measurement lines, so they start unticked.
-  - The agreement or BOQ number is taken as the item number, not the serial number.
+  - The agreement or BOQ number is taken as the item number, not the serial number. In the item-rate
+    sheet of an e-tender portal it is the other way round: **Item Code / Make** only counts the
+    lines (`item1`, `item2`, ...), so the numbers are taken from **Sl. No.**, and the preview says
+    so. A header over two rows (`Quantity` over `Unit`) is read, and the line that numbers the
+    columns (1, 2, 3, ...) is left out.
   - An item number is read as its cell shows it: 13.10 stays 13.10, also where Excel keeps the
     number 13.1 and only shows it with two decimals. Where the cell itself shows 13.1, that is
     what the file says. A number Excel has turned into a date (3-4 typed into a cell) is left for
     you to enter, and the preview names the row. In a model or estimate file you write yourself,
     `code: 9.10` is item 9.10 with or without quotes. Only a number that has lost its last zero
     before BuildMetric reads it (a program that wrote 9.1 for 9.10) cannot be told from 9.1.
-  - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`) are recognised. `MT` (and
+  - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`, `per sqm`) are recognised; a unit
+    such as `100 sqm` is not, because its rate is for a hundred: choose the unit yourself. `MT` (and
     `M.T.`, `tonne`) is read as the metric tonne, as estimates use it, never as metres.
   - A project takes the item numbers, descriptions and units only. The file's quantities,
     rates and amounts are read by an estimate's **Agreement** tab (see "The agreement in the

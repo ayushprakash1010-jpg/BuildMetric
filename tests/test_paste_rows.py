@@ -144,6 +144,10 @@ def test_lengths_become_whole_millimetres_without_arithmetic_on_floats(js):
 def test_units_are_read_as_the_boq_import_reads_them(js):
     words = list(boq._UNITS)
     assert js(f"{json.dumps(words)}.map((w) => c.unitOf(w))") == [boq._UNITS[w] for w in words]
+    rates = ["per sqm", "Per Kg.", "per 100 sqm", "100 sqm", "per"]
+    assert js(f"{json.dumps(rates)}.map((w) => c.unitOf(w) ?? null)") == [
+        boq.normal_unit(w) for w in rates
+    ] == ["Sqm", "Kg", None, None, None]  # fmt: skip
     others = '["Sq. Mtr.", "CUM", "No.", "R.M.", "m²", "Sft", "120.5"]'
     assert js(f"{others}.map((w) => c.unitOf(w) ?? null)") == [
         "Sqm", "Cum", "Nos", "Rmt", "Sqm", None, None,

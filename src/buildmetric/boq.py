@@ -12,8 +12,11 @@ import csv
 import io
 import math
 import re
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from datetime import date, time
 from decimal import Decimal, InvalidOperation
+from itertools import pairwise, zip_longest
 from pathlib import Path
 from typing import Any, Literal
 
@@ -27,6 +30,7 @@ _UNITS = {
     "cu.mtr": "Cum", "cumtr": "Cum", "cu.meter": "Cum", "cu.metre": "Cum",
     "cubic metre": "Cum", "cubic meter": "Cum",
     "rmt": "Rmt", "rm": "Rmt", "r.m": "Rmt", "r.mt": "Rmt", "rmtr": "Rmt", "running metre": "Rmt",
+    "r.metre": "Rmt", "r.meter": "Rmt", "r.mtr": "Rmt",
     "running meter": "Rmt", "metre": "Rmt", "meter": "Rmt", "metres": "Rmt", "meters": "Rmt",
     "mtr": "Rmt", "mtrs": "Rmt", "m": "Rmt",
     "nos": "Nos", "no": "Nos", "no's": "Nos", "each": "Nos", "number": "Nos", "numbers": "Nos",
@@ -43,8 +47,12 @@ _DESCRIPTION = re.compile(r"description|particulars|item of work|name of item", 
 _UNIT = re.compile(r"^\s*units?\.?\s*$", re.I)
 #: The item-number column: "Item No.", "BOQ No.", "Agr. No." (agreement), "Code", "DSR".
 _CODE = re.compile(r"item\s*no|boq\.?\s*no|agr\.?\s*no|agreement|^\s*item\s*$|code|dsr", re.I)
-#: Serial-number columns ("Sl. No."): the item number only when no column above exists.
+#: Serial-number columns ("Sl. No."): the item number only when no column above has any.
 _SERIAL = re.compile(r"s\.?\s*no|sl\.?\s*no|serial|^\s*no\.?\s*$", re.I)
+#: What an e-tender portal writes in "Item Code / Make": a count of the sheet's lines, no number
+#: of the department's.
+_LINE_COUNT = re.compile(r"item\s*\d+", re.I)
+_MAKE = re.compile(r"\bmake\b|\bbrand\b", re.I)
 _HEADER_SEARCH_ROWS = 40
 #: Quantity, rate and amount columns ("Qty", "BOQ Qty", "Agreement Quantity", "Rate (Rs.)",
 #: "Amount").
@@ -135,7 +143,7 @@ def normal_unit(unit: Any) -> str | None:
         return None
     text = " ".join(str(unit).strip().lower().split()).rstrip(".")
     text = re.sub(r"\.\s+", ".", text)  # "sq. mtr" -> "sq.mtr"
-    return _UNITS.get(text)
+    return _UNITS.get(text.removeprefix("per "))  # a rate "per sqm"; never "per 100 sqm"
 
 
 def read_boq(
@@ -169,10 +177,10 @@ def read_boq(
                 left_out.append(sheet)
                 continue
         header_found = True
-        rows, skipped, columns = found
+        rows, skipped, header = found
         headings += skipped
-        figures = figures or any(key in columns.read for key in _FIGURES)
-        column_notes += columns.notes(sheet)
+        figures = figures or any(key in header.read for key in _FIGURES)
+        column_notes += header.notes(sheet)
         fresh = 0
         for row in rows:
             key = row.description.casefold()
@@ -292,14 +300,15 @@ def find_header(
 ) -> tuple[int | None, dict[str, int]]:
     """The header row with Description and Unit columns (and the code column, and any
     ``extra`` columns found by their patterns)."""
-    index, columns = _header(rows)
-    if index is not None and extra:
-        cells = [str(c) if c is not None else "" for c in rows[index]]
-        for key, pattern in extra.items():
-            found = next((i for i, c in enumerate(cells) if pattern.search(c)), None)
-            if found is not None:
-                columns[key] = found
-    return index, columns
+    header = _find(rows)
+    if header is None:
+        return None, {}
+    columns = {k: v for k, v in header.read.items() if k not in _FIGURES}
+    for key, pattern in (extra or {}).items():
+        found = next((i for i, c in enumerate(header.cells) if pattern.search(c)), None)
+        if found is not None:
+            columns[key] = found
+    return header.at, columns
 
 
 def cell_text(row: list[Any], column: int | None) -> str:
@@ -310,33 +319,41 @@ def cell_code(row: list[Any], column: int | None) -> str | None:
     return _code(row, column)
 
 
-class _Columns:
-    """The header of a sheet: the column of each role, and the figures columns left unread;
-    and the rows whose item number is a date."""
+@dataclass
+class _Header:
+    """The header of a sheet: the column of each role, and the figures columns left unread."""
 
-    def __init__(
-        self, cells: list[str], columns: dict[str, int], unread: list[int], dated: list[str]
-    ) -> None:
-        self.cells = cells
-        self.read = columns
-        self.unread = unread
-        self.dated = dated
+    #: The row (from 0) the items start below: the header's, or the lower of its two.
+    at: int
+    cells: list[str]
+    read: dict[str, int]
+    unread: list[int]
+    #: Columns of item numbers passed over for the serial number, and why.
+    passed_over: dict[int, str] = field(default_factory=dict)
+    #: Rows whose item number is a date.
+    dated: list[int] = field(default_factory=list)
+
+    def name(self, column: int) -> str:
+        return f"'{' '.join(self.cells[column].split())}'"
 
     def notes(self, sheet: str | None) -> list[str]:
         where = f" (sheet {sheet})" if sheet else ""
         found = [
-            f"{name} from '{self.cells[self.read[key]].strip()}'"
+            f"{name} from {self.name(self.read[key])}"
             for key, name in (("qty", "quantities"), ("rate", "rates"), ("amount", "amounts"))
             if key in self.read
         ]
         notes = [f"Read {', '.join(found)}{where}."] if found else []
         if self.unread:
-            names = ", ".join(f"'{self.cells[i].strip()}'" for i in self.unread)
+            names = ", ".join(self.name(i) for i in self.unread)
             notes.append(f"Not read as the agreement's figures{where}: {names}.")
+        if self.passed_over:
+            why = ", ".join(f"{self.name(i)} {why}" for i, why in self.passed_over.items())
+            notes.append(f"Item numbers are from {self.name(self.read['code'])}{where}: {why}.")
         if self.dated:
             notes.append(
-                f"The item number in row(s) {', '.join(self.dated)}{where} is a date in the file "
-                "(Excel turns 3-4 into one): enter it by hand."
+                f"The item number in row(s) {', '.join(map(str, self.dated))}{where} is a date "
+                "in the file (Excel turns 3-4 into one): enter it by hand."
             )
         return notes
 
@@ -346,19 +363,19 @@ def _from_rows(
     sheet: str | None,
     *,
     mode: Literal["agreement", "original"] = "agreement",
-) -> tuple[list[BoqRow], int, _Columns] | None:
-    """The item rows below the header, the count of heading lines skipped and the columns
-    read; None when the sheet has no header."""
-    header_at, columns, unread = _find(rows, mode=mode)
-    if header_at is None:
+) -> tuple[list[BoqRow], int, _Header] | None:
+    """The item rows below the header, the count of heading lines skipped and the header; None
+    when the sheet has none."""
+    header = _find(rows, mode=mode)
+    if header is None:
         return None
+    columns = header.read
     out: list[BoqRow] = []
-    dated: list[str] = []  # rows whose item number is a date
     headings = 0
     heading: str | None = None
-    for index, row in enumerate(rows[header_at + 1 :], start=header_at + 2):
+    for index, row in enumerate(rows[header.at + 1 :], start=header.at + 2):
         description = _cell(row, columns["description"])
-        if not description:
+        if not description or _counts_columns(row):
             continue
         unit_text = _cell(row, columns["unit"])
         if not unit_text:
@@ -372,7 +389,7 @@ def _from_rows(
         code = _code(row, columns.get("code"))
         if code is not None and isinstance(row[columns["code"]], date | time):
             code = None
-            dated.append(str(index))
+            header.dated.append(index)
         out.append(
             BoqRow(
                 code=code,
@@ -385,27 +402,20 @@ def _from_rows(
                 **figures,
             )
         )
-    cells = [str(c) if c is not None else "" for c in rows[header_at]]
-    return out, headings, _Columns(cells, columns, unread, dated)
-
-
-def _header(rows: list[list[Any]]) -> tuple[int | None, dict[str, int]]:
-    index, columns, _ = _find(rows)
-    return index, {k: v for k, v in columns.items() if k not in _FIGURES}
+    return out, headings, header
 
 
 def _find(
     rows: list[list[Any]],
     *,
     mode: Literal["agreement", "original"] = "agreement",
-) -> tuple[int | None, dict[str, int], list[int]]:
-    """The header row, the column of each role (description, unit, code, and the quantity,
-    rate and amount where the sheet has them), and the figures columns left unread."""
+) -> _Header | None:
+    """The header, with the column of each role (description, unit, code, and the quantity, rate
+    and amount where the sheet has them), and the figures columns left unread."""
     exclude, prefer = (
         (_NOT_ORIGINAL, _ORIGINAL) if mode == "original" else (_NOT_AGREEMENT, _AGREEMENT)
     )
-    for index, row in enumerate(rows[:_HEADER_SEARCH_ROWS]):
-        cells = [str(c) if c is not None else "" for c in row]
+    for at, cells in _may_be_headers(rows):
         description = next((i for i, c in enumerate(cells) if _DESCRIPTION.search(c)), None)
         unit = next((i for i, c in enumerate(cells) if _UNIT.match(c)), None)
         if description is None or unit is None:
@@ -422,29 +432,58 @@ def _find(
                 columns[key] = chosen
             taken |= set(found)
             unread += [i for i in found if i != chosen]
+        header = _Header(at, cells, columns, sorted(unread))
         # The item number: never a figures column ("Agreement Qty" is not an item number).
-        figures = taken - {description}
-        code = next(
-            (
-                i
-                for i, c in enumerate(cells)
-                if i not in figures and i != description and _CODE.search(c)
-            ),
-            None,
-        )
-        if code is None:
-            code = next(
-                (
-                    i
-                    for i, c in enumerate(cells)
-                    if i not in figures and i != description and _SERIAL.search(c)
-                ),
-                None,
-            )
-        if code is not None:
-            columns["code"] = code
-        return index, columns, sorted(unread)
-    return None, {}, []
+        _number_column(header, rows, [i for i in range(len(cells)) if i not in taken])
+        return header
+    return None
+
+
+def _may_be_headers(rows: list[list[Any]]) -> Iterator[tuple[int, list[str]]]:
+    """Each row near the top as (its place, its texts), then each two rows as one: "Quantity"
+    over "Unit", "Rate" over "Figures" and "Words"."""
+    texts = [[str(c) if c is not None else "" for c in row] for row in rows[:_HEADER_SEARCH_ROWS]]
+    yield from enumerate(texts)
+    for at, (upper, lower) in enumerate(pairwise(texts), start=1):
+        if sum(1 for c in upper if c.strip()) < 3:
+            continue  # a title over the list, not the upper half of its header
+        yield at, [f"{a} {b}".strip() for a, b in zip_longest(upper, lower, fillvalue="")]
+
+
+def _number_column(header: _Header, rows: list[list[Any]], free: list[int]) -> None:
+    """The column of the item numbers, among the ``free`` ones: the first named for them that has
+    any, else the serial number."""
+    named = [i for i in free if _CODE.search(header.cells[i])]
+    serial = [i for i in free if i not in named and _SERIAL.search(header.cells[i])]
+    for column in named if serial else named[:1]:
+        why = _numbers_nothing(header, rows, column) if serial else None
+        if why is None:
+            header.read["code"] = column
+            return
+        header.passed_over[column] = why
+    if serial:
+        header.read["code"] = serial[0]
+
+
+def _numbers_nothing(header: _Header, rows: list[list[Any]], column: int) -> str | None:
+    """Why a column named for item numbers has none; None when it has."""
+    below = [r for r in rows[header.at + 1 :] if not _counts_columns(r)]
+    texts = [text for r in below if (text := _cell(r, column))]
+    if not texts:
+        return "is empty"
+    if all(_LINE_COUNT.fullmatch(text) for text in texts):
+        return "only counts the lines"
+    if _MAKE.search(header.cells[column]) and not any(re.search(r"\d", text) for text in texts):
+        return "has no numbers"
+    return None
+
+
+def _counts_columns(row: list[Any]) -> bool:
+    """The line under a header that numbers its columns: 1, 2, 3, ... and nothing else."""
+    texts = [text.strip("()") for c in row if c is not None and (text := str(c).strip())]
+    if len(texts) < 3 or not all(text.isdecimal() for text in texts):
+        return False
+    return all(int(a) < int(b) for a, b in pairwise(texts))
 
 
 def _figure(row: list[Any], column: int) -> tuple[Decimal | None, str | None]:

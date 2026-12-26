@@ -501,6 +501,10 @@ it is filled in. The line under it (the guide) names the next step.
     (for example a measurement sheet whose lines would otherwise be listed).
   - Rows without an item number usually belong to measurement lines, so they start unticked.
   - The agreement or BOQ number is taken as the item number, not the serial number.
+  - An item number is read as its cell shows it: 13.10 stays 13.10, also where Excel keeps the
+    number 13.1 and only shows it with two decimals. Where the cell itself shows 13.1, that is
+    what the file says. A number Excel has turned into a date (3-4 typed into a cell) is left for
+    you to enter, and the preview names the row.
   - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`) are recognised. `MT` (and
     `M.T.`, `tonne`) is read as the metric tonne, as estimates use it, never as metres.
   - A project takes the item numbers, descriptions and units only. The file's quantities,

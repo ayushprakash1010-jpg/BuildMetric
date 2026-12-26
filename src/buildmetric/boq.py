@@ -12,6 +12,7 @@ import csv
 import io
 import math
 import re
+from datetime import date, time
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Literal
@@ -74,6 +75,18 @@ _NOT_ORIGINAL = re.compile(
 #: Cells that mean "nothing here" in a figures column.
 _BLANK = frozenset({"-", "--", "\u2013", "\u2014", "nil"})
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
+#: What of a cell's number format prints nothing: a colour, language or condition in brackets, and
+#: the space left for a bracket ("_)").
+_UNPRINTED = re.compile(r"\[[^\]]*\]|_.")
+#: A format of a plain number with so many decimals: "0.00", "#,##0.0".
+_DECIMALS = re.compile(r"[#0,]*0\.(0+)")
+
+
+class ShownNumber(float):
+    """A number of a spreadsheet whose cell shows it with trailing zeros (13.1 as "13.10"): as an
+    item number those zeros count, for the number itself they do not."""
+
+    shown: str
 
 
 class BoqRow(BaseModel):
@@ -246,12 +259,32 @@ def read_sheets(data: bytes, filename: str) -> list[tuple[str | None, list[list[
             raise ValueError(f"not a readable Excel workbook ({exc})") from exc
         try:
             return [
-                (ws.title, [list(r) for r in ws.iter_rows(values_only=True)])
+                (ws.title, [[_value(c) for c in r] for r in ws.iter_rows()])
                 for ws in workbook.worksheets
             ]
         finally:
             workbook.close()
     raise ValueError("upload the file as .xlsx or .csv")
+
+
+def _value(cell: Any) -> Any:
+    """A cell's value; a number shown with trailing zeros is a ``ShownNumber``."""
+    value = cell.value
+    if not isinstance(value, float) or not math.isfinite(value) or value.is_integer():
+        return value
+    first = _UNPRINTED.sub("", (cell.number_format or "").split(";")[0]).strip()
+    decimals = _DECIMALS.fullmatch(first)
+    plain = Decimal(_digits(value))
+    if decimals is None or -plain.as_tuple().exponent >= len(decimals[1]):
+        return value  # shown as it is, or rounded: then it is not what the cell shows
+    number = ShownNumber(value)
+    number.shown = f"{plain:.{len(decimals[1])}f}"
+    return number
+
+
+def _digits(value: float) -> str:
+    """A spreadsheet number to the 15 significant digits Excel shows: no binary noise."""
+    return format(value, ".15g")
 
 
 def find_header(
@@ -278,12 +311,16 @@ def cell_code(row: list[Any], column: int | None) -> str | None:
 
 
 class _Columns:
-    """The header of a sheet: the column of each role, and the figures columns left unread."""
+    """The header of a sheet: the column of each role, and the figures columns left unread;
+    and the rows whose item number is a date."""
 
-    def __init__(self, cells: list[str], columns: dict[str, int], unread: list[int]) -> None:
+    def __init__(
+        self, cells: list[str], columns: dict[str, int], unread: list[int], dated: list[str]
+    ) -> None:
         self.cells = cells
         self.read = columns
         self.unread = unread
+        self.dated = dated
 
     def notes(self, sheet: str | None) -> list[str]:
         where = f" (sheet {sheet})" if sheet else ""
@@ -296,6 +333,11 @@ class _Columns:
         if self.unread:
             names = ", ".join(f"'{self.cells[i].strip()}'" for i in self.unread)
             notes.append(f"Not read as the agreement's figures{where}: {names}.")
+        if self.dated:
+            notes.append(
+                f"The item number in row(s) {', '.join(self.dated)}{where} is a date in the file "
+                "(Excel turns 3-4 into one): enter it by hand."
+            )
         return notes
 
 
@@ -311,6 +353,7 @@ def _from_rows(
     if header_at is None:
         return None
     out: list[BoqRow] = []
+    dated: list[str] = []  # rows whose item number is a date
     headings = 0
     heading: str | None = None
     for index, row in enumerate(rows[header_at + 1 :], start=header_at + 2):
@@ -326,9 +369,13 @@ def _from_rows(
         for key in _FIGURES:
             if key in columns:
                 figures[key], figures[f"{key}_text"] = _figure(row, columns[key])
+        code = _code(row, columns.get("code"))
+        if code is not None and isinstance(row[columns["code"]], date | time):
+            code = None
+            dated.append(str(index))
         out.append(
             BoqRow(
-                code=_code(row, columns.get("code")),
+                code=code,
                 description=" ".join(description.split()),
                 unit=normal_unit(unit_text),
                 unit_text=unit_text,
@@ -339,7 +386,7 @@ def _from_rows(
             )
         )
     cells = [str(c) if c is not None else "" for c in rows[header_at]]
-    return out, headings, _Columns(cells, columns, unread)
+    return out, headings, _Columns(cells, columns, unread, dated)
 
 
 def _header(rows: list[list[Any]]) -> tuple[int | None, dict[str, int]]:
@@ -414,7 +461,7 @@ def _figure(row: list[Any], column: int) -> tuple[Decimal | None, str | None]:
     if isinstance(value, float):
         if not math.isfinite(value):
             return None, str(value)
-        return Decimal(format(value, ".15g")), None
+        return Decimal(_digits(value)), None
     text = " ".join(str(value).split())
     if not text or text.casefold() in _BLANK:
         return None, None
@@ -438,7 +485,9 @@ def _code(row: list[Any], column: int | None) -> str | None:
     if column is None or column >= len(row) or row[column] is None:
         return None
     value = row[column]
-    if isinstance(value, float) and value.is_integer():
-        value = int(value)
+    if isinstance(value, ShownNumber):
+        return value.shown
+    if isinstance(value, float) and math.isfinite(value):
+        return str(int(value)) if value.is_integer() else _digits(value)
     text = str(value).strip()
     return text or None

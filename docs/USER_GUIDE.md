@@ -558,7 +558,8 @@ The banner at the top lists what is still missing.
     - `lintels`: rules naming the openings that have lintels, by type (`tags`) or `kinds`, with
       their depth and bearing on each side. The lintel is (width + 2 × bearing) × the wall's
       thickness × depth; nothing is assumed, so a blank depth, bearing or wall says MISSING
-      INFO. Brickwork does not deduct lintels.
+      INFO. Whether brickwork deducts them is the rule set's to say (see *Lintels in
+      brickwork* below); as supplied it does not.
 
     Eight calculators measure them, two per member: `column_concrete` and `column_formwork`
     (2(b + d) × height, or π × d × height), `beam_concrete` and `beam_formwork` (soffit and two
@@ -759,7 +760,7 @@ needs review or misses information, there is no error, and the rule set is confi
 prints with a page header such as `DRAFT: 114 of 114 line(s) not verified · 3 line(s) need review
 · rule set DRAFT_UNCONFIRMED`. The top of the Summary then says **Readiness** (the same open
 points) and **To issue** (what is left to do). Without them, the Summary states only the facts,
-for example `12 of 12 line(s) verified by a reviewer · rule set india_pwd_default@0.9.0 CONFIRMED
+for example `12 of 12 line(s) verified by a reviewer · rule set india_pwd_default@0.10.0 CONFIRMED
 by A. Engineer, EE on 2026-12-18`. BuildMetric never marks a workbook verified on its own: the
 verifications are a reviewer's, and the confirmation is the engineer-in-charge's. An estimate's
 workbook counts all its blocks, and the priced items whose review note is not cleared.
@@ -1248,6 +1249,7 @@ Rules such as these live in a rule set:
   are;
 - the working space round footing excavation, which member a column-beam-slab junction is
   measured with, and which faces of a member are formed (for the structural items to come);
+- whether lintels are deducted from brickwork (see below);
 - whether footing excavation is measured in lifts, and how deep each lift is (left out of the
   supplied rule set);
 - rounding: to how many decimals, and where. `round_at: line` (the default) rounds each line
@@ -1272,6 +1274,31 @@ On the **Project** tab, **Measurement rules** lists every rule with its value an
 - **To undo**: **Withdraw confirmation**, or **Back to the packaged preset**.
 
 Each of these steps is recorded in the activity list.
+
+### Lintels in brickwork
+
+The supplied rule set deducts the openings from brickwork and not the lintels over them, as every
+version of BuildMetric did: `lintel_deduction: none`. **Ask the engineer-in-charge about it.** The
+Note to IS 1200 (Part 3):1976 cl. 4.1.4 counts a separate lintel with the size of its opening and
+leaves out the lintel's end portions, so by it the lintel over the clear width is not brickwork.
+In a project's own rule set, under `brickwork`:
+
+| `lintel_deduction` | What is deducted from the wall |
+|---|---|
+| `none` | the opening only; the brickwork is measured over it as if there were no lintel |
+| `clear_width` | the opening, and the lintel over its clear width (width × depth). The lintel counts in the opening's area where openings up to 0.1 m² are not deducted |
+| `full_length` | the opening, and the whole lintel with its bearings (width + 2 × bearing), for a contract that says so |
+
+The last two take the depth and the bearing from the model's **Lintels** (Structure tab). Each
+lintel is a line of its own, only for the part of it within the wall's height. A depth or a bearing
+left blank says MISSING INFO. A separate sill, which the Note counts too, is not modelled: deduct it
+with an extra line on the brickwork item.
+
+The **Check** tab says so where lintels are entered and the brickwork is measured over them, until
+the engineer confirms a rule set that states the rule; and, where lintels are to be deducted, which
+openings have none. On the sample hostel, 150 mm deep lintels over every opening of the 230 mm walls
+would take 1.416 Cum off its 37.843 Cum with `clear_width` (3.7%), and 1.827 Cum with `full_length`
+and bearings of 150 mm.
 
 ## Estimates of several blocks
 

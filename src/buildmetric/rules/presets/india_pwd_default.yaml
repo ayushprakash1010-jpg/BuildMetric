@@ -8,7 +8,7 @@
 # NOT confirmed for any project: every rule below must be confirmed by the engineer-in-charge
 # against the governing contract before quantities are used for billing.
 id: india_pwd_default
-version: 0.9.0
+version: 0.10.0
 status: DRAFT_UNCONFIRMED
 description: >
   Draft defaults for room-wise finishes, wall tiles, beam sides with the ceiling (plaster and
@@ -91,6 +91,14 @@ external_paint:
 
 brickwork:
   min_deductible_opening_m2: 0.1
+  # Lintels (0.10.0), for the engineer to decide: "none" measures brickwork as every version
+  # before did, solid over each opening, though IS 1200 (Part 3):1976 cl. 4.1.4 Note counts a
+  # separate lintel with the opening ("clear_width"). Set in the project's own rule set:
+  #   lintel_deduction: clear_width   # the lintel over the opening's clear width, not its ends
+  #   lintel_deduction: full_length   # the whole lintel, bearings too, where the contract says so
+  # Either needs the model's lintels (depth; bearing for full_length). Separate sills, which the
+  # Note counts too, are not modelled: deduct them with an extra line.
+  lintel_deduction: none
 
 openings:
   frame_sill_kinds: [window, ventilator, glazing]
@@ -186,6 +194,7 @@ citations:
   external_paint.sill_surface_kinds: "Mirrors external_plaster.sill_surface_kinds (check against IS 1200 (Part 15)) - confirm"
   external_paint.surface_factor: "Flat external wall surface coefficient 1.0 (no unverified multiplying factor); set per contract or IS 1200 (Part 15) for roughcast, sand-faced or corrugated finishes - confirm"
   brickwork.min_deductible_opening_m2: "IS 1200 (Part 3):1976 cl. 4.1.4(b): no deduction for openings up to 0.1 m2 in area"
+  brickwork.lintel_deduction: "Lintels are not deducted from brickwork, as in every version before 0.10.0 - confirm. IS 1200 (Part 3):1976 cl. 4.1.4 Note: in calculating the area of an opening, any separate lintel or sills shall be included with the size of the opening, but end portions of the lintel shall be excluded (cl. 4.1.4(a): no deduction for the ends of lintels up to 0.1 m2 in section), which is clear_width"
   openings.frame_sill_kinds: "Observed in a state PWD measurement sheet: door frames and frame fasteners measured as 2 x height + width per door (no sill member); windows and ventilators framed on four sides - confirm"
   excavation.working_space_mm: "Observed in a state PWD measurement sheet: footing excavation 300 mm beyond the PCC bed on every side. IS 1200 (Part 1):1992 cl. 4.2.5 and 4.2.5.1: for work which requires formwork, the quantity on the authorised working space or the quantity actually excavated, whichever is less; where the working space is not specified, 600 mm from the face of the substructure at its lowest level - confirm"
   excavation.working_space_from: "Observed in a state PWD measurement sheet: working space measured beyond the edge of the PCC bed. IS 1200 (Part 1):1992 cl. 4.2.5.1 measures it from the face of the substructure, protective measures included - confirm"

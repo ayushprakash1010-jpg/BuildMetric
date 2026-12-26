@@ -135,6 +135,12 @@ class SkirtingRules(_Strict):
 class BrickworkRules(_Strict):
     #: Openings with area <= this are not deducted from masonry.
     min_deductible_opening_m2: Dec
+    #: The lintel over an opening (the model's ``lintels``). none: masonry is measured over the
+    #: opening as if there were none; clear_width: the lintel over the opening's clear width goes
+    #: with the opening, in its area too (above), and its ends are not deducted; full_length: the
+    #: whole lintel, its bearings too. None: not stated (rule sets before 0.10.0), measured as
+    #: ``none`` was.
+    lintel_deduction: Literal["none", "clear_width", "full_length"] | None = None
 
 
 class OpeningsRules(_Strict):
@@ -385,7 +391,9 @@ class RuleSet(_Strict):
         A rule block that one of the two lacks (written before it existed, e.g. a 0.7.0 rule
         set without ``external_paint``) is left out too: a block whose rule set lacks it
         measures nothing by it (those lines are MISSING_INFO), so it never measures otherwise.
-        Where both have the block, its values and citations must agree."""
+        Where both have the block, its values and citations must agree. A rule added to a block
+        later is left out where one of the two does not state it and the other states what was
+        done before it (``_ADDED_RULES``)."""
         mine, theirs = _conventions(self, amounts), _conventions(other, amounts)
         for name in _OPTIONAL_BLOCKS:
             if mine.get(name) is None or theirs.get(name) is None:
@@ -396,6 +404,12 @@ class RuleSet(_Strict):
                         for ref, text in data["citations"].items()
                         if not ref.startswith(f"{name}.")
                     }
+        for (block, name), before in _ADDED_RULES.items():
+            stated = [data[block][name] for data in (mine, theirs)]
+            if None in stated and before in stated:
+                for data in (mine, theirs):
+                    del data[block][name]
+                    data["citations"].pop(f"{block}.{name}", None)
         return mine == theirs
 
     def unconfirmed(self) -> RuleSet:
@@ -456,6 +470,10 @@ _OPTIONAL_BLOCKS = tuple(
     for name, field in RuleSet.model_fields.items()
     if name not in _IDENTITY and name != "amounts" and field.default is None
 )
+
+
+#: Rules added to a block rule sets had already: what was done before a rule set could state them.
+_ADDED_RULES = {("brickwork", "lintel_deduction"): "none"}
 
 
 def _conventions(rules: RuleSet, amounts: bool) -> dict[str, Any]:

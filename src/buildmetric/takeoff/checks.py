@@ -309,6 +309,7 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
 
+    issues += _lintel_checks(ctx, parts)
     issues += _count_checks(ctx, parts)
     issues += _face_checks(ctx, parts)
     issues += _finish_checks(ctx, parts)
@@ -342,6 +343,55 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
     return issues
+
+
+def _lintel_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
+    """Lintels in walls measured as brickwork: entered but not deducted by a rule the engineer has
+    not confirmed, or to be deducted but not entered."""
+    rules = ctx.rules
+    rule = rules.brickwork.lintel_deduction
+    deducted = rule not in (None, "none")
+    if rule == "none" and rules.status == "CONFIRMED":
+        return []  # the engineer was asked, and said none
+    ids: list[str] = []
+    for level in ctx.model.levels:
+        walls = {
+            wall.id: wall
+            for part in parts
+            if part.calculator == "brickwork"
+            for wall in ctx.walls_for(part, level.id)
+        }
+        for wall in walls.values():
+            height = wall.height_mm or level.brick_height_mm
+            for op in ctx.openings_by_wall.get(wall.id, []):
+                otype = ctx.types.get(op.type)
+                if otype is None or height is None or otype.top_mm >= height:
+                    continue  # no size, or no wall over the opening
+                if otype.area_m2 <= rules.brickwork.min_deductible_opening_m2:
+                    continue
+                if (ctx.lintel_rule(op) is None) == deducted:
+                    ids.append(op.id)
+    if not ids:
+        return []
+    number = sum(ctx.openings[oid].count for oid in ids)
+    if deducted:
+        code = "LINTEL_NOT_ENTERED"
+        message = (
+            f"Lintels are deducted from brickwork (brickwork.lintel_deduction: {rule}), but "
+            f"{number} opening(s) in the walls measured have none in the model, so nothing is "
+            "deducted over them. Add them under Lintels, or set this aside where a beam carries "
+            "the wall."
+        )
+    else:
+        code = "LINTELS_NOT_DEDUCTED"
+        stated = f"is {rule}" if rule else "is not stated"
+        message = (
+            f"Brickwork is measured over the lintels of {number} opening(s): "
+            f"brickwork.lintel_deduction {stated} in rule set {rules.ref}. IS 1200 (Part 3):1976 "
+            "cl. 4.1.4 Note counts a separate lintel with its opening, without its ends "
+            "(clear_width). The engineer has to say which holds for this contract."
+        )
+    return [Issue(severity=Severity.WARNING, code=code, message=message, entities=ids)]
 
 
 #: Room finishes that openings are deducted from (or, for floors, that door sills are added to).

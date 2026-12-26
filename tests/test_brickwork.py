@@ -57,7 +57,10 @@ def test_openings_are_deducted_for_their_height_within_the_wall():
         ("Deduction for Ventilator (V3)", D(-1), D("-0.069")),  # -1 x 1.000 x 0.230 x 0.300
     ]
     assert result.total == D("5.892")  # 8.031 - 2.070 - 0.069
-    assert result.lines[1].rule_refs == ["brickwork.min_deductible_opening_m2"]
+    assert result.lines[1].rule_refs == [
+        "brickwork.min_deductible_opening_m2",
+        "brickwork.lintel_deduction",  # none: see test_brickwork_lintels
+    ]
 
 
 def test_small_and_high_openings_are_not_deducted_and_noted():

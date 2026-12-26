@@ -607,7 +607,13 @@ Built:
   - each version in the history keeps beside it (`history/<hid>.json`) the evidence and how each
     drawing was applied then; `Store.restore_version` (restore and Undo) puts them back with the
     model, so a level whose application was undone is stale again. Readings and edits on drawings
-    are not undone; older versions have no such file and restore the model only.
+    are not undone; older versions have no such file and restore the model only;
+  - lintels in brickwork (preset 0.10.0): `brickwork.lintel_deduction` (`none` as supplied and as
+    before, `clear_width` by IS 1200 (Part 3):1976 cl. 4.1.4 Note, `full_length` with bearings;
+    None in older rule sets, measured and compared as `none`: `ruleset._ADDED_RULES`), waiting for
+    the engineer. A line of its own per opening, within the wall's height, its size from the
+    model's `lintels`; `LINTELS_NOT_DEDUCTED` (lintels entered, brickwork measured over them, until
+    a CONFIRMED rule set states `none`) and `LINTEL_NOT_ENTERED`; `tests/test_brickwork_lintels.py`.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

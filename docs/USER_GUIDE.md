@@ -899,9 +899,12 @@ What is sent:
   its dimensions and quantity, the rules it used, a drawing's spaces and openings as read) and the
   conversation's last three questions and answers. Text only: never a picture.
 
-Never sent: rates, amounts, an agreement's quantities, or a page whose text has rate and amount
-columns. Preparing a project sends no quantity at all. Sums of money inside a description are
-blanked.
+Never sent: rates, amounts, an agreement's quantities, or a page whose text shows prices: a
+heading such as RATE, UNIT PRICE, COST (RS) or AMOUNT, or a sum of money ("basic rate Rs. ...
+per sqm" in a note). Such a page is held back whole, even if the rest of it is a plan. Preparing a
+project sends no quantity at all. Sums of money inside anything sent as text (a description, a
+note, your question to the copilot) are blanked: "tiles @ Rs. 450/- per sqm" goes out as "tiles @
+(price) per sqm".
 
 A drawing without text of its own (a scan, or text drawn as lines) cannot be checked for prices
 by BuildMetric. Its steps say **Not sent yet**: press **Look at it**, look at the whole page, and

@@ -467,7 +467,8 @@ def _packed(found: list[Found]) -> str:
 def _history(turns: list[Turn]) -> str:
     out = []
     for t in turns[-HISTORY_TURNS:]:
-        out.append(f"Q: {t.question[:HISTORY_CHARS]}\nA: {t.answer[:HISTORY_CHARS]}")
+        asked, answered = without_prices(t.question), without_prices(t.answer)
+        out.append(f"Q: {asked[:HISTORY_CHARS]}\nA: {answered[:HISTORY_CHARS]}")
     return "\n\n".join(out)
 
 

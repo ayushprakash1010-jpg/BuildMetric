@@ -253,7 +253,9 @@ def suggest_room_finishes(
     for item in items:
         calc, finish = item.get("calculator"), item.get("finish")
         if calc in ROOM_CALCULATORS and finish:
-            keys.setdefault(calc, {})[finish] = " ".join(str(item.get("description", "")).split())
+            # Blanked before it is cut short: "950 per s" would no longer look like a price.
+            words = without_prices(" ".join(str(item.get("description", "")).split()))
+            keys.setdefault(calc, {})[finish] = words[:120]
     names = sorted({n for n in room_names if n})
     if not keys or not names:
         return []
@@ -267,9 +269,7 @@ def _finish_batch(
     model: JsonModel, names: list[str], keys: dict[str, dict[str, str]]
 ) -> list[RoomFinishSuggestion]:
     listing = "\n".join(
-        f"{calc}: {key} = {desc[:120]}"
-        for calc, found in keys.items()
-        for key, desc in found.items()
+        f"{calc}: {key} = {desc}" for calc, found in keys.items() for key, desc in found.items()
     )
     properties: dict[str, Any] = {
         "name": {"type": "string"},

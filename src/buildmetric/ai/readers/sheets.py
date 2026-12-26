@@ -100,7 +100,7 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
         for n in left[:MAX_PAGES]:
             content = read_page(path, n)
             if priced(content):
-                out.unread.append(f"Page {n + 1}: not sent, it has rate and amount columns.")
+                out.unread.append(f"Page {n + 1}: not sent, it shows rates, prices or amounts.")
             elif not content.spans or (content.images and not content.segments):
                 # A scan, or text drawn as lines: it could be a priced sheet, and nobody looked.
                 out.unread.append(

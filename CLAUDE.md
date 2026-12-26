@@ -557,9 +557,11 @@ Built:
     `store: false`; one `Pacer` at 8 requests a minute; a busy service asked 3 times at most;
     `DailyLimit` never asked again, since failed requests count in the day's quota),
     `ai/gateway.py` (the only way a project's content is sent: the project's consent before each
-    request, answers kept by the hash of the question, a log without content; `looks_priced`
-    pages and pages without text of their own among a file's other pages never sent,
-    `without_prices` on texts), `ai/proposals.py` (`Proposal`, `Step`, `Run`), `ai/checks.py`
+    request, answers kept by the hash of the question, a log without content; it blanks the sums
+    of money of every text itself, whoever asks), `ai/prices.py` (`looks_priced`: a page with a
+    heading of a rate, price, cost or amount, or a sum of money, is never sent, nor are pages
+    without text of their own among a file's other pages; `without_prices`: blank a text before
+    cutting it short; both stop at RS1, a rolling shutter), `ai/proposals.py` (`Proposal`, `Step`, `Run`), `ai/checks.py`
     (verdicts `checked`, `read_once`, `conflict` decided by code, never by the model's
     confidence), `ai/pictures.py` (a plan sent twice, as drawn and with our labels; the answer
     names our shapes, never a position), `ai/readers/` (plan, schedule, notes, sheets, boq) and

@@ -8,29 +8,34 @@ sent and people may read it. Both are asked before anything else, so nothing lea
 An answer already given to the same question is taken from the book and sends nothing; every
 request sent, failed ones included, is logged there without its content.
 
-Never sent: rates, amounts and pricing sheets. The readers do not take them, and the two checks
-here catch them where they sit inside something that is sent (``looks_priced``,
-``without_prices``).
+Never sent: rates, amounts and priced sheets (``ai/prices.py``). The readers do not take them.
+Every text of a question is blanked here once more (``without_prices``), so no caller can send a
+sum of money by leaving that out; a page shown as a picture is held back by its reader when its
+text ``looks_priced``.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 import threading
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from buildmetric.ai.client import AIError, Client, Question, Reply, Usage
+from buildmetric.ai.prices import looks_priced, without_prices
 
-_RATE = re.compile(r"\bRATES?\b", re.IGNORECASE)
-_AMOUNT = re.compile(r"\bAMOUNT\b|\bAMT\b", re.IGNORECASE)
-_MONEY = re.compile(
-    r"(?:\bRs\.?|\bINR\b|₹|\bRupees\b)\s*\d[\d,]*(?:\.\d+)?(?:\s*/-)?"
-    r"|\d[\d,]*(?:\.\d+)?\s*/-",
-    re.IGNORECASE,
-)
+__all__ = [
+    "CLIENT_DATA_ON_FREE_TIER",
+    "Book",
+    "ClientDataOnFreeTier",
+    "Gateway",
+    "NotAllowed",
+    "blocked",
+    "looks_priced",
+    "without_prices",
+]
 
 
 class NotAllowed(AIError):
@@ -71,16 +76,6 @@ class Book(Protocol):
     def log(self, entry: dict[str, Any]) -> None: ...
 
 
-def looks_priced(text: str) -> bool:
-    """A page with both a rate and an amount column: a priced sheet, never sent."""
-    return bool(_RATE.search(text) and _AMOUNT.search(text))
-
-
-def without_prices(text: str) -> str:
-    """The text with sums of money blanked: "@ Rs. 450/-" says "@ (price)"."""
-    return _MONEY.sub("(price)", text)
-
-
 def blocked(client_data: bool, tier: str) -> bool:
     """A project holding client data is not sent on any key but one declared paid."""
     return client_data and tier != "paid"
@@ -108,6 +103,8 @@ class Gateway:
             )
         if blocked(self._book.client_data(), self.tier):
             raise ClientDataOnFreeTier()
+        parts = tuple(without_prices(p) if isinstance(p, str) else p for p in question.parts)
+        question = replace(question, parts=parts)
         # The whole question, pictures included: the same one is never paid for twice.
         body = json.dumps(question.body(self.name), sort_keys=True).encode("utf-8")
         key = hashlib.sha256(body).hexdigest()[:40]

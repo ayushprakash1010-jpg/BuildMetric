@@ -565,7 +565,7 @@ def test_other_pages_are_offered_and_priced_pages_never_sent(make, tmp_path, mon
     view = app.prepare()
     (sheet,) = _of(view, "sheet")
     assert sheet["value"] == {"page": 1, "kind": "architectural"}
-    assert "Page 3: not sent, it has rate and amount columns." in _step(view, "sheets")["unread"]
+    assert "Page 3: not sent, it shows rates, prices or amounts." in _step(view, "sheets")["unread"]
     added = app.decide([sheet])["done"]["added"]
     entries = {d["id"]: d for d in app.client.get(app.url()).json()["meta"]["drawings"]}
     assert entries[added[0]]["page"] == 1 and len(entries) == 2

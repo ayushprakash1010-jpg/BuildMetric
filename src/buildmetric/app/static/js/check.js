@@ -124,7 +124,7 @@ export async function viewCheck() {
     const body = plan
       ? [
         h("p", {}, `${plan.questions} question(s) to the AI at most; questions answered before (by preparing, or an earlier check) are not sent again. Sent for this project in the last 24 hours: ${a.requests_last_day}.`),
-        h("p", { class: "hint" }, "Sent with the project's consent: the BOQ items' numbers, units, descriptions, calculators and the quantities and line statuses BuildMetric computed; the words of the general notes; parts of applied plans with the names and tags no text on them confirms. Never rates, amounts, or a page with rate and amount columns."),
+        h("p", { class: "hint" }, "Sent with the project's consent: the BOQ items' numbers, units, descriptions, calculators and the quantities and line statuses BuildMetric computed; the words of the general notes; parts of applied plans with the names and tags no text on them confirms. Never rates, amounts, or a page that shows prices."),
         plan.steps.length ? steps(plan) : null,
         h("div", { class: "row", style: "margin-top:8px" }, h("button", { class: "primary", onclick: start, disabled: !may || !plan.questions }, "Check with AI")),
       ]

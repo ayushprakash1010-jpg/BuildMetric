@@ -170,7 +170,9 @@ def _doubt(
     if about not in _ABOUT or not doubt:
         return None
     description = str(item["description"])
-    if not words or _phrase(words) not in _phrase(description):
+    # It quotes what it was sent: the description, its sums of money blanked.
+    quoted = (_phrase(description), _phrase(without_prices(description)))
+    if not words or not any(_phrase(words) in text for text in quoted):
         return f"item {code}: the words it quotes are not in its description"
     found = checks.Findings()
     basis: dict[str, Any] = {

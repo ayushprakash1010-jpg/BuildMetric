@@ -208,7 +208,7 @@ export async function viewPrepare() {
         h("ul", { class: "issues" },
           h("li", {}, "Sent to Google's Gemini service: pictures of parts of the plans and schedules and of other pages of the same file (title blocks and any names printed there included), the words of the general notes, and the BOQ items' numbers, units and descriptions."),
           h("li", {}, "When you check with AI (Check tab), also: each BOQ item's calculator, finish and selectors with the quantities and line statuses BuildMetric computed for it, and the names and tags held for parts of applied plans."),
-          h("li", {}, "Never sent: rates, amounts, an agreement's quantities, or a page whose text has rate and amount columns. Preparing sends no quantities at all."),
+          h("li", {}, "Never sent: rates, amounts, an agreement's quantities, or a page whose text shows a rate, price, cost or amount (a heading or a sum of money). Sums of money inside a description or a question are blanked. Preparing sends no quantities at all."),
           h("li", {}, "A page without text of its own (a scan) cannot be checked for prices by BuildMetric: it is sent only after a person looks at it and confirms below that it shows no rates or amounts (again for each new revision). If Tesseract is installed on this computer, the scan is also read here first and not sent if its text looks priced. Other pages of a file that are not in the project are never sent as scans."),
           h("li", {}, h("strong", {}, "With a free Gemini key, Google may use what is sent to improve its products, and people may read it."), " Allow AI only for drawings you may share in that way: ask the design consultant or the owner first."),
         ),

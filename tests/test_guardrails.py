@@ -188,6 +188,42 @@ def test_only_the_client_talks_to_the_ai_service():
             assert path in (PACKAGE / "ai" / "client.py", ROUTES / "context.py"), path
 
 
+def test_every_text_and_picture_passes_the_price_check():
+    """A client is asked only by the gateway, which blanks the sums of money of every text it is
+    given, and by the key's test on Settings, which sends nothing of a project. A reader that sends
+    pictures first asks whether their page shows prices."""
+    asks = set()
+    for path in _modules():
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "ask"
+                and ast.unparse(node.func.value).split(".")[-1].strip("_()") == "client"
+            ):
+                asks.add(path)
+    assert asks == {PACKAGE / "ai" / "gateway.py", ROUTES / "settings.py"}
+    gateway = ast.parse((PACKAGE / "ai" / "gateway.py").read_text(encoding="utf-8"))
+    ask = next(n for n in ast.walk(gateway) if isinstance(n, ast.FunctionDef) and n.name == "ask")
+    lines = {
+        ast.unparse(n.func): n.lineno
+        for n in ast.walk(ask)
+        if isinstance(n, ast.Call) and not isinstance(n.func, ast.Call)
+    }
+    assert lines["without_prices"] < lines["self._book.answer"] < lines["self._client.ask"]
+    readers = PACKAGE / "ai" / "readers"
+    for path in readers.glob("*.py"):
+        names = {
+            alias.name
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        }
+        sends = {n for n in names if n.endswith(("_picture", "_pictures"))} or "tables" in names
+        if sends and path.name != "tables.py":  # tables.py cuts out what those readers let it
+            assert names & {"blocked", "priced"}, path.name
+
+
 def test_the_ai_never_sees_rates_or_changes_the_model():
     """The readers take nothing of an estimate (its rates and amounts), and the background run
     writes only its own records: the model and the drawings change when a person accepts."""

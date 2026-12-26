@@ -2,7 +2,8 @@
 findings for a person to look at, each with where to go to see it.
 
 The checks here are code and cost nothing: the takeoff's own lines and issues, the drawings
-against the model (applied or not, read again since, names, tags and marks left open, room labels
+against the model (applied or not, read again since on each level applied to, a schedule that says
+another size than the model's opening type, names, tags and marks left open, room labels
 outside every space, openings read twice, the scale against printed room sizes, external
 references a DXF did not bind), the same place of a level read from two drawings (a new issue
 applied beside the old one), walls running through columns on the same level (from where each
@@ -14,9 +15,9 @@ helper turned off. What the AI's check doubts (``ai/check.py``) is merged in by 
 from a run a person started.
 
 A finding changes nothing: not the model, not a line, not a drawing. Where a fix is certain and
-done by code alone (apply a drawing again, measure an item by what its words name, set a door
-sill's finish, open the rule set), the finding offers it (``Finding.fixes``); a person's click
-does it, through ``app/fixes.py``. A person may set aside one
+done by code alone (apply a drawing again, take the schedule's size of an opening type, measure an
+item by what its words name, set a door sill's finish, open the rule set), the finding offers it
+(``Finding.fixes``); a person's click does it, through ``app/fixes.py``. A person may set aside one
 that is to be checked or for information, with a note, while it stays the same; one that must be
 fixed (it keeps lines out of the totals, or the takeoff from running) goes only when it is fixed.
 Nothing here is sent anywhere, and nothing is ever marked verified.
@@ -38,12 +39,12 @@ from buildmetric.ai import checks as reading
 from buildmetric.ai.proposals import Doubt, Run
 from buildmetric.app.measure import Measured
 from buildmetric.app.prepare import stale
-from buildmetric.app.reading import owners
+from buildmetric.app.reading import applications, owners
 from buildmetric.app.reading import title as _title
 from buildmetric.app.review import apply_review
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import normal_unit
-from buildmetric.drawing.models import DrawingExtraction
+from buildmetric.drawing.models import DrawingExtraction, ScheduleRow
 from buildmetric.model.building import FINISH_CALCULATORS
 from buildmetric.model.enums import Severity, Status
 from buildmetric.model.results import TakeoffResult
@@ -149,9 +150,15 @@ class Fix(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["apply_drawing", "switch_calculator", "set_sill_finish", "open_ruleset"]
+    action: Literal[
+        "apply_drawing",
+        "take_schedule_size",
+        "switch_calculator",
+        "set_sill_finish",
+        "open_ruleset",
+    ]
     label: str
-    #: The level to apply to, the calculator to switch to, the finish to set.
+    #: The level to apply to, the type to resize, the calculator to switch to, the finish to set.
     value: str | None = None
 
 
@@ -387,6 +394,8 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
         out.not_checked.append("The drawings: none is uploaded.")
         return
     unknown: list[str] = []
+    owner = owners(store, pid)
+    levels = {lv.get("id") for lv in model.get("levels") or [] if isinstance(lv, dict)}
     for entry in drawings:
         title = _title(entry)
         did = entry["id"]
@@ -422,8 +431,14 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
             )
             continue
         where = {"drawing": did, "page": entry.get("page", 0)}
-        applied = entry.get("applied") or {}
-        if not entry.get("level"):
+        applied = applications(entry, model, owner)
+        # Applied there, but nothing of what it gave that level is left (undone, or taken out).
+        gone = [
+            a["level"]
+            for a in applied
+            if not a["left"] and (a.get("entries") or a["level"] not in levels)
+        ]
+        if not applied:
             if _has_content(ex):
                 level = _level_named(model, entry.get("suggested_level"))
                 once = ex.kind != "structural"  # a framing plan's columns level is a choice
@@ -438,32 +453,60 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
                     **where,
                 )
             continue
-        if not applied.get("reading"):
-            unknown.append(title)
-        elif applied["reading"] != mark:
+        if len(gone) == len(applied):
+            out.add(
+                "check",
+                "DRAWING_NOT_APPLIED",
+                f"{title} was applied to {_named(gone)}, but none of what it gave is in the model "
+                "now.",
+                reasons=[
+                    "It was undone, taken out by hand, or its level was. Apply it again if it "
+                    "should be measured."
+                ],
+                tab="drawings",
+                **where,
+            )
+            continue
+        if gone:
+            out.not_checked.append(
+                f"{title} was applied to {_named(gone)} too, but none of what it gave is there "
+                "now: not compared."
+            )
+        since = [a for a in applied if a["level"] not in gone]
+        # What an older project did not record is no later than the reading applied last.
+        read = {a["level"]: a.get("reading") or a.get("no_later_than") for a in since}
+        for a in since:
+            level = a["level"]
+            if read[level] in (None, mark):
+                continue
             again = (
                 f"it has revision {entry.get('revision', 1)} now"
-                if applied.get("revision") != entry.get("revision", 1)
+                if a.get("revision", 1) != entry.get("revision", 1)
                 else "edits, accepted names or schedule rows, or a newer reader"
             )
             # A structural drawing is applied again as it was only if that was recorded.
-            same = ex.kind != "structural" or "bars" in applied
-            level = entry["level"]
+            same = ex.kind != "structural" or "bars" in a
             out.add(
                 "check",
                 "DRAWING_CHANGED_SINCE_APPLIED",
                 f"{title} was read again since it was applied to {level} ({again}): "
                 "apply it again to bring that into the model.",
                 tab="drawings",
-                basis=[applied["reading"], mark],
+                basis=[level, read[level], mark],
                 fixes=[Fix(action="apply_drawing", label=f"Apply again to {level}", value=level)]
                 if same
                 else [],
                 **where,
             )
+        not_known = [
+            a["level"] for a in since if not a.get("reading") and read[a["level"]] in (None, mark)
+        ]
+        if not_known:
+            unknown.append(f"{title} on {', '.join(not_known)}")
         if ex.kind == "structural":
             _members(out, ex, title, where)
         else:
+            _schedule_sizes(out, ex, title, where, model)
             _plan(out, ex, title, where)
         if ex.is_raster and not (ex.geometry and (ex.geometry.spaces or ex.geometry.openings)):
             out.not_checked.append(f"{title}: a scan with nothing traced on it.")
@@ -473,10 +516,77 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
             f"record; apply them again to check): {_named(unknown)}."
         )
     out.checked.append(
-        f"The drawings ({len(drawings)}): applied or not, read again since, names, tags and marks "
-        "left open, room labels outside every space, openings read twice, and the scale against "
-        "printed room sizes."
+        f"The drawings ({len(drawings)}): applied or not, read again since on each level, schedule "
+        "sizes against the model's opening types, names, tags and marks left open, room labels "
+        "outside every space, openings read twice, and the scale against printed room sizes."
     )
+
+
+#: What a door and window schedule says of a type, and the model's opening type holds.
+SCHEDULE_FIELDS = ("kind", "width_mm", "height_mm", "sill_mm")
+
+
+def schedule_row(entry: dict[str, Any], rows: list[ScheduleRow]) -> ScheduleRow | None:
+    """The schedule row that says another size (kind, sill) than the model's opening type; None
+    when a row says the same, or none is of this type. What a row leaves empty says nothing."""
+    of_type = [r for r in rows if r.tag == entry.get("tag")]
+    if not of_type or any(not _differs(entry, r) for r in of_type):
+        return None
+    return of_type[0]
+
+
+def _differs(entry: dict[str, Any], row: ScheduleRow) -> list[str]:
+    return [f for f in SCHEDULE_FIELDS if getattr(row, f) not in (None, entry.get(f))]
+
+
+def size_words(said: dict[str, Any], also: list[str]) -> str:
+    """An opening type's size as a person reads it; its kind and sill when ``also`` names them."""
+    words = [f"{said.get('width_mm') or '?'} x {said.get('height_mm') or '?'} mm"]
+    if "kind" in also:
+        words.append(str(said.get("kind") or "no kind"))
+    if "sill_mm" in also:
+        words.append(f"sill {said['sill_mm']}" if said.get("sill_mm") is not None else "no sill")
+    return ", ".join(words)
+
+
+def _schedule_sizes(
+    out: Checked, ex: DrawingExtraction, title: str, where: dict[str, Any], model: dict[str, Any]
+) -> None:
+    """Opening types whose size is not what the schedule of an applied drawing says: applying
+    keeps the model's (it may be measured on site), so a person has to be told."""
+    for entry in model.get("opening_types") or []:
+        row = schedule_row(entry, ex.schedule_rows) if isinstance(entry, dict) else None
+        if row is None:
+            continue
+        said, differs = row.model_dump(mode="json"), _differs(entry, row)
+        size = size_words(said, differs)
+        out.add(
+            "check",
+            "SCHEDULE_SIZE_DIFFERS",
+            f"{row.tag}: the schedule on {title} says {size}; the model has "
+            f"{size_words(entry, differs)}.",
+            reasons=[
+                "Its openings are measured and deducted at the model's size: applying a drawing "
+                "never changes it. Use the schedule's if the drawing is right; set this aside if "
+                "the model is (a size measured on site, say)."
+            ],
+            targets=[row.tag],
+            boxes=[row.bbox],
+            tab="openings",
+            basis=[
+                row.tag,
+                [said[f] for f in SCHEDULE_FIELDS],
+                [entry.get(f) for f in SCHEDULE_FIELDS],
+            ],
+            fixes=[
+                Fix(
+                    action="take_schedule_size",
+                    label=f"Use the schedule's size: {size}",
+                    value=row.tag,
+                )
+            ],
+            **where,
+        )
 
 
 def _plan(out: Checked, ex: DrawingExtraction, title: str, where: dict[str, Any]) -> None:

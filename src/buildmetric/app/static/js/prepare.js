@@ -7,6 +7,7 @@ import { ROOM_CALCULATORS } from "./constants.js";
 import { datalist, h, panel, s, setChildren, table } from "./dom.js";
 import { applyDrawingToModel } from "./drawings.js";
 import { renderProblems, renderSeq } from "./layout.js";
+import { appliedLevels } from "./links.js";
 import { memoryPanel } from "./memory.js";
 import { ask, toastError } from "./messages.js";
 import { aiFinishes } from "./rooms.js";
@@ -112,15 +113,18 @@ export async function viewPrepare() {
     const notAgain = [];
     if (applyAgain) {
       for (const did of d.drawings) {
-        const level = appliedLevel(did);
-        if (!level) continue;
-        try {
-          await api("POST", projectUrl(`/drawings/${encodeURIComponent(did)}/apply`), { level, again: true });
-          appliedNow.push([did, level]);
-        } catch (e) {
-          if (e.status !== 409) toastError(e.message);
-          notAgain.push(e.message);
+        const done = [];
+        const levels = levelsOf(did);
+        for (const level of levels) {
+          try {
+            await api("POST", projectUrl(`/drawings/${encodeURIComponent(did)}/apply`), { level, again: true });
+            done.push(level);
+          } catch (e) {
+            if (e.status !== 409) toastError(e.message);
+            notAgain.push(e.message);
+          }
         }
+        if (done.length) appliedNow.push([did, done.join(", "), done.length === levels.length]);
       }
     }
     if (!(await loadProject(state.pid))) return; // the project was left meanwhile
@@ -135,7 +139,7 @@ export async function viewPrepare() {
     for (const did of d.drawings) {
       if (name(did)?.kind !== "elevation") pendingApply.add(did);
     }
-    for (const [did] of appliedNow) pendingApply.delete(did);
+    for (const [did, , all] of appliedNow) if (all) pendingApply.delete(did);
     const applyDrawings = [...pendingApply].filter((did) => name(did));
     const applyRows = applyDrawings.length
       ? h(
@@ -377,13 +381,13 @@ export async function viewPrepare() {
       } }, "Show on drawing")
       : null;
   };
-  // Proposals that become edits on a drawing, and the level that drawing is applied to (if it is).
+  // Proposals that become edits on a drawing, and the levels that drawing is applied to (if any).
   const ON_DRAWING = new Set(["space_name", "opening_tag", "structure_tag", "structure_row"]);
-  const appliedLevel = (did) => {
+  const levelsOf = (did) => {
     const e = state.meta.drawings.find((x) => x.id === did);
-    return e && e.kind !== "elevation" ? e.applied?.level || e.level || null : null;
+    return e && e.kind !== "elevation" ? appliedLevels(e) : [];
   };
-  const againLevel = (p) => (ON_DRAWING.has(p.kind) && p.drawing ? appliedLevel(p.drawing) : null);
+  const againLevel = (p) => (ON_DRAWING.has(p.kind) && p.drawing ? levelsOf(p.drawing).join(", ") : "");
   const row = (p) => h(
     "tr",
     { "data-key": p.key },
@@ -394,7 +398,7 @@ export async function viewPrepare() {
         ? h("span", { class: "muted" }, "accepted")
         : h("div", { class: "row" },
           p.value && !p.stale ? h("button", { class: "small primary", disabled: !allowed("project.ai"), onclick: () => decide([p], true) }, "Accept") : null,
-          p.value && !p.stale && againLevel(p) ? h("button", { class: "small", "data-again": againLevel(p), disabled: !allowed("project.ai") || !allowed("project.edit"), title: "Accept, then apply the drawing again to its level (values set by hand are kept)", onclick: () => decide([p], true, true) }, `Accept and apply to ${againLevel(p)}`) : null,
+          p.value && !p.stale && againLevel(p) ? h("button", { class: "small", "data-again": againLevel(p), disabled: !allowed("project.ai") || !allowed("project.edit"), title: "Accept, then apply the drawing again to each level it is applied to (values set by hand are kept)", onclick: () => decide([p], true, true) }, `Accept and apply to ${againLevel(p)}`) : null,
           p.decision ? h("span", { class: "muted" }, p.value ? "rejected" : "seen") : h("button", { class: "small", disabled: !allowed("project.ai"), onclick: () => decide([p], false) }, p.value ? "Reject" : "Seen"),
           where(p))),
   );

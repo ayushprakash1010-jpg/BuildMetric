@@ -3,6 +3,7 @@ region, boundary lines and edits)."""
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -173,13 +174,59 @@ def needs_asking(store: Store, pid: str, did: str, levels: set[str]) -> bool:
     return None in found or bool(found and did not in found)
 
 
+#: Lists whose entries stand on the level a drawing is applied to (columns may stand on another).
+_ON_LEVEL = ("rooms", "openings", "walls", "external_faces", "footings", "frame_beams", "slabs")
+
+
+def applications(
+    entry: dict[str, Any], model: dict[str, Any], owner: dict[str, str]
+) -> list[dict[str, Any]]:
+    """How a drawing stands on every level it was applied to, in the model's order of levels: the
+    record kept when it was applied there last (``applied`` for the latest level,
+    ``applied_also`` for the others) and ``left``, how many entries read from it are on that level
+    now (``owner``: ``owners``).
+
+    Older projects recorded the latest level only: the others are known by the entries read from
+    the drawing there. What reading those came from is not, only that it is no later than the
+    latest one's (``no_later_than``)."""
+    last = entry.get("applied") or ({"level": entry["level"]} if entry.get("level") else {})
+    records = dict(entry.get("applied_also") or {})
+    if last:
+        records[last["level"]] = last
+    left: Counter[tuple[str, str]] = Counter()
+    for key in (*_ON_LEVEL, "columns"):
+        for e in model.get(key) or []:
+            if isinstance(e, dict) and owner.get(str(e.get("id"))) == entry["id"]:
+                left[("columns" if key == "columns" else "", str(e.get("level")))] += 1
+    for kind, level in left:
+        if not kind and level not in records:
+            records[level] = {"no_later_than": last.get("reading")}
+    order = {lv.get("id"): i for i, lv in enumerate(model.get("levels") or [])}
+    return [
+        {
+            **records[level],
+            "level": level,
+            "left": left[("", level)]
+            + left[("columns", records[level].get("columns_level") or level)],
+        }
+        for level in sorted(records, key=lambda x: order.get(x, len(order)))
+    ]
+
+
+def applied_levels(entry: dict[str, Any]) -> list[str]:
+    """The levels a drawing is recorded as applied to, the latest first (``applications`` also
+    finds those an older project did not record)."""
+    last = (entry.get("applied") or {}).get("level") or entry.get("level")
+    return [*([last] if last else []), *(entry.get("applied_also") or {})]
+
+
 def apply_again(store: Store, pid: str, did: str, level: str) -> Draft:
     """Applies a drawing to ``level`` as it was applied before (a structural drawing's columns
     level and bars as recorded): its own earlier entries are replaced, values set by hand kept as
     always, and another drawing's stay. ``DraftConflict`` where a person has to decide
     (``needs_asking``)."""
-    entry = store.drawing_entry(pid, did)
-    applied = entry.get("applied") or {}
+    before = applications(store.drawing_entry(pid, did), store.model(pid), owners(store, pid))
+    applied: dict[str, Any] = next((a for a in before if a["level"] == level), {})
     if store.extraction(pid, did).kind == "structural" and applied and "bars" not in applied:
         raise NotAgain(
             "how this structural drawing was applied is not recorded: apply it on the Drawings tab"
@@ -223,7 +270,13 @@ def apply_drawing(
         if isinstance(v, dict) and v.get("drawing") == did
     }
     names = {d["id"]: title(d) for d in store.meta(pid)["drawings"]}
-    others = {k: names[owner] for k, owner in owners(store, pid).items() if owner != did}
+    owner = owners(store, pid)
+    others = {k: names[of] for k, of in owner.items() if of != did}
+    elsewhere = {
+        a["level"]: {k: v for k, v in a.items() if k not in ("level", "left")}
+        for a in applications(entry, store.model(pid), owner)
+        if a["level"] != level
+    }
     if extraction.kind == "structural":
         draft = apply_structure(
             store.model(pid),
@@ -245,17 +298,24 @@ def apply_drawing(
             others=others,
         )
     store.save_model(pid, draft.model, reason=f"drawing applied to {level}: {entry['filename']}")
-    # What was applied: the check before issue finds a drawing read again since.
+    # What was applied: the check before issue finds a drawing read again since, on every level.
+    placed = {
+        e.get("id")
+        for key in (*_ON_LEVEL, "columns")
+        for e in draft.model.get(key) or []
+        if e.get("id") in draft.evidence
+    }
     applied = {
         "level": level,
         "revision": int(entry.get("revision", 1)),
         "reading": extraction.fingerprint(),
         "at": datetime.now().replace(microsecond=0).isoformat(timespec="seconds"),
+        "entries": len(placed),
     }
     if extraction.kind == "structural":
         # How it was applied, so that applying it again (the Check tab's fix) does the same.
         applied.update(columns_level=columns_level, bars=bars)
-    store.update_drawing(pid, did, level=level, applied=applied)
+    store.update_drawing(pid, did, level=level, applied=applied, applied_also=elsewhere)
     ids = entity_ids(draft.model)
     evidence = {k: v for k, v in store.evidence(pid).items() if k in ids}
     page = entry.get("page", 0)

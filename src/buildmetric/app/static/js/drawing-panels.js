@@ -244,7 +244,7 @@ export function revisionPanel(entry) {
       ? h(
           "div",
           { class: "revision-summary", style: "margin-bottom:8px" },
-          h("p", { class: "notes" }, `Carried over: ${notice.kind}, scale (${notice.scale}), ${notice.profile_layers} layer override(s), ${notice.boundaries} boundary line(s), ${notice.edits_applied} of ${notice.edits_total} edit(s)${notice.level ? `, level ${notice.level}` : ""}.`),
+          h("p", { class: "notes" }, `Carried over: ${notice.kind}, scale (${notice.scale}), ${notice.profile_layers} layer override(s), ${notice.boundaries} boundary line(s), ${notice.edits_applied} of ${notice.edits_total} edit(s)${notice.levels.length ? `, level ${notice.levels.join(", ")}` : ""}.`),
           notice.region_dropped ? h("p", { class: "warn-text" }, "Plan region was cleared because it fell outside the revised sheet size.") : null,
           notice.ai_rows_dropped ? h("p", { class: "warn-text" }, `${notice.ai_rows_dropped} schedule row(s) transcribed by AI were not carried to this revision: its schedule may differ. Prepare again (Prepare tab) to read them.`) : null,
           notice.lost_edits.length

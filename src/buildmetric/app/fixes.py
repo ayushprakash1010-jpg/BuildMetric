@@ -6,6 +6,8 @@ computed: the takeoff measures the model as it is after the fix.
   earlier entries are replaced (values set by hand kept, as always), never another drawing's.
   Where a person has to decide (entries whose drawing is not recorded, or a level it was never
   applied to that has another drawing's), the fix is refused: they apply it on the Drawings tab;
+- ``take_schedule_size``: an opening type given the size (kind, sill) that the schedule of the
+  finding's drawing says;
 - ``switch_calculator``: the item measured by the calculator its own words name, with a
   ``review_note`` that keeps its lines NEEDS_REVIEW until a person clears it;
 - ``set_sill_finish``: an opening's ``sill_finish``, one of the BOQ's flooring finishes the
@@ -20,11 +22,12 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from buildmetric.app.checker import Finding, Fix
+from buildmetric.app.checker import SCHEDULE_FIELDS, Finding, Fix, schedule_row, size_words
 from buildmetric.app.reading import NotAgain, apply_again
 from buildmetric.app.store import Store
 from buildmetric.model import notes
 from buildmetric.model.building import TAGGED_CALCULATORS, BoqItem
+from buildmetric.model.enums import Provenance
 
 
 class FixRefused(ValueError):
@@ -59,14 +62,36 @@ def apply_fix(store: Store, pid: str, finding: Finding, fix: Fix) -> str:
     if fix.action == "open_ruleset":
         raise FixRefused("the rule set is confirmed by a person, on the Project tab")
     model = copy.deepcopy(store.model(pid))
-    if fix.action == "switch_calculator":
+    if fix.action == "take_schedule_size":
+        done = _schedule_size(store, pid, model, finding, fix)
+    elif fix.action == "switch_calculator":
         done = _switch(model, finding, fix)
     elif fix.action == "set_sill_finish":
         done = _sill(model, finding, fix)
     else:  # pragma: no cover - Fix.action is a Literal
         raise FixRefused(f"unknown fix {fix.action}")
     store.save_model(pid, model, reason=f"Check tab: {done}")
+    if fix.action == "take_schedule_size":
+        # Its values are that drawing's now: the Trace names it.
+        found = {"drawing": finding.drawing, "page": finding.page or 0, "boxes": finding.boxes}
+        store.save_evidence(pid, {**store.evidence(pid), str(fix.value): found})
     return done
+
+
+def _schedule_size(
+    store: Store, pid: str, model: dict[str, Any], finding: Finding, fix: Fix
+) -> str:
+    entry = next((t for t in model.get("opening_types") or [] if t.get("tag") == fix.value), None)
+    row = None
+    if entry is not None and finding.drawing:
+        row = schedule_row(entry, store.extraction(pid, finding.drawing).schedule_rows)
+    if entry is None or row is None:
+        raise FixRefused("the type or its schedule row is no longer as it was")
+    said = row.model_dump(mode="json")
+    changed = [f for f in SCHEDULE_FIELDS if said[f] not in (None, entry.get(f))]
+    entry.update({f: said[f] for f in changed})
+    entry["provenance"] = Provenance.SCHEDULE_TABLE.value
+    return f"{row.tag} is {size_words(entry, changed)} now, as the schedule says"
 
 
 def _switch(model: dict[str, Any], finding: Finding, fix: Fix) -> str:

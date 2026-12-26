@@ -24,6 +24,14 @@ export async function showOnDrawing(ids) {
 }
 
 // Model entries read at these boxes of a drawing (the box of a room, wall, opening or outline).
+// The levels a drawing is applied to, in the model's order of levels.
+export function appliedLevels(d) {
+  const levels = [d.applied?.level || d.level, ...Object.keys(d.applied_also || {})].filter(Boolean);
+  const order = (state.model.levels || []).map((l) => l.id);
+  const at = (x) => (order.includes(x) ? order.indexOf(x) : order.length);
+  return [...new Set(levels)].sort((a, b) => at(a) - at(b));
+}
+
 export function entriesAt(drawingId, boxes) {
   const same = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.05);
   return Object.entries(state.evidence || {})

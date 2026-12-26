@@ -11,7 +11,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 
 from buildmetric.app.auth import need
-from buildmetric.app.reading import extract_with_entry, reading_fields
+from buildmetric.app.reading import applications, extract_with_entry, owners, reading_fields
 from buildmetric.app.routes.common import download
 from buildmetric.app.routes.context import Context
 from buildmetric.app.routes.drawings import MIN_REGION_PT, describe_scale, looks_like_dxf
@@ -194,6 +194,8 @@ def register(app: FastAPI, ctx: Context) -> None:
         results = extraction.edit_results
         lost = [r.model_dump(mode="json") for r in results if r.found < r.of]
         profile = entry.get("profile") or {}
+        applied = applications(updated, store.model(pid), owners(store, pid))
+        levels = [a["level"] for a in applied if a["left"] or not a.get("entries")]
         carried = {
             "kind": extraction.kind,
             "scale": describe_scale(entry.get("scale")),
@@ -202,6 +204,7 @@ def register(app: FastAPI, ctx: Context) -> None:
             "region_dropped": region_dropped,
             "boundaries": len(boundaries or []),
             "level": updated.get("level"),
+            "levels": levels,
             "edits_total": len(results),
             "edits_applied": sum(1 for r in results if r.found >= r.of),
             "lost_edits": lost,
@@ -209,8 +212,8 @@ def register(app: FastAPI, ctx: Context) -> None:
         }
         old_rev = len(updated.get("revisions") or [])
         details = [f"rev {old_rev} -> rev {updated['revision']}: {updated['filename']}"]
-        if updated.get("level"):
-            details.append(f"applied before to {updated['level']} (apply again to update model)")
+        if levels:
+            details.append(f"applied before to {', '.join(levels)} (apply again to update model)")
         if lost:
             details.append(
                 f"{len(lost)} edit(s) no longer apply: {', '.join(r['id'] for r in lost)}"

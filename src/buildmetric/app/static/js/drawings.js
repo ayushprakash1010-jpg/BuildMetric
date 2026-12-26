@@ -8,7 +8,7 @@ import {
   structuralSchedulePanels,
 } from "./drawing-panels.js";
 import { render, renderProblems, renderSeq } from "./layout.js";
-import { entriesAt, evidence, linesFrom, showLines, showRow } from "./links.js";
+import { appliedLevels, entriesAt, evidence, linesFrom, showLines, showRow } from "./links.js";
 import { ask, toast, toastError } from "./messages.js";
 import { go, loadProject } from "./router.js";
 import { flush, modelChanged, takeoffNow } from "./saving.js";
@@ -96,7 +96,7 @@ export async function viewDrawings() {
             h("td", { class: "num" }, d.kind === "structural" ? `${d.footings ?? 0}F/${d.columns ?? 0}C` : d.kind === "elevation" ? `${d.elevation_bays ?? 0} bay` : d.spaces ?? h("span", { class: "muted" }, "—")),
             h("td", { class: "num" }, d.kind === "structural" ? `${d.beams ?? 0}B/${d.slabs ?? 0}S` : d.kind === "elevation" ? `${d.elevation_gables ?? 0} gable` : d.walls ?? h("span", { class: "muted" }, "—")),
             h("td", { class: "num" }, fmt(d.issues)),
-            h("td", {}, fmt(d.level)),
+            h("td", {}, fmt(appliedLevels(d).join(", "))),
             h("td", {}, h("button", { class: "small danger", onclick: async () => {
               if (!(await ask(`Delete ${d.filename} (page ${d.page + 1})? The model is not changed: what was read from it stays, without its place on a drawing${d.level ? ", and applying another drawing to the level then asks to replace it. For a new issue of this drawing, upload a revision instead" : ""}.`, { yes: "Delete", danger: true }))) return;
               await api("DELETE", projectUrl(`/drawings/${d.id}`));
@@ -441,7 +441,7 @@ function drawingReview(entry, ex) {
       ex.kind === "structural" ? h("p", { class: "hint" }, "Adds the footing, column, beam and slab schedules and the members drawn on this level (upper framing plans skip columns unless you pick a lower storey below; repeat columns across storeys from the Structure tab). What you set by hand is kept when reading again; schedule conflicts are marked NEEDS REVIEW.") : h("p", { class: "hint" }, g
         ? "Adds the schedule as opening types, each closed space as a room (identical rooms grouped), each wall for brickwork, each opening with its host wall and the rooms on either side, and the outlines of the external faces. Then set the finishes of the rooms and check the walls. Applying again after edits keeps what you set by hand on the entries read again."
         : "Adds the schedule as opening types, the room labels as rooms (identical rooms grouped) and one opening group per tag. No walls were read, so assign the rooms of each opening by hand."),
-      entry.level ? h("p", { class: "notes" }, `Applied to ${entry.level}.${state.revisionNotice?.did === entry.id ? " Revision uploaded: review findings and edits below, then apply again to update the model." : ""}`) : null,
+      appliedLevels(entry).length ? h("p", { class: "notes", id: "applied-to" }, `Applied to ${appliedLevels(entry).join(", ")}.${state.revisionNotice?.did === entry.id ? ` Revision uploaded: review findings and edits below, then apply again to update the model${appliedLevels(entry).length > 1 ? ", once for each level (the Check tab lists those not applied again yet)" : ""}.` : ""}`) : null,
       datalist("dl-levels", (state.model.levels || []).map((l) => l.id)),
       h("div", { class: "row" }, field(tb.level ? `Level (the title says ${tb.level})` : "Level", level), isFramingWithCols ? field("Framing-plan columns", colsLevelSelect) : null, h("button", { class: "primary", onclick: apply }, "Apply to model")),
       notes,

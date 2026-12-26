@@ -291,6 +291,13 @@ updated.
   Any edit that no longer matches a shape on the new sheet is pointed out so you can remove or
   re-pick it before pressing **Apply to model**. When a baseline exists, re-applying shows the
   net changes and lapsed verifications with a link to the **Changes** tab.
+  A drawing applied to several levels (a typical floor plan) is applied again to **each** of them:
+  BuildMetric records every level, and the **Check** tab lists each one still measured from the
+  earlier reading, with a button to apply it there.
+- **A door or window type the schedule now sizes differently** keeps the model's size when the
+  drawing is applied: its size may have been measured on site. The **Check** tab says so ("W1: the
+  schedule on A-101.pdf, page 1 says 1500 x 1200 mm; the model has 1500 x 1500 mm") until you use
+  the schedule's size there, type the right one, or set the finding aside with a note.
 
 ## 3. Apply to the model
 
@@ -735,7 +742,9 @@ run each time the tab opens; they cost nothing and send nothing, also with the A
 - the takeoff: MISSING INFO and NEEDS REVIEW lines (with the notes that say why), the takeoff's
   own issues, lines not verified yet and verifications that lapsed;
 - the drawings against the model: a drawing not read or not applied, one read again since it was
-  applied (a new revision, a name you gave a room, an accepted schedule row), spaces without a
+  applied (a new revision, a name you gave a room, an accepted schedule row), one finding for each
+  level it is applied to, door and window types whose size, kind or sill is not what the schedule
+  of an applied drawing says, spaces without a
   name, openings without a tag or read twice, room labels standing in no closed space, a doubtful
   scale, footings, columns, beams and slabs without a mark, and a DXF's external references not
   bound;
@@ -782,6 +791,7 @@ press it (with sign-in on, by those who edit the project):
 | Finding | Fix |
 |---|---|
 | A drawing read again since it was applied | **Apply again to GF**: as it was applied before. Values set by hand are kept, and another drawing's entries on that level stay. Entries whose drawing is not recorded are for you to decide: then it says so, and you apply it on the Drawings tab. |
+| A door or window type sized differently by the schedule | **Use the schedule's size: 1500 x 1200 mm** (its kind and sill too, where they differ). The size it had is in the project's history. |
 | A drawing not applied, whose title block names a level of the model | **Apply to FF**. |
 | An item's words point to another calculator | **Measure by beam_concrete**, with a review note: its lines stay NEEDS REVIEW until you clear it. Not offered where the calculator needs a finish or a selector the words cannot give (skirting, plaster, openings, brickwork). |
 | A door sill not measured | **Set its sill finish: vitrified**, one button for each flooring finish of the BOQ. |
@@ -959,8 +969,9 @@ Each proposal shows its place cut out of the drawing. **Show on drawing** opens 
 Accepting does what you would do by hand:
 
 - a room name, a tag, a member's mark or a structural schedule row goes onto the drawing: apply
-  the drawing to its level (again) to bring it into the model. Where the drawing is applied to a
-  level already, **Accept and apply to GF** (and **Accept all and apply**) does both in one click:
+  the drawing to its level (again) to bring it into the model. Where the drawing is applied to one
+  or more levels already, **Accept and apply to GF** (and **Accept all and apply**) does both in one
+  click, on every level it is applied to:
   values set by hand are kept, another drawing's entries on the level stay, and where the level
   has entries whose drawing is not recorded the drawing is left to the **Apply to level** row
   below it. A schedule row's sizes and bars

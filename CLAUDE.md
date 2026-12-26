@@ -564,6 +564,13 @@ Built:
     belongs on the same drawing as a revision; the Check tab finds one place of a level read from
     two drawings (`DRAWN_ON_TWO_DRAWINGS`: `_set_over` by page or grid lines, else entries
     written alike); `tests/test_drawing_ownership.py`.
+  - every level a drawing was applied to is recorded with how it was applied there (`applied` the
+    latest, `applied_also` the others; `reading.applications` also finds, by the evidence, those an
+    older project did not record): the Check tab finds each level that is stale
+    (`DRAWING_CHANGED_SINCE_APPLIED`, one a level) and applies it again as that level was;
+  - applying never changes an opening type the model has: where a row of an applied drawing's
+    schedule says another size, kind or sill, `SCHEDULE_SIZE_DIFFERS` says so until a person takes
+    it (the fix `take_schedule_size`) or sets it aside; `tests/test_stale_levels.py`.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

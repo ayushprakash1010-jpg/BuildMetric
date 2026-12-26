@@ -38,6 +38,7 @@ from buildmetric.ai.proposals import Proposal
 from buildmetric.app.checker import PLAUSIBLE_MM, Checked, run_checks
 from buildmetric.app.measure import preset_of, take_off
 from buildmetric.app.prepare import accept
+from buildmetric.app.reading import applied_levels
 from buildmetric.app.store import NotFound, Store
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.geometry.models import TagOpening
@@ -465,7 +466,7 @@ class StoreDesk:
                     "id": d["id"],
                     "file": f"{d.get('filename')} page {int(d.get('page', 0)) + 1}",
                     "kind": d.get("kind"),
-                    "applied_to": (d.get("applied") or {}).get("level") or d.get("level"),
+                    "applied_to": ", ".join(applied_levels(d)) or None,
                     "revision": d.get("revision"),
                 }
             )
@@ -708,9 +709,9 @@ class StoreDesk:
                     "file": f"{d.get('filename')} page {int(d.get('page', 0)) + 1}",
                     "page": int(d.get("page", 0)) + 1,
                     "kind": d.get("kind"),
-                    "level": (d.get("applied") or {}).get("level") or d.get("level"),
+                    "level": applied_levels(d),
                     "revision": d.get("revision", 1),
-                    "applied": bool(d.get("applied") or d.get("level")),
+                    "applied": bool(applied_levels(d)),
                 }
                 for d in self._drawings()
             ]
@@ -901,7 +902,7 @@ class StoreDesk:
             "file": f"{entry.get('filename')} page {int(entry.get('page', 0)) + 1}",
             "kind": entry.get("kind"),
             "revision": entry.get("revision", 1),
-            "applied_to": (entry.get("applied") or {}).get("level") or entry.get("level"),
+            "applied_to": ", ".join(applied_levels(entry)) or None,
         }
         reading = self._reading(did)
         rows: list[list[str]] = []

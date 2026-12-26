@@ -653,3 +653,84 @@ def test_a_mirrored_text_stands_where_the_block_has_it(tmp_path):
     assert (kitchen.x1 - 36) * mm == pytest.approx(9000, abs=30)
     assert (pantry.x1 - 36) * mm == pytest.approx(5000, abs=30)
     assert kitchen.x0 < kitchen.x1 and kitchen.horizontal
+
+
+# -- a DXF header that states other units than it was drawn in -----------------------------------
+
+
+def _with_header(path, code, scale=1.0):
+    """The sample DXF (drawn in mm) with $INSUNITS ``code``, its coordinates times ``scale``."""
+    doc = ezdxf.readfile(build_floor_dxf(path))
+    if scale != 1.0:
+        for e in [e for e in doc.modelspace() if e.dxftype() == "DIMENSION"]:
+            e.dxf.text = str(round(e.get_measurement()))  # the text stays the length in mm
+            e.render()
+        for e in doc.modelspace():
+            e.scale_uniform(scale)
+    doc.header["$INSUNITS"] = code
+    doc.saveas(path)
+    return path
+
+
+def _read_stated(path):
+    pdf, info = convert_dxf(path.read_bytes())
+    path.with_suffix(".pdf").write_bytes(pdf)
+    ex = extract_drawing(path.with_suffix(".pdf"), known_ratio=info.ratio, known_units=info.units)
+    return ex, info
+
+
+@pytest.mark.parametrize(
+    ("code", "units", "times"),
+    [(1, "inches", "25.4"), (6, "m", "1000"), (2, "feet", "304.8"), (5, "cm", "10")],
+)
+def test_a_dxf_drawn_in_mm_that_states_other_units_is_said(tmp_path, code, units, times):
+    ex, info = _read_stated(_with_header(tmp_path / "u.dxf", code))
+    # The scale stays the one stated, never changed without a person.
+    assert (ex.scale.ratio, ex.scale.source) == (info.ratio, "units")
+    assert ex.scale.doubt is not None
+    assert ex.scale.doubt.startswith(
+        f"The DXF states its units as {units}, but it reads as if it was drawn in mm. "
+        "The dimension text suggests 1:"
+    )
+    assert f"every length read here is {times} times too long" in ex.scale.doubt
+    assert "Use the dimension text, not the DXF units" in ex.scale.doubt
+    assert any(ex.scale.doubt in issue for issue in ex.issues)
+
+
+def test_a_dxf_whose_units_are_right_has_no_doubt(tmp_path):
+    ex, _ = _read_stated(_with_header(tmp_path / "u.dxf", 4))
+    assert ex.scale.doubt is None
+    assert ex.scale.note == "1:100 from the drawing units (exact)."
+
+
+def test_a_plan_without_dimensions_that_would_be_300_m_long(tmp_path):
+    """No dimension to compare with: a plan 12 m long in mm is 305 m long in inches."""
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 1
+    doc.layers.add("A-WALL")
+    msp = doc.modelspace()
+    for y in (0, 230, 8770, 9000):
+        msp.add_line((0, y), (12100, y), dxfattribs={"layer": "A-WALL"})
+    path = tmp_path / "long.dxf"
+    doc.saveas(path)
+    ex, _ = _read_stated(path)
+    assert ex.scale.doubt == (
+        "The DXF states its units as inches: so read, the drawing is 307 m across. Drawn in mm "
+        "it is 12.1 m. Nothing was changed: check a length you know with measure, and set the "
+        "scale by hand or the units in CAD if it is wrong."
+    )
+    doc.header["$INSUNITS"] = 4
+    doc.saveas(path)
+    assert _read_stated(path)[0].scale.doubt is None
+
+
+def test_the_check_names_a_dxf_whose_units_are_in_doubt(tmp_path):
+    p = Project(tmp_path)
+    did = p.upload(_with_header(tmp_path / "u.dxf", 1))
+    (found,) = of(p.check(), "SCALE_UNITS_DOUBT")
+    assert found["text"].startswith("u.dxf, page 1: The DXF states its units as inches")
+    assert (found["drawing"], found["severity"], found["tab"]) == (did, "check", "drawings")
+    # Reading it by its dimensions, as the finding says, settles it.
+    r = p.client.post(p.url(f"/drawings/{did}/read"), json={"scale": {"source": "dimensions"}})
+    assert r.status_code == 200, r.text
+    assert of(p.check(), "SCALE_UNITS_DOUBT") == []

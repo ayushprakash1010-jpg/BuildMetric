@@ -60,6 +60,7 @@ def extract_with_entry(
     *,
     filename: str | None = None,
     known_ratio: Any = _UNSET,
+    units: Any = _UNSET,
     region: Any = _UNSET,
     boundaries: Any = _UNSET,
     transcribed: Any = _UNSET,
@@ -75,6 +76,7 @@ def extract_with_entry(
         else "typed"
     )
     ratio_val = entry.get("known_ratio") if known_ratio is _UNSET else known_ratio
+    units_val = (entry.get("dxf") or {}).get("units") if units is _UNSET else units
     region_val = entry.get("region") if region is _UNSET else region
     bounds_val = entry.get("boundaries") if boundaries is _UNSET else boundaries
     rows_val = entry.get("ai_rows") if transcribed is _UNSET else transcribed
@@ -87,6 +89,7 @@ def extract_with_entry(
         source=filename or entry["filename"],
         profile=entry.get("profile"),
         known_ratio=None if choice.get("source") == "dimensions" else ratio_val,
+        known_units=units_val,
         manual_ratio=choice["ratio"] if manual else None,
         manual_note=how if manual else "",
         boundaries=[(x0, y0, x1, y1) for x0, y0, x1, y1 in bounds_val or []],

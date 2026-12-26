@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
+from buildmetric.drawing.dxf import MARGIN_PT
 from buildmetric.drawing.labels import find_room_labels, find_tags
 from buildmetric.drawing.layers import auto_profile, layers_with
 from buildmetric.drawing.models import (
@@ -87,6 +88,7 @@ def extract_drawing(
     source: str | None = None,
     profile: dict[str, str] | None = None,
     known_ratio: float | None = None,
+    known_units: str | None = None,
     manual_ratio: float | None = None,
     manual_note: str = "",
     boundaries: list[tuple[float, float, float, float]] | None = None,
@@ -104,7 +106,8 @@ def extract_drawing(
     suggests a kind from the layers, schedules and title, for the person who confirms it.
 
     ``profile`` (layer -> role) overrides the roles guessed from layer names. ``known_ratio``
-    is an exact scale (100.0 for 1:100) that the caller knows, e.g. for a PDF made from a DXF.
+    is an exact scale (100.0 for 1:100) that the caller knows, e.g. for a PDF made from a DXF
+    (``known_units``: the units it states, to name the likely ones when the dimensions disagree).
     ``manual_ratio`` is a scale a human set (``manual_note`` says how); it wins over both. The
     dimensions are always read as a cross-check. ``boundaries`` are lines a human drew (page
     points) to close spaces where nothing on the drawing does (an open side of a corridor).
@@ -192,12 +195,16 @@ def extract_drawing(
     else:
         tags = find_tags(spans, schedule_tags, exclude)
         rooms = find_room_labels(spans, exclude)
-    scale = calibrate(spans, segments, sheet=sheet, marks=marks)
+    scale = measured = calibrate(spans, segments, sheet=sheet, marks=marks)
     if manual_ratio:
         how = f"set by hand ({manual_note or 'no note'})"
         scale = _given_scale(manual_ratio, how, scale, "manual")
     elif known_ratio:
         scale = _given_scale(known_ratio, "from the drawing units (exact)", scale, "units")
+        across = max(content.width, content.height) - 2 * MARGIN_PT
+        scale.doubt = _units_doubt(scale, measured, known_units, across)
+        if scale.doubt:
+            scale.note = f"1:{known_ratio:.5g} as the DXF states. {scale.doubt}"
 
     is_raster = (
         content.images > 0
@@ -526,6 +533,54 @@ def _given_scale(
     )
 
 
+#: Drawing units, in mm, the likelier ones first.
+_UNITS_MM = {"mm": 1.0, "cm": 10.0, "m": 1000.0, "inches": 25.4, "feet": 304.8, "dm": 100.0}
+#: A building, or a sheet of several plans, across (m); beyond it the units are in doubt when
+#: another unit gives a size within it.
+_ACROSS_M = (0.15, 300.0)
+_LIKELY_M = (3.0, 300.0)
+
+
+def _units_doubt(
+    given: ScaleEstimate, measured: ScaleEstimate, units: str | None, across_pt: float
+) -> str | None:
+    """Why the units a DXF states may not be those it was drawn in: its dimensions agree on the
+    scale of another unit, or, with no scale from them, the drawing would be of no likely size."""
+    unit = _UNITS_MM.get(units or "")
+    if unit is None or not given.ratio or not given.mm_per_pt:
+        return None
+    if measured.ratio is not None:
+        times = given.ratio / measured.ratio
+        if abs(times - 1) <= 0.005:
+            return None
+        drawn = next((u for u, mm in _UNITS_MM.items() if abs(times * mm / unit - 1) < 0.02), None)
+        if drawn is None:
+            return None  # an odd scale: said in the note, but not by the units
+        how = f"{unit / _UNITS_MM[drawn]:.5g} times too long"
+        if unit < _UNITS_MM[drawn]:
+            how = f"{_UNITS_MM[drawn] / unit:.5g} times too short"
+        return (
+            f"The DXF states its units as {units}, but it reads as if it was drawn in {drawn}. "
+            f"The dimension text suggests 1:{measured.ratio:g}, not 1:{given.ratio:g}: if it is "
+            f"right, every length read here is {how}. Nothing was changed: choose Use the "
+            "dimension text, not the DXF units under Scale, or set the units in CAD and export "
+            "again."
+        )
+    across = across_pt * given.mm_per_pt / 1000
+    if _ACROSS_M[0] <= across <= _ACROSS_M[1]:
+        return None
+    for drawn, mm in _UNITS_MM.items():
+        size = across * mm / unit
+        if drawn != units and _LIKELY_M[0] <= size <= _LIKELY_M[1]:
+            return (
+                f"The DXF states its units as {units}: so read, the drawing is {across:.3g} m "
+                f"across. Drawn in {drawn} it is {size:.3g} m. Nothing was changed: check a "
+                "length you know with measure, and set the scale by hand or the units in CAD if "
+                "it is wrong."
+            )
+    return None
+
+
 def _suggest_kind(
     roles: dict[str, str],
     segments: list[Segment],
@@ -560,6 +615,8 @@ def _elevation_issues(ex: DrawingExtraction) -> list[str]:
         return issues
     if ex.scale.ratio is None:
         issues.append(f"Scale not calibrated: {ex.scale.note}")
+    elif ex.scale.doubt:
+        issues.append(f"Scale: {ex.scale.note}")
     if ex.elevation is None:
         issues.append(
             "Elevation heights and gables were not read (the scale is not calibrated): set the "
@@ -618,6 +675,8 @@ def _structural_issues(ex: DrawingExtraction) -> list[str]:
             if st is not None:
                 issues += [f"Structure: {issue}" for issue in st.issues]
         return issues
+    if ex.scale.doubt:
+        issues.append(f"Scale: {ex.scale.note}")
     footing_rows = [r for s in ex.structural_schedules for r in s.footings]
     column_rows = [r for s in ex.structural_schedules for r in s.columns]
     beam_rows = [r for s in ex.structural_schedules for r in s.beams]
@@ -743,7 +802,7 @@ def _issues(ex: DrawingExtraction) -> list[str]:
         issues.append(f"{unnamed} room size label(s) have no room name above them.")
     if ex.scale.ratio is None:
         issues.append(f"Scale not calibrated: {ex.scale.note}")
-    elif "suggests" in ex.scale.note:
+    elif ex.scale.doubt or "suggests" in ex.scale.note:
         issues.append(f"Scale: {ex.scale.note}")
     if ex.geometry is None:
         if ex.scale.mm_per_pt is None:

@@ -254,6 +254,9 @@ class ScaleEstimate(BaseModel):
     #: Where ``ratio`` came from: the dimension text, the units a DXF states, or a human
     #: (two points a known length apart).
     source: Literal["dimensions", "units", "manual"] = "dimensions"
+    #: Why the units a DXF states may not be those it was drawn in. The scale stays the stated
+    #: one until a person changes it.
+    doubt: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class StrokeTextHit(BaseModel):

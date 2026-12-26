@@ -40,7 +40,7 @@ PT_TO_PAPER_MM = 25.4 / 72
 _RATIOS = (100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000, 50000)
 _SMALL_RATIOS = (50, 25, 20, 10, 5, 2, 1)
 _MAX_PAGE_PT = 3370.0  # A0 long side
-_MARGIN_PT = 36.0
+MARGIN_PT = 36.0
 _CAP_HEIGHT = 0.718  # Helvetica cap height / font size
 _LINE_SPACING = 5 / 3  # MTEXT default line pitch / text height
 _MAX_DEPTH = 12
@@ -189,13 +189,11 @@ def convert_dxf(data: bytes) -> tuple[bytes, DxfConversion]:
     span_mm = max(x1 - x0, y1 - y0, 1e-6) * factor
     ratio = _choose_ratio(span_mm, factor, texts)
     pt_per_unit = factor / ratio / PT_TO_PAPER_MM
-    width = (x1 - x0) * pt_per_unit + 2 * _MARGIN_PT
-    height = (y1 - y0) * pt_per_unit + 2 * _MARGIN_PT
+    width = (x1 - x0) * pt_per_unit + 2 * MARGIN_PT
+    height = (y1 - y0) * pt_per_unit + 2 * MARGIN_PT
 
     def to_page(x: float, y: float) -> pymupdf.Point:  # DXF y points up; PDF y points down
-        return pymupdf.Point(
-            _MARGIN_PT + (x - x0) * pt_per_unit, _MARGIN_PT + (y1 - y) * pt_per_unit
-        )
+        return pymupdf.Point(MARGIN_PT + (x - x0) * pt_per_unit, MARGIN_PT + (y1 - y) * pt_per_unit)
 
     pdf = pymupdf.open()
     page = pdf.new_page(width=max(width, 72.0), height=max(height, 72.0))
@@ -386,7 +384,7 @@ def _decode_dxf_text(text: str) -> str:
 
 
 def _choose_ratio(span_mm: float, factor: float, texts: list[_Text]) -> float:
-    max_span_pt = _MAX_PAGE_PT - 2 * _MARGIN_PT
+    max_span_pt = _MAX_PAGE_PT - 2 * MARGIN_PT
     ratio = float(
         next((r for r in _RATIOS if span_mm / r / PT_TO_PAPER_MM <= max_span_pt), _RATIOS[-1])
     )

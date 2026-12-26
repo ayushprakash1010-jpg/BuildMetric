@@ -503,6 +503,15 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
                 page=entry.get("page", 0),
                 tab="drawings",
             )
+        if ex.scale.doubt:
+            out.add(
+                "check",
+                "SCALE_UNITS_DOUBT",
+                f"{title}: {ex.scale.doubt}",
+                drawing=did,
+                page=entry.get("page", 0),
+                tab="drawings",
+            )
         if ex.kind == "elevation":
             out.not_checked.append(
                 f"{title}: an elevation, applied through its proposals (Drawings tab)."

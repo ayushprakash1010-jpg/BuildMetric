@@ -93,7 +93,10 @@ On the **Drawings** tab, upload either of these:
   title names); their lines and viewports are never drawn or measured. External references
   (xrefs) that are not bound hold nothing in the DXF: the Findings and the Check tab name them
   ("2 external references not bound: bind them in CAD and export again"). Bind them, or open
-  the referenced drawing, and export the DXF again.
+  the referenced drawing, and export the DXF again. Where the units it states are doubtful (the
+  header says inches, the dimensions read as drawn in mm; or the plan would be 300 m long), the
+  Findings and the Check tab say so and name the likely units: the scale is not changed until
+  you choose (see **Scale** below).
 - **A DWG file (optional local converter)**: converted on this computer only if you have installed
   **ODA File Converter** or **GNU LibreDWG** (`dwg2dxf`) and then read like a DXF. BuildMetric
   includes neither program; set `BUILDMETRIC_DWG_CONVERTER` to the program's path (`off` disables

@@ -163,6 +163,7 @@ def register(app: FastAPI, ctx: Context) -> None:
                     target_page,
                     filename=filename,
                     known_ratio=known_ratio,
+                    units=(extra_meta.get("dxf") or {}).get("units"),
                     region=region,
                     boundaries=boundaries,
                     transcribed=[],

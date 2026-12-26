@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from buildmetric import yamlio
 from buildmetric.app.api import create_app
+from buildmetric.inputs import load_model
 from tests.helpers import item, make_model, room
 
 ROOT = Path(__file__).parents[1]
@@ -121,3 +122,69 @@ def test_who_reads_the_stored_model_gets_a_copy_of_their_own(tmp_path):
     data = store.model_bytes(pid)
     yamlio.load_stored(data)["rooms"].clear()
     assert yamlio.load_stored(data)["rooms"] == raw_model()["rooms"]
+
+
+HAND_WRITTEN = """
+project: {name_of_work: Synthetic, building: Block A}
+levels: [{id: GF, name: Ground Floor, plaster_height_mm: 3000}]
+rooms:
+  - {id: R1, level: GF, name: Room, length_mm: 4000, breadth_mm: 3000, finishes: {flooring: TILE}}
+boq_items:
+  - {code: 9.1, description: Tile flooring, unit: Sqm, calculator: flooring, finish: TILE}
+  - code: 9.10
+    description: Cleaning the floor
+    unit: Sqm
+    calculator: derived
+    derived: [{level: GF, from_item: 9.1, description: As item 9.1}]
+  - {code: 9.100, description: Polishing, unit: Sqm, calculator: same_as, same_as: 9.10}
+  - {code: 63, description: Later, unit: Nos, calculator: not_measured}
+"""
+
+
+def test_item_numbers_in_a_file_are_read_as_they_are_written(tmp_path):
+    """``code: 9.10`` without quotes is the number 9.1 in YAML: two items had one number, or an
+    item was billed under another's."""
+    path = tmp_path / "model.yaml"
+    path.write_text(HAND_WRITTEN, encoding="utf-8")
+    model, _ = load_model(path)
+    assert [i.code for i in model.boq_items] == ["9.1", "9.10", "9.100", "63"]
+    assert model.boq_items[1].derived[0].from_item == "9.1"
+    assert model.boq_items[2].same_as == "9.10"
+    # Written again they are text, in quotes, for any other reader too.
+    again = yaml.safe_load(yamlio.dump(yamlio.load(HAND_WRITTEN)))
+    assert [i["code"] for i in again["boq_items"]] == ["9.1", "9.10", "9.100", "63"]
+
+
+@pytest.mark.parametrize(
+    ("written", "code"),
+    [
+        ("9.10", "9.10"),
+        ("'9.10'", "9.10"),
+        ("010", "010"),  # an octal 8 to YAML
+        ("1:30", "1:30"),  # 90 to YAML: thirty past one in base 60
+        ("1e3", "1e3"),
+        ("0x1F", "0x1F"),
+        ("1_000", "1_000"),
+        ("2024-01-02", "2024-01-02"),
+        ("5.1(a)", "5.1(a)"),
+        ("null", None),
+        ("", None),
+        ("~", None),
+    ],
+)
+def test_an_item_number_is_the_text_of_the_file(written, code):
+    assert yamlio.load(f"code: {written}")["code"] == code
+    assert yamlio.load(f"boq_items: [{{code: {written or 'null'}, qty: 9.10}}]") == {
+        "boq_items": [{"code": code, "qty": 9.1}]  # other numbers are numbers
+    }
+
+
+def test_the_item_numbers_of_a_bills_quantities_too():
+    bill = yamlio.load("progress: [{bill: RA 1, quantities: {9.1: 10, 9.10: 12.5, '9.2': 3}}]")
+    assert bill["progress"][0]["quantities"] == {"9.1": 10, "9.10": 12.5, "9.2": 3}
+
+
+def test_yaml_that_is_no_model_is_refused_as_yaml():
+    for source in ("? [a, b]\n: 1", "a: [1", "{a: 1}: 2", "a: !!python/object:os.system {}"):
+        with pytest.raises(yaml.YAMLError):
+            yamlio.load(source)

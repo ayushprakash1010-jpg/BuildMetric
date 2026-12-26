@@ -156,7 +156,8 @@ def unmapped(item: dict[str, Any]) -> bool:
 
 
 def _code_to_str(value: object) -> object:
-    # YAML reads `code: 63` as an int; BOQ numbers are identifiers. Quote codes such as "9.120".
+    # BOQ numbers are identifiers. A file read by ``yamlio`` gives them as written ("9.10"); a
+    # number given as one (JSON, Python) has lost its last zeros already: 9.10 is 9.1.
     if isinstance(value, int | float) and not isinstance(value, bool):
         return str(value)
     return value

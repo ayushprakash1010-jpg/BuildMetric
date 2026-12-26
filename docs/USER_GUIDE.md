@@ -504,7 +504,9 @@ it is filled in. The line under it (the guide) names the next step.
   - An item number is read as its cell shows it: 13.10 stays 13.10, also where Excel keeps the
     number 13.1 and only shows it with two decimals. Where the cell itself shows 13.1, that is
     what the file says. A number Excel has turned into a date (3-4 typed into a cell) is left for
-    you to enter, and the preview names the row.
+    you to enter, and the preview names the row. In a model or estimate file you write yourself,
+    `code: 9.10` is item 9.10 with or without quotes. Only a number that has lost its last zero
+    before BuildMetric reads it (a program that wrote 9.1 for 9.10) cannot be told from 9.1.
   - Common unit spellings (`Meter`, `Sq. Mtr`, `Cu.M`, `No's`) are recognised. `MT` (and
     `M.T.`, `tonne`) is read as the metric tonne, as estimates use it, never as metres.
   - A project takes the item numbers, descriptions and units only. The file's quantities,

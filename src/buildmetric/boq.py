@@ -104,6 +104,15 @@ _UNPRINTED = re.compile(r"\[[^\]]*\]|_.")
 _DECIMALS = re.compile(r"[#0,]*0\.(0+)")
 
 
+#: How a file starts: the old Excel format (and a workbook protected by a password), a web page.
+_OLD_EXCEL = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_WEB_PAGE = re.compile(rb"\s*(\xef\xbb\xbf)?\s*<(!doctype|html|table|meta|\?xml)", re.I)
+_SAVE_AS = (
+    "Open it in Excel or LibreOffice, choose File > Save As, pick Excel Workbook (.xlsx) without "
+    "a password, and upload the new file."
+)
+
+
 class ShownNumber(float):
     """A number of a spreadsheet whose cell shows it with trailing zeros (13.1 as "13.10"): as an
     item number those zeros count, for the number itself they do not."""
@@ -299,7 +308,17 @@ def read_sheets(data: bytes, filename: str) -> list[tuple[str | None, list[list[
     if suffix == ".csv":
         text = data.decode("utf-8-sig", errors="replace")
         return [(None, list(csv.reader(io.StringIO(text))))]
-    if suffix in (".xlsx", ".xlsm"):
+    if suffix in (".xls", ".xlsx", ".xlsm"):
+        if data.startswith(_OLD_EXCEL):
+            locked = "" if suffix == ".xls" else " or protected by a password"
+            raise ValueError(
+                f"BuildMetric does not read this file: it is in the old Excel format (.xls)"
+                f"{locked}. {_SAVE_AS}"
+            )
+        if _WEB_PAGE.match(data):
+            raise ValueError(
+                f"BuildMetric does not read this file: it is a web page named {suffix}. {_SAVE_AS}"
+            )
         import openpyxl
 
         try:

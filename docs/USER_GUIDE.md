@@ -496,6 +496,8 @@ it is filled in. The line under it (the guide) names the next step.
   finish no item measures is reported.
 - **BOQ items**: import them from the tender's Excel or CSV file. A preview is shown first, and
   you tick the rows to add.
+  - A file in the old Excel format (`.xls`) is not read: the app says so and how to save it as
+    `.xlsx` first. A new workbook that a portal only named `.xls` is read as it is.
   - Every sheet is read. An item that appears again on another sheet (in the abstract or a
     measurement sheet) is read once. Untick a sheet under **Sheets to read** to leave it out
     (for example a measurement sheet whose lines would otherwise be listed).

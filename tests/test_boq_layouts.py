@@ -497,3 +497,36 @@ def test_parts_of_one_item_that_are_over_several_rows_themselves():
         ),
         ("13.2", "Cement plaster: 15 mm thick", "15 mm thick", "13"),
     ]
+
+
+# -- old .xls files --------------------------------------------------------------------------------
+
+OLD_EXCEL = bytes.fromhex("d0cf11e0a1b11ae1") + bytes(512)
+
+
+@pytest.mark.parametrize("name", ["BOQ_1234.xls", "BOQ_1234.XLS", "renamed.xlsx", "macro.xlsm"])
+def test_an_old_excel_file_is_refused_in_plain_words(name):
+    with pytest.raises(ValueError) as refused:
+        read_boq(OLD_EXCEL, name)
+    said = str(refused.value)
+    assert "old Excel format (.xls)" in said and "Save As" in said and ".xlsx" in said
+    # A new workbook with a password starts alike: then that may be why.
+    assert ("or protected by a password" in said) == (not name.lower().endswith(".xls"))
+
+
+def test_an_xls_that_is_a_new_workbook_inside_is_read():
+    # Some portals name every download .xls.
+    data = book([HEAD, ["1", "Plaster", "sqm", 1]])
+    assert [r.code for r in read_boq(data, "BOQ_1.xls").rows] == ["1"]
+
+
+def test_an_xls_that_is_a_web_page_inside_says_so():
+    page = b"<html><body><table><tr><td>Item No.</td></tr></table></body></html>"
+    with pytest.raises(ValueError, match=r"is a web page.*Save As"):
+        read_boq(page, "BOQ_1.xls")
+
+
+@pytest.mark.parametrize("name", ["boq.pdf", "boq.ods", "boq"])
+def test_other_files_say_what_can_be_read(name):
+    with pytest.raises(ValueError, match=r"upload the file as \.xlsx or \.csv"):
+        read_boq(b"%PDF-1.7", name)

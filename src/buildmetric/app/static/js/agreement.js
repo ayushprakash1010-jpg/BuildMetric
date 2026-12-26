@@ -139,7 +139,7 @@ export async function viewAgreement() {
 }
 
 function agreementImport() {
-  const file = h("input", { type: "file", accept: ".xlsx,.xlsm,.csv" });
+  const file = h("input", { type: "file", accept: ".xlsx,.xlsm,.xls,.csv" });
   const out = h("div");
   // Off by default: rows whose number the agreement has are then left as they are.
   let updating = false;

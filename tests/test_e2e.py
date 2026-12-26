@@ -4157,7 +4157,17 @@ def test_an_e_tender_sheet_is_imported_with_the_text_of_its_items(server, browse
         importer = page.locator("section.panel").filter(
             has=page.get_by_role("heading", name="Import items from the BOQ file", exact=True)
         )
-        importer.locator("input[type=file]").set_input_files(str(boq))
+        # The same file in the old format: said in plain words, and nothing is changed.
+        old = tmp_path / "BOQ_1.xls"
+        old.write_bytes(bytes.fromhex("d0cf11e0a1b11ae1") + bytes(512))
+        chooser = importer.locator("input[type=file]")
+        assert ".xls," in chooser.get_attribute("accept")
+        chooser.set_input_files(str(old))
+        importer.get_by_text("old Excel format (.xls)").wait_for()
+        importer.get_by_text("pick Excel Workbook (.xlsx)").wait_for()
+        assert len(errors) == 1 and "400" in errors.pop()  # the refusal, in the console
+
+        chooser.set_input_files(str(boq))
         importer.get_by_text("4 item(s) found").wait_for()
         importer.get_by_text("'Item Code / Make' only counts the lines").wait_for()
         page.get_by_role("button", name="Add ticked items").click()

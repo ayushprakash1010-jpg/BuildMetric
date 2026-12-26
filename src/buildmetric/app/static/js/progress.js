@@ -186,7 +186,7 @@ export async function viewProgress() {
 }
 
 export function originalImport() {
-  const file = h("input", { type: "file", accept: ".xlsx,.xlsm,.csv" });
+  const file = h("input", { type: "file", accept: ".xlsx,.xlsm,.xls,.csv" });
   const out = h("div");
   const read = async (sheets) => {
     if (!file.files.length) return;

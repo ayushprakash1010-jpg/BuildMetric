@@ -151,7 +151,7 @@ export function viewBoq() {
 }
 
 function boqImport() {
-  const file = h("input", { type: "file", accept: ".xlsx,.xlsm,.csv" });
+  const file = h("input", { type: "file", accept: ".xlsx,.xlsm,.xls,.csv" });
   const out = h("div");
   // Sheets to read (null: all). Re-reading with fewer sheets also drops their repeats.
   const read = async (sheets) => {

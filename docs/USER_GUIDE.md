@@ -1568,11 +1568,15 @@ charge and total is the server's.
   each sheet so draft layouts are verified against department requirements before issuing. A
   profile's `include_remarks_in_print: true` prints the Measurement sheet's Ref, Status and Notes
   columns too (landscape); without it, the sheet prints Sl. No. to Unit.
-- **Abstract.** With an agreement or extra items, the **Abstract of cost** comes first: each
-  agreement item under its heading with its agreement quantity, rate and amount and its measured
-  quantity and amount, the totals, each charge and the totals with the charges; the extra items
-  likewise; the items measured but not priced; and the grand totals, as agreed and as measured.
-  Each figure is the server's, with thousands separators added; a missing one says "missing",
+- **Abstract.** With an agreement or extra items, the **Abstract of cost** comes first: the grand
+  totals, as agreed and as measured (and how many measured items are not in them, having no
+  price); each agreement item under its heading with its agreement quantity, rate and amount and
+  its measured quantity and amount, the totals, each charge and the totals with the charges; the
+  extra items likewise; and the items measured but not priced. The list is shown whole, and its
+  last total stays at the foot of the window while the items go past.
+  Each figure is the server's, with thousands separators added (2,640,434.28, on the screen and in
+  the default workbook alike; the **PWD Sign-Off & Lakh Draft** template groups the workbook's in
+  lakh and crore, 26,40,434.28: only how the same value is shown); a missing one says "missing",
   and the issues say why. **Export Excel** writes the priced workbook, where a note to check is
   in the item's Remark.
 

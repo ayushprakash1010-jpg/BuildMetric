@@ -13,6 +13,7 @@ import {
 import { toast, toastError } from "./messages.js";
 import { estimateChanged } from "./saving.js";
 import { state } from "./state.js";
+import { moveByKey } from "./tables.js";
 
 // A row of the agreement is a heading or an item; a heading being typed may be empty.
 export const isHeading = (row) => row.heading !== undefined && row.heading !== null;
@@ -35,7 +36,7 @@ export async function viewAgreement() {
     if (noted) parts.push(h("span", { class: "warn" }, ` ${noted} with a note to check.`));
     summary.replaceChildren(...parts);
   };
-  const tbody = h("tbody");
+  const tbody = h("tbody", { onkeydown: moveByKey });
   const draw = () => {
     tbody.replaceChildren(
       ...rows.map((row, i) => {
@@ -71,7 +72,7 @@ export async function viewAgreement() {
           "tr",
           { "data-code": row.code },
           h("td", {}, code),
-          h("td", {}, textInput(row, "description", { required: true, width: 260 })),
+          h("td", {}, textInput(row, "description", { required: true, width: 260, long: true })),
           h("td", {}, unitSelect(row)),
           h("td", { class: "num" }, figureInput(row, "qty", { required: true, title: "The quantity the agreement was let for; without it the agreement amount is missing" })),
           h("td", { class: "num" }, figureInput(row, "rate", { required: true, title: "Rupees per unit; without a rate the item's amounts are missing, never 0" })),
@@ -255,7 +256,7 @@ export async function viewExtraItems() {
   const rows = draft.extra_items;
   const [errors, showErrors] = estimateErrorBox();
   state.afterSave = showErrors;
-  const tbody = h("tbody");
+  const tbody = h("tbody", { onkeydown: moveByKey });
   const draw = () =>
     tbody.replaceChildren(
       ...rows.map((row, i) => {
@@ -265,10 +266,10 @@ export async function viewExtraItems() {
           "tr",
           { "data-code": row.code },
           h("td", {}, code),
-          h("td", {}, textInput(row, "description", { required: true, width: 240 })),
+          h("td", {}, textInput(row, "description", { required: true, width: 240, long: true })),
           h("td", {}, unitSelect(row)),
           h("td", { class: "num" }, figureInput(row, "rate", { required: true, title: "Rupees per unit; without a rate the amount is missing, never 0" })),
-          h("td", {}, textInput(row, "rate_source", { required: true, width: 180, title: "Where the rate comes from: a schedule of rates' item or a rate analysis" })),
+          h("td", {}, textInput(row, "rate_source", { required: true, width: 180, long: true, title: "Where the rate comes from: a schedule of rates' item or a rate analysis" })),
           h("td", {}, textInput(row, "reference", { title: "The agreement item it is an extra to, or the order that sanctioned it" })),
           h("td", {}, textInput(row, "approval", { title: "The approval of the extra item (an order's number and date)" })),
           h("td", {}, textInput(row, "remark")),
@@ -314,7 +315,7 @@ export async function viewCharges() {
   const list = (key, title, noun) => {
     draft.charges[key] = draft.charges[key] || [];
     const rows = draft.charges[key];
-    const tbody = h("tbody");
+    const tbody = h("tbody", { onkeydown: moveByKey });
     const draw = () =>
       tbody.replaceChildren(
         ...rows.map((row, i) => {

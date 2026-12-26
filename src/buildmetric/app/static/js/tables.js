@@ -190,7 +190,7 @@ export function editTable(list, cols, opts = {}) {
 // Enter goes to the same column of the next row (Shift+Enter: the one before), as in a
 // spreadsheet; so do the arrows up and down, where they mean nothing in the cell itself (a list
 // to choose from keeps them, and a text of several lines does until its first or last).
-function moveByKey(e) {
+export function moveByKey(e) {
   const el = e.target;
   const col = el.dataset?.col;
   if (!col || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -204,7 +204,9 @@ function moveByKey(e) {
   e.preventDefault(); // Enter in a text of several lines too: a description is one paragraph
   const tr = el.closest("tr");
   const rows = [...tr.parentElement.children].filter((r) => (r === tr) || r.classList.contains("detail") === tr.classList.contains("detail"));
-  const next = rows[rows.indexOf(tr) + step]?.querySelector(`[data-col="${CSS.escape(col)}"]`);
+  // The next row that has the column: a heading between two items has none of theirs.
+  let next = null;
+  for (let i = rows.indexOf(tr) + step; rows[i] && !next; i += step) next = rows[i].querySelector(`[data-col="${CSS.escape(col)}"]`);
   if (!next) return el.dispatchEvent(new Event("change", { bubbles: true })); // the last row: kept, not left
   next.focus();
   next.select?.();
@@ -291,7 +293,7 @@ function choice(row, c, value, missing, placeholder, draw, onChange) {
 }
 
 // A text of several lines as high as it is, up to the height its style allows.
-function grow(el) {
+export function grow(el) {
   if (CSS.supports("field-sizing", "content")) return;
   const fit = () => {
     el.style.height = "auto";

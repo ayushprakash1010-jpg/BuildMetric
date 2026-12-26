@@ -285,7 +285,8 @@ def test_journey(server, browser, tmp_path):
     panel("Import items from the BOQ file").locator("input[type=file]").set_input_files(str(boq))
     page.get_by_text("3 item(s) found").wait_for()
     page.get_by_role("button", name="Add ticked items").click()
-    rows = panel("BOQ items").locator("table.edit tbody tr")
+    # The items' own rows: a calculator that needs more opens a row of its own below the item's.
+    rows = panel("BOQ items").locator("table.edit tbody tr:not(.detail)")
     rows.nth(1).locator("td").nth(3).locator("select").wait_for()
     rows.nth(0).locator("td").nth(3).locator("select").select_option("flooring")
     rows.nth(0).locator("td").nth(4).locator("input").fill("vitrified")
@@ -1184,7 +1185,7 @@ def test_priced_estimate_journey(server, browser, tmp_path):
     extra.get_by_role("button", name="Add extra item").click()
     saved()
     x1 = extra.locator("table.extra-items tr[data-code='X1']")
-    source = x1.locator("td").nth(4).locator("input")
+    source = x1.locator("[data-col=rate_source]")
     assert bad(source) and not bad(x1.locator("td").nth(3).locator("input"))
     source.fill("Synthetic rate analysis 4")
     source.press("Tab")
@@ -4090,6 +4091,53 @@ def test_rows_are_pasted_from_excel(server, browser):
         answer(page)
         page.wait_for_function("() => window.state.model.rooms.length === 1")
         assert len(stored()["rooms"]) == 1
+        assert errors == []
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [1280, 1440])
+def test_the_abstract_of_cost_shows_its_totals(server, browser, width):
+    """The grand totals come first, no item is cut off in a box of its own, and the total stays
+    in view while the items go past; the agreement's own table cuts no description off."""
+    eid = _send(server, "/api/samples/estimate", "POST", {})["meta"]["id"]
+    page, errors = _watched_page(browser)
+    page.set_viewport_size({"width": width, "height": 800})
+    try:
+        page.goto(f"{server}/#/e/{eid}/abstract")
+        items = page.locator("table.agreement-amounts")
+        items.wait_for(timeout=60000)
+        # In the agreement and in the extra items: every row, and nothing to the side.
+        clipped = """() => [...document.querySelectorAll('.agreement-amounts, .extra-amounts')]
+          .map((t) => t.closest('.table-wrap'))
+          .filter((w) => w.scrollHeight > w.clientHeight + 1 || w.scrollWidth > w.clientWidth + 1)
+          .length"""
+        assert page.evaluate(clipped) == 0
+        assert page.evaluate("() => document.documentElement.scrollWidth <= innerWidth")
+        grand = page.locator("table.grand-totals")
+        assert grand.bounding_box()["y"] < items.bounding_box()["y"]
+        assert grand.bounding_box()["y"] < 800  # there when the page opens
+
+        rows = items.locator("tbody tr[data-item]")
+        assert rows.count() > 25
+        rows.nth(10).evaluate("(tr) => tr.scrollIntoView({ block: 'center' })")
+        total = items.locator("tfoot tr").last
+        assert total.get_attribute("data-total") == "agreement-with-charges"
+        box = total.locator("td[data-col=agreement]").bounding_box()
+        assert 700 < box["y"] < 800, box  # at the foot of the window
+        head = items.locator("thead th").first.bounding_box()
+        bar = page.locator(".topbar").bounding_box()
+        assert abs(head["y"] - bar["height"]) <= 1, (head, bar)  # the headings below the top bar
+
+        page.goto(f"{server}/#/e/{eid}/agreement")
+        page.locator("table.agreement tbody tr").first.wait_for(timeout=30000)
+        found = page.evaluate(_TABLES)
+        assert found and not [t for t in found if t["scrolls"] or t["cut"]], found
+        codes = page.locator("table.agreement tr[data-code] [data-col=code]")
+        codes.first.click()
+        page.keyboard.press("Enter")
+        here = "() => document.activeElement.dataset.col + ' ' + document.activeElement.value"
+        assert page.evaluate(here) == f"code {codes.nth(1).input_value()}"
         assert errors == []
     finally:
         page.close()

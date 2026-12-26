@@ -14,6 +14,7 @@ import { toast } from "./messages.js";
 import { originalImport } from "./progress.js";
 import { estimateChanged } from "./saving.js";
 import { state } from "./state.js";
+import { moveByKey } from "./tables.js";
 
 const APPLIES_TO = {
   both: "Executed & Revised (both)",
@@ -30,7 +31,7 @@ export async function viewDeviation() {
   const out = h("div");
   const failed = h("p", { class: "err" });
   const origBody = h("tbody");
-  const adjBody = h("tbody");
+  const adjBody = h("tbody", { onkeydown: moveByKey });
 
   const agrDesc = new Map((draft.agreement || []).filter((r) => !isHeading(r) && r.code).map((r) => [String(r.code), r.description || ""]));
 
@@ -95,7 +96,7 @@ export async function viewDeviation() {
         return h(
           "tr",
           { "data-adj": row.description },
-          h("td", {}, textInput(row, "description", { required: true, width: 240 })),
+          h("td", {}, textInput(row, "description", { required: true, width: 240, long: true })),
           h("td", { class: "num" }, figureInput(row, "amount", { required: true, title: "Signed lump-sum amount in rupees; use negative for deductions/rebates" })),
           h("td", {}, appSel),
           h("td", {}, textInput(row, "citation", { width: 200 })),

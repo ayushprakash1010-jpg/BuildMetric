@@ -6,6 +6,7 @@ import { render } from "./layout.js";
 import { ask, toast } from "./messages.js";
 import { estimateChanged, saveEstimate } from "./saving.js";
 import { state } from "./state.js";
+import { grow } from "./tables.js";
 
 export const DECIMAL_TEXT = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 export const missing = (v) => v === undefined || v === null || v === "";
@@ -36,7 +37,7 @@ export function estimateNotice() {
 export const figureText = (value) => value.trim().replace(/[,\s]/g, "");
 
 export function figureInput(obj, key, { required = false, title = null } = {}) {
-  const input = h("input", { value: fmt(obj[key]), inputmode: "decimal", title });
+  const input = h("input", { value: fmt(obj[key]), inputmode: "decimal", title, "data-col": key });
   const mark = () => input.classList.toggle("bad", missing(obj[key]) ? required : !DECIMAL_TEXT.test(String(obj[key])));
   input.addEventListener("change", () => {
     const v = figureText(input.value);
@@ -50,11 +51,16 @@ export function figureInput(obj, key, { required = false, title = null } = {}) {
   return input;
 }
 
-export function textInput(obj, key, { required = false, keepEmpty = false, width = null, title = null } = {}) {
-  const input = h("input", { value: fmt(obj[key]), style: width ? `min-width:${width}px` : null, title });
+/** A text; ``long``: one that may need several lines (a description), shown whole. */
+export function textInput(obj, key, { required = false, keepEmpty = false, width = null, title = null, long = false } = {}) {
+  const input = h(long ? "textarea" : "input", { ...(long ? { rows: 1 } : { value: fmt(obj[key]) }), style: width ? `min-width:${width}px` : null, title, "data-col": key });
+  if (long) {
+    input.value = fmt(obj[key]);
+    grow(input);
+  }
   const mark = () => input.classList.toggle("bad", required && missing(obj[key] && String(obj[key]).trim()));
   input.addEventListener("change", () => {
-    const v = input.value.trim();
+    const v = input.value.replace(/\s*[\r\n]+\s*/g, " ").trim();
     if (v || keepEmpty) obj[key] = v;
     else delete obj[key];
     mark();

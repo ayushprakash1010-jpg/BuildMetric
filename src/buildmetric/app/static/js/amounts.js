@@ -34,6 +34,19 @@ export function amountsPanel(a) {
   const remark = (line) => h("td", { class: "notes" }, [line.remark, line.review_note ? h("span", { class: "warn" }, ` To check: ${line.review_note}`) : null]);
   const chargeLabel = (c) => h("span", {}, `${c.charge.name}: ${c.charge.percent} % of ${CHARGE_BASES[c.charge.base]}`, h("span", { class: "prov" }, ` ${c.charge.citation}`));
   const g = a.agreement;
+  const x = a.extra;
+  parts.push(
+    h("h3", {}, "Grand totals"),
+    table(
+      ["", "Rs.", "Status"],
+      [
+        g ? h("tr", { "data-total": "agreement-grand" }, h("td", {}, "As agreed (the agreement items with their charges)"), amountCell(a.agreement_grand_total, null, { class: "num total" }), h("td", {}, badge(a.agreement_grand_status))) : null,
+        h("tr", { "data-total": "measured-grand" }, h("td", {}, "As measured (the agreement and extra items with their charges)"), amountCell(a.measured_grand_total, null, { class: "num total" }), h("td", {}, badge(a.measured_grand_status))),
+      ],
+      { class: "amounts grand-totals", num: ["Rs."] },
+    ),
+    a.unpriced.length ? h("p", { class: "err" }, `Not in these totals: ${a.unpriced.length} item(s) measured by the blocks without a price (Not priced, below).`) : null,
+  );
   if (g) {
     const body = [];
     let heading = null;
@@ -57,12 +70,11 @@ export function amountsPanel(a) {
     }
     const total = (label, attr, agreed, measured, agreedStatus, measuredStatus) =>
       h("tr", { class: "total", "data-total": attr }, h("td", { colspan: 5 }, label), amountCell(agreed, agreedStatus, { "data-col": "agreement" }), h("td"), amountCell(measured, measuredStatus, { "data-col": "measured" }), h("td"), h("td"));
-    body.push(total("Total of the agreement items", "agreement", g.agreement_total, g.measured_total, g.agreement_status, g.measured_status));
-    g.charges.forEach((c, i) => body.push(h("tr", { "data-charge": i }, h("td", { colspan: 5 }, chargeLabel(c)), amountCell(c.agreement, null, { "data-col": "agreement" }), h("td"), amountCell(c.measured, null, { "data-col": "measured" }), h("td"), h("td"))));
-    if (g.charges.length) body.push(total("Total with the charges", "agreement-with-charges", g.agreement_with_charges, g.measured_with_charges, g.agreement_status, g.measured_status));
-    parts.push(h("h3", {}, "Agreement items"), h("div", { class: "table-wrap" }, table(["BOQ no.", "Description", "Unit", "Agreement qty", "Rate", "Agreement amount", "Measured qty", "Measured amount", "Status", "Remark"], body, { class: "amounts agreement-amounts", num: ["Agreement qty", "Rate", "Agreement amount", "Measured qty", "Measured amount"] })));
+    const foot = [total("Total of the agreement items", "agreement", g.agreement_total, g.measured_total, g.agreement_status, g.measured_status)];
+    g.charges.forEach((c, i) => foot.push(h("tr", { "data-charge": i }, h("td", { colspan: 5 }, chargeLabel(c)), amountCell(c.agreement, null, { "data-col": "agreement" }), h("td"), amountCell(c.measured, null, { "data-col": "measured" }), h("td"), h("td"))));
+    if (g.charges.length) foot.push(total("Total with the charges", "agreement-with-charges", g.agreement_with_charges, g.measured_with_charges, g.agreement_status, g.measured_status));
+    parts.push(h("h3", {}, "Agreement items"), h("div", { class: "table-wrap whole" }, table(["BOQ no.", "Description", "Unit", "Agreement qty", "Rate", "Agreement amount", "Measured qty", "Measured amount", "Status", "Remark"], body, { class: "amounts agreement-amounts", foot, num: ["Agreement qty", "Rate", "Agreement amount", "Measured qty", "Measured amount"] })));
   }
-  const x = a.extra;
   if (x) {
     const body = x.lines.map((line) => h(
       "tr",
@@ -78,10 +90,10 @@ export function amountsPanel(a) {
       h("td", { class: "notes" }, [line.reference && `Ref. ${line.reference}`, line.approval && `Approval ${line.approval}`, line.remark].filter(Boolean).join("; ")),
     ));
     const total = (label, attr, value) => h("tr", { class: "total", "data-total": attr }, h("td", { colspan: 6 }, label), amountCell(value, x.measured_status, { "data-col": "measured" }), h("td"), h("td"));
-    body.push(total("Total of the extra items", "extra", x.measured_total));
-    x.charges.forEach((c, i) => body.push(h("tr", { "data-charge": i }, h("td", { colspan: 6 }, chargeLabel(c)), amountCell(c.measured, null, { "data-col": "measured" }), h("td"), h("td"))));
-    if (x.charges.length) body.push(total("Total with the charges", "extra-with-charges", x.measured_with_charges));
-    parts.push(h("h3", {}, "Extra items"), h("div", { class: "table-wrap" }, table(["BOQ no.", "Description", "Unit", "Rate", "Rate source", "Measured qty", "Amount", "Status", "Reference, approval, remark"], body, { class: "amounts extra-amounts", num: ["Rate", "Measured qty", "Amount"] })));
+    const foot = [total("Total of the extra items", "extra", x.measured_total)];
+    x.charges.forEach((c, i) => foot.push(h("tr", { "data-charge": i }, h("td", { colspan: 6 }, chargeLabel(c)), amountCell(c.measured, null, { "data-col": "measured" }), h("td"), h("td"))));
+    if (x.charges.length) foot.push(total("Total with the charges", "extra-with-charges", x.measured_with_charges));
+    parts.push(h("h3", {}, "Extra items"), h("div", { class: "table-wrap whole" }, table(["BOQ no.", "Description", "Unit", "Rate", "Rate source", "Measured qty", "Amount", "Status", "Reference, approval, remark"], body, { class: "amounts extra-amounts", foot, num: ["Rate", "Measured qty", "Amount"] })));
   }
   if (a.unpriced.length) {
     parts.push(
@@ -90,16 +102,5 @@ export function amountsPanel(a) {
       table(["BOQ no.", "Description", "Unit", "Measured qty", "Status"], a.unpriced.map((line) => h("tr", { "data-item": line.code }, h("td", {}, line.code), h("td", {}, line.description), h("td", {}, line.unit), h("td", { class: "num" }, line.measured_qty ?? ""), h("td", {}, badge(line.status)))), { class: "amounts unpriced", num: ["Measured qty"] }),
     );
   }
-  parts.push(
-    h("h3", {}, "Grand totals"),
-    table(
-      ["", "Rs.", "Status"],
-      [
-        g ? h("tr", { "data-total": "agreement-grand" }, h("td", {}, "As agreed (the agreement items with their charges)"), amountCell(a.agreement_grand_total, null, { class: "num total" }), h("td", {}, badge(a.agreement_grand_status))) : null,
-        h("tr", { "data-total": "measured-grand" }, h("td", {}, "As measured (the agreement and extra items with their charges)"), amountCell(a.measured_grand_total, null, { class: "num total" }), h("td", {}, badge(a.measured_grand_status))),
-      ],
-      { class: "amounts grand-totals", num: ["Rs."] },
-    ),
-  );
   return panel("Abstract of cost", ...parts);
 }

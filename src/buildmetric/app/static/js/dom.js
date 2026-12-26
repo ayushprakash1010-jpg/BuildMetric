@@ -61,6 +61,7 @@ export function table(head, rows, opts = {}) {
     { class: opts.class || null },
     h("thead", {}, h("tr", {}, head.map((t) => h("th", { class: (opts.num || []).includes(t) ? "num" : null }, t)))),
     h("tbody", {}, rows),
+    opts.foot?.length ? h("tfoot", {}, opts.foot) : null,
   );
 }
 

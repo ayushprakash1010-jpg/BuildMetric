@@ -171,7 +171,9 @@ Built:
     `POST .../agreement/seed` (the blocks' items, no qty or rate);
   - the **Agreement**, **Extra items** and **Charges** tabs and the Abstract's **Abstract of
     cost**. Figures stay strings in JS (the API sends Decimals as strings); the JS does no
-    arithmetic on them, and every amount shown is the server's.
+    arithmetic on them, and every amount shown is the server's. The grand totals come first, and
+    a table in `.table-wrap.whole` is not cut off in a box of its own: its headings and the last
+    row of its `tfoot` (`table(..., { foot })`) stay in view.
 - baselines and changes (M7c-1):
   - `Baseline` (`model/changes.py`, frozen, strict): a takeoff's or an estimate's lines with a
     stable key (`takeoff/changes.py:line_keys`: block, item, level, source entities, group,

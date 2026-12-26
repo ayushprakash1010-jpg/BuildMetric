@@ -19,6 +19,7 @@ import re
 import statistics
 from collections import defaultdict
 
+from buildmetric.drawing.groups import RowTags, first_tag, join_wrapped, several_tags
 from buildmetric.drawing.models import (
     BarCallout,
     BeamScheduleRow,
@@ -134,18 +135,42 @@ def _read(heading: Span, spans: list[Span], kind: str) -> StructuralSchedule | N
         and heading.y0 - 1 <= s.y0 <= heading.y1 + 40 * unit
         and heading.x0 - reach <= s.cx <= heading.x1 + reach
     ]
-    marks = [
-        s for s in region if is_mark(s.text) and _matches_schedule_kind(normal_mark(s.text), kind)
-    ]
+    region = join_wrapped(region)
+    names = _row_marks(region, kind)
+    marks = [s for s in region if s in names]
     if not marks:
         return None
     down = _nearest_group(heading, marks, key=lambda s: s.x0, tol=0.8 * unit, unit=unit)
+    if any(len(names.of[id(s)]) != 1 for s in marks):
+        # A centred cell for several marks lines up with the others by its middle.
+        middle = _nearest_group(heading, marks, key=lambda s: s.cx, tol=0.8 * unit, unit=unit)
+        down = max(down, middle, key=len)
     across = _nearest_group(heading, marks, key=lambda s: s.cy, tol=0.5 * unit, unit=unit)
     if kind == "column" and len(across) >= 2 and len(across) > len(down):
-        return _read_transposed(heading, region, sorted(across, key=lambda s: s.cx), unit)
+        return _read_transposed(heading, region, sorted(across, key=lambda s: s.cx), names, unit)
     if not down:
         return None
-    return _read_rows(heading, region, sorted(down, key=lambda s: s.cy), kind, unit)
+    return _read_rows(heading, region, sorted(down, key=lambda s: s.cy), names, kind, unit)
+
+
+def _row_marks(region: list[Span], kind: str) -> RowTags:
+    """The cells that name the mark of a row, or several (each of the schedule's kind); none for
+    a cell that starts with one and goes on otherwise, with something beside it."""
+    names = RowTags()
+    for s in region:
+        if is_mark(s.text):
+            if _matches_schedule_kind(normal_mark(s.text), kind):
+                names.of[id(s)] = [normal_mark(s.text)]
+            continue
+        first = first_tag(s.text)
+        if first is None or not _matches_schedule_kind(normal_mark(first), kind):
+            continue
+        marks = [normal_mark(tag) for tag in several_tags(s.text) or []]
+        if marks and all(_matches_schedule_kind(mark, kind) for mark in marks):
+            names.of[id(s)] = marks
+        elif any(o.x0 >= s.x1 and abs(o.cy - s.cy) <= 0.8 * max(s.height, 1.0) for o in region):
+            names.of[id(s)] = []
+    return names
 
 
 def _nearest_group(heading: Span, spans: list[Span], key, tol: float, unit: float) -> list[Span]:
@@ -183,11 +208,12 @@ def _rows_kept(heading: Span, rows: list[Span], unit: float) -> list[Span]:
 
 
 def _read_rows(
-    heading: Span, region: list[Span], rows: list[Span], kind: str, unit: float
+    heading: Span, region: list[Span], rows: list[Span], names: RowTags, kind: str, unit: float
 ) -> StructuralSchedule | None:
     kept = _rows_kept(heading, rows, unit)
     if not kept:
         return None
+    names.settle(kept)
     gaps = [b.cy - a.cy for a, b in itertools.pairwise(kept)]
     pitch = statistics.median(gaps) if gaps else 2.5 * kept[0].height
     first_top = min(s.y0 for s in kept)
@@ -196,6 +222,7 @@ def _read_rows(
         for s in region
         if heading.y1 - 1 <= s.cy <= first_top
         and not is_mark(s.text)
+        and s not in names
         and s.cx > kept[0].x1
         and "SCHEDULE" not in plain_text(s.text).upper()
     ]
@@ -255,25 +282,25 @@ def _read_rows(
         bar_spans = list(itertools.chain(*bars.values()))
         used += [*cells.values(), *bar_spans]
         box = _box([mark, *cells.values(), *bar_spans])
-        tag = normal_mark(mark.text)
-        row: FootingScheduleRow | ColumnScheduleRow | BeamScheduleRow | SlabScheduleRow
-        if kind == "footing":
-            row = _footing_row(tag, cells, box)
-            footings.append(row)
-        elif kind == "column":
-            row = _column_row(tag, cells, box, None)
-            column_rows.append(row)
-        elif kind == "beam":
-            row = _beam_row(tag, cells, box, on_ground=on_ground_heading)
-            beams.append(row)
-        else:
-            row = _slab_row(tag, cells, box)
-            slabs.append(row)
         by_header = {id(h): h for h in headers}
-        for key in sorted(bars, key=lambda k: by_header[k].cx):
-            callouts, findings = _read_bars(bars[key], contexts[key], imperial)
-            row.reinforcement += callouts
-            row.notes += findings
+        for tag in names.of[id(mark)]:
+            row: FootingScheduleRow | ColumnScheduleRow | BeamScheduleRow | SlabScheduleRow
+            if kind == "footing":
+                row = _footing_row(tag, cells, box)
+                footings.append(row)
+            elif kind == "column":
+                row = _column_row(tag, cells, box, None)
+                column_rows.append(row)
+            elif kind == "beam":
+                row = _beam_row(tag, cells, box, on_ground=on_ground_heading)
+                beams.append(row)
+            else:
+                row = _slab_row(tag, cells, box)
+                slabs.append(row)
+            for key in sorted(bars, key=lambda k: by_header[k].cx):
+                callouts, findings = _read_bars(bars[key], contexts[key], imperial)
+                row.reinforcement += callouts
+                row.notes += findings
     return StructuralSchedule(
         kind=kind,  # type: ignore[arg-type]
         heading=heading.text,
@@ -282,15 +309,18 @@ def _read_rows(
         columns=column_rows,
         beams=beams,
         slabs=slabs,
+        grouped=names.grouped,
+        unread=names.unread,
     )
 
 
 def _read_transposed(
-    heading: Span, region: list[Span], marks: list[Span], unit: float
+    heading: Span, region: list[Span], marks: list[Span], names: RowTags, unit: float
 ) -> StructuralSchedule | None:
     """Marks across the top; each row below: a floor range at the left, a size under each
     mark. A row labelled with bars (MAIN BARS, TIES, REINF) gives the bars of each mark in the
     floor range above it (of every range, when it comes before them)."""
+    names.settle(marks)
     top = max(m.y1 for m in marks)
     spacing = statistics.median(b.cx - a.cx for a, b in itertools.pairwise(marks))
     below = sorted((s for s in region if s.y0 >= top - 0.5), key=lambda s: s.cy)
@@ -317,15 +347,15 @@ def _read_transposed(
                 cells = [s for s in band if s not in left and abs(s.cx - mark.cx) <= spacing / 2]
                 if not cells:
                     continue
-                tag = normal_mark(mark.text)
-                callouts, findings = _read_bars(cells, label, imperial)
-                if tag in latest:
-                    row = latest[tag]
-                    row.reinforcement += callouts
-                    row.notes += findings
-                    row.bbox = _box_union(row.bbox, _box(cells))
-                else:
-                    before_ranges[tag].append((callouts, findings, _box(cells)))
+                for tag in names.of[id(mark)]:
+                    callouts, findings = _read_bars(cells, label, imperial)
+                    if tag in latest:
+                        row = latest[tag]
+                        row.reinforcement += callouts
+                        row.notes += findings
+                        row.bbox = _box_union(row.bbox, _box(cells))
+                    else:
+                        before_ranges[tag].append((callouts, findings, _box(cells)))
                 used += cells
                 found = True
         else:
@@ -333,14 +363,13 @@ def _read_transposed(
                 cell = min(band, key=lambda s: abs(s.cx - mark.cx))
                 if abs(cell.cx - mark.cx) > spacing / 2 or not _looks_like_size(cell.text):
                     continue
-                row = _column_row(
-                    normal_mark(mark.text), {"size": cell}, _box([mark, cell]), label or None
-                )
-                if row.width_mm or row.diameter_mm:
-                    rows.append(row)
-                    latest[row.tag] = row
-                    used.append(cell)
-                    found = True
+                for tag in names.of[id(mark)]:
+                    row = _column_row(tag, {"size": cell}, _box([mark, cell]), label or None)
+                    if row.width_mm or row.diameter_mm:
+                        rows.append(row)
+                        latest[row.tag] = row
+                        used.append(cell)
+                        found = True
         if found:
             last_cy = band[0].cy
     for row in rows:
@@ -356,6 +385,8 @@ def _read_transposed(
         bbox=_box(used),
         columns=rows,
         transposed=True,
+        grouped=names.grouped,
+        unread=names.unread,
     )
 
 

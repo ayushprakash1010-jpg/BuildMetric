@@ -41,12 +41,21 @@ class ScheduleRow(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+#: Fields added later are left out of a reading while empty: one made before them keeps its
+#: fingerprint (``DrawingExtraction.fingerprint``).
+_SaidLater = Annotated[list[str], Field(default_factory=list, exclude_if=lambda value: not value)]
+
+
 class Schedule(BaseModel):
     heading: str
     bbox: Box
     rows: list[ScheduleRow]
     #: True when the size column was headed "H X W" instead of "W X H".
     height_first: bool = False
+    #: Rows for several tags, as read ("'W2/W3' as W2, W3"), and rows whose tags could not be
+    #: told for sure: not read (``drawing/groups.py``).
+    grouped: _SaidLater
+    unread: _SaidLater
 
 
 class BarCallout(BaseModel):
@@ -157,6 +166,9 @@ class StructuralSchedule(BaseModel):
     slabs: list[SlabScheduleRow] = Field(default_factory=list)
     #: Marks across the top and floors down the side (column schedules).
     transposed: bool = False
+    #: Rows for several marks, as read, and rows whose marks could not be told for sure.
+    grouped: _SaidLater
+    unread: _SaidLater
 
 
 #: The fields of a transcribed schedule row, as the deterministic row builders name them.

@@ -238,7 +238,7 @@ def _read_in_full(ex: DrawingExtraction, kind: str, box: Box) -> bool:
         if _transcribed(schedule):
             continue
         found = _rows_of(schedule)
-        if found and not any(r.notes for r in found):
+        if found and not schedule.unread and not any(r.notes for r in found):
             return True
     return False
 

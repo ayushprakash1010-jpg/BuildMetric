@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -16,6 +17,7 @@ from buildmetric.drawing.models import (
     DrawingKind,
     RoomLabel,
     ScaleEstimate,
+    Schedule,
     StrokeTextHit,
     StructuralSchedule,
     TagHit,
@@ -575,6 +577,23 @@ def _elevation_issues(ex: DrawingExtraction) -> list[str]:
     return issues
 
 
+def _rows_for_several(schedules: Sequence[Schedule | StructuralSchedule], what: str) -> list[str]:
+    """What is said of schedule rows for several tags or marks (``drawing/groups.py``)."""
+    issues = []
+    if grouped := [text for schedule in schedules for text in schedule.grouped]:
+        issues.append(
+            f"Schedule rows for several {what}s were read as a row for each: {'; '.join(grouped)}."
+        )
+    for schedule in schedules:
+        if schedule.unread:
+            issues.append(
+                f"{len(schedule.unread)} row(s) of {schedule.heading} were not read, because the "
+                f"{what}s they are for could not be told for sure: "
+                f"{', '.join(repr(text) for text in schedule.unread)}. Enter their sizes by hand."
+            )
+    return issues
+
+
 def _structural_issues(ex: DrawingExtraction) -> list[str]:
     issues: list[str] = []
     if ex.is_raster:
@@ -609,6 +628,7 @@ def _structural_issues(ex: DrawingExtraction) -> list[str]:
             "FOOTING, COLUMN, BEAM or SLAB). Sizes come from the drawing alone; depths must be "
             "entered."
         )
+    issues += _rows_for_several(ex.structural_schedules, "mark")
     for row in [*footing_rows, *column_rows, *beam_rows, *slab_rows]:
         issues += [f"Schedule {row.tag}: {note}" for note in row.notes]
     if ex.scale.ratio is None:
@@ -692,6 +712,7 @@ def _issues(ex: DrawingExtraction) -> list[str]:
             "No door/window schedule found (looked for a heading containing SCHEDULE and "
             "DOOR/WINDOW). Enter the opening types by hand."
         )
+    issues += _rows_for_several(ex.schedules, "tag")
     duplicate_rows = [tag for tag, n in Counter(r.tag for r in rows).items() if n > 1]
     if duplicate_rows:
         issues.append(f"Tag(s) listed more than once in the schedule: {', '.join(duplicate_rows)}.")

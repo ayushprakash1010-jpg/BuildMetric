@@ -10,8 +10,9 @@ from __future__ import annotations
 import itertools
 import re
 import statistics
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
+from buildmetric.drawing.groups import RowTags, first_tag, join_wrapped, several_tags
 from buildmetric.drawing.models import Schedule, ScheduleRow
 from buildmetric.drawing.patterns import (
     NONE_RE,
@@ -61,22 +62,21 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
         and s.y0 >= heading.y0 - 1
         and heading.x0 - reach <= s.cx <= heading.x1 + reach
     ]
-    pairs: list[tuple[Span, Span | None]] = list(_tag_size_pairs(region))
+    region = join_wrapped(region)
+    names = _row_tags(region)
+    pairs: list[tuple[Span, Span | None]] = list(_tag_size_pairs(region, names))
     if not pairs:
         # Width and height in columns of their own: the rows are the tags, sizes come later.
-        pairs = [(s, None) for s in region if written_tag(s.text)]
+        pairs = [(s, None) for s in region if s in names]
     if not pairs:
         return None
 
-    # Rows share one tag column: keep the largest group of tags whose left edges line up.
-    pairs.sort(key=lambda pair: pair[0].x0)
-    columns = [[pairs[0]]]
-    for pair in pairs[1:]:
-        if pair[0].x0 - columns[-1][-1][0].x0 <= 0.8 * max(pair[0].height, 1.0):
-            columns[-1].append(pair)
-        else:
-            columns.append([pair])
-    rows = sorted(max(columns, key=len), key=lambda pair: pair[0].cy)
+    # Rows share one tag column: keep the largest group of tags whose left edges line up (or
+    # whose middles do, where a centred cell names several).
+    largest = _column_of(pairs, lambda s: s.x0)
+    if any(len(names.of[id(tag)]) != 1 for tag, _ in pairs):
+        largest = max(largest, _column_of(pairs, lambda s: s.cx), key=len)
+    rows = sorted(largest, key=lambda pair: pair[0].cy)
     if len(rows) < 2 and rows[0][1] is None:
         return None  # one stray tag near the heading is not a table
 
@@ -96,7 +96,7 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
         s
         for s in region
         if heading.y1 - 1 <= s.cy <= first_top
-        and not written_tag(s.text)
+        and s not in names
         and not NUMBER_RE.fullmatch(s.text)
     ]
     headers = _connected(band, kept[0][0].x0, 6 * unit)
@@ -109,6 +109,7 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
     if separate and (width_col is None or height_col is None):
         return None  # tags under a heading, but no size of any kind
 
+    names.settle([tag for tag, _ in kept])
     out_rows: list[ScheduleRow] = []
     used: list[Span] = [heading, *headers]
     for tag, size in kept:
@@ -126,7 +127,10 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
         sill_cell = _cell(region, headers, sill_col, band)
         lintel_cell = _cell(region, headers, lintel_col, band)
         used += [tag, *cells, *(c for c in (sill_cell, lintel_cell) if c is not None)]
-        out_rows.append(_row(tag, cells, width, height, sill_col, sill_cell, lintel_cell))
+        out_rows += [
+            _row(name, tag, cells, width, height, sill_col, sill_cell, lintel_cell)
+            for name in names.of[id(tag)]
+        ]
 
     x0 = min(s.x0 for s in used)
     y0 = min(s.y0 for s in used)
@@ -137,14 +141,45 @@ def _read_schedule(heading: Span, spans: list[Span]) -> Schedule | None:
         bbox=(x0, y0, x1, y1),
         rows=out_rows,
         height_first=high_first,
+        grouped=names.grouped,
+        unread=names.unread,
     )
 
 
-def _tag_size_pairs(region: list[Span]) -> list[tuple[Span, Span]]:
+def _row_tags(region: list[Span]) -> RowTags:
+    """The cells that name the tag of a row, or several; none for a cell that starts with one
+    and goes on otherwise, with something beside it (a row all the same)."""
+    names = RowTags()
+    for s in region:
+        if tag := written_tag(s.text):
+            names.of[id(s)] = [tag]
+        elif tags := several_tags(s.text):
+            names.of[id(s)] = tags
+        elif first_tag(s.text) and any(
+            o.x0 - s.x1 >= 0 and abs(o.cy - s.cy) <= 0.8 * max(s.height, 1.0) for o in region
+        ):
+            names.of[id(s)] = []
+    return names
+
+
+def _column_of(
+    pairs: list[tuple[Span, Span | None]], at: Callable[[Span], float]
+) -> list[tuple[Span, Span | None]]:
+    ordered = sorted(pairs, key=lambda pair: at(pair[0]))
+    columns = [[ordered[0]]]
+    for pair in ordered[1:]:
+        if at(pair[0]) - at(columns[-1][-1][0]) <= 0.8 * max(pair[0].height, 1.0):
+            columns[-1].append(pair)
+        else:
+            columns.append([pair])
+    return max(columns, key=len)
+
+
+def _tag_size_pairs(region: list[Span], names: RowTags) -> list[tuple[Span, Span]]:
     sizes = [s for s in region if parse_size(s.text)]
     pairs = []
     for tag in region:
-        if not written_tag(tag.text):
+        if tag not in names:
             continue
         tol = 0.8 * max(tag.height, 1.0)
         candidates = [
@@ -201,6 +236,7 @@ def _cell(
 
 
 def _row(
+    name: str,
     tag: Span,
     cells: list[Span],
     width: int,
@@ -209,7 +245,6 @@ def _row(
     sill_cell: Span | None,
     lintel_cell: Span | None,
 ) -> ScheduleRow:
-    name = written_tag(tag.text) or tag.text
     kind = kind_for_tag(name)
     notes: list[str] = []
     review = False

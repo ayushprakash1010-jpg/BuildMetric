@@ -509,6 +509,7 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
             )
             continue
         where = {"drawing": did, "page": entry.get("page", 0)}
+        _rows_not_read(out, ex, title, where)
         applied = applications(entry, model, owner)
         # Applied there, but nothing of what it gave that level is left (undone, or taken out).
         gone = [
@@ -598,6 +599,29 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
         "sizes against the model's opening types, names, tags and marks left open, room labels "
         "outside every space, openings read twice, and the scale against printed room sizes."
     )
+
+
+def _rows_not_read(out: Checked, ex: DrawingExtraction, title: str, where: dict[str, Any]) -> None:
+    """Schedule rows whose tags or marks could not be told ("C1-4"): what they are for has no
+    size from the drawing, or that of no row."""
+    schedules = [*ex.schedules, *(ex.structural_schedules if ex.kind == "structural" else [])]
+    for schedule in schedules:
+        if schedule.unread:
+            rows = _named([f"'{text}'" for text in schedule.unread])
+            out.add(
+                "check",
+                "SCHEDULE_ROWS_NOT_READ",
+                f"{len(schedule.unread)} row(s) of {schedule.heading} on {title} were not read: "
+                f"{rows}.",
+                reasons=[
+                    "Which types or members these rows are for could not be told for sure. Enter "
+                    "their sizes by hand."
+                ],
+                boxes=[schedule.bbox],
+                basis=schedule.unread,
+                tab="drawings",
+                **where,
+            )
 
 
 #: What a door and window schedule says of a type, and the model's opening type holds.

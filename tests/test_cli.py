@@ -15,7 +15,8 @@ def test_takeoff_writes_the_workbook_and_json(tmp_path, capsys):
     assert {r["item"]["code"]: r["total"] for r in data["items"]}["5"] == "185.976"
     out = capsys.readouterr().out
     assert "TAG_NOT_IN_SCHEDULE" in out
-    assert "1 error(s), 1 warning(s), 0 info" in out
+    assert "FINISH_LEFT_OUT" in out  # the WC has no wall paint; the other rooms of GF have
+    assert "1 error(s), 2 warning(s), 0 info" in out
 
 
 def test_strict_mode_fails_when_information_is_missing(tmp_path):

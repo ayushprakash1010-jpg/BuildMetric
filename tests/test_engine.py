@@ -289,7 +289,12 @@ def test_sample_wall_plaster_by_level(sample):
 
 
 def test_sample_issues(sample):
-    assert sorted(i.code for i in sample.issues) == ["RULESET_UNCONFIRMED", "TAG_NOT_IN_SCHEDULE"]
+    # FINISH_LEFT_OUT: the WC of GF has no wall paint, its other two rooms have.
+    assert sorted(i.code for i in sample.issues) == [
+        "FINISH_LEFT_OUT",
+        "RULESET_UNCONFIRMED",
+        "TAG_NOT_IN_SCHEDULE",
+    ]
 
 
 def test_every_rule_a_quantity_depends_on_is_cited(sample):

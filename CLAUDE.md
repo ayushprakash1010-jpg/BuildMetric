@@ -581,6 +581,14 @@ Built:
     while the reading is the one applied (`same_reading`), else the drawing's with a review note.
     A new field a drawing gives goes into `FIELDS`; a copy of an entry drops `as_read`;
     `tests/test_hand_values.py`.
+- Silent quantities (audit of December 2026, step 2; no quantity changed):
+  - `takeoff/checks.py` warns of what is left out while every line says CALCULATED (warnings, so
+    Check findings with jumps; nothing is corrected): `OPENING_COUNT_MISMATCH` (a room, wall, face
+    or step with a count whose openings, added up by type, do not share out evenly),
+    `OPENING_NOT_ON_FACE` (an opening with a room on one side only, on no external face, where an
+    external item measures one and its band is not `none`; one a level and type) and
+    `FINISH_LEFT_OUT` (a room without a finish that most rooms of its level, or of its name, have;
+    a dado by name only, no skirting asked of a room with a dado); `tests/test_silent_gaps.py`.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

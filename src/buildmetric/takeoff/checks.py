@@ -12,6 +12,8 @@ from buildmetric.model.building import (
     STAIR_CALCULATORS,
     BarGroup,
     BoqItem,
+    ExternalFace,
+    Room,
 )
 from buildmetric.model.enums import Severity, Unit
 from buildmetric.model.results import BarSchedule, BbsLine, Issue, SteelAbstract
@@ -307,6 +309,9 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
 
+    issues += _count_checks(ctx, parts)
+    issues += _face_checks(ctx, parts)
+    issues += _finish_checks(ctx, parts)
     issues += _footing_checks(ctx, parts)
     issues += _frame_checks(ctx, parts)
 
@@ -337,6 +342,165 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
     return issues
+
+
+#: Room finishes that openings are deducted from (or, for floors, that door sills are added to).
+_OPENING_FINISHES = frozenset({"flooring", "skirting", "dado", "wall_plaster", "wall_paint"})
+
+
+def _count_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
+    """Rooms, walls or faces entered once for several alike, whose openings do not share out
+    evenly among them: a count left at 1 deducts one door in fourteen rooms, and every line still
+    says CALCULATED. Openings of a type are added up, so they may be entered one by one."""
+    model = ctx.model
+    issues: list[Issue] = []
+
+    def check(eid: str, what: str, alike: int, openings: list[str]) -> None:
+        if alike == 1:
+            return
+        ids: dict[str, list[str]] = defaultdict(list)
+        for oid in openings:  # a door between two rooms of one entry is there twice
+            ids[ctx.openings[oid].type].append(oid)
+        for tag, mine in ids.items():
+            total = sum(ctx.openings[oid].count for oid in mine)
+            if total % alike == 0:
+                continue
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="OPENING_COUNT_MISMATCH",
+                    message=f"{what} {eid} stands for {alike} alike, but its openings of type "
+                    f"{tag} are {total} in all, which does not share out evenly: only {total} "
+                    f"{'is' if total == 1 else 'are'} deducted. Give the number there is in all "
+                    f"(one in each: {alike}), or enter those that differ on their own.",
+                    entities=[*dict.fromkeys(mine), eid],
+                )
+            )
+
+    for room in model.rooms:
+        if _OPENING_FINISHES & room.finishes.keys():
+            here = [op.id for op in ctx.openings_by_room.get(room.id, [])]
+            check(room.id, "Room", room.count, here)
+    if any(p.calculator == "brickwork" for p in parts):
+        for wall in model.walls:
+            here = [op.id for op in ctx.openings_by_wall.get(wall.id, [])]
+            check(wall.id, "Wall", wall.count, here)
+    for face in model.external_faces:
+        check(face.id, "External face", face.count, list(face.openings))
+        for step in face.steps:
+            what = f"Step '{step.description}' of external face"
+            check(face.id, what, face.count * step.count, list(step.openings))
+    return issues
+
+
+def _face_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
+    """Openings that stand in one room only, so in an outside wall, but are on no external face:
+    they are never deducted from external plaster or paint. One issue a level and type."""
+    model, rules = ctx.model, ctx.rules
+    outside = [
+        (part, face)
+        for part in parts
+        if part.calculator in ("external_plaster", "external_paint")
+        for face in model.external_faces
+        if part.finish and part.finish == _face_finish(part, face) and _covers(part, face.level)
+    ]
+    if not outside:
+        return []
+    listed = {
+        oid
+        for face in model.external_faces
+        for oid in (*face.openings, *(o for step in face.steps for o in step.openings))
+    }
+    items = list({id(part): part for part, _ in outside}.values())
+    with_faces = {face.level for face in model.external_faces}
+    left: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for op in model.openings:
+        if op.id in listed or len(op.spaces) > 1 or not (op.spaces or op.wall):
+            continue  # between two rooms; or nowhere (OPENING_ORPHAN says so)
+        otype = ctx.types.get(op.type)
+        bands = [getattr(rules, p.calculator) for p in items if _covers(p, op.level)]
+        if any(
+            b is not None and (otype is None or b.band_for(otype.area_m2).mode != "none")
+            for b in bands
+        ):
+            left[(op.level, op.type)].append(op.id)
+    issues = []
+    for (level_id, tag), ids in left.items():
+        number = sum(ctx.openings[oid].count for oid in ids)
+        no_face = "" if level_id in with_faces else f" Level {level_id} has no external face."
+        issues.append(
+            Issue(
+                severity=Severity.WARNING,
+                code="OPENING_NOT_ON_FACE",
+                message=f"{number} opening(s) of type {tag} on level {level_id} have a room on one "
+                "side only, but are on no external face, so they are not deducted from the "
+                f"external finishes.{no_face} Add them to the face they are in, or give the "
+                "space on their other side.",
+                entities=ids,
+            )
+        )
+    return issues
+
+
+def _face_finish(part: BoqItem, face: ExternalFace) -> str | None:
+    return face.paint_finish if part.calculator == "external_paint" else face.finish
+
+
+#: Finishes most rooms of a floor have, compared between the rooms of one level. A dado depends on
+#: what the room is for: it is compared between rooms of one name only.
+_FLOOR_WIDE = (
+    "flooring",
+    "skirting",
+    "wall_plaster",
+    "wall_paint",
+    "ceiling_plaster",
+    "ceiling_paint",
+)
+
+
+def _finish_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:
+    """Rooms without a finish that most other rooms of their level, or of their name, have: easily
+    left out, and no line says so. Rooms with no finish at all are ROOM_NOT_MEASURED."""
+    rooms = [r for r in ctx.model.rooms if r.finishes]
+    issues = []
+    for level_id in ctx.levels:
+        on_level = [r for r in rooms if r.level == level_id]
+        for calculator in (*_FLOOR_WIDE, "dado"):
+            if not any(p.calculator == calculator and _covers(p, level_id) for p in parts):
+                continue
+            lacking = []
+            have = sum(1 for r in on_level if r.finishes.get(calculator))
+            most = calculator != "dado" and have >= 2 and 2 * have > len(on_level)
+            for room in on_level:
+                if room.finishes.get(calculator):
+                    continue
+                if calculator == "skirting" and room.finishes.get("dado"):
+                    continue  # its wall tiles take the skirting's place
+                alike = [r for r in rooms if r is not room and _room_name(r) == _room_name(room)]
+                theirs = sum(1 for r in alike if r.finishes.get(calculator))
+                if most or 2 * theirs > len(alike):
+                    lacking.append(room)
+            if not lacking:
+                continue
+            names = ", ".join(f"{r.id} ({r.name})" for r in lacking)
+            why = (
+                f"{have} of its {len(on_level)} rooms have" if most else "others of that name have"
+            )
+            issues.append(
+                Issue(
+                    severity=Severity.WARNING,
+                    code="FINISH_LEFT_OUT",
+                    message=f"Level {level_id}: no {calculator} finish on {names}, though {why} "
+                    f"one. Nothing is measured there for {calculator}: set the finish, or set "
+                    "this aside if there is none.",
+                    entities=[r.id for r in lacking],
+                )
+            )
+    return issues
+
+
+def _room_name(room: Room) -> str:
+    return " ".join(room.name.split()).casefold()
 
 
 def _footing_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:

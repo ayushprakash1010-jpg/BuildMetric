@@ -761,6 +761,15 @@ run each time the tab opens; they cost nothing and send nothing, also with the A
 
 - the takeoff: MISSING INFO and NEEDS REVIEW lines (with the notes that say why), the takeoff's
   own issues, lines not verified yet and verifications that lapsed;
+- what is entered but may leave something out of the quantities, though every line says
+  CALCULATED:
+  - a room, wall or outside face entered once for several alike (`count: 14`) whose openings do
+    not share out evenly among them (one door in all: only one is deducted). The count of an
+    opening is the number there is in all, so a door in each of the 14 rooms has `count: 14`;
+  - openings with a room on one side only that are on no outside face, listed by level and type,
+    where an outside plaster or paint item measures a face: they are not deducted from it;
+  - a room without a finish that most rooms of its level, or most rooms of its name, have (a dado
+    is compared between rooms of one name only). Set the finish, or set the finding aside;
 - the drawings against the model: a drawing not read or not applied, one read again since it was
   applied (a new revision, a name you gave a room, an accepted schedule row), one finding for each
   level it is applied to, door and window types whose size, kind or sill is not what the schedule

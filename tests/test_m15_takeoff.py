@@ -209,7 +209,7 @@ def test_same_as_rounds_at_its_own_places():
         ),
         (
             [item("B", "flooring", finish="d", also=[{"calculator": "same_as"}])],
-            "a part cannot be manual, derived or same_as",
+            "a part cannot be manual, derived, same_as or not_measured",
         ),
         (
             [

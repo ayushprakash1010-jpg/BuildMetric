@@ -130,7 +130,8 @@ def _items(
     for code, entries in by_code.items():
         first = entries[0][1].item
         status = worst_status(r.status for _, r in entries)
-        total: Decimal | None = sum((r.total for _, r in entries), Decimal(0))
+        known = [r.total for _, r in entries if r.total is not None]
+        total: Decimal | None = sum(known, Decimal(0)) if known else None
         units = list(dict.fromkeys(r.item.unit for _, r in entries))
         if len(units) > 1:
             measured = ", ".join(f"{r.item.unit.value} in {bid}" for bid, r in entries)
@@ -159,7 +160,7 @@ def _items(
                     entities=[code],
                 )
             )
-        if total is None or rules_differ:
+        if len(units) > 1 or rules_differ:
             status = worst_status([status, Status.NEEDS_REVIEW])
         items.append(
             EstimateItem(

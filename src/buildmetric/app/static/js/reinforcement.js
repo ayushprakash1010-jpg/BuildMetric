@@ -603,7 +603,7 @@ export async function viewReinforcement() {
         h("td", {}, i.description),
         h("td", {}, i.unit),
         h("td", {}, i.diameters ? i.diameters.join(", ") : "all"),
-        num(i.total),
+        num(i.total ?? "not measured"),
         num(i.mt),
         h("td", {}, badge(i.status)),
       )), { num: ["Total", "MT"] }),

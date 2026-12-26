@@ -401,7 +401,7 @@ def _item_changes(
         if old is None:
             change, difference = "added", new.total if new else None
         elif new is None:
-            change, difference = "removed", -old.total
+            change, difference = "removed", None if old.total is None else -old.total
         elif old.unit != new.unit:
             change, difference = "changed", None
             where = f" in block {item.block}" if item.block else ""
@@ -415,8 +415,9 @@ def _item_changes(
                 )
             )
         else:
-            difference = new.total - old.total
-            change = "changed" if difference != _ZERO else "unchanged"
+            both = old.total is not None and new.total is not None
+            difference = new.total - old.total if both else None
+            change = "changed" if new.total != old.total else "unchanged"
         same_status = old is not None and new is not None and old.status == new.status
         if change == "unchanged" and not lines and same_status:
             continue  # nothing to say of it

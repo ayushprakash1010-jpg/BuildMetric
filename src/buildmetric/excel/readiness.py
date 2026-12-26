@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from buildmetric.model.enums import Severity, Status
-from buildmetric.model.results import EstimateResult, MeasurementLine, TakeoffResult
+from buildmetric.model.results import EstimateResult, ItemResult, TakeoffResult
 from buildmetric.rules.ruleset import RuleSet
 
 #: Lines that have no quantity of their own and are left out of their item's total.
@@ -33,7 +33,10 @@ class Readiness:
     #: ``app/review.py`` from a person's verification).
     verified: int
     review: int
+    #: Lines without a quantity, but for those that only say their item is not measured yet.
     missing: int
+    #: BOQ items nobody has said yet how to measure (``calculator: not_measured``).
+    unmeasured: int
     errors: int
     #: Priced items of an estimate with an open point of their own (an agreement row's review
     #: note not cleared, its agreement figures not settled); 0 for a project.
@@ -56,6 +59,7 @@ class Readiness:
             or self.unverified
             or self.review
             or self.missing
+            or self.unmeasured
             or self.errors
             or self.priced
             or self.unconfirmed
@@ -68,6 +72,8 @@ class Readiness:
             points.append("no line has a quantity")
         elif self.unverified:
             points.append(f"{self.unverified} of {self.measured} line(s) not verified")
+        if self.unmeasured:
+            points.append(f"{self.unmeasured} BOQ item(s) not measured")
         if self.missing:
             points.append(f"{self.missing} line(s) missing information")
         if self.review:
@@ -110,6 +116,8 @@ class Readiness:
         if not self.draft:
             return None
         steps = []
+        if self.unmeasured:
+            steps.append("measure every BOQ item")
         if self.missing or self.measured == 0:
             steps.append("complete the missing information")
         if self.review:
@@ -130,16 +138,17 @@ def _rule(rules: RuleSet) -> tuple[str, str, str | None, str | None]:
     return (rules.ref, str(rules.status), rules.confirmed_by, on)
 
 
-def _count(
-    lines: list[MeasurementLine], errors: int, priced: int, rules: list[RuleSet]
-) -> Readiness:
+def _count(items: list[ItemResult], errors: int, priced: int, rules: list[RuleSet]) -> Readiness:
+    lines = [line for item in items for line in item.lines]
     measured = [ln for ln in lines if ln.quantity is not None]
+    pending = sum(1 for item in items if item.item.calculator == "not_measured")
     return Readiness(
         lines=len(lines),
         measured=len(measured),
         verified=sum(1 for ln in measured if ln.status == Status.VERIFIED),
         review=sum(1 for ln in lines if ln.status == Status.NEEDS_REVIEW),
-        missing=sum(1 for ln in lines if ln.status in _MISSING),
+        missing=sum(1 for ln in lines if ln.status in _MISSING) - pending,
+        unmeasured=pending,
         errors=errors,
         priced=priced,
         rules=tuple(dict.fromkeys(_rule(r) for r in rules)),
@@ -148,11 +157,11 @@ def _count(
 
 def takeoff_readiness(result: TakeoffResult) -> Readiness:
     errors = sum(1 for issue in result.issues if issue.severity == Severity.ERROR)
-    return _count(list(result.all_lines()), errors, 0, [result.ruleset])
+    return _count(result.items, errors, 0, [result.ruleset])
 
 
 def estimate_readiness(result: EstimateResult) -> Readiness:
-    lines = [line for block in result.blocks for line in block.result.all_lines()]
+    items = [item for block in result.blocks for item in block.result.items]
     errors = sum(1 for _, issue in result.all_issues() if issue.severity == Severity.ERROR)
     priced = 0
     if result.amounts is not None:
@@ -165,4 +174,4 @@ def estimate_readiness(result: EstimateResult) -> Readiness:
         # counted with the lines, and a missing rate or unit is an ERROR issue already.
         settled = (None, Status.CALCULATED, Status.VERIFIED)
         priced = sum(1 for row in rows if row.review_note or row.agreement_status not in settled)
-    return _count(lines, errors, priced, [block.result.ruleset for block in result.blocks])
+    return _count(items, errors, priced, [block.result.ruleset for block in result.blocks])

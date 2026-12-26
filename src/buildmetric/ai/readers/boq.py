@@ -13,6 +13,7 @@ from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.proposals import Proposal, Step
 from buildmetric.ai.readers.common import Project, Read, remembered
 from buildmetric.ai.tasks import BATCH, suggest_boq_mapping
+from buildmetric.model.building import unmapped
 
 
 def _open_items(project: Project) -> list[dict[str, Any]]:
@@ -21,10 +22,7 @@ def _open_items(project: Project) -> list[dict[str, Any]]:
     return [
         {k: i.get(k) for k in ("code", "unit", "description")}
         for i in project.model().get("boq_items") or []
-        if i.get("code")
-        and i.get("description")
-        and not i.get("calculator")
-        and str(i["code"]) not in known
+        if i.get("code") and i.get("description") and unmapped(i) and str(i["code"]) not in known
     ]
 
 

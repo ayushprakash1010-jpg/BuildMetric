@@ -56,6 +56,7 @@ CalculatorName = Literal[
     "manual",
     "derived",
     "same_as",
+    "not_measured",
 ]
 
 #: Calculators that measure footings; they select footing types by ``tags`` (None: all).
@@ -139,11 +140,19 @@ _ALLOWED_UNITS: dict[str, frozenset[Unit]] = {
     "derived": frozenset(Unit),
     #: The lines of another item (``same_as``), in its unit.
     "same_as": frozenset(Unit),
+    #: Nothing yet: the item is pending, never 0.
+    "not_measured": frozenset(Unit),
 }
 #: Calculator -> units it can produce.
 ALLOWED_UNITS = _ALLOWED_UNITS
 #: Calculators that measure what opts in by a finish key (rooms, external faces).
 FINISH_CALCULATORS: tuple[str, ...] = (*ROOM_CALCULATORS, "external_plaster", "external_paint")
+
+
+def unmapped(item: dict[str, Any]) -> bool:
+    """Whether nobody has said yet how a BOQ item (plain data) is measured: no calculator, or
+    marked ``not_measured``, as the items of an imported BOQ are."""
+    return item.get("calculator") in (None, "", "not_measured")
 
 
 def _code_to_str(value: object) -> object:
@@ -1053,10 +1062,10 @@ class BoqItem(_Strict):
                 )
         elif self.same_as is not None:
             raise ValueError(f"BOQ item {self.code}: 'same_as' applies to calculator same_as only")
-        if any(part.calculator in ("manual", "derived", "same_as") for part in self.also):
+        if any(p.calculator in ("manual", "derived", "same_as", "not_measured") for p in self.also):
             raise ValueError(
-                f"BOQ item {self.code}: a part cannot be manual, derived or same_as; give the "
-                "item extra or derived lines"
+                f"BOQ item {self.code}: a part cannot be manual, derived, same_as or "
+                "not_measured; give the item extra or derived lines"
             )
         if self.levels is not None and len(set(self.levels)) != len(self.levels):
             raise ValueError(f"BOQ item {self.code}: a level is listed twice in 'levels'")

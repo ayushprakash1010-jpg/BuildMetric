@@ -104,8 +104,11 @@ class Issue(BaseModel):
 class ItemResult(BaseModel):
     item: BoqItem
     lines: list[MeasurementLine]
-    total: Decimal
-    level_totals: dict[str, Decimal]
+    #: None when it has lines and none of them has a quantity (an item not measured yet, or
+    #: missing information throughout): not known, which is not 0.
+    total: Decimal | None
+    #: By level; None where the level has lines and none of them has a quantity.
+    level_totals: dict[str, Decimal | None]
     #: Total of each group of lines, in the order the groups appear.
     group_totals: dict[str, Decimal] = Field(default_factory=dict)
     status: Status
@@ -217,8 +220,9 @@ class SteelItemRow(BaseModel):
     description: str
     unit: Unit
     diameters: list[int] | None = None
-    total: Decimal
-    mt: Decimal
+    #: None: not measured (see ``ItemResult.total``).
+    total: Decimal | None
+    mt: Decimal | None
     status: Status
 
 
@@ -285,11 +289,18 @@ class EstimateItem(BaseModel):
     description: str
     #: The first block's unit (the blocks' units differ when an issue says so).
     unit: Unit
-    #: Block id -> the block's item total; blocks without the item are left out.
-    block_totals: dict[str, Decimal]
-    #: The blocks' totals added up; None when the blocks measure the item in different units.
+    #: Block id -> the block's item total (None: not measured there yet); blocks without the item
+    #: are left out.
+    block_totals: dict[str, Decimal | None]
+    #: The totals the blocks have, added up (``status`` says when one is missing); None when no
+    #: block has one, or when the blocks measure the item in different units.
     total: Decimal | None
     status: Status
+
+    @property
+    def measured(self) -> bool:
+        """Whether any block has a quantity of it."""
+        return any(total is not None for total in self.block_totals.values())
 
 
 class AmountLine(BaseModel):

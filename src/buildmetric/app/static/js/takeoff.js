@@ -178,8 +178,8 @@ function resultView(r) {
         h("td", {}, open ? "▾ " : "▸ ", item.code),
         h("td", {}, item.description),
         h("td", {}, item.unit),
-        h("td", { class: "num total" }, item.total),
-        h("td", {}, Object.entries(item.level_totals).map(([k, v]) => `${k}: ${v}`).join("  ")),
+        h("td", { class: "num total" }, item.total ?? h("span", { class: "err" }, "not measured")),
+        h("td", {}, Object.entries(item.level_totals).map(([k, v]) => `${k}: ${v ?? "not measured"}`).join("  ")),
         h("td", { class: "nowrap" }, badge(item.status), h("span", { class: "prov" }, ` ${verifiedCount}/${item.lines.length} verified`)),
       ));
       if (!open) continue;

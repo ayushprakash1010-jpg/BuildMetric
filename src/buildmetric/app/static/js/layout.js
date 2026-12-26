@@ -7,7 +7,7 @@ import { viewBoq } from "./boq.js";
 import { viewEstimateChanges, viewProjectChanges } from "./changes.js";
 import { viewCheck } from "./check.js";
 import {
-  ESTIMATE_TAB_LABELS, ESTIMATE_TABS, ROOM_CALCULATORS, stageOf, STAGES,
+  ESTIMATE_TAB_LABELS, ESTIMATE_TABS, isUnmapped, ROOM_CALCULATORS, stageOf, STAGES,
 } from "./constants.js";
 import { renderCopilot } from "./copilot.js";
 import { viewDeviation } from "./deviation.js";
@@ -172,6 +172,7 @@ export function renderProjectGuide() {
     || (m.external_faces || []).length,
   );
   const boq = m.boq_items || [];
+  const unmapped = boq.filter(isUnmapped).length;
   const finishItems = boq.filter((i) => ROOM_CALCULATORS.includes(i.calculator) && i.finish);
   // A room with no finish at all is measured by no finish item. A room without one finish (no
   // dado in an office) is often right: the check before issue lists the rooms no item measures.
@@ -195,15 +196,18 @@ export function renderProjectGuide() {
   } else if (!boq.length) {
     text = "Next: Import or add BOQ items to measure";
     targets = [["boq", "Open BOQ items"]];
-  } else if (boq.some((i) => !i.calculator)) {
-    text = "Next: Map remaining BOQ items to calculators";
-    targets = [["prepare", "Open Prepare (AI)"], ["boq", "Open BOQ items"]];
+  } else if (unmapped === boq.length) {
+    text = "Next: Choose a calculator for the first BOQ items (the others can wait: they are listed as not measured)";
+    targets = [["boq", "Open BOQ items"], ["prepare", "Open Prepare (AI)"]];
   } else if (bare.length) {
     text = `Next: Assign finishes to ${bare.length} room(s) that have none`;
     targets = [["prepare", "Open Prepare (AI)"], ["rooms", "Open Rooms"]];
   } else if ((state.problems || []).length) {
     text = `Next: Fix ${state.problems.length} problem(s) above so Takeoff can run`;
     targets = [["check", "Open Check"], ["takeoff", "Open Takeoff"]];
+  } else if (unmapped) {
+    text = `Next: Choose a calculator for ${unmapped} of ${boq.length} BOQ item(s) not measured yet (the takeoff measures the others)`;
+    targets = [["boq", "Open BOQ items"], ["takeoff", "Open Takeoff"], ["prepare", "Open Prepare (AI)"]];
   } else if (!ready || (ready.stale && ready.issue_ready)) {
     // Never "ready" from an answer about the model before the last save.
     text = "Checking what is left before issue…";

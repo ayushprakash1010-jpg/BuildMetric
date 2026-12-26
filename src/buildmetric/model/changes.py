@@ -59,7 +59,8 @@ class BaselineItem(_Frozen):
     code: str
     description: str
     unit: Unit
-    total: Decimal
+    #: None: not measured when it was frozen.
+    total: Decimal | None
     status: Status
 
 
@@ -119,7 +120,7 @@ class ItemChange(BaseModel):
     baseline_total: Decimal | None = None
     total: Decimal | None = None
     #: total - baseline_total (an item no longer measured: minus its baseline total); None when
-    #: the units differ.
+    #: the units differ, or when a total it needs is missing (not measured).
     difference: Decimal | None = None
     #: The sum of the differences of its lines listed (those known), and MISSING_INFO when one
     #: is not known. It differs from ``difference`` only by rounding at the item total.

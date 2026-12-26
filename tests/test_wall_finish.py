@@ -233,7 +233,7 @@ def test_unknown_finish_height_is_missing_info():
     result = item_result(takeoff(model), "7")
     (line,) = result.lines
     assert (line.status, line.quantity) == (Status.MISSING_INFO, None)
-    assert result.total == D(0)
+    assert result.total is None  # not known, which is not 0 (finding 8)
     assert result.status == Status.MISSING_INFO
 
 

@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from buildmetric.ai import checks as reading
 from buildmetric.ai.proposals import Doubt, Run
-from buildmetric.app.measure import Measured
+from buildmetric.app.measure import Measured, quantity_text
 from buildmetric.app.prepare import stale
 from buildmetric.app.reading import PLACED_KEYS, applications, entity_ids, owners, shares
 from buildmetric.app.reading import title as _title
@@ -46,10 +46,11 @@ from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import normal_unit
 from buildmetric.drawing.draft import DRAWING_PROVENANCE
 from buildmetric.drawing.models import DrawingExtraction, ScheduleRow
-from buildmetric.model.building import FINISH_CALCULATORS
+from buildmetric.model.building import FINISH_CALCULATORS, unmapped
 from buildmetric.model.enums import Severity, Status
 from buildmetric.model.results import TakeoffResult
 from buildmetric.takeoff.changes import compare
+from buildmetric.takeoff.engine import NOT_MEASURED
 
 Box = tuple[float, float, float, float]
 Level = Literal["block", "check", "info"]
@@ -269,8 +270,12 @@ def _takeoff(out: Checked, measured: Measured, review: dict[str, Any]) -> None:
         unverified += sum(
             1 for ln in item.lines if ln.status != Status.VERIFIED and ln.quantity is not None
         )
+        # An item not measured yet is one of the issue ITEMS_NOT_MEASURED, which names them all.
         missing = [
-            ln for ln in item.lines if ln.status in (Status.MISSING_INFO, Status.UNSUPPORTED)
+            ln
+            for ln in item.lines
+            if ln.status in (Status.MISSING_INFO, Status.UNSUPPORTED)
+            and not (item.item.calculator == "not_measured" and ln.location == NOT_MEASURED)
         ]
         if missing:
             out.add(
@@ -1132,8 +1137,8 @@ def _boq_words(out: Checked, model: dict[str, Any]) -> None:
         description = str(item.get("description") or "")
         calculator = item.get("calculator")
         unit = item.get("unit")
-        if not calculator or not description:
-            continue  # the model's problems say so
+        if unmapped(item) or not description:
+            continue  # not measured yet: the takeoff says so
         measured = _measured_by(item, by_code)
         # A combined item names several members: one of them measured is enough.
         named = reading.calculators_by_words(description, unit)
@@ -1296,7 +1301,11 @@ def doubt_stale(
             return "the item changed since"
         if "quantity" in basis and checked.result is not None:
             total = next(
-                (str(i.total) for i in checked.result.items if str(i.item.code) == basis["item"]),
+                (
+                    quantity_text(i.total)
+                    for i in checked.result.items
+                    if str(i.item.code) == basis["item"]
+                ),
                 None,
             )
             if total != basis["quantity"]:

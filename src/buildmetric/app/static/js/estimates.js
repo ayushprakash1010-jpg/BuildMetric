@@ -390,9 +390,9 @@ function estimateResultView(r) {
       const status = item.block_status[b.id];
       return h("td", { class: "num", "data-block": b.id }, value === undefined
         ? ""
-        : [h("a", { title: `Open block ${b.id}'s takeoff of item ${item.code}`, onclick: () => openTakeoff(b, item.code) }, value), marked.has(status) ? [" ", badge(status)] : null]);
+        : [h("a", { title: `Open block ${b.id}'s takeoff of item ${item.code}`, onclick: () => openTakeoff(b, item.code) }, value ?? "not measured"), marked.has(status) ? [" ", badge(status)] : null]);
     }),
-    h("td", { class: "num total" }, item.total === null ? h("span", { class: "err" }, "UNITS DIFFER") : item.total),
+    h("td", { class: "num total" }, item.total ?? h("span", { class: "err" }, Object.values(item.block_totals).some((v) => v !== null) ? "UNITS DIFFER" : "not measured")),
     h("td", {}, badge(item.status)),
   ));
   const issues = ["ERROR", "WARNING", "INFO"].flatMap((sev) => r.issues.filter((i) => i.severity === sev));

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 import yaml
 
@@ -25,6 +26,11 @@ class Measured:
     result: TakeoffResult | None = None
     message: str = ""
     problems: list[str] = field(default_factory=list)
+
+
+def quantity_text(total: Decimal | None) -> str:
+    """A quantity as text, for the AI and the copilot: what is not measured is never "0"."""
+    return "not measured" if total is None else str(total)
 
 
 def preset_of(store: Store, pid: str) -> str | None:

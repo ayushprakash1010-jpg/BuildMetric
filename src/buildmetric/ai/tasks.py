@@ -17,7 +17,7 @@ from buildmetric.model.enums import OpeningKind, Provenance
 
 #: "manual" is a person's own lines, never a suggestion; "same_as" names another item, which a
 #: person chooses.
-CALCULATORS = [c for c in ALLOWED_UNITS if c not in ("manual", "same_as")]
+CALCULATORS = [c for c in ALLOWED_UNITS if c not in ("manual", "same_as", "not_measured")]
 _FINISH_KEY = re.compile(r"[a-z][a-z0-9_]{0,23}")
 #: Items per request: long BOQs (500+ items) are sent in several requests, none dropped.
 BATCH = 60

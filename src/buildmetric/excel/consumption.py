@@ -134,8 +134,8 @@ def _write_table(
                     styles.get("total", fill),
                     float(mt.total),
                 )
-                if not has_converted or mt.display_unit is None:
-                    reported[mt.material_id] = (f"{sheet_q}!${m_let}${total_r}", mt)
+            if mt.total is None or not has_converted or mt.display_unit is None:
+                reported[mt.material_id] = (f"{sheet_q}!${m_let}${total_r}", mt)
     else:
         for j, mt in enumerate(totals):
             mat_col = 4 + 2 * j + 1
@@ -215,9 +215,15 @@ def write_consumption_sheet(
     ws.freeze_panes(start_row + 2, 0)
 
     block_ids = [b.id for b in result.blocks]
+    #: The blocks with a quantity of each item: another's cell says "Not measured", not a number.
+    measured = {
+        item.code: {bid for bid, total in item.block_totals.items() if total is not None}
+        for item in result.items
+    }
 
     def combined_qty_formula(line: ConsumptionItemLine) -> str | None:
-        cells = [totals[bid][line.code] for bid in block_ids if line.code in totals.get(bid, {})]
+        having = measured.get(line.code, set())
+        cells = [totals[bid][line.code] for bid in block_ids if bid in having]
         if not cells:
             return None
         return f"=ROUND({'+'.join(cells)},{cons.default_decimals})"

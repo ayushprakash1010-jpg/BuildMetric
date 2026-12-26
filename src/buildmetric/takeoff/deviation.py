@@ -459,9 +459,8 @@ def _grand(
     for col in (col_a, col_b):
         if col is None:
             continue
-        if col.with_charges is None:
-            return None
-        parts.append(col.with_charges)
+        if col.with_charges is not None:  # none of it known: its status says so
+            parts.append(col.with_charges)
     if not parts:
         return None
     return round_half_up(sum(parts, adjustment), rules.total_decimals)

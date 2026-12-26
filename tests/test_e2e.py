@@ -3683,3 +3683,48 @@ def test_account_and_users_routes_explain_when_sign_in_is_off(server, race_page)
         assert "Back to Home" in race_page.locator("main").inner_text()
         race_page.get_by_role("link", name="Back to Home").click()
         race_page.get_by_role("heading", name="New project", exact=True).wait_for()
+
+
+def test_a_tender_is_imported_and_measured_a_few_items_at_a_time(server, browser, tmp_path):
+    """Finding 8: the 60 items of a tender, imported, need no calculator before the takeoff
+    runs. Those nobody got to yet are listed as not measured, never as 0, and the workbook is a
+    draft; the first item gets its calculator and is measured."""
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E tender"})["id"]
+    model = _office_model().model_dump(mode="json")
+    model["boq_items"] = []
+    _send(server, f"/api/projects/{pid}/model", "PUT", model)
+    rows = "".join(f"{n},Synthetic item {n},sqm\n" for n in range(1, 61))
+    boq = tmp_path / "tender.csv"
+    boq.write_text("Item No.,Description,Unit\n" + rows)
+    page, errors = _watched_page(browser)
+    guide = page.locator("#project-guide")
+    total = "tr[data-item='{}'] td.total"
+    try:
+        page.goto(f"{server}/#/p/{pid}/boq")
+        importer = page.locator("section.panel").filter(
+            has=page.get_by_role("heading", name="Import items from the BOQ file", exact=True)
+        )
+        importer.locator("input[type=file]").set_input_files(str(boq))
+        page.get_by_text("60 item(s) found").wait_for()
+        page.get_by_role("button", name="Add ticked items").click()
+        guide.get_by_text("Choose a calculator for the first BOQ items").wait_for(timeout=30000)
+        open_tab(page, "takeoff")
+        for code in ("1", "60"):
+            page.locator(total.format(code), has_text="not measured").wait_for(timeout=30000)
+        assert "0.000" not in page.locator("tr[data-item='1']").inner_text()
+
+        stored = _api(server, f"/api/projects/{pid}")["model"]
+        assert {i["calculator"] for i in stored["boq_items"]} == {"not_measured"}
+        stored["boq_items"][0].update(calculator="flooring", finish="vit")
+        _send(server, f"/api/projects/{pid}/model", "PUT", stored)
+        page.reload()
+        # Flooring 1 x 3.600 x 3.200 = 11.520; the other 59 wait.
+        page.locator(total.format(1), has_text="11.520").wait_for(timeout=30000)
+        page.locator(total.format(2), has_text="not measured").wait_for()
+        guide.get_by_text("Choose a calculator for 59 of 60 BOQ item(s)").wait_for(timeout=30000)
+        page.get_by_role("button", name="Export Excel…").click()
+        page.get_by_text("59 BOQ item(s) are not measured").first.wait_for(timeout=30000)
+        assert page.get_by_role("heading", name="Ready to issue", exact=True).count() == 0
+        assert errors == []
+    finally:
+        page.close()

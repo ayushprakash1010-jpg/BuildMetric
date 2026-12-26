@@ -74,14 +74,14 @@ def steel_abstract(schedule: BarSchedule, items: list[ItemResult]) -> SteelAbstr
             unit=r.item.unit,
             diameters=r.item.diameters,
             total=r.total,
-            mt=_kg(r.total, r.item.unit) / _KG_PER_MT,
+            mt=None if r.total is None else _kg(r.total, r.item.unit) / _KG_PER_MT,
             status=r.status,
         )
         for r in steel
     ]
     bbs_kg = sum((row.bbs_kg for row in rows if row.bbs_kg is not None), Decimal(0))
     billed_kg = sum((row.billed_kg for row in rows), Decimal(0))
-    billed_mt = sum((row.mt for row in item_rows), Decimal(0))
+    billed_mt = sum((row.mt for row in item_rows if row.mt is not None), Decimal(0))
     bbs_mt = bbs_kg / _KG_PER_MT
     return SteelAbstract(
         diameters=rows,

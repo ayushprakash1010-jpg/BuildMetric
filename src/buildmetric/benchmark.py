@@ -367,7 +367,9 @@ def compare(
         key = _key(item.item.code)
         seen.add(key)
         ref = theirs.get(key)
-        total = item.total if level is None else item.level_totals.get(level, Decimal(0))
+        total = item.total
+        if total is not None and level is not None:
+            total = item.level_totals.get(level, Decimal(0))
         if ref is None:
             out.append(
                 CompareRow(
@@ -393,6 +395,20 @@ def compare(
                     difference=None,
                     percent=None,
                     verdict="unit differs",
+                )
+            )
+            continue
+        if total is None:  # not measured yet, or every line misses information
+            out.append(
+                CompareRow(
+                    code=item.item.code,
+                    description=item.item.description,
+                    unit=item.item.unit.value,
+                    ours=None,
+                    reference=ref.quantity,
+                    difference=None,
+                    percent=None,
+                    verdict="not measured",
                 )
             )
             continue

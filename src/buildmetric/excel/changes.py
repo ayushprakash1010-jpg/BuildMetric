@@ -177,7 +177,10 @@ def _items(
         _number(ws, styles, row, b + 4, item.baseline_total)
         totals = cells.get(item.block, ({}, {}))[1]
         _link(ws, styles, row, b + 5, totals.get(item.code), item.total)
-        _difference(ws, styles, row, b + 6, item.difference, "units differ")
+        both = item.baseline_total is not None and item.total is not None
+        _difference(
+            ws, styles, row, b + 6, item.difference, "units differ" if both else "not measured"
+        )
         ws.write_number(row, b + 7, item.lines_changed, styles.get("int"))
         fill = _LAPSED_FILL if item.verifications_lapsed else None
         ws.write_number(row, b + 8, item.verifications_lapsed, styles.get("int", fill))

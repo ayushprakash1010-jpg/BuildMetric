@@ -514,7 +514,10 @@ def _print_changes(changes: TakeoffChanges) -> None:
         if item.change == "unchanged":
             continue
         block = f"{item.block} " if item.block else ""
-        difference = "units differ" if item.difference is None else f"{item.difference:+}"
+        both = item.baseline_total is not None and item.total is not None
+        difference = "units differ" if both else "not measured"
+        if item.difference is not None:
+            difference = f"{item.difference:+}"
         before = "-" if item.baseline_total is None else item.baseline_total
         now = "-" if item.total is None else item.total
         print(f"  {block}{item.code}: {before} -> {now} {item.unit.value} ({difference})")
@@ -1478,8 +1481,9 @@ def _print_report(result: TakeoffResult) -> None:
         description = (
             item.description if len(item.description) <= 50 else item.description[:47] + "..."
         )
+        total = "not measured" if item_result.total is None else item_result.total
         print(
-            f"{item.code:<8}{item.unit.value:<6}{item_result.total:>14}  "
+            f"{item.code:<8}{item.unit.value:<6}{total:>14}  "
             f"{item_result.status.value:<14}{description}"
         )
     counts = {s: sum(1 for i in result.issues if i.severity == s) for s in Severity}
@@ -1505,11 +1509,11 @@ def _print_estimate_report(result: EstimateResult) -> None:
     ids = "".join(f"{block.id[:12]:>14}" for block in result.blocks)
     print(f"\n{'BOQ':<8}{'Unit':<6}{ids}{'Total':>14}  Status")
     for item in result.items:
-        cells = "".join(
-            f"{str(item.block_totals[b.id]) if b.id in item.block_totals else '-':>14}"
-            for b in result.blocks
-        )
-        total = "UNITS DIFFER" if item.total is None else str(item.total)
+        found = [item.block_totals.get(b.id) for b in result.blocks]
+        cells = "".join(f"{'-' if total is None else str(total):>14}" for total in found)
+        total = str(item.total)
+        if item.total is None:
+            total = "UNITS DIFFER" if item.measured else "not measured"
         print(f"{item.code:<8}{item.unit.value:<6}{cells}{total:>14}  {item.status.value}")
     if result.amounts is not None:
         _print_amounts(result.amounts)

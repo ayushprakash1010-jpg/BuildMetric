@@ -1,7 +1,9 @@
 // What the app offers: calculators, units, tabs and the stages that group them, and the line forms.
 
 export const ROOM_CALCULATORS = ["flooring", "skirting", "dado", "wall_plaster", "wall_paint", "ceiling_plaster", "ceiling_paint"];
-export const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_paint", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "reinforcement", "manual", "derived", "same_as"];
+export const CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "external_paint", "brickwork", "openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "beam_concrete", "beam_formwork", "slab_concrete", "slab_formwork", "lintel_concrete", "lintel_formwork", "stair_concrete", "stair_formwork", "landing_formwork", "edge_formwork", "extra_height_formwork", "reinforcement", "manual", "derived", "same_as", "not_measured"];
+// A BOQ item nobody chose a calculator for yet: listed in the takeoff without a quantity, never 0.
+export const isUnmapped = (item) => !item.calculator || item.calculator === "not_measured";
 export const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];
 export const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 export const TABS = ["project", "drawings", "prepare", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "check", "changes", "history"];

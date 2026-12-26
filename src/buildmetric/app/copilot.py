@@ -36,7 +36,7 @@ from buildmetric.ai.client import AIBusy, AIError, DailyLimit
 from buildmetric.ai.gateway import Gateway, NotAllowed, without_prices
 from buildmetric.ai.proposals import Proposal
 from buildmetric.app.checker import PLAUSIBLE_MM, Checked, run_checks
-from buildmetric.app.measure import preset_of, take_off
+from buildmetric.app.measure import preset_of, quantity_text, take_off
 from buildmetric.app.prepare import accept
 from buildmetric.app.reading import applied_levels
 from buildmetric.app.store import NotFound, Store
@@ -423,7 +423,7 @@ class StoreDesk:
             }
             measured = self._items.get(code)
             if measured is not None:
-                row["total"] = str(measured.total)
+                row["total"] = quantity_text(measured.total)
                 row["status"] = measured.status.value
             if e.get("review_note"):
                 row["review_note"] = e["review_note"]
@@ -628,8 +628,8 @@ class StoreDesk:
             )
         else:
             lines = list(measured.lines)
-            data["total"] = str(measured.total)
-            data["by_level"] = {k: str(v) for k, v in measured.level_totals.items()}
+            data["total"] = quantity_text(measured.total)
+            data["by_level"] = {k: quantity_text(v) for k, v in measured.level_totals.items()}
             if measured.group_totals:
                 data["by_group"] = {k: str(v) for k, v in measured.group_totals.items()}
             data["status"] = measured.status.value

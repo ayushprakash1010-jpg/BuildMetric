@@ -125,9 +125,12 @@ def _sum_materials(
             statuses.append(mv.status)
             if mv.qty is not None:
                 vals.append(mv.qty)
-        total = sum(vals, _ZERO)
+        # None when items use it and none of their quantities is known: not 0.
+        total = sum(vals, _ZERO) if vals or not statuses else None
         display_total = (
-            round_half_up(total / mat.divisor, disp_dec) if mat.divisor is not None else None
+            round_half_up(total / mat.divisor, disp_dec)
+            if mat.divisor is not None and total is not None
+            else None
         )
         mat_status = worst_status(statuses) if statuses else Status.CALCULATED
         if not (mat.citation or "").strip():
@@ -249,7 +252,17 @@ def consume_estimate(
             continue
 
         mismatch: str | None = None
-        if est_item.total is None:
+        if not est_item.measured:
+            mismatch = "Not measured yet"
+            issues.append(
+                Issue(
+                    severity=Severity.INFO,
+                    code="CONSUMPTION_ITEM_NOT_MEASURED",
+                    message=f"Consumption item {rule.code} is not measured yet in any block.",
+                    entities=[rule.code],
+                )
+            )
+        elif est_item.total is None:
             mismatch = "Units differ across blocks"
             issues.append(
                 Issue(

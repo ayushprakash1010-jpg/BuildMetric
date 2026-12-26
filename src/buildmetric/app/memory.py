@@ -39,7 +39,7 @@ from buildmetric.app.prepare import StoreProject
 from buildmetric.app.reading import read_drawing
 from buildmetric.app.store import ACTOR, NotFound, Store
 from buildmetric.model import notes
-from buildmetric.model.building import ROOM_CALCULATORS
+from buildmetric.model.building import ROOM_CALCULATORS, unmapped
 from buildmetric.model.enums import Provenance
 from buildmetric.model.memory import (
     KIND_WORDS,
@@ -319,7 +319,7 @@ def _harvest(store: Store, pid: str) -> list[_Found]:
                     )
                 )
     for item in _rows(model, "boq_items"):
-        if _open(item) or not item.get("calculator") or not text(item.get("description")):
+        if _open(item) or unmapped(item) or not text(item.get("description")):
             continue
         subject = f"{item.get('unit')}|{text(item['description'])}"
         value = {k: item[k] for k in BOQ_FIELDS if item.get(k) not in (None, "", [])}
@@ -813,7 +813,7 @@ def _boq_recalls(ctx: _Ctx, conv: Convention) -> list[Recall]:
     items = [
         i
         for i in _rows(ctx.model, "boq_items")
-        if not i.get("calculator")
+        if unmapped(i)
         and i.get("code")
         and f"{i.get('unit')}|{text(i.get('description'))}" == conv.subject
     ]
@@ -1025,9 +1025,7 @@ def _apply_fields(key: str) -> Any:
 
 def _apply_item(model: dict[str, Any], r: Recall, name: str) -> str | None:
     items = [
-        i
-        for i in _rows(model, "boq_items")
-        if str(i.get("code")) in r.targets and not i.get("calculator")
+        i for i in _rows(model, "boq_items") if str(i.get("code")) in r.targets and unmapped(i)
     ]
     if not items:
         return "the item has a calculator now"

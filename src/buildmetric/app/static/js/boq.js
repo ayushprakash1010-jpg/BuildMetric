@@ -68,7 +68,7 @@ export function viewBoq() {
   return [
     panel(
       "BOQ items",
-      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key; external_plaster and external_paint measure external faces (Walls tab) via Finish and Paint finish. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75). Door/window items (openings) select opening types by tag (D1, D2) or kind (door, window) and give one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length."),
+      h("p", { class: "hint" }, "Each item picks a calculator. Room calculators measure the rooms whose finish for that calculator equals the item's finish key; external_plaster and external_paint measure external faces (Walls tab) via Finish and Paint finish. Brickwork items select walls by material and thickness (e.g. 230 or 115, 75). Door/window items (openings) select opening types by tag (D1, D2) or kind (door, window) and give one line per type and level: in Sqm width × height (the shutter, with a frame width), in Nos the openings (or their leaves), in Rmt the frame length. An item you have not got to yet can stay not_measured: it is listed without a quantity, never as 0, and the workbook stays a draft."),
       datalist("dl-finishes", allFinishes),
       editTable(m.boq_items, [
         { label: "BOQ no.", key: "code", required: true, width: 70 },
@@ -142,7 +142,7 @@ function boqImport() {
   file.addEventListener("change", () => read(null));
   return panel(
     "Import items from the BOQ file",
-    h("p", { class: "hint" }, "Reads item numbers, descriptions and units from the department's BOQ (.xlsx or .csv). Quantities and rates in the file are ignored. Choose a calculator for each item afterwards, or ask the AI helper."),
+    h("p", { class: "hint" }, "Reads item numbers, descriptions and units from the department's BOQ (.xlsx or .csv). Quantities and rates in the file are ignored. The items arrive as not_measured: the takeoff lists them without a quantity, and measures each one once you choose its calculator (or ask the AI helper), a few at a time."),
     field("BOQ file", file),
     out,
   );
@@ -189,7 +189,7 @@ function importPreview(r, reread) {
   const add = async () => {
     for (const i of ticked) {
       const row = r.rows[i];
-      m.boq_items.push({ code: row.code, description: row.description, unit: row.unit, calculator: null });
+      m.boq_items.push({ code: row.code, description: row.description, unit: row.unit, calculator: "not_measured" });
     }
     await saveWithReason(`BOQ imported: ${ticked.size} item(s)`);
     render();
@@ -289,7 +289,7 @@ function boqSuggestions(suggestions) {
       h("td", {}, byCode.get(String(sg.code))?.description ?? ""),
       h("td", {}, sg.calculator
         ? [h("strong", {}, sg.calculator), sg.finish ? ` · finish ${sg.finish}` : "", sg.material ? ` · ${sg.material}` : "", sg.thickness_mm ? ` · ${sg.thickness_mm.join(", ")} mm` : "", sg.kinds ? ` · ${sg.kinds.join(", ")}` : ""]
-        : h("span", { class: "muted" }, "not measured here (tick to remove it from the list)")),
+        : h("span", { class: "muted" }, "BuildMetric has no calculator for it: it stays as not measured (tick to remove it from the list instead)")),
       h("td", { class: "num" }, pct(sg.confidence)),
       h("td", { class: "notes" }, sg.reason, sg.notes.length ? h("div", { class: "err" }, sg.notes.join(" ")) : null),
     )), { num: ["Confidence"] })),

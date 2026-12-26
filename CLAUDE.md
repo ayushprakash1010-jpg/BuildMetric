@@ -614,6 +614,14 @@ Built:
     the engineer. A line of its own per opening, within the wall's height, its size from the
     model's `lintels`; `LINTELS_NOT_DEDUCTED` (lintels entered, brickwork measured over them, until
     a CONFIRMED rule set states `none`) and `LINTEL_NOT_ENTERED`; `tests/test_brickwork_lintels.py`.
+- Unfinished models (audit of December 2026, step 3; no measured quantity changed):
+  - `calculator: not_measured` (any unit; every imported BOQ item; `building.unmapped`): one
+    MISSING_INFO line, no quantity. What is not known is not 0: `ItemResult.total`,
+    `level_totals`, `EstimateItem.block_totals`, material and steel totals are None when nothing
+    is known (`engine._known`), the workbook writes "Not measured" (never a formula giving 0), a
+    sum adds the figures known and says it is incomplete. One ERROR issue names all of them
+    (`ITEMS_NOT_MEASURED`), the readiness counts them; the AI is never offered this calculator;
+    `tests/test_not_measured.py`.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

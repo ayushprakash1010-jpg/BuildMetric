@@ -50,6 +50,20 @@ def check_model(ctx: Context) -> list[Issue]:
             )
         )
 
+    pending = [item.code for item in model.boq_items if item.calculator == "not_measured"]
+    if pending:
+        shown = ", ".join(pending[:12]) + (f" and {len(pending) - 12} more" * (len(pending) > 12))
+        issues.append(
+            Issue(
+                severity=Severity.ERROR,
+                code="ITEMS_NOT_MEASURED",
+                message=f"{len(pending)} BOQ item(s) are not measured yet: {shown}. They have no "
+                "quantity, which is not 0. Choose the calculator that measures each on the BOQ "
+                "tab, or enter its lines (calculator manual).",
+                entities=[f"boq:{code}" for code in pending],
+            )
+        )
+
     # A noted opening type can matter where no line shows it (too small to be deducted).
     doubtful = noted(ctx)
     if doubtful:

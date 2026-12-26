@@ -83,11 +83,9 @@ def price_estimate(
             agreement_grand = round_half_up(agreement.agreement_with_charges, rules.total_decimals)
     sections = [s for s in (agreement, extra) if s is not None]
     measured_grand = None
-    parts = [s.measured_with_charges for s in sections]
-    if rules is not None and all(part is not None for part in parts):
-        measured_grand = round_half_up(
-            sum((part for part in parts if part is not None), Decimal(0)), rules.total_decimals
-        )
+    parts = [s.measured_with_charges for s in sections if s.measured_with_charges is not None]
+    if rules is not None and parts:
+        measured_grand = round_half_up(sum(parts, Decimal(0)), rules.total_decimals)
     measured_grand_status = worst_status(
         [s.measured_status for s in sections] + [Status.MISSING_INFO] * bool(unpriced)
     )
@@ -234,7 +232,7 @@ def _agreement_line(
         rate=row.rate,
         agreement_amount=_amount(row.qty, row.rate, rules),
         measured_qty=measured_qty,
-        measured=item is not None,
+        measured=item is not None and item.measured,
         measured_amount=_amount(measured_qty, row.rate, rules),
         remark=row.remark,
         review_note=row.review_note,
@@ -273,7 +271,7 @@ def _extra_line(
         unit=extra.unit,
         rate=extra.rate,
         measured_qty=measured_qty,
-        measured=item is not None,
+        measured=item is not None and item.measured,
         measured_amount=_amount(measured_qty, extra.rate, rules),
         reference=extra.reference,
         rate_source=extra.rate_source,
@@ -319,6 +317,8 @@ def _measured(
         )
     if item.unit != unit:
         total = "units that do not add up" if item.total is None else f"{item.total}"
+        if not item.measured:
+            total = "not measured yet"
         issues.append(
             Issue(
                 severity=Severity.ERROR,
@@ -326,6 +326,18 @@ def _measured(
                 message=f"{kind} {code} is in {unit.value}, but the blocks measure it in "
                 f"{item.unit.value} ({total}): a quantity in another unit is never priced at "
                 f"this rate, nor converted. Measure it in {unit.value}.",
+                entities=[code],
+            )
+        )
+        return None, Status.MISSING_INFO
+    if not item.measured:
+        issues.append(
+            Issue(
+                severity=Severity.WARNING,
+                code=codes["not_measured"],
+                message=f"{kind} {code} is on the BOQ of block(s) "
+                f"{', '.join(item.block_totals)} and not measured yet: its measured quantity and "
+                "amount are missing, which is not 0.",
                 entities=[code],
             )
         )
@@ -339,11 +351,12 @@ def _unpriced_line(
     item: EstimateItem, blocks: list[BlockResult], issues: list[Issue]
 ) -> AmountLine:
     where = [b.id for b in blocks if b.id in item.block_totals]
+    state = "measured" if item.measured else "not measured yet"
     issues.append(
         Issue(
             severity=Severity.ERROR,
             code="ITEM_NOT_IN_AGREEMENT",
-            message=f"BOQ item {item.code} is measured (in block(s) {', '.join(where)}) but is "
+            message=f"BOQ item {item.code} is {state} (in block(s) {', '.join(where)}) but is "
             "neither an agreement item nor an extra item: it has no rate, and the amounts leave "
             "it out. Add it to the agreement if it is there, or as an extra item with its rate "
             "and rate source.",
@@ -356,7 +369,7 @@ def _unpriced_line(
         description=item.description,
         unit=item.unit,
         measured_qty=item.total,
-        measured=True,
+        measured=item.measured,
         measured_status=Status.MISSING_INFO,
         status=Status.MISSING_INFO,
     )
@@ -423,10 +436,11 @@ _amount = item_amount
 
 def sum_amounts(amounts: list[Decimal | None], rules: AmountRules | None) -> Decimal | None:
     """The amounts known, added up (the status of the section says when some are missing);
-    None without amount rules."""
-    if rules is None:
+    None when none is known, or without amount rules."""
+    known = [a for a in amounts if a is not None]
+    if rules is None or (amounts and not known):
         return None
-    return sum((a for a in amounts if a is not None), Decimal(0))
+    return sum(known, Decimal(0))
 
 
 _total = sum_amounts

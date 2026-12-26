@@ -533,7 +533,8 @@ def _estimate_abstract(
             cell = totals[part.block][item.code]
             ws.write_formula(row, 4 + j, f"={cell}", styles.get("qty"), float(value))
         if item.total is None:
-            ws.write_string(row, total_col, "UNITS DIFFER", styles.get("text", fill))
+            why = "UNITS DIFFER" if item.measured else NOT_MEASURED
+            ws.write_string(row, total_col, why, styles.get("text", fill))
         else:
             ws.write_formula(
                 row,
@@ -555,6 +556,8 @@ def _estimate_abstract(
     _print_setup(ws, landscape=True, profile=profile)
 
 
+#: In place of an item's total none of whose lines has a quantity: not known is not 0.
+NOT_MEASURED = "Not measured"
 #: An amount the engine could not work out (a missing rate, quantity or rule).
 NO_AMOUNT = "-"
 
@@ -1076,10 +1079,10 @@ def _priced_abstract(
         )
         row += 1
     terms = []
-    if agreement_row is not None:
-        terms.append(f"{m}{agreement_row}")
-    if extra_row is not None:
-        terms.append(f"{m}{extra_row}")
+    # A section none of whose amounts is known has "-" there, which a formula cannot add up.
+    for at, section in ((agreement_row, amounts.agreement), (extra_row, amounts.extra)):
+        if at is not None and section and section.measured_with_charges is not None:
+            terms.append(f"{m}{at}")
     label = f"Measured work priced (grand total, to {total_places} decimals)"
     ws.write_string(row, 2, label, styles.get("total_label"))
     _money(
@@ -1548,7 +1551,11 @@ def _measurement(
         for col in range(COL_SL, COL_NOTES + 1):
             ws.write_blank(row, col, None, styles.get("text"))
         ws.write_string(row, COL_DESC, profile.subtotal_prefix, styles.get("total_label"))
-        if lines:
+        if item_result.total is None:
+            ws.write_string(
+                row, COL_QTY, NOT_MEASURED, styles.get("text", FILL_FOR_STATUS[Status.MISSING_INFO])
+            )
+        elif lines:
             # Group totals sit among the lines: then only the line cells are added up.
             summed = _ranges(line_rows) if group_rows else f"H{first_row + 1}:H{last_row + 1}"
             ws.write_formula(
@@ -1881,11 +1888,15 @@ def _steel(
         ws.write_string(row, 1, item.description, styles.get("text", fill))
         ws.write_string(row, 2, item.unit.value, styles.get("center", fill))
         ws.write_string(row, 3, dias, styles.get("text", fill))
-        ws.write_formula(
-            row, 4, f"={totals[item.code]}", styles.get("qty", fill), float(item.total)
-        )
-        in_mt = by_steel_unit(item.unit, kg=f"=E{r}/1000", mt=f"=E{r}")
-        ws.write_formula(row, 5, in_mt, styles.get("dim", fill), float(item.mt))
+        if item.total is None or item.mt is None:
+            ws.write_string(row, 4, NOT_MEASURED, styles.get("text", fill))
+            ws.write_string(row, 5, NO_AMOUNT, styles.get("center", fill))
+        else:
+            ws.write_formula(
+                row, 4, f"={totals[item.code]}", styles.get("qty", fill), float(item.total)
+            )
+            in_mt = by_steel_unit(item.unit, kg=f"=E{r}/1000", mt=f"=E{r}")
+            ws.write_formula(row, 5, in_mt, styles.get("dim", fill), float(item.mt))
         ws.write_string(row, 6, item.status.value, styles.get("text", fill))
         row += 1
     last = row
@@ -2137,7 +2148,20 @@ def _abstract(
         ws.write_string(row, 1, item.code, styles.get("center"))
         ws.write_string(row, 2, item.description, styles.get("text"))
         ws.write_string(row, 3, item.unit.value, styles.get("center"))
+        # A total that leaves lines out (missing information) is filled as those lines are.
+        missing = FILL_FOR_STATUS[Status.MISSING_INFO]
+        incomplete = missing if item_result.status == Status.MISSING_INFO else None
+        if item_result.total is None:
+            for j in range(len(levels)):
+                ws.write_blank(row, 4 + j, None, styles.get("qty", missing))
+            ws.write_string(row, total_col, NOT_MEASURED, styles.get("text", missing))
+            ws.write_blank(row, total_col + 1, None, styles.get("qty", missing))
+            row += 1
+            continue
         for j, level in enumerate(levels):
+            if item_result.level_totals.get(level.id, 0) is None:
+                ws.write_string(row, 4 + j, NOT_MEASURED, styles.get("text", missing))
+                continue
             # EXACT compares texts as they are. SUMIFS would read them as Excel does what a person
             # types: "1.1" and "1.10" one number, "3-4" and "3/4" one date, "1.1*" a pattern.
             level_id = level.id.replace('"', '""')
@@ -2148,7 +2172,11 @@ def _abstract(
             cached = item_result.level_totals.get(level.id, 0)
             ws.write_formula(row, 4 + j, formula, styles.get("qty"), float(cached))
         ws.write_formula(
-            row, total_col, f"={totals[item.code]}", styles.get("total"), float(item_result.total)
+            row,
+            total_col,
+            f"={totals[item.code]}",
+            styles.get("total", incomplete),
+            float(item_result.total),
         )
         ws.write_formula(
             row,

@@ -122,6 +122,30 @@ def _block_links(
             )
 
 
+def _with(row: int | None, amounts: ColumnAmounts | None) -> tuple[int | None, bool]:
+    """A section's row of totals with its charges, and whether this column has a figure there (it
+    has none while no amount of the section is known: a formula must not add up its "-")."""
+    return row, amounts is not None and amounts.with_charges is not None
+
+
+def _grand_total(
+    ws: Worksheet,
+    styles: Styles,
+    row: int,
+    col: int,
+    parts: list[tuple[int | None, bool]],
+    value: Decimal | None,
+    places: int,
+    status: Status,
+) -> None:
+    if all(at is None for at, _ in parts):
+        return
+    c = xl_col_to_name(col)
+    terms = "+".join(f"{c}{at}" for at, known in parts if at is not None and known)
+    fill = FILL_FOR_STATUS.get(status)
+    _money(ws, styles, row, col, f"=ROUND({terms},{places})", value, places, total=True, fill=fill)
+
+
 def _charge_chain_rows(
     ws: Worksheet,
     styles: Styles,
@@ -363,7 +387,7 @@ def write_revised_abstract(
             else None
         )
         if line.revised_qty is None:
-            why = "UNITS DIFFER" if item is not None else "not measured"
+            why = "UNITS DIFFER" if item is not None and item.measured else "not measured"
             ws.write_string(
                 row, rev_qty_col, why, styles.get("text", FILL_FOR_STATUS[Status.MISSING_INFO])
             )
@@ -518,7 +542,7 @@ def write_revised_abstract(
                 ws.write_string(
                     row,
                     rev_qty_col,
-                    "UNITS DIFFER" if item else "not measured",
+                    "UNITS DIFFER" if item is not None and item.measured else "not measured",
                     styles.get("text", FILL_FOR_STATUS[Status.MISSING_INFO]),
                 )
             else:
@@ -558,27 +582,22 @@ def write_revised_abstract(
             f"Grand totals (to {total_places} decimals)",
             styles.get("total_label"),
         )
+        agr, ext, adj = dev.agreement, dev.extra, (adj_tot_row, True)
+
+        def parts(name: str) -> list[tuple[int | None, bool]]:
+            return [
+                _with(agr_with_row, getattr(agr, name, None)),
+                _with(ext_with_row, getattr(ext, name, None)),
+                adj,
+            ]
+
         for col_idx, sec_rows, value in (
-            (aa_col, [agr_with_row], dev.agreement_total),
-            (rev_amt_col, [agr_with_row, ext_with_row, adj_tot_row], dev.revised_total),
-            (done_amt_col, [agr_with_row, ext_with_row, adj_tot_row], dev.done_total),
-            (tbd_amt_col, [agr_with_row, ext_with_row, adj_tot_row], dev.to_be_done_total),
+            (aa_col, parts("agreement")[:1], dev.agreement_total),
+            (rev_amt_col, parts("revised"), dev.revised_total),
+            (done_amt_col, parts("done"), dev.done_total),
+            (tbd_amt_col, parts("to_be_done"), dev.to_be_done_total),
         ):
-            active_rows = [r for r in sec_rows if r is not None]
-            if not active_rows:
-                continue
-            c = xl_col_to_name(col_idx)
-            _money(
-                ws,
-                styles,
-                row,
-                col_idx,
-                f"=ROUND({'+'.join(f'{c}{r}' for r in active_rows)},{total_places})",
-                value,
-                total_places,
-                total=True,
-                fill=FILL_FOR_STATUS.get(dev.status),
-            )
+            _grand_total(ws, styles, row, col_idx, sec_rows, value, total_places, dev.status)
         ws.write_string(
             row, status_col, dev.status.value, styles.get("text", FILL_FOR_STATUS.get(dev.status))
         )
@@ -615,7 +634,7 @@ def write_comparative_statement(
     dev = result.deviation
     assert dev is not None
     rules = dev.rules
-    measured_codes = {item.code for item in result.items}
+    measured_codes = {item.code for item in result.items if item.measured}
     money = rules.item_decimals if rules else 2
     charge_places = rules.charge_decimals if rules else 2
     total_places = rules.total_decimals if rules else 0
@@ -914,31 +933,26 @@ def write_comparative_statement(
         ws.write_string(
             row, c_desc, f"Grand totals (to {total_places} decimals)", styles.get("total_label")
         )
+        agr, ext, adj = dev.agreement, dev.extra, (adj_tot_row, True)
+
+        def parts(name: str) -> list[tuple[int | None, bool]]:
+            return [
+                _with(agr_with_row, getattr(agr, name, None)),
+                _with(ext_with_row, getattr(ext, name, None)),
+                adj,
+            ]
+
         col_defs = [
-            (c_oa, [agr_with_row], dev.original_total),
-            (c_aa, [agr_with_row], dev.agreement_total),
-            (c_da, [agr_with_row, ext_with_row, adj_tot_row], dev.done_total),
-            (c_ta, [agr_with_row, ext_with_row, adj_tot_row], dev.to_be_done_total),
-            (c_sa, [agr_with_row], dev.saving_total),
-            (c_xa, [agr_with_row], dev.excess_total),
-            (c_ra, [agr_with_row, ext_with_row, adj_tot_row], dev.revised_total),
+            (c_oa, parts("original")[:1], dev.original_total),
+            (c_aa, parts("agreement")[:1], dev.agreement_total),
+            (c_da, parts("done"), dev.done_total),
+            (c_ta, parts("to_be_done"), dev.to_be_done_total),
+            (c_sa, parts("saving")[:1], dev.saving_total),
+            (c_xa, parts("excess")[:1], dev.excess_total),
+            (c_ra, parts("revised"), dev.revised_total),
         ]
         for col_idx, sec_rows, value in col_defs:
-            active_rows = [r for r in sec_rows if r is not None]
-            if not active_rows:
-                continue
-            c = xl_col_to_name(col_idx)
-            _money(
-                ws,
-                styles,
-                row,
-                col_idx,
-                f"=ROUND({'+'.join(f'{c}{r}' for r in active_rows)},{total_places})",
-                value,
-                total_places,
-                total=True,
-                fill=FILL_FOR_STATUS.get(dev.status),
-            )
+            _grand_total(ws, styles, row, col_idx, sec_rows, value, total_places, dev.status)
         ws.write_string(
             row, c_status, dev.status.value, styles.get("text", FILL_FOR_STATUS.get(dev.status))
         )

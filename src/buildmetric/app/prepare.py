@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field, ValidationError
 from buildmetric.ai.proposals import Proposal, Run
 from buildmetric.ai.readers.common import Measured
 from buildmetric.ai.readers.notes import TOILET
-from buildmetric.app.measure import take_off
+from buildmetric.app.measure import quantity_text, take_off
 from buildmetric.app.reading import MAX_EDITS, read_drawing
 from buildmetric.app.store import NotFound, Store
 from buildmetric.drawing.models import DrawingExtraction, TranscribedRow
@@ -37,7 +37,7 @@ from buildmetric.drawing.pdf import PageContent, read_page
 from buildmetric.geometry.edits import member_at, opening_at, space_at
 from buildmetric.geometry.models import NameSpace, TagOpening, TagStructure
 from buildmetric.model import notes
-from buildmetric.model.building import FINISH_CALCULATORS
+from buildmetric.model.building import FINISH_CALCULATORS, unmapped
 from buildmetric.model.enums import Provenance
 
 #: Longest note a drawing edit keeps.
@@ -79,6 +79,8 @@ class StoreProject:
             return Measured(problems=done.problems or [done.message])
         items = []
         for result in done.result.items:
+            if result.item.calculator == "not_measured":
+                continue  # nothing measures it yet: nothing to doubt
             item = result.item.model_dump(mode="json")
             statuses: dict[str, int] = {}
             for line in result.lines:
@@ -93,8 +95,8 @@ class StoreProject:
                     "levels": item.get("levels"),
                     "selects": {k: item[k] for k in _SELECTS if item.get(k)},
                     "also": [part["calculator"] for part in item.get("also") or []],
-                    "quantity": str(result.total),
-                    "by_level": {k: str(v) for k, v in result.level_totals.items()},
+                    "quantity": quantity_text(result.total),
+                    "by_level": {k: quantity_text(v) for k, v in result.level_totals.items()},
                     "lines": statuses,
                 }
             )
@@ -485,7 +487,7 @@ def _boq_item(model: dict[str, Any], p: Proposal) -> None:
     )
     if item is None:
         raise _No("the item is no longer on the BOQ tab")
-    if item.get("calculator"):
+    if not unmapped(item):
         raise _No(f"the item is measured by {item['calculator']} now")
     if item.get("description") != value["description"]:
         raise _No("the item's description changed since")

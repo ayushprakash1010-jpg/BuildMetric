@@ -53,6 +53,9 @@ from buildmetric.units import line_quantity, round_half_up
 
 Calculator = Callable[[BoqItem, Context], list[MeasurementLine]]
 
+#: What the line of an item not measured yet says.
+NOT_MEASURED = "Not measured yet"
+
 CALCULATORS: dict[str, Calculator] = {
     "flooring": flooring,
     "skirting": skirting,
@@ -87,6 +90,8 @@ CALCULATORS: dict[str, Calculator] = {
     "derived": lambda item, ctx: [],
     #: Measured from the other item's lines (``_measure``).
     "same_as": lambda item, ctx: [],
+    #: Nothing yet: one line says so (``_measure``).
+    "not_measured": lambda item, ctx: [],
 }
 
 
@@ -144,6 +149,12 @@ def _measure(
         lines += [factory.same(ln, item.same_as) for ln in results[item.same_as].lines]
     if item.levels is not None:
         lines = [ln for ln in lines if ln.level in item.levels]
+    if item.calculator == "not_measured":
+        lines.append(_pending_line(factory, item, ctx, "Choose what measures it, or enter its "
+                                   "lines (calculator manual)."))  # fmt: skip
+    elif item.same_as is not None and not lines and results[item.same_as].total is None:
+        # Its item's lines say "not measured" on a level this one leaves out.
+        lines.append(_pending_line(factory, item, ctx, f"Item {item.same_as} is not measured yet."))
     for extra in item.extra_lines:
         lines.append(
             factory.extra(
@@ -177,9 +188,9 @@ def _measure(
     return ItemResult(
         item=item,
         lines=lines,
-        total=_sum(lines, ctx.places),
+        total=_known(lines, ctx.places),
         level_totals={
-            lv.id: _sum([ln for ln in lines if ln.level == lv.id], sub_places)
+            lv.id: _known([ln for ln in lines if ln.level == lv.id], sub_places)
             for lv in ctx.model.levels
         },
         group_totals={
@@ -188,6 +199,21 @@ def _measure(
             if group is not None
         },
         status=worst_status(ln.status for ln in lines) if lines else Status.NEEDS_REVIEW,
+    )
+
+
+def _pending_line(
+    factory: LineFactory, item: BoqItem, ctx: Context, what_to_do: str
+) -> MeasurementLine:
+    """The line of an item nobody measures yet: no quantity, never 0."""
+    return factory.line(
+        level=item.levels[0] if item.levels else ctx.model.levels[0].id,
+        location=NOT_MEASURED,
+        description=NOT_MEASURED,
+        nos=1,
+        status=Status.MISSING_INFO,
+        sources=[f"boq:{item.code}"],
+        notes=[what_to_do],
     )
 
 
@@ -223,6 +249,13 @@ def _derived_line(
             value=value,
             status=Status.NEEDS_REVIEW,
             notes=[f"{what} has no measurement lines, so its total is 0."],
+        )
+    if all(ln.quantity is None for ln in lines):
+        return factory.derived(
+            derived,
+            value=None,
+            status=Status.MISSING_INFO,
+            notes=[f"{what} is not measured: none of its lines has a quantity."],
         )
     worst = worst_status(ln.status for ln in lines)
     if worst.severity > Status.CALCULATED.severity:
@@ -300,6 +333,14 @@ def consolidate(lines: list[MeasurementLine], places: int | None) -> list[Measur
 
 def _calculators(item: BoqItem) -> str:
     return ", ".join(dict.fromkeys(part.calculator for part in item.parts()))
+
+
+def _known(lines: list[MeasurementLine], places: int | None) -> Decimal | None:
+    """The lines' quantities added up; None when there are lines and none has a quantity: what is
+    not known is not 0."""
+    if lines and all(ln.quantity is None for ln in lines):
+        return None
+    return _sum(lines, places)
 
 
 def _sum(lines: list[MeasurementLine], places: int | None) -> Decimal:

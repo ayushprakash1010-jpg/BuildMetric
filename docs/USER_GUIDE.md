@@ -489,6 +489,14 @@ The banner at the top lists what is still missing.
   For each item, choose the calculator that measures it and the finish key it applies to. An
   item that BuildMetric does not measure can be removed or entered as a manual item.
 
+  - **Items not measured yet** (calculator `not_measured`): the items of an imported BOQ arrive
+    like this, so a tender of 60 items needs no choice before the takeoff runs. Such an item is
+    listed in the takeoff and in the workbook as **Not measured** with a MISSING INFO line, never
+    as 0. What is derived from it, priced with it or added up over blocks says so too. The check
+    before issue lists the items left (`ITEMS_NOT_MEASURED`, must be fixed), and the workbook
+    stays a DRAFT until each has a calculator, or is removed. Extra lines entered on such an item
+    are measured, and it still counts as unfinished.
+
   - **Wall tiles** (calculator `dado`) measure the rooms whose `dado` finish is the item's
     key, up to each room's dado height. Openings in the tiled zone are deducted on each tiled
     face, and their jambs are added, as the rule set says.

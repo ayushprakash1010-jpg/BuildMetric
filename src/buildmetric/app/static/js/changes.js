@@ -94,7 +94,7 @@ function changesPanel(c, b, on, failed) {
     h("td", {}, item.change),
     h("td", { class: "num", "data-col": "baseline" }, item.baseline_total ?? "—"),
     h("td", { class: "num", "data-col": "now" }, item.total ?? "—"),
-    h("td", { class: "num total", "data-col": "difference", "data-value": item.difference ?? "" }, item.difference ?? h("span", { class: "err" }, "units differ")),
+    h("td", { class: "num total", "data-col": "difference", "data-value": item.difference ?? "" }, item.difference ?? h("span", { class: "err" }, item.total === null || item.baseline_total === null ? "not measured" : "units differ")),
     h("td", { class: "num" }, String(item.lines_changed)),
     h("td", { class: item.verifications_lapsed ? "num warn" : "num" }, String(item.verifications_lapsed)),
   ));

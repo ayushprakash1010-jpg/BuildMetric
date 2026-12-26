@@ -255,11 +255,17 @@ def test_derived_from_a_group_that_does_not_exist_is_missing_info():
     assert "no group 'Raft'" in line.notes[0] and "'Footings', 'Columns'" in line.notes[0]
 
 
-def test_a_doubtful_source_makes_the_derived_line_need_review():
+@pytest.mark.parametrize(("walls", "status", "why"), [
     # A brickwork wall with no height is MISSING_INFO, so the total it gives is incomplete.
+    ([wall("W1", 5000, 230), wall("W2", 5000, 230, height_mm=2000)], Status.NEEDS_REVIEW,
+     "Item B1 has lines MISSING_INFO"),
+    # Alone, it gives no total at all: not known, which is not 0 (finding 8).
+    ([wall("W1", 5000, 230)], Status.MISSING_INFO, "Item B1 is not measured"),
+])  # fmt: skip
+def test_a_doubtful_source_makes_the_derived_line_doubtful_too(walls, status, why):
     model = make_model(
         levels=[level(brick_height_mm=None)],
-        walls=[wall("W1", 5000, 230)],
+        walls=walls,
         items=[
             item("B1", "brickwork", "Cum"),
             item(
@@ -271,8 +277,9 @@ def test_a_doubtful_source_makes_the_derived_line_need_review():
         ],
     )
     (line,) = item_result(takeoff(model), "B2").lines
-    assert line.status == Status.NEEDS_REVIEW
-    assert "Item B1 has lines MISSING_INFO" in line.notes[0]
+    assert line.status == status
+    assert (line.quantity is None) == (status == Status.MISSING_INFO)
+    assert why in line.notes[0]
 
 
 @pytest.mark.parametrize(

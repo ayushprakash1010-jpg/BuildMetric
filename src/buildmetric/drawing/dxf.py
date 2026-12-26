@@ -44,6 +44,7 @@ MARGIN_PT = 36.0
 _CAP_HEIGHT = 0.718  # Helvetica cap height / font size
 _LINE_SPACING = 5 / 3  # MTEXT default line pitch / text height
 _MAX_DEPTH = 12
+_AT_ONCE = 1000  # lines or texts written before what they wrote is set aside (speed only)
 _UNITS_MM = {1: 25.4, 2: 304.8, 4: 1.0, 5: 10.0, 6: 1000.0, 14: 100.0}
 _UNIT_NAMES = {1: "inches", 2: "feet", 4: "mm", 5: "cm", 6: "m", 14: "dm"}
 _TEXT_TYPES = {"TEXT", "MTEXT", "ATTRIB"}
@@ -205,26 +206,45 @@ def convert_dxf(data: bytes) -> tuple[bytes, DxfConversion]:
     layer_names = sorted({ln.layer for ln in lines} | {t.layer for t in texts})
     ocg = {name: pdf.add_ocg(name or "0") for name in layer_names}
 
+    by_layer: dict[str, list[_Line]] = {name: [] for name in layer_names}
+    for ln in lines:
+        by_layer[ln.layer].append(ln)
     shape = page.new_shape()
     for name in layer_names:
-        drew = False
-        for ln in (ln for ln in lines if ln.layer == name):
+        # Each line is added to the shape's text of drawing commands: that is emptied every so
+        # often and joined once, or the time goes up with the square of the lines. The page is
+        # the same to the byte. The texts below likewise, and written to the page together: it is
+        # read through at each writing.
+        drawn: list[str] = []
+        n = 0
+        for ln in by_layer[name]:
             for a, b in zip(ln.points, ln.points[1:], strict=False):
                 pa, pb = to_page(*a), to_page(*b)
                 if abs(pa - pb) > 1e-3:
                     shape.draw_line(pa, pb)
-                    drew = True
-        if drew:
+                    n += 1
+                    if n % _AT_ONCE == 0:
+                        drawn.append(shape.draw_cont)
+                        shape.draw_cont = ""
+        if n:
+            shape.draw_cont = "".join([*drawn, shape.draw_cont])
             shape.finish(color=(0, 0, 0), width=0.25, closePath=False, oc=ocg[name])
     shape.commit()
 
     uni_registered = [False]
-    for t in texts:
+    words = page.new_shape()
+    written: list[str] = []
+    for n, t in enumerate(texts, start=1):
         size_pt = t.height * pt_per_unit / _CAP_HEIGHT
         if size_pt < 0.3:
             skipped["(text too small to print)"] += 1
             continue
-        _insert_text(page, t, to_page(t.x, t.y), size_pt, ocg[t.layer], uni_registered)
+        _insert_text(words, t, to_page(t.x, t.y), size_pt, ocg[t.layer], uni_registered)
+        if n % _AT_ONCE == 0:
+            written.append(words.text_cont)
+            words.text_cont = ""
+    words.text_cont = "".join([*written, words.text_cont])
+    words.commit()
 
     info = DxfConversion(
         ratio=float(ratio),
@@ -608,7 +628,7 @@ def _drop_far_away(lines: list[_Line], texts: list[_Text]) -> tuple[list[_Line],
 
 
 def _insert_text(
-    page: pymupdf.Page,
+    shape: pymupdf.Shape,
     t: _Text,
     anchor: pymupdf.Point,
     size: float,
@@ -626,7 +646,7 @@ def _insert_text(
         if uni is not None:
             fontfile, font = uni
             if not uni_registered[0]:
-                page.insert_font(fontname="uni", fontfile=fontfile)
+                shape.page.insert_font(fontname="uni", fontfile=fontfile)
                 uni_registered[0] = True
             fontname = "uni"
             text = plain
@@ -640,9 +660,9 @@ def _insert_text(
     cap = size * _CAP_HEIGHT
     origin = anchor - along * (t.fx * width) - up * (t.fy * cap)
     if abs(t.angle) % 360 < 0.01:
-        page.insert_text(origin, text, fontsize=size, fontname=fontname, oc=oc)
+        shape.insert_text(origin, text, fontsize=size, fontname=fontname, oc=oc)
     else:
-        page.insert_text(
+        shape.insert_text(
             origin,
             text,
             fontsize=size,

@@ -1,9 +1,11 @@
 """DXF input: the synthetic floor plan as a DXF reads the same as the PDF version."""
 
 import math
+import random
 from collections import Counter
 
 import ezdxf
+import pymupdf
 import pytest
 
 from buildmetric.drawing import extract_drawing
@@ -286,3 +288,47 @@ def test_rotated_dxf_text_turns_counter_clockwise_as_in_cad(tmp_path, rotation):
     # The glyph origins run at the text's angle: dy / dx = -tan(rotation) on the page.
     angle = math.degrees(math.atan2(-(last[1] - first[1]), last[0] - first[0]))
     assert angle == pytest.approx(rotation, abs=0.5)
+
+
+def test_a_dxf_of_many_lines_is_drawn_in_time_and_exactly_as_line_by_line(tmp_path, monkeypatch):
+    """Every line was added to one text growing with the drawing: the time went up with the
+    square of the lines (40 000 lines took 19 s, 100 000 over 2 minutes)."""
+    from buildmetric.drawing import dxf
+
+    rng = random.Random(7)
+    doc = ezdxf.new("R2018")
+    doc.header["$INSUNITS"] = 4
+    msp = doc.modelspace()
+    for i in range(3000):
+        x, y, a = rng.uniform(0, 9000), rng.uniform(0, 9000), {"layer": f"L{i % 3}"}
+        if i % 3:
+            msp.add_line((x, y), (x + 200, y + rng.uniform(-90, 90)), dxfattribs=a)
+        else:  # its four lines go on from one another, over any place the buffer is cut
+            msp.add_lwpolyline([(x, y), (x + 90, y), (x + 90, y + 60)], close=True, dxfattribs=a)
+    for i in range(1200):
+        msp.add_text(f"T{i}", height=60, dxfattribs={"layer": "NAMES", "rotation": i % 2 * 30})
+    path = tmp_path / "many.dxf"
+    doc.saveas(path)
+
+    def content():
+        pdf, _ = convert_dxf(path.read_bytes())
+        return pymupdf.open(stream=pdf)[0].read_contents()
+
+    kept, commits = [], []
+
+    def commit(self, *args, real=pymupdf.Shape.commit):
+        commits.append(1)
+        return real(self, *args)
+
+    def draw_line(self, a, b, real=pymupdf.Shape.draw_line):
+        kept.append(len(self.draw_cont))
+        return real(self, a, b)
+
+    monkeypatch.setattr(pymupdf.Shape, "draw_line", draw_line)
+    monkeypatch.setattr(pymupdf.Shape, "commit", commit)
+    in_parts = content()
+    assert len(commits) == 2  # the page is read through at each: once for lines, once for texts
+    # The text a line is added to stays short, whatever the number of lines.
+    assert len(kept) == 2000 + 3 * 1000 and max(kept) < 100 * dxf._AT_ONCE
+    monkeypatch.setattr(dxf, "_AT_ONCE", 10**9)
+    assert content() == in_parts

@@ -588,7 +588,12 @@ Built:
     `OPENING_NOT_ON_FACE` (an opening with a room on one side only, on no external face, where an
     external item measures one and its band is not `none`; one a level and type) and
     `FINISH_LEFT_OUT` (a room without a finish that most rooms of its level, or of its name, have;
-    a dado by name only, no skirting asked of a room with a dado); `tests/test_silent_gaps.py`.
+    a dado by name only, no skirting asked of a room with a dado); `tests/test_silent_gaps.py`;
+  - `takeoff/doubts.py:bar_doubts`: the bars of a member take the review notes of the member
+    (footing, column, frame beam, slab), of its type and of the level whose height it takes, on
+    the bar bending schedule (`takeoff/bbs.py`) and on the steel items weighing them, whether
+    their lengths are typed or `from_member`; `REVIEW_NOTES_OPEN` counts types, beams, slabs and
+    bar groups too.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

@@ -385,7 +385,10 @@ The banner at the top lists what is still missing.
 - **Structure**: review **Footing types (schedule)**, **Footings** (`excavation_depth_mm`),
   **Column types (schedule)**, **Columns**, **Frame beams**, **Slabs**, **Staircases** (with
   flights and landings), **Extra-height formwork areas** and **Lintels**. Clear a row's
-  **Review note** once you verify a schedule-vs-drawing conflict. Use **Repeat columns to levels…**
+  **Review note** once you verify a schedule-vs-drawing conflict: while a footing or column type,
+  a footing, column, beam or slab has one, the lines of its concrete and formwork, its bars on the
+  bar bending schedule and the steel items weighing them stay `NEEDS_REVIEW` (their quantities do
+  not change). Use **Repeat columns to levels…**
   to copy columns from a lower storey explicitly onto upper storeys. Use ◎ on any row to jump
   to the drawing overlay and schedule row.
 - **Reinforcement**: the bar groups of each member, as the bar bending schedule measures them.

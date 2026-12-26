@@ -7,7 +7,9 @@ line). The quantity never changes: a doubt is about what to check, not about the
 it is applied after identical lines are merged.
 
 Footing and column types, frame beams, slabs and bar groups do the same in their own
-calculators; footings and columns (a mark read by AI) are done here, and the bars cut to them.
+calculators; footings and columns (a mark read by AI) are done here. The bars of a member rest on
+the same doubts as its concrete (``bar_doubts``): the bar bending schedule marks its lines with
+them, and the steel items weighing those bars get them here.
 """
 
 from __future__ import annotations
@@ -64,25 +66,47 @@ def _noted_entries(ctx: Context) -> dict[str, list[str]]:
     for column in model.columns:
         if column.review_note:
             out.setdefault(column.id, []).append(f"{column.id}: {column.review_note}")
-    members = {m.id: m.review_note for m in (*model.footings, *model.columns) if m.review_note}
-    for group in model.bar_groups:
-        note = members.get(group.member or "")
-        if note:
-            out.setdefault(group.id, []).append(f"{group.member}: {note}")
+    for group_id, notes in bar_doubts(ctx).items():
+        out.setdefault(group_id, []).extend(notes)
     for op in model.openings:
         if op.review_note:
             out.setdefault(op.id, []).append(f"{op.id}: {op.review_note}")
         otype = ctx.types.get(op.type)
         if otype is not None and otype.review_note:
             out.setdefault(op.id, []).append(f"Type {op.type}: {otype.review_note}")
-    # Bars cut to a column whose height is its level's: their weight rests on that height too.
-    columns = {c.id: c for c in model.columns if c.height_mm is None}
+    return out
+
+
+def bar_doubts(ctx: Context) -> dict[str, list[str]]:
+    """Bar group id -> the notes its bars rest on besides its own: its member's (the mark, the
+    size of a beam or slab, how many there are), the member's type's (its size), and the level's
+    whose height a column without its own takes."""
+    model = ctx.model
+    members: dict[str, list[str]] = {}
+
+    def note(member_id: str, what: str, text: str | None) -> None:
+        if text:
+            members.setdefault(member_id, []).append(f"{what}: {text}")
+
+    for entry in (*model.footings, *model.columns, *model.frame_beams, *model.slabs):
+        note(entry.id, entry.id, entry.review_note)
+    for footing in model.footings:
+        ftype = ctx.footing_types.get(footing.type)
+        note(footing.id, f"Type {footing.type}", ftype.review_note if ftype else None)
+    for column in model.columns:
+        ctype = ctx.column_types.get(column.type)
+        note(column.id, f"Type {column.type}", ctype.review_note if ctype else None)
+    by_level = {c.id: c.level for c in model.columns if c.height_mm is None}
+    out: dict[str, list[str]] = {}
     for group in model.bar_groups:
-        column = columns.get(group.member or "")
-        if column is not None and group.from_member is not None:
-            note = ctx.levels[column.level].review_note
-            if note:
-                out.setdefault(group.id, []).append(f"Level {column.level}: {note}")
+        notes = list(members.get(group.member or "", []))
+        level = by_level.get(group.member or "")
+        if level is not None and group.from_member is not None:
+            height = ctx.levels[level].review_note
+            if height:
+                notes.append(f"Level {level}: {height}")
+        if notes:
+            out[group.id] = notes
     return out
 
 
@@ -98,6 +122,11 @@ def noted(ctx: Context) -> dict[str, list[str]]:
         "external face": [f.id for f in model.external_faces if f.review_note],
         "footing": [f.id for f in model.footings if f.review_note],
         "column": [c.id for c in model.columns if c.review_note],
+        "footing type": [t.tag for t in model.footing_types if t.review_note],
+        "column type": [t.tag for t in model.column_types if t.review_note],
+        "beam": [b.id for b in model.frame_beams if b.review_note],
+        "slab": [s.id for s in model.slabs if s.review_note],
+        "bar group": [g.id for g in model.bar_groups if g.review_note],
         "BOQ item": [f"boq:{i.code}" for i in model.boq_items if i.review_note],
     }
     return {kind: ids for kind, ids in kinds.items() if ids}

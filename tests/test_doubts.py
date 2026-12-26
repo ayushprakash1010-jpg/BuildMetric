@@ -152,6 +152,100 @@ def test_bars_cut_to_a_columns_storey_height_take_the_levels_note():
     assert line.status == Status.CALCULATED
 
 
+def _bars(gid, member, mark="main"):
+    return {
+        "id": gid,
+        "level": "GF",
+        "member": member,
+        "mark": mark,
+        "dia_mm": 12,
+        "shape": "straight",
+        "segments": {"a": 2000},
+        "per_member": 5,
+        "laps": 0,
+    }
+
+
+def _frame(**notes):
+    """A footing, a column, a beam and a slab, each with one group of 5 bars of 2 m."""
+
+    def noted(key):
+        return {"review_note": notes[key]} if key in notes else {}
+
+    return make_model(
+        levels=[level(storey_height_mm=3000)],
+        footing_types=[
+            {"tag": "F", "length_mm": 1500, "breadth_mm": 1500, "depth_mm": 300, **noted("F")}
+        ],
+        footings=[{"id": "F1", "level": "GF", "type": "F", **noted("F1")}],
+        column_types=[{"tag": "C", "width_mm": 300, "depth_mm": 450, **noted("C")}],
+        columns=[{"id": "C1", "type": "C", "level": "GF", **noted("C1")}],
+        frame_beams=[
+            {
+                "id": "B1",
+                "level": "GF",
+                "description": "Beam",
+                "width_mm": 230,
+                "depth_mm": 450,
+                "length_mm": 4000,
+                **noted("B1"),
+            }
+        ],
+        slabs=[
+            {
+                "id": "S1",
+                "level": "GF",
+                "description": "Slab",
+                "length_mm": 4000,
+                "breadth_mm": 3000,
+                "thickness_mm": 120,
+                **noted("S1"),
+            }
+        ],
+        bar_groups=[_bars(f"G-{m}", m) for m in ("F1", "C1", "B1", "S1")],
+        items=[item("9", "reinforcement", "Kg")],
+    )
+
+
+@pytest.mark.parametrize(
+    ("key", "member", "note"),
+    [
+        ("F", "F1", f"Type F: {NOTE}"),
+        ("F1", "F1", f"F1: {NOTE}"),
+        ("C", "C1", f"Type C: {NOTE}"),
+        ("C1", "C1", f"C1: {NOTE}"),
+        ("B1", "B1", f"B1: {NOTE}"),
+        ("S1", "S1", f"S1: {NOTE}"),
+    ],
+)
+def test_a_note_on_a_member_or_its_type_reaches_its_bars_and_the_steel(key, member, note):
+    result, plain = takeoff(_frame(**{key: NOTE})), takeoff(_frame())
+    by_group = {ln.group: ln for ln in result.bbs.lines}
+    assert by_group[f"G-{member}"].status == Status.NEEDS_REVIEW
+    assert by_group[f"G-{member}"].notes == [note]
+    others = [ln for gid, ln in by_group.items() if gid != f"G-{member}"]
+    assert len(others) == 3
+    assert {ln.status for ln in others} == {Status.CALCULATED}
+    (line,) = item_result(result, "9").lines
+    assert line.status == Status.NEEDS_REVIEW and note in line.notes
+    # The weight stays: 4 groups x 5 bars x 2 m = 40 m; 40 x 0.888 = 35.52 kg.
+    assert line.quantity == item_result(plain, "9").lines[0].quantity == Decimal("35.52")
+    assert item_result(plain, "9").lines[0].status == Status.CALCULATED
+    (issue,) = [i for i in result.issues if i.code == "REVIEW_NOTES_OPEN"]
+    assert issue.entities == [key]
+
+
+def test_a_bar_groups_own_note_is_said_once_and_listed():
+    model = _frame(B1=NOTE)
+    group = model.bar_groups[2].model_copy(update={"review_note": "Laps?"})
+    model = model.model_copy(update={"bar_groups": [group]})
+    result = takeoff(model)
+    (bars,) = result.bbs.lines
+    assert bars.notes == ["Laps?", f"B1: {NOTE}"]
+    (issue,) = [i for i in result.issues if i.code == "REVIEW_NOTES_OPEN"]
+    assert issue.entities == ["B1", "G-B1"]
+
+
 def test_clearing_a_note_keeps_verifications_and_a_verified_line_stays_verified():
     noted_result, plain = takeoff(_model(R1=NOTE)), takeoff(_model())
     for a, b in zip(noted_result.items, plain.items, strict=True):

@@ -38,6 +38,7 @@ from buildmetric.model.enums import Severity, Status, worst_status
 from buildmetric.model.results import BarSchedule, BbsLine, DiameterTotal, Issue
 from buildmetric.rules.ruleset import BbsRules
 from buildmetric.takeoff.context import Context
+from buildmetric.takeoff.doubts import bar_doubts
 from buildmetric.units import MM_PER_M, round_count, round_half_up, round_step
 
 _MEMBER_KINDS = {
@@ -59,10 +60,12 @@ def bar_schedule(ctx: Context) -> tuple[BarSchedule, list[Issue]]:
         e.id: (_MEMBER_KINDS[key], e) for key in BAR_MEMBER_KEYS for e in getattr(ctx.model, key)
     }
     lines = []
+    doubts = bar_doubts(ctx)
     for group in _ordered(ctx):
         line = _line(group, rules, members, ctx)
-        if group.review_note:
-            line.notes.append(group.review_note)
+        notes = [*([group.review_note] if group.review_note else []), *doubts.get(group.id, [])]
+        if notes:
+            line.notes += notes
             if line.status == Status.CALCULATED:
                 line.status = Status.NEEDS_REVIEW
         lines.append(line)

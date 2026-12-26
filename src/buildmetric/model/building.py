@@ -8,7 +8,7 @@ All lengths are integer millimetres.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, NamedTuple
 
 from pydantic import (
     BaseModel,
@@ -1113,199 +1113,234 @@ class ProjectModel(_Strict):
 
     @model_validator(mode="after")
     def _check_references(self) -> ProjectModel:
-        problems: list[str] = []
-        _require_unique(problems, "level id", [lv.id for lv in self.levels])
-        _require_unique(problems, "room id", [r.id for r in self.rooms])
-        _require_unique(problems, "opening id", [o.id for o in self.openings])
-        _require_unique(problems, "wall id", [w.id for w in self.walls])
-        _require_unique(problems, "beam id", [b.id for b in self.beams])
-        _require_unique(problems, "external face id", [f.id for f in self.external_faces])
-        _require_unique(problems, "opening type tag", [t.tag for t in self.opening_types])
-        _require_unique(problems, "BOQ code", [i.code for i in self.boq_items])
-        _require_unique(problems, "footing type tag", [t.tag for t in self.footing_types])
-        _require_unique(problems, "footing id", [f.id for f in self.footings])
-        _require_unique(problems, "column type tag", [t.tag for t in self.column_types])
-        _require_unique(
-            problems,
-            "frame element id",
-            [
-                e.id
-                for e in [
-                    *self.columns,
-                    *self.frame_beams,
-                    *self.slabs,
-                    *self.staircases,
-                    *self.extra_height_areas,
-                ]
-            ],
-        )
-
-        level_ids = {lv.id for lv in self.levels}
-        rooms = {r.id: r for r in self.rooms}
-        walls = {w.id: w for w in self.walls}
-
-        for room in self.rooms:
-            if room.level not in level_ids:
-                problems.append(f"room {room.id}: unknown level '{room.level}'")
-            cut = sum(c.length_mm * c.breadth_mm * c.count for c in room.cutouts)
-            if cut and cut >= room.length_mm * room.breadth_mm:
-                problems.append(f"room {room.id}: the cut-outs are as large as the room itself")
-            for c in room.cutouts:
-                cut_sides = sorted((c.length_mm, c.breadth_mm))
-                room_sides = sorted((room.length_mm, room.breadth_mm))
-                if any(a > b for a, b in zip(cut_sides, room_sides, strict=True)):
-                    problems.append(
-                        f"room {room.id}: cut-out {c.length_mm} x {c.breadth_mm} does not fit "
-                        f"in {room.length_mm} x {room.breadth_mm}"
-                    )
-            for key in sorted(set(room.finishes) | set(room.extra_lines)):
-                if key not in ROOM_CALCULATORS:
-                    problems.append(
-                        f"room {room.id}: '{key}' is not a room calculator "
-                        f"(expected one of: {', '.join(ROOM_CALCULATORS)})"
-                    )
-        for wall in self.walls:
-            if wall.level not in level_ids:
-                problems.append(f"wall {wall.id}: unknown level '{wall.level}'")
-        for op in self.openings:
-            if op.level not in level_ids:
-                problems.append(f"opening {op.id}: unknown level '{op.level}'")
-            if len(set(op.spaces)) != len(op.spaces):
-                # Both sides in one room group: a door between two of its rooms.
-                twin = rooms.get(op.spaces[0])
-                if twin is None or twin.count < 2:
-                    problems.append(
-                        f"opening {op.id}: the same space is listed twice; that is allowed only "
-                        "for a door between two rooms of one group (a room count of 2 or more)"
-                    )
-            for space_id in op.spaces:
-                room = rooms.get(space_id)
-                if room is None:
-                    problems.append(f"opening {op.id}: unknown space '{space_id}'")
-                elif room.level != op.level:
-                    problems.append(
-                        f"opening {op.id}: space '{space_id}' is on level {room.level}, "
-                        f"the opening is on {op.level}"
-                    )
-            if op.wall is not None:
-                wall = walls.get(op.wall)
-                if wall is None:
-                    problems.append(f"opening {op.id}: unknown wall '{op.wall}'")
-                elif wall.level != op.level:
-                    problems.append(
-                        f"opening {op.id}: wall '{op.wall}' is on level {wall.level}, "
-                        f"the opening is on {op.level}"
-                    )
-        for what, entries in (
-            ("footing", self.footings),
-            ("column", self.columns),
-            ("frame beam", self.frame_beams),
-            ("slab", self.slabs),
-            ("staircase", self.staircases),
-            ("extra-height area", self.extra_height_areas),
-            ("bar group", self.bar_groups),
-        ):
-            for entry in entries:
-                if entry.level not in level_ids:
-                    problems.append(f"{what} {entry.id}: unknown level '{entry.level}'")
-        _require_unique(problems, "bar group id", [g.id for g in self.bar_groups])
-        members = {e.id for key in BAR_MEMBER_KEYS for e in getattr(self, key)}
-        for group in self.bar_groups:
-            if group.member is not None and group.member not in members:
-                problems.append(
-                    f"bar group {group.id}: unknown member '{group.member}' (a footing, column, "
-                    "frame beam, slab or staircase id)"
-                )
-        for beam in self.beams:
-            if beam.room not in rooms:
-                problems.append(f"beam {beam.id}: unknown room '{beam.room}'")
-        openings = {o.id: o for o in self.openings}
-        for face in self.external_faces:
-            if face.level not in level_ids:
-                problems.append(f"external face {face.id}: unknown level '{face.level}'")
-            step_ops = [op_id for step in face.steps for op_id in step.openings]
-            _require_unique(
-                problems,
-                f"opening in external face {face.id}",
-                [*face.openings, *step_ops],
-            )
-            for op_id in (*face.openings, *step_ops):
-                op = openings.get(op_id)
-                if op is None:
-                    problems.append(f"external face {face.id}: unknown opening '{op_id}'")
-                elif op.level != face.level:
-                    problems.append(
-                        f"external face {face.id}: opening '{op_id}' is on level {op.level}, "
-                        f"the face is on {face.level}"
-                    )
-        items = {i.code: i for i in self.boq_items}
-        for item in self.boq_items:
-            for line in item.extra_lines:
-                if line.level not in level_ids:
-                    problems.append(f"BOQ item {item.code}: unknown level '{line.level}'")
-            for level_id in item.levels or []:
-                if level_id not in level_ids:
-                    problems.append(
-                        f"BOQ item {item.code}: 'levels' names unknown level '{level_id}'"
-                    )
-            for line in item.derived:
-                if line.level not in level_ids:
-                    problems.append(f"BOQ item {item.code}: unknown level '{line.level}'")
-                source = items.get(line.from_item)
-                if source is None:
-                    problems.append(
-                        f"BOQ item {item.code}: derived line '{line.description}' is from "
-                        f"unknown item '{line.from_item}'"
-                    )
-                elif source.code == item.code:
-                    problems.append(
-                        f"BOQ item {item.code}: derived line '{line.description}' is from the "
-                        "item itself"
-                    )
-                elif line.thickness_mm is None and source.unit != item.unit:
-                    change = (source.unit, item.unit) in DERIVED_UNIT_CHANGES
-                    problems.append(
-                        f"BOQ item {item.code}: derived line '{line.description}' is from item "
-                        f"{source.code} in {source.unit.value}, not {item.unit.value}"
-                        + (" (give its thickness_mm to turn one into the other)" if change else "")
-                    )
-                elif line.thickness_mm is not None and (
-                    (source.unit, item.unit) not in DERIVED_UNIT_CHANGES
-                ):
-                    problems.append(
-                        f"BOQ item {item.code}: derived line '{line.description}' has a "
-                        f"thickness_mm, which turns only Sqm into Cum or Rmt into Sqm; item "
-                        f"{source.code} is in {source.unit.value} and this item in "
-                        f"{item.unit.value}"
-                    )
-            if item.same_as is not None:
-                source = items.get(item.same_as)
-                if source is None:
-                    problems.append(
-                        f"BOQ item {item.code}: same_as names unknown item '{item.same_as}'"
-                    )
-                elif source.code == item.code:
-                    problems.append(f"BOQ item {item.code}: same_as names the item itself")
-                elif source.unit != item.unit:
-                    problems.append(
-                        f"BOQ item {item.code}: same_as item {source.code} is in "
-                        f"{source.unit.value}, not {item.unit.value}"
-                    )
-                elif any(p.calculator == "reinforcement" for p in source.parts()):
-                    problems.append(
-                        f"BOQ item {item.code}: same_as item {source.code} weighs reinforcement, "
-                        "which is billed once (by the bar bending schedule's diameters)"
-                    )
-        cycle = _derivation_cycle(self.boq_items)
-        if cycle:
-            problems.append(
-                "BOQ items derive from one another (or measure as one another) in a circle: "
-                + " -> ".join(cycle)
-            )
-
+        problems = reference_problems(self)
         if problems:
-            raise ValueError("invalid building model:\n  - " + "\n  - ".join(problems))
+            lines = [p.message for p in problems]
+            raise ValueError("invalid building model:\n  - " + "\n  - ".join(lines))
         return self
+
+
+class Reference(NamedTuple):
+    """An entry that does not fit the other entries of its model: names one that is not there,
+    or has an id used twice. ``field`` says what of it, ``value`` what it names (for "unique",
+    the ids used twice; for "circle", the items on the way round)."""
+
+    key: str
+    #: The entry's id, tag or code; None when several share one (``field`` "unique").
+    id: str | None
+    field: str
+    value: tuple[str, ...]
+    #: Whose problem it is, in words ("room R1"), and what it is.
+    who: str
+    text: str
+
+    @property
+    def message(self) -> str:
+        return f"{self.who}: {self.text}" if self.who else self.text
+
+
+#: Lists of the model whose ids are one namespace: a bar group's member is named by its id alone.
+FRAME_KEYS = ("columns", "frame_beams", "slabs", "staircases", "extra_height_areas")
+
+
+def reference_problems(model: ProjectModel) -> list[Reference]:
+    """What does not fit between the entries of a model, each of them valid on its own."""
+    problems: list[Reference] = []
+
+    def wrong(key: str, eid: str, field: str, value: str, who: str, text: str) -> None:
+        problems.append(Reference(key, eid, field, (value,), who, text))
+
+    def unique(what: str, key: str, values: list[str]) -> None:
+        if twice := _twice(values):
+            text = f"duplicate {what}: {', '.join(twice)}"
+            problems.append(Reference(key, None, "unique", tuple(twice), "", text))
+
+    unique("level id", "levels", [lv.id for lv in model.levels])
+    unique("room id", "rooms", [r.id for r in model.rooms])
+    unique("opening id", "openings", [o.id for o in model.openings])
+    unique("wall id", "walls", [w.id for w in model.walls])
+    unique("beam id", "beams", [b.id for b in model.beams])
+    unique("external face id", "external_faces", [f.id for f in model.external_faces])
+    unique("opening type tag", "opening_types", [t.tag for t in model.opening_types])
+    unique("BOQ code", "boq_items", [i.code for i in model.boq_items])
+    unique("footing type tag", "footing_types", [t.tag for t in model.footing_types])
+    unique("footing id", "footings", [f.id for f in model.footings])
+    unique("column type tag", "column_types", [t.tag for t in model.column_types])
+    unique("frame element id", "columns", [e.id for key in FRAME_KEYS for e in getattr(model, key)])
+
+    level_ids = {lv.id for lv in model.levels}
+    rooms = {r.id: r for r in model.rooms}
+    walls = {w.id: w for w in model.walls}
+
+    def on_a_level(key: str, what: str, entry: Any) -> None:
+        if entry.level not in level_ids:
+            text = f"unknown level '{entry.level}'"
+            wrong(key, entry.id, "level", entry.level, f"{what} {entry.id}", text)
+
+    for room in model.rooms:
+        who = f"room {room.id}"
+        on_a_level("rooms", "room", room)
+        cut = sum(c.length_mm * c.breadth_mm * c.count for c in room.cutouts)
+        if cut and cut >= room.length_mm * room.breadth_mm:
+            text = "the cut-outs are as large as the room itself"
+            wrong("rooms", room.id, "cutouts", "", who, text)
+        for c in room.cutouts:
+            cut_sides = sorted((c.length_mm, c.breadth_mm))
+            room_sides = sorted((room.length_mm, room.breadth_mm))
+            if any(a > b for a, b in zip(cut_sides, room_sides, strict=True)):
+                text = (
+                    f"cut-out {c.length_mm} x {c.breadth_mm} does not fit in "
+                    f"{room.length_mm} x {room.breadth_mm}"
+                )
+                wrong("rooms", room.id, "cutouts", "", who, text)
+        for key in sorted(set(room.finishes) | set(room.extra_lines)):
+            if key not in ROOM_CALCULATORS:
+                text = (
+                    f"'{key}' is not a room calculator "
+                    f"(expected one of: {', '.join(ROOM_CALCULATORS)})"
+                )
+                wrong("rooms", room.id, "finishes", key, who, text)
+    for wall in model.walls:
+        on_a_level("walls", "wall", wall)
+    for op in model.openings:
+        who = f"opening {op.id}"
+        on_a_level("openings", "opening", op)
+        if len(set(op.spaces)) != len(op.spaces):
+            # Both sides in one room group: a door between two of its rooms.
+            twin = rooms.get(op.spaces[0])
+            if twin is None or twin.count < 2:
+                text = (
+                    "the same space is listed twice; that is allowed only for a door between "
+                    "two rooms of one group (a room count of 2 or more)"
+                )
+                wrong("openings", op.id, "spaces_twice", op.spaces[0], who, text)
+        for space_id in op.spaces:
+            room = rooms.get(space_id)
+            if room is None:
+                wrong("openings", op.id, "spaces", space_id, who, f"unknown space '{space_id}'")
+            elif room.level != op.level:
+                text = f"space '{space_id}' is on level {room.level}, the opening is on {op.level}"
+                wrong("openings", op.id, "spaces", space_id, who, text)
+        if op.wall is not None:
+            wall = walls.get(op.wall)
+            if wall is None:
+                wrong("openings", op.id, "wall", op.wall, who, f"unknown wall '{op.wall}'")
+            elif wall.level != op.level:
+                text = f"wall '{op.wall}' is on level {wall.level}, the opening is on {op.level}"
+                wrong("openings", op.id, "wall", op.wall, who, text)
+    for what, key in (
+        ("footing", "footings"),
+        ("column", "columns"),
+        ("frame beam", "frame_beams"),
+        ("slab", "slabs"),
+        ("staircase", "staircases"),
+        ("extra-height area", "extra_height_areas"),
+        ("bar group", "bar_groups"),
+    ):
+        for entry in getattr(model, key):
+            on_a_level(key, what, entry)
+    unique("bar group id", "bar_groups", [g.id for g in model.bar_groups])
+    members = {e.id for key in BAR_MEMBER_KEYS for e in getattr(model, key)}
+    for group in model.bar_groups:
+        if group.member is not None and group.member not in members:
+            text = (
+                f"unknown member '{group.member}' (a footing, column, frame beam, slab or "
+                "staircase id)"
+            )
+            wrong("bar_groups", group.id, "member", group.member, f"bar group {group.id}", text)
+    for beam in model.beams:
+        if beam.room not in rooms:
+            text = f"unknown room '{beam.room}'"
+            wrong("beams", beam.id, "room", beam.room, f"beam {beam.id}", text)
+    openings = {o.id: o for o in model.openings}
+    for face in model.external_faces:
+        who = f"external face {face.id}"
+        on_a_level("external_faces", "external face", face)
+        named = [*face.openings, *(op_id for step in face.steps for op_id in step.openings)]
+        if twice := _twice(named):
+            text = f"duplicate opening in external face {face.id}: {', '.join(twice)}"
+            problems.append(
+                Reference("external_faces", face.id, "openings_twice", tuple(twice), "", text)
+            )
+        for op_id in named:
+            op = openings.get(op_id)
+            if op is None:
+                text = f"unknown opening '{op_id}'"
+                wrong("external_faces", face.id, "openings", op_id, who, text)
+            elif op.level != face.level:
+                text = f"opening '{op_id}' is on level {op.level}, the face is on {face.level}"
+                wrong("external_faces", face.id, "openings", op_id, who, text)
+    problems += _item_problems(model.boq_items, level_ids)
+    return problems
+
+
+def _item_problems(boq_items: list[BoqItem], level_ids: set[str]) -> list[Reference]:
+    """What does not fit between the BOQ items, and between them and the levels. Of a line,
+    ``value`` is its place in the item's list."""
+    problems: list[Reference] = []
+    items = {i.code: i for i in boq_items}
+    for item in boq_items:
+
+        def wrong(field: str, value: object, text: str, code: str = item.code) -> None:
+            who = f"BOQ item {code}"
+            problems.append(Reference("boq_items", code, field, (str(value),), who, text))
+
+        for n, line in enumerate(item.extra_lines):
+            if line.level not in level_ids:
+                wrong("extra_lines", n, f"unknown level '{line.level}'")
+        for level_id in item.levels or []:
+            if level_id not in level_ids:
+                wrong("levels", level_id, f"'levels' names unknown level '{level_id}'")
+        for n, line in enumerate(item.derived):
+            if line.level not in level_ids:
+                wrong("derived", n, f"unknown level '{line.level}'")
+            source = items.get(line.from_item)
+            if source is None:
+                text = f"derived line '{line.description}' is from unknown item '{line.from_item}'"
+                wrong("derived", n, text)
+            elif source.code == item.code:
+                wrong("derived", n, f"derived line '{line.description}' is from the item itself")
+            elif line.thickness_mm is None and source.unit != item.unit:
+                change = (source.unit, item.unit) in DERIVED_UNIT_CHANGES
+                text = (
+                    f"derived line '{line.description}' is from item {source.code} in "
+                    f"{source.unit.value}, not {item.unit.value}"
+                    + (" (give its thickness_mm to turn one into the other)" if change else "")
+                )
+                wrong("derived", n, text)
+            elif line.thickness_mm is not None and (
+                (source.unit, item.unit) not in DERIVED_UNIT_CHANGES
+            ):
+                text = (
+                    f"derived line '{line.description}' has a thickness_mm, which turns only Sqm "
+                    f"into Cum or Rmt into Sqm; item {source.code} is in {source.unit.value} and "
+                    f"this item in {item.unit.value}"
+                )
+                wrong("derived", n, text)
+        if item.same_as is not None:
+            source = items.get(item.same_as)
+            if source is None:
+                wrong("same_as", item.same_as, f"same_as names unknown item '{item.same_as}'")
+            elif source.code == item.code:
+                wrong("same_as", item.same_as, "same_as names the item itself")
+            elif source.unit != item.unit:
+                text = (
+                    f"same_as item {source.code} is in {source.unit.value}, not {item.unit.value}"
+                )
+                wrong("same_as", item.same_as, text)
+            elif any(p.calculator == "reinforcement" for p in source.parts()):
+                text = (
+                    f"same_as item {source.code} weighs reinforcement, which is billed once (by "
+                    "the bar bending schedule's diameters)"
+                )
+                wrong("same_as", item.same_as, text)
+    if cycle := _derivation_cycle(boq_items):
+        text = (
+            "BOQ items derive from one another (or measure as one another) in a circle: "
+            + " -> ".join(cycle)
+        )
+        problems.append(Reference("boq_items", None, "circle", tuple(cycle), "", text))
+    return problems
 
 
 def _derivation_cycle(items: list[BoqItem]) -> list[str]:
@@ -1345,12 +1380,12 @@ def item_sources(item: BoqItem) -> list[str]:
     ]
 
 
-def _require_unique(problems: list[str], what: str, values: list[str]) -> None:
+def _twice(values: list[str]) -> list[str]:
+    """The values there more than once, in the order they come again."""
     seen: set[str] = set()
-    duplicates: list[str] = []
+    twice: list[str] = []
     for value in values:
-        if value in seen and value not in duplicates:
-            duplicates.append(value)
+        if value in seen and value not in twice:
+            twice.append(value)
         seen.add(value)
-    if duplicates:
-        problems.append(f"duplicate {what}: {', '.join(duplicates)}")
+    return twice

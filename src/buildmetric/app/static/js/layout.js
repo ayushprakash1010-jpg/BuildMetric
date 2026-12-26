@@ -147,7 +147,7 @@ export function renderProblems() {
       h(
         "details",
         {},
-        h("summary", {}, `${problems.length} problem(s) to fix before the takeoff can run`),
+        h("summary", {}, `${problems.length} thing(s) not finished in the model: the takeoff measures the rest, and says what it leaves out`),
         h("ul", {}, problems.map((p) => h("li", {}, p))),
       ),
     );
@@ -203,7 +203,7 @@ export function renderProjectGuide() {
     text = `Next: Assign finishes to ${bare.length} room(s) that have none`;
     targets = [["prepare", "Open Prepare (AI)"], ["rooms", "Open Rooms"]];
   } else if ((state.problems || []).length) {
-    text = `Next: Fix ${state.problems.length} problem(s) above so Takeoff can run`;
+    text = `Next: Finish the ${state.problems.length} thing(s) listed above (the takeoff leaves them out until then)`;
     targets = [["check", "Open Check"], ["takeoff", "Open Takeoff"]];
   } else if (unmapped) {
     text = `Next: Choose a calculator for ${unmapped} of ${boq.length} BOQ item(s) not measured yet (the takeoff measures the others)`;

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from buildmetric.model.building import BoqItem, ProjectModel
 from buildmetric.model.enums import LineForm, OpeningKind, Severity, Status, Unit
 from buildmetric.model.estimate import Charge, Estimate
+from buildmetric.model.unfinished import Unfinished
 from buildmetric.rules.ruleset import AmountRules, RuleSet
 
 
@@ -257,6 +258,8 @@ class TakeoffResult(BaseModel):
     bbs: BarSchedule | None = None
     #: The steel abstract (None without a weighed schedule or without steel items).
     steel: SteelAbstract | None = None
+    #: The rows not finished, which the takeoff leaves out (each has an issue).
+    unfinished: list[Unfinished] = Field(default_factory=list)
     input_sha256: str | None = None
 
     def all_lines(self) -> Iterator[MeasurementLine]:

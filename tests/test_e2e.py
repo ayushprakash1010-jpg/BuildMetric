@@ -1035,7 +1035,7 @@ def test_estimate_journey(server, browser, tmp_path):
     labelled(blocks, "Block id").locator("input").fill("C")
     blocks.get_by_role("button", name="Add block").click()
     saved()
-    blocks.locator("tbody tr").nth(2).get_by_text("problem(s)").wait_for()
+    blocks.locator("tbody tr").nth(2).get_by_text("not finished").wait_for()
     page.locator("#estimate-tabs a[data-tab=abstract]").click()
     stopped = panel("The estimate cannot run yet")
     stopped.get_by_text("block(s) C cannot be measured yet").wait_for(timeout=60000)
@@ -3725,6 +3725,37 @@ def test_a_tender_is_imported_and_measured_a_few_items_at_a_time(server, browser
         page.get_by_role("button", name="Export Excel…").click()
         page.get_by_text("59 BOQ item(s) are not measured").first.wait_for(timeout=30000)
         assert page.get_by_role("heading", name="Ready to issue", exact=True).count() == 0
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_a_blank_wall_row_does_not_stop_the_takeoff(server, browser):
+    """Finding 8: Add wall, then the Takeoff tab: the rooms and the walls entered are measured,
+    and the blank row is named where it is missing, with a jump to it."""
+    from tests.helpers import item, wall
+
+    walls = {"walls": [wall("W1", 4000, 230)]}
+    brickwork = item("3", "brickwork", unit="Cum", material="brick")
+    model = _office_model(**walls, items=[brickwork]).model_dump(mode="json")
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E unfinished"})["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model)
+    page, errors = _watched_page(browser)
+    try:
+        page.goto(f"{server}/#/p/{pid}/walls")
+        page.get_by_role("button", name="Add wall", exact=True).click()
+        page.locator("#problems summary").get_by_text("not finished in the model").wait_for()
+        open_tab(page, "takeoff")
+        # Flooring 1 x 3.600 x 3.200 = 11.520; W1 4.000 x 0.230 x 2.800 = 2.576, W2 left out.
+        page.locator("tr[data-item='1'] td.total", has_text="11.520").wait_for(timeout=30000)
+        walls_row = page.locator("tr[data-item='3']")
+        walls_row.locator("td.total", has_text="2.576").wait_for()
+        assert "MISSING INFO" in walls_row.inner_text()
+        issue = page.locator("ul.issues li, table tr", has_text="ROW_NOT_FINISHED").first
+        assert "W2" in issue.inner_text() and "left out of the takeoff" in issue.inner_text()
+        issue.get_by_role("button").first.click()
+        page.wait_for_function("() => location.hash.endsWith('/walls')")
+        page.locator("tr.focus input").first.wait_for()
         assert errors == []
     finally:
         page.close()

@@ -17,6 +17,7 @@ from buildmetric.model.building import (
 )
 from buildmetric.model.enums import Severity, Unit
 from buildmetric.model.results import BarSchedule, BbsLine, Issue, SteelAbstract
+from buildmetric.model.unfinished import NO_TAG
 from buildmetric.rules.ruleset import BbsRules
 from buildmetric.takeoff.context import Context
 from buildmetric.takeoff.doubts import noted
@@ -50,7 +51,13 @@ def check_model(ctx: Context) -> list[Issue]:
             )
         )
 
-    pending = [item.code for item in model.boq_items if item.calculator == "not_measured"]
+    # Those with something wrong about them have an issue of their own (ROW_NOT_FINISHED).
+    unfinished = {u.item for u in ctx.partial.unfinished if not u.line}
+    pending = [
+        item.code
+        for item in model.boq_items
+        if item.calculator == "not_measured" and item.code not in unfinished
+    ]
     if pending:
         shown = ", ".join(pending[:12]) + (f" and {len(pending) - 12} more" * (len(pending) > 12))
         issues.append(
@@ -81,7 +88,7 @@ def check_model(ctx: Context) -> list[Issue]:
     missing: dict[str, list[str]] = defaultdict(list)
     missing_count: dict[str, int] = defaultdict(int)
     for op in model.openings:
-        if op.type not in ctx.types:
+        if op.type not in ctx.types and op.type != NO_TAG:
             missing[op.type].append(op.id)
             missing_count[op.type] += op.count
     for tag, ids in missing.items():

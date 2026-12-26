@@ -621,7 +621,19 @@ Built:
     is known (`engine._known`), the workbook writes "Not measured" (never a formula giving 0), a
     sum adds the figures known and says it is incomplete. One ERROR issue names all of them
     (`ITEMS_NOT_MEASURED`), the readiness counts them; the AI is never offered this calculator;
-    `tests/test_not_measured.py`.
+    `tests/test_not_measured.py`;
+  - one unfinished row never stops the app's takeoff: `partial.py:measurable` checks each entry
+    alone, then against the others (`building.reference_problems`, structured; the strict
+    validation's messages are the same), and sets aside what is not finished (`Unfinished`; a
+    level keeps what is right, a BOQ item waits as `not_measured`, a line of an item is left out
+    alone, an opening without a type is measured as `NO_TAG`). `run_takeoff(partial=)`
+    (`takeoff/unfinished.py`) puts a MISSING_INFO line in every item that would measure the row
+    and one `ROW_NOT_FINISHED` ERROR for it; `Doubt`s make what it touches NEEDS_REVIEW
+    (`doubts.py`). Nothing is filled in or guessed. `app/measure.py:take_off` uses it, so every
+    route does; still refused: no level, no BOQ item, a key the model does not have, a list that
+    is none, another schema. The command line stays strict. A new list of the model needs a name
+    in `partial._NAMES` and its calculators in `takeoff/unfinished.py`; `tests/test_unfinished.py`
+    blanks every field of the examples and fails on a changed total that says CALCULATED.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

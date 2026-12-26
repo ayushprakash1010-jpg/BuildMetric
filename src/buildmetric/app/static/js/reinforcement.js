@@ -164,7 +164,7 @@ async function loadBbs() {
   let error = null;
   try {
     data = await api("POST", projectUrl("/bbs"));
-    // A model not complete yet: nothing computed, and the problems to fix.
+    // A model with nothing to measure (no level, no BOQ item): nothing computed, and why.
     if (data.problems.length) [data, error] = [null, { message: data.message, problems: data.problems }];
   } catch (e) {
     error = { message: e.message, problems: e.detail?.problems || [] };

@@ -26,6 +26,7 @@ from buildmetric.app.routes.common import (
 )
 from buildmetric.app.routes.context import Context, by
 from buildmetric.excel import write_workbook
+from buildmetric.model.building import BAR_MEMBER_KEYS
 from buildmetric.model.enums import Status
 from buildmetric.model.results import TakeoffResult
 from buildmetric.takeoff.changes import compare, freeze
@@ -228,6 +229,7 @@ def _summary(
 
 #: The issues the bar bending schedule and the steel abstract raise (takeoff/checks.py).
 _BBS_ISSUE_PREFIXES = ("BAR_", "MAT_", "STEEL_", "BBS_")
+_BAR_KEYS = ("bar_groups", *BAR_MEMBER_KEYS, "footing_types", "column_types")
 
 
 def _line_view(line: dict[str, Any], mark: str, verified: dict[str, Any]) -> dict[str, Any]:
@@ -240,10 +242,17 @@ def _line_view(line: dict[str, Any], mark: str, verified: dict[str, Any]) -> dic
 
 def _bbs_summary(result: TakeoffResult) -> dict[str, Any]:
     """The bar bending schedule as the engine computed it, for the Reinforcement tab: its
-    lines and totals, the steel abstract and the issues about bars. Nothing is computed here."""
+    lines and totals, the steel abstract and the issues about bars, the members and bar groups
+    left out because they are not finished among them. Nothing is computed here."""
+    left_out = {u.id for u in result.unfinished if u.key in _BAR_KEYS}
     dumped = result.model_dump(mode="json", include={"bbs", "steel", "issues"})
     return {
         "bbs": dumped["bbs"],
         "steel": dumped["steel"],
-        "issues": [i for i in dumped["issues"] if i["code"].startswith(_BBS_ISSUE_PREFIXES)],
+        "issues": [
+            i
+            for i in dumped["issues"]
+            if i["code"].startswith(_BBS_ISSUE_PREFIXES)
+            or (i["code"] == "ROW_NOT_FINISHED" and left_out.intersection(i["entities"]))
+        ],
     }

@@ -299,7 +299,17 @@ def _takeoff(out: Checked, measured: Measured, review: dict[str, Any]) -> None:
             )
     codes = {str(i.item.code) for i in result.items}
     level = {Severity.ERROR: "block", Severity.WARNING: "check", Severity.INFO: "info"}
+    # The rows not finished, in the order of their issues: each opens on its own tab, by its id
+    # or not (a row may have none yet).
+    rows = iter([u for u in result.unfinished if u.follows is None])
+    unfinished = 0
     for issue in result.issues:
+        tab = "project" if issue.code == "RULESET_UNCONFIRMED" else None
+        if issue.code == "ROW_NOT_FINISHED":
+            tab = _TABS.get(next(rows).key, "project")
+            unfinished += 1
+            if unfinished > MAX_PROBLEMS:
+                continue
         # An issue names a BOQ item as "boq:<code>": it is about that item (its lines open from
         # the finding), not about an entry of the model.
         about = [e for e in issue.entities if e.startswith("boq:") and e[4:] in codes]
@@ -309,8 +319,11 @@ def _takeoff(out: Checked, measured: Measured, review: dict[str, Any]) -> None:
             issue.message,
             targets=[e for e in issue.entities if e not in about][:50],
             items=list(dict.fromkeys(e[4:] for e in about)),
-            tab="project" if issue.code == "RULESET_UNCONFIRMED" else None,
+            tab=tab,
         )
+    if unfinished > MAX_PROBLEMS:
+        more = unfinished - MAX_PROBLEMS
+        out.add("block", "ROW_NOT_FINISHED", f"And {more} more row(s) not finished.", tab="takeoff")
     if unverified:
         out.add(
             "check",

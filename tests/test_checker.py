@@ -180,10 +180,20 @@ def test_an_incomplete_model_must_be_fixed_and_says_what_was_not_checked(good):
     good.put(model)
     view = good.check()
     assert view["ready"] is False
+    # Finding 8: the room is left out, and the rest of the model is still measured.
+    (row,) = of(view, "ROW_NOT_FINISHED")
+    assert row["severity"] == "block" and "left out" in row["text"] and "name" in row["text"]
+    assert row["targets"] == [room["id"]] and row["tab"] == "rooms"
+    (item,) = of(view, "LINES_MISSING_INFO")
+    assert item["severity"] == "block" and item["targets"] == [room["id"]]
+    assert not any("the takeoff cannot run" in x for x in view["not_checked"])
+    # Without a level there is nothing to measure on.
+    model["levels"] = []
+    good.put(model)
+    view = good.check()
     blocking = [f for f in view["findings"] if f["severity"] == "block"]
-    assert [f["code"] for f in blocking] == ["MODEL_INCOMPLETE"]
-    assert blocking[0]["text"].startswith(f"rooms[0] {room['id']} > name:")
-    assert blocking[0]["targets"] == [room["id"]] and blocking[0]["tab"] == "rooms"
+    assert {f["code"] for f in blocking} == {"MODEL_INCOMPLETE"}
+    assert any(f["text"].startswith("levels") and f["tab"] == "project" for f in blocking)
     assert any("the takeoff cannot run" in x for x in view["not_checked"])
     # A finding that must be fixed is not set aside.
     r = good.seen(blocking)
@@ -416,13 +426,21 @@ def test_preflight_is_the_check_before_issue_counted(good):
     assert pre["counts"]["MISSING_INFO"] >= 1
     assert any(b.startswith("Item 2: ") and "MISSING INFO" in b for b in pre["blocking"])
 
-    # An incomplete model: the same, with nothing measured.
+    # A row not finished: the rest is measured, and it is not ready.
     model["rooms"][0]["name"] = None
     good.put(model)
     pre = preflight()
     assert pre["ready"] is False and pre["issue_ready"] is False
+    assert pre["counts"]["lines"] > 0
+    assert any("is not finished, and is left out" in b for b in pre["blocking"])
+
+    # No level: the same, with nothing measured.
+    model["levels"] = []
+    good.put(model)
+    pre = preflight()
+    assert pre["ready"] is False and pre["issue_ready"] is False
     assert pre["counts"]["lines"] == 0 and pre["ruleset"] is None
-    assert any(b.startswith("rooms[0] ") for b in pre["blocking"])
+    assert any(b.startswith("levels") for b in pre["blocking"])
 
 
 def test_a_takeoff_issue_about_items_names_them_for_the_jump_to_their_lines(good):

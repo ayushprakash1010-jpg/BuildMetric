@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from buildmetric.model.building import (
     Beam,
@@ -22,6 +22,7 @@ from buildmetric.model.building import (
     Wall,
 )
 from buildmetric.model.results import BarSchedule
+from buildmetric.model.unfinished import Partial
 from buildmetric.rules.ruleset import RuleSet
 
 
@@ -42,9 +43,11 @@ class Context:
     column_types: dict[str, ColumnType]
     #: The bar bending schedule, worked out before the BOQ items (reinforcement items weigh it).
     bbs: BarSchedule | None = None
+    #: What of the model is not finished: left out, and said so (``takeoff/unfinished.py``).
+    partial: Partial = field(default_factory=Partial)
 
     @classmethod
-    def build(cls, model: ProjectModel, rules: RuleSet) -> Context:
+    def build(cls, model: ProjectModel, rules: RuleSet, partial: Partial | None = None) -> Context:
         by_room: dict[str, list[Opening]] = defaultdict(list)
         by_wall: dict[str, list[Opening]] = defaultdict(list)
         for op in model.openings:
@@ -69,6 +72,7 @@ class Context:
             beams_by_room=dict(beams),
             footing_types={t.tag: t for t in model.footing_types},
             column_types={t.tag: t for t in model.column_types},
+            partial=partial or Partial(),
         )
 
     @property

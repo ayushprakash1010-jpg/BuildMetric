@@ -666,18 +666,28 @@ def test_the_app_serves_the_schedule_and_the_steel_abstract(tmp_path):
     assert "RULESET_UNCONFIRMED" in {i["code"] for i in summary["issues"]}
 
 
-def test_the_app_schedule_needs_a_complete_model(tmp_path):
+def test_the_app_schedule_leaves_out_what_is_not_finished(tmp_path):
     client = TestClient(create_app(tmp_path / "data"))
     pid = client.post("/api/projects", json={"name": "Synthetic steel"}).json()["id"]
     data = _model_data(STEEL_12)
     data["bar_groups"] = [{**BARS[0], "colour": "red"}]  # a key the model does not know
+    client.put(f"/api/projects/{pid}/model", json=data)
+    # That bar group is left out, and said to be (finding 8); the steel item has no quantity.
+    left = client.post(f"/api/projects/{pid}/bbs").json()
+    assert (left["bbs"], left["message"]) == (None, None)
+    (issue,) = [i for i in left["issues"] if i["code"] == "ROW_NOT_FINISHED"]
+    assert issue["entities"] == [BARS[0]["id"]] and "colour" in issue["message"]
+    steel = client.post(f"/api/projects/{pid}/takeoff").json()["items"]
+    assert [i["total"] for i in steel if i["calculator"] == "reinforcement"] == [None]
+    # No level: nothing can be measured.
+    data["levels"] = []
     client.put(f"/api/projects/{pid}/model", json=data)
     # Not an error (the tab asks after every save): nothing computed, and what is missing
     incomplete = client.post(f"/api/projects/{pid}/bbs")
     assert incomplete.status_code == 200
     got = incomplete.json()
     assert (got["bbs"], got["steel"], got["message"]) == (None, None, "the model is not complete")
-    assert any("colour" in p for p in got["problems"])
+    assert any(p.startswith("levels") for p in got["problems"])
     # The takeoff still refuses it
     assert client.post(f"/api/projects/{pid}/takeoff").status_code == 422
     # Without bar groups there is no schedule: None, not an empty one

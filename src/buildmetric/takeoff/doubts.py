@@ -36,6 +36,14 @@ def with_doubts(lines: list[MeasurementLine], item: BoqItem, ctx: Context) -> li
     Lines without a quantity keep their (worse) status and get the note too."""
     entries = _noted_entries(ctx)
     heights = {lv.id: lv.review_note for lv in ctx.model.levels if lv.review_note}
+    measures = {part.calculator for part in item.parts()}
+    for doubt in ctx.partial.doubts:  # what an unfinished entry touches
+        if doubt.calculators is not None and measures.isdisjoint(doubt.calculators):
+            continue
+        if doubt.entity in ctx.levels:
+            heights[doubt.entity] = doubt.text
+        else:
+            entries.setdefault(doubt.entity, []).append(doubt.text)
     if not (entries or heights or item.review_note):
         return lines
     own_height = _with_own_height(item, ctx) if heights else set()
@@ -96,6 +104,9 @@ def bar_doubts(ctx: Context) -> dict[str, list[str]]:
     for column in model.columns:
         ctype = ctx.column_types.get(column.type)
         note(column.id, f"Type {column.type}", ctype.review_note if ctype else None)
+    for doubt in ctx.partial.doubts:
+        if doubt.calculators is None:
+            note(doubt.entity, doubt.entity, doubt.text)
     by_level = {c.id: c.level for c in model.columns if c.height_mm is None}
     out: dict[str, list[str]] = {}
     for group in model.bar_groups:

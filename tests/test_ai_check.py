@@ -183,11 +183,11 @@ def test_a_doubt_no_longer_fits_once_its_item_changed(make, tmp_path):
 def test_the_takeoff_must_run_before_the_items_are_checked(make, tmp_path):
     app = make()
     model = app.good(tmp_path)
-    model["rooms"][0]["name"] = None
+    model["levels"] = []
     app.model(**model)
     step = next(s for s in app.check_plan()["steps"] if s["kind"] == "check_items")
     assert step["questions"] == 0
-    assert step["message"].startswith("The takeoff cannot run yet (1 problem(s) in the model)")
+    assert step["message"].startswith("The takeoff cannot run yet (")
 
 
 # -- the notes against the model -----------------------------------------------------------------

@@ -197,7 +197,7 @@ export async function viewBlocks() {
       !found
         ? h("span", { class: "muted" }, "after saving")
         : found.problems.length
-          ? h("details", {}, h("summary", { class: "err" }, `${found.problems.length} problem(s)`), h("ul", { class: "issues" }, found.problems.map((p) => h("li", {}, p))), found.missing ? null : h("a", { href: projectHash(block.project) }, "Open the project"))
+          ? h("details", {}, h("summary", { class: "err" }, `${found.problems.length} not finished`), h("ul", { class: "issues" }, found.problems.map((p) => h("li", {}, p))), found.missing ? null : h("a", { href: projectHash(block.project) }, "Open the project"))
           : h("span", {}, badge("CALCULATED"), " complete"),
     );
     // (replaceChildren would write an array as text: the parts go in one span)

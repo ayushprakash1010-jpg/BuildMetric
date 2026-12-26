@@ -11,8 +11,8 @@ from decimal import Decimal
 import yaml
 
 from buildmetric.app.store import Store
-from buildmetric.inputs import validate_model_data
 from buildmetric.model.results import TakeoffResult
+from buildmetric.partial import measurable
 from buildmetric.rules import list_presets
 from buildmetric.takeoff import run_takeoff
 
@@ -41,10 +41,13 @@ def preset_of(store: Store, pid: str) -> str | None:
 
 
 def take_off(store: Store, pid: str) -> Measured:
+    """What of the model is finished, measured; the rows that are not are left out, and the
+    takeoff says so (``buildmetric.partial``). No result only when there is nothing to measure
+    (no level, no BOQ item) or the file is not one BuildMetric reads."""
     data = store.model_bytes(pid)
-    model, problems = validate_model_data(yaml.safe_load(data))
-    if model is None:
-        return Measured(message="the model is not complete", problems=problems)
+    found = measurable(yaml.safe_load(data))
+    if found.model is None:
+        return Measured(message="the model is not complete", problems=found.problems)
     preset = preset_of(store, pid)
     if preset is None:
         name = store.model(pid).get("ruleset")
@@ -53,5 +56,6 @@ def take_off(store: Store, pid: str) -> Measured:
             problems=[f"ruleset: choose one of {', '.join(list_presets())}"],
         )
     rules, _ = store.ruleset(pid, preset)
-    result = run_takeoff(model, rules, input_sha256=hashlib.sha256(data).hexdigest())
+    sha256 = hashlib.sha256(data).hexdigest()
+    result = run_takeoff(found.model, rules, input_sha256=sha256, partial=found.partial)
     return Measured(result=result)

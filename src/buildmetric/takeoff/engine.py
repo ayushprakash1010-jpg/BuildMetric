@@ -10,6 +10,7 @@ from buildmetric import __version__
 from buildmetric.model.building import BoqItem, DerivedLine, ProjectModel, item_sources
 from buildmetric.model.enums import NO_QUANTITY, Severity, Status, worst_status
 from buildmetric.model.results import Issue, ItemResult, MeasurementLine, TakeoffResult
+from buildmetric.model.unfinished import Partial
 from buildmetric.rules.ruleset import RuleSet
 from buildmetric.takeoff.bbs import bar_schedule
 from buildmetric.takeoff.brickwork import brickwork
@@ -48,6 +49,7 @@ from buildmetric.takeoff.stairs import (
     stair_formwork,
 )
 from buildmetric.takeoff.steel import steel_abstract
+from buildmetric.takeoff.unfinished import left_out_lines, unfinished_issues, waiting_for
 from buildmetric.takeoff.wall_finish import wall_finish
 from buildmetric.units import line_quantity, round_half_up
 
@@ -96,10 +98,16 @@ CALCULATORS: dict[str, Calculator] = {
 
 
 def run_takeoff(
-    model: ProjectModel, rules: RuleSet, *, input_sha256: str | None = None
+    model: ProjectModel,
+    rules: RuleSet,
+    *,
+    input_sha256: str | None = None,
+    partial: Partial | None = None,
 ) -> TakeoffResult:
-    ctx = Context.build(model, rules)
-    issues = check_model(ctx)
+    """``partial``: what was left out of ``model`` because it is not finished
+    (``buildmetric.partial``)."""
+    ctx = Context.build(model, rules, partial)
+    issues = unfinished_issues(ctx) + check_model(ctx)
     # The bar bending schedule comes first: reinforcement items weigh it.
     schedule = None
     bbs_issues: list[Issue] = []
@@ -132,6 +140,7 @@ def run_takeoff(
         room_schedule=room_schedule(ctx),
         bbs=schedule,
         steel=steel,
+        unfinished=ctx.partial.unfinished,
         input_sha256=input_sha256,
     )
 
@@ -150,8 +159,10 @@ def _measure(
     if item.levels is not None:
         lines = [ln for ln in lines if ln.level in item.levels]
     if item.calculator == "not_measured":
-        lines.append(_pending_line(factory, item, ctx, "Choose what measures it, or enter its "
-                                   "lines (calculator manual)."))  # fmt: skip
+        what_to_do = waiting_for(item, ctx) or (
+            "Choose what measures it, or enter its lines (calculator manual)."
+        )
+        lines.append(_pending_line(factory, item, ctx, what_to_do))
     elif item.same_as is not None and not lines and results[item.same_as].total is None:
         # Its item's lines say "not measured" on a level this one leaves out.
         lines.append(_pending_line(factory, item, ctx, f"Item {item.same_as} is not measured yet."))
@@ -163,6 +174,7 @@ def _measure(
         )
     for derived in item.derived:
         lines.append(_derived_line(factory, derived, results))
+    lines += left_out_lines(item, ctx, factory)
     # sorted() is stable: level order first, then the groups in the order they first appear;
     # generation order is kept within a group.
     group_order: dict[str | None, int] = {}

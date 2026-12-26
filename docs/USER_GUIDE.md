@@ -402,9 +402,8 @@ The banner at the top lists what is still missing.
   to the drawing overlay and schedule row.
 - **Reinforcement**: the bar groups of each member, as the bar bending schedule measures them.
   Nothing on this tab is worked out in the browser: the statuses, lengths, counts and weights
-  come from the takeoff engine, for the model as saved, and update after each save. Until the
-  model is complete (the problems in the banner), nothing is computed and the tab lists what
-  is missing.
+  come from the takeoff engine, for the model as saved, and update after each save. A bar
+  group not finished yet, or whose member is not, is left out and listed with the bar issues.
   - **Members** lists the footings, columns, frame beams, slabs and staircases with their size
     and their bar groups. Click one to list only its bars, or press **Add bars** to start a
     group for it; **Add bars of no member** is for bars no member holds (give **Members
@@ -715,7 +714,29 @@ The **Show on the drawing** button next to a room or opening shows where it was 
 
 The **Takeoff** tab measures the model as saved: an edit not saved yet is saved first, and every
 save measures again, so the quantities shown always follow the latest change (**Run takeoff**
-measures again by hand). Each line shows its working (`Nos`, `L`, `B`, `H`) and a status:
+measures again by hand).
+
+**The model need not be finished.** One blank row does not stop the takeoff: what is finished is
+measured, and what is not is left out and named, never counted as 0 and never guessed.
+
+- A room, wall, opening, face, member or bar group with a value missing (or wrong) is left out.
+  Every BOQ item that would measure it gets a MISSING INFO line naming the row and the reason, so
+  its total says it is incomplete, and the row is an error of its own (`ROW_NOT_FINISHED`).
+- What the row touches needs review: the walls and rooms an unfinished opening would be deducted
+  from, or an opening whose room is left out. An opening without its type gives a MISSING INFO
+  line wherever it would be deducted.
+- A BOQ item with something missing (its finish key, its lines) stays on the list as **Not
+  measured** with the reason; one line of it not finished leaves out that line alone. An item
+  whose number is blank or used twice is listed as `(row 12)` or `3.1 (row 12)`.
+- A level keeps what is right about it: without its plaster height, the lines that need the height
+  say MISSING INFO and the others are measured.
+
+The banner at the top lists everything not finished. The workbook can be exported as a draft at any
+time: every sheet says DRAFT, and the check before issue never says "ready" while a row is left out.
+Only a model with no level or no BOQ item has nothing to measure. On the command line a model file
+is still refused until it is complete.
+
+Each line shows its working (`Nos`, `L`, `B`, `H`) and a status:
 
 | Status | Meaning |
 |---|---|
@@ -1332,8 +1353,9 @@ quantities of each BOQ item.
 4. Open the **Abstract** tab. Each block is measured from its project with the lines its
    reviewers verified, and the blocks' totals of each item are added up. A block's figure
    opens that block's Takeoff tab with the item open, where you can check and verify its
-   lines; back in the estimate, verified lines show as VERIFIED. If a block cannot be measured
-   yet (its model is not complete), the Abstract names the block and lists its problems.
+   lines; back in the estimate, verified lines show as VERIFIED. Rows not finished in a block are
+   left out of its totals, which say so. If a block has nothing to measure yet (no level or no BOQ
+   item), the Abstract names the block and lists its problems.
 5. Click **Export Excel** for the workbook of all blocks (described below). Its Trace sheet
    says on which drawing each block's entries were read, and its Summary how many lines of
    each block are verified and how many earlier verifications no longer hold.

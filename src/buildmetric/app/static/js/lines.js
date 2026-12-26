@@ -69,6 +69,7 @@ function linesEditor(owner, key, withLevel, empty, onChange) {
   return editTable(owner[key], lineCols(withLevel), {
     newRow: () => ({ ...(withLevel ? { level: state.model.levels?.[0]?.id ?? null } : {}), description: null, nos: 1 }),
     addLabel: "Add line",
+    paste: { what: "lines" },
     empty,
     onChange,
   });
@@ -137,16 +138,15 @@ export function roomLinesPanel() {
     room.extra_lines = room.extra_lines || {};
     const lines = room.extra_lines;
     const holder = { lines: lines[calc.value] || [] };
-    const table = linesEditor(holder, "lines", false, `No extra ${calc.value.replace("_", " ")} lines for this room.`);
     // Keep the room's mapping tidy: an empty list is removed, a new one attached.
-    table.addEventListener("change", () => sync(), true);
-    table.addEventListener("click", () => setTimeout(sync), true);
+    const name = calc.value;
     const sync = () => {
-      if (holder.lines.length) lines[calc.value] = holder.lines;
-      else delete lines[calc.value];
-      if (!Object.keys(lines).length) delete room.extra_lines;
+      if (holder.lines.length) lines[name] = holder.lines;
+      else delete lines[name];
+      if (Object.keys(lines).length) room.extra_lines = lines;
+      else delete room.extra_lines;
     };
-    setChildren(box, table);
+    setChildren(box, linesEditor(holder, "lines", false, `No extra ${name.replace("_", " ")} lines for this room.`, sync));
   };
   const refresh = () => {
     const rooms = state.model.rooms || [];

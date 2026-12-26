@@ -102,6 +102,8 @@ export async function viewWalls() {
     ], {
       newRow: () => ({ id: freeId("W", m.walls), level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, thickness_mm: 230, material: "brick", count: 1 }),
       addLabel: "Add wall",
+      // A wall's thickness is never taken for granted: rows without one wait for it.
+      paste: { what: "walls", newRow: () => ({ id: freeId("W", m.walls), level: m.levels?.[0]?.id ?? null, description: null, length_mm: null, thickness_mm: null, material: "brick", count: 1 }) },
       focus: (w) => w.id,
       onChange: () => bulk.refresh(),
     }),

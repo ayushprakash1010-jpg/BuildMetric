@@ -47,7 +47,7 @@ export async function viewOpenings() {
         { label: "Leaves", key: "leaves", type: "int", num: true, dropEmpty: true, width: 50, placeholder: "1", help: "Shutter leaves (2 for a double door); counted by door/window items set to count leaves" },
         noteCol,
         provCol,
-      ], { newRow: () => ({ tag: null, kind: null, width_mm: null, height_mm: null, sill_mm: null }), addLabel: "Add type", focus: (x) => x.tag }),
+      ], { newRow: () => ({ tag: null, kind: null, width_mm: null, height_mm: null, sill_mm: null }), addLabel: "Add type", paste: { what: "opening types" }, focus: (x) => x.tag }),
     ),
     panel(
       "Openings",

@@ -1,23 +1,28 @@
 // Editable tables bound to arrays in state.model
 
+import { allowed } from "./api.js";
+import { clipboardRows } from "./clipboard.js";
 import { fmt, h, setChildren } from "./dom.js";
-import { changed } from "./saving.js";
+import { toast } from "./messages.js";
+import { pastePanel } from "./paste.js";
+import { changed, saveWithReason } from "./saving.js";
 import { state } from "./state.js";
 
 // The rows whose further fields a person opened or closed, for as long as the page is open.
 const opened = new WeakSet();
 const closed = new WeakSet();
 
-const valueOf = (row, c) => (c.get ? c.get(row) : row[c.key]);
-const blank = (v) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && !v.length);
-const isRequired = (row, c) => (typeof c.required === "function" ? c.required(row) : Boolean(c.required));
+export const valueOf = (row, c) => (c.get ? c.get(row) : row[c.key]);
+export const blank = (v) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && !v.length);
+export const isRequired = (row, c) => (typeof c.required === "function" ? c.required(row) : Boolean(c.required));
 const wanting = (row, c) => isRequired(row, c) && blank(valueOf(row, c));
 const nameOf = (c) => c.key || c.label;
 
 /** A table of rows a person edits in place. A column with ``detail`` (true, or whether this row
  *  uses the field) is not a column: it is one of the row's further fields, opened below the row
  *  by its last button. What is set there is said beside the button, so nothing set is hidden, and
- *  a field still needed opens them. */
+ *  a field still needed opens them. With ``opts.paste`` ({ what, newRow, doubt }: see paste.js)
+ *  rows copied from a spreadsheet can be added too. */
 export function editTable(list, cols, opts = {}) {
   const more = cols.some((c) => c.detail);
   // The source of a row with further fields is said with them: one narrow column less.
@@ -155,7 +160,28 @@ export function editTable(list, cols, opts = {}) {
         },
       }, opts.addLabel || "Add row")
     : null;
-  const wrap = h("div", {}, h("div", { class: "table-wrap" }, h("table", { class: "edit" }, h("thead", {}, head), tbody)), h("div", { class: "row", style: "margin-top:8px" }, add, opts.extra));
+  const paste = opts.paste && allowed("project.edit")
+    ? pastePanel(list, cols, { newRow: opts.newRow, ...opts.paste }, async (rows) => {
+        draw();
+        opts.onChange?.();
+        drawn.get(rows[0]).tr.scrollIntoView({ block: "nearest" });
+        const said = `${rows.length} row${rows.length === 1 ? "" : "s"}`;
+        await saveWithReason(`${said} pasted into the ${opts.paste.what}`);
+        toast(`${said} added to the ${opts.paste.what}. Undo last change takes them out again.`, "info");
+      })
+    : null;
+  // Several cells pasted into one: rows of a sheet, not the text of that cell.
+  if (paste) {
+    tbody.addEventListener("paste", (e) => {
+      const text = e.clipboardData?.getData("text/plain") || "";
+      const rows = clipboardRows(text);
+      if (!rows.some((row) => row.length > 1) && (rows.length < 2 || e.target.matches("textarea"))) return;
+      e.preventDefault();
+      paste.show(text, e.target.dataset?.col);
+    });
+  }
+  const pasteButton = paste ? h("button", { title: "Adds rows copied from a sheet, after showing how they are read", onclick: () => paste.show() }, "Paste rows from Excel") : null;
+  const wrap = h("div", {}, h("div", { class: "table-wrap" }, h("table", { class: "edit" }, h("thead", {}, head), tbody)), h("div", { class: "row", style: "margin-top:8px" }, add, pasteButton, opts.extra), paste);
   wrap.redraw = draw;
   wrap.redrawRow = redraw;
   return wrap;
@@ -275,7 +301,8 @@ function grow(el) {
   requestAnimationFrame(fit);
 }
 
-function parse(c, raw) {
+/** What a person typed for a column, as its value; left as typed when it is not one. */
+export function parse(c, raw) {
   const v = c.type === "long" ? raw.replace(/\s*[\r\n]+\s*/g, " ").trim() : raw.trim();
   if (c.parse) return c.parse(v);
   if (v === "") return null;
@@ -290,11 +317,15 @@ function whenReleased(run) {
   setTimeout(() => (document.querySelector("body:active") ? whenReleased(run) : run()), 30);
 }
 
-function update(row, c, value, draw, el, onChange) {
-  if (JSON.stringify(value) === JSON.stringify(valueOf(row, c) ?? null)) return; // nothing changed
+export function assign(row, c, value) {
   if (c.set) c.set(row, value);
   else if (value === null && c.dropEmpty) delete row[c.key];
   else row[c.key] = value;
+}
+
+function update(row, c, value, draw, el, onChange) {
+  if (JSON.stringify(value) === JSON.stringify(valueOf(row, c) ?? null)) return; // nothing changed
+  assign(row, c, value);
   el.classList.toggle("bad", value === null && isRequired(row, c));
   if (onChange) onChange();
   else changed();

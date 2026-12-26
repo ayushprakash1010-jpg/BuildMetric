@@ -504,6 +504,23 @@ it is filled in. The line under it (the guide) names the next step.
   **Shift+Enter** to the row before, and the up and down arrows do the same where the cell has no
   list of its own; **Tab** goes along the row.
 
+  - **Paste rows from Excel**: under the BOQ items, an item's typed lines, the rooms (and a room's
+    extra lines), the walls and the opening types. Copy the rows in Excel, with their headings if you
+    can, and paste them there, or straight into a cell of the table. Before anything is added you see
+    every row as it was read:
+    - which column each pasted column was taken for (change it in the list above it; one that is
+      **(left out)** is not added, like the quantities, rates and amounts of a tender);
+    - whether the lengths are in metres or millimetres (they are shown in mm);
+    - what the rows do not say and so is the same for all of them, such as the level and the count;
+    - rows left unticked, with the reason: a number the table already has, a heading without a unit,
+      a total. Tick them if they are wanted.
+
+    The rows are added below, as new ones: nothing in the table is changed or replaced. A value that
+    is not understood (`12'6"`, an unknown unit or level) is added as written and marked red, and its
+    row is not measured until you correct it. Excel copies what its cells show, so 5.6975 shown as
+    5.70 arrives as 5.70. **Undo last change** takes the rows out again. For a whole tender file,
+    **Import items from the BOQ file** also reads its sheets.
+
   - **Items not measured yet** (calculator `not_measured`): the items of an imported BOQ arrive
     like this, so a tender of 60 items needs no choice before the takeoff runs. Such an item is
     listed in the takeoff and in the workbook as **Not measured** with a MISSING INFO line, never

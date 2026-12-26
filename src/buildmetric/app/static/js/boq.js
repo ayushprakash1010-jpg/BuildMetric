@@ -6,6 +6,7 @@ import { calculatorLabel, calculatorOptions, FINISH_CALCULATORS, isUnmapped, KIN
 import { datalist, field, fmt, h, panel, pct, setChildren, table } from "./dom.js";
 import { render } from "./layout.js";
 import { itemLinesPanel } from "./lines.js";
+import { unitOf } from "./clipboard.js";
 import { ask } from "./messages.js";
 import { changed, flush, saveWithReason } from "./saving.js";
 import { state } from "./state.js";
@@ -83,7 +84,7 @@ export function viewBoq() {
       itemsTable = editTable(m.boq_items, [
         { label: "BOQ no.", key: "code", required: true, width: 84 },
         { label: "Description", key: "description", type: "long", required: true, width: 340 },
-        { label: "Unit", key: "unit", type: "select", options: UNITS, required: true, width: 84 },
+        { label: "Unit", key: "unit", type: "select", options: UNITS, required: true, width: 84, paste: unitOf },
         { label: "Calculator", key: "calculator", type: "select", options: calculatorOptions, required: true, redraw: true, width: 186 },
         { label: "Finish key", key: "finish", list: "dl-finishes", required: (i) => FINISH_CALCULATORS.includes(i.calculator), placeholder: (i) => (FINISH_CALCULATORS.includes(i.calculator) ? "e.g. vitrified" : "–"), width: 116, help: "The rooms (or outside faces) with this finish for the calculator are measured by the item. Other calculators have none" },
         { label: "Material", key: "material", detail: uses("brickwork"), dropEmpty: true, placeholder: "any", width: 130, help: "Brickwork items: the walls of this material (empty: any)" },
@@ -133,6 +134,11 @@ export function viewBoq() {
       ], {
         newRow: () => ({ code: null, description: null, unit: "Sqm", calculator: null, finish: null }),
         addLabel: "Add item",
+        paste: {
+          what: "BOQ items",
+          newRow: () => ({ code: null, description: null, unit: null, calculator: "not_measured" }),
+          doubt: (i) => (i.unit ? null : "no unit: a heading?"),
+        },
         focus: (i) => (i.code === null ? null : String(i.code)),
         onChange: () => itemLines.refresh(),
         extra: addTypical,

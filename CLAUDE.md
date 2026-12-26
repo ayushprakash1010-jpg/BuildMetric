@@ -651,6 +651,14 @@ Built:
     fails on a table that scrolls sideways or cuts a text off at 1280 or 1440 px. Calculators are
     chosen by name (`CALCULATOR_GROUPS`; `tests/test_frontend_tables.py` checks them against the
     model). A new row's id is `freeId`, never the count. Tests address a cell by `[data-col=key]`;
+  - rows pasted from a spreadsheet (`opts.paste` of `editTable`: BOQ items, typed lines of items and
+    rooms, rooms, walls, opening types; the button, or several cells pasted into one): `clipboard.js`
+    reads them (columns by their headings, else by order and by what is in the cells; metres to mm
+    by moving the decimal point in the text; units as `boq.py` has them), `paste.js` shows them
+    first. Rows are only added, never written over; what is not understood is kept as written and
+    marked; what no pasted column says (level, count, material) is shown as the same for every
+    row, so a table's `paste.newRow` must not assume a value a person has not seen; one save with
+    a reason, so Undo takes them out. `tests/test_paste_rows.py` (Node);
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

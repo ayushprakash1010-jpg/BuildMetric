@@ -3960,3 +3960,136 @@ def test_boq_rows_open_what_their_calculator_takes_and_keys_move(server, browser
         assert errors == []
     finally:
         page.close()
+
+
+# What Ctrl+V gives a cell of the page (the system's clipboard stays as it is).
+_PASTE = """([selector, text]) => {
+  const el = document.querySelector(selector);
+  const clipboardData = new DataTransfer();
+  clipboardData.setData('text/plain', text);
+  const paste = new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true });
+  el.focus();
+  return el.dispatchEvent(paste);
+}"""
+
+
+def test_rows_are_pasted_from_excel(server, browser):
+    """Rows of a sheet pasted into the BOQ items, an item's typed lines and the rooms: shown first
+    with the column each was taken for, then added (never written over what is there), saved with
+    the other changes, and taken out again by Undo."""
+    from tests.helpers import item, level
+
+    old = {"level": "GF", "description": "Old", "nos": 1}
+    old |= {"length_mm": 1000, "breadth_mm": 1000, "height_mm": 1000}
+    typed = item("3", "manual", unit="Cum", extra_lines=[old])
+    model = _office_model(items=[typed], levels=[level("FF", name="First floor")])
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E pasted rows"})["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+    page, errors = _watched_page(browser)
+    stored = lambda: _api(server, f"/api/projects/{pid}")["model"]  # noqa: E731
+
+    def panel(title: str):
+        return page.locator("section.panel", has=page.get_by_role("heading", name=title))
+
+    def saved():
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+
+    try:
+        # A tender's rows: the rates and quantities are not taken, a heading and a number the
+        # project has stay unticked, and every item waits as not measured, in its own unit.
+        page.goto(f"{server}/#/p/{pid}/boq")
+        boq = panel("BOQ items")
+        boq.get_by_role("button", name="Paste rows from Excel").click()
+        boq.get_by_label("Rows copied from the sheet").fill(
+            "Item No.\tDescription of Item\tQty\tUnit\tRate\n"
+            "4\tFLOORING\t\t\t\n"
+            '4.1\t"Kota stone, 25 mm\nthick"\t120.50\tsq.m\t900.00\n'
+            "1\tAnother item 1\t5\tcum\t10\n"
+            "4.2\tEdge polishing\t60\tSft\t30\n"
+        )
+        shown = boq.locator("table.pasted")
+        ticks = shown.locator("tbody input[type=checkbox]")
+        assert [ticks.nth(i).is_checked() for i in range(4)] == [False, True, False, True]
+        assert "no unit" in shown.locator("tbody tr").nth(0).inner_text()
+        assert "already in" in shown.locator("tbody tr").nth(2).inner_text()
+        assert shown.locator("td.err").all_inner_texts() == ["Sft"]
+        heads = shown.locator("thead select")
+        said = [heads.nth(i).evaluate("(s) => s.selectedOptions[0].textContent") for i in range(5)]
+        assert said == ["BOQ no.", "Description", "(left out)", "Unit", "(left out)"]
+        boq.get_by_role("button", name="Add 2 rows").click()
+        page.locator(".toast", has_text="2 rows added to the BOQ items").wait_for()
+        saved()
+        items = stored()["boq_items"]
+        assert [(i["code"], i["description"], i["unit"], i["calculator"]) for i in items[3:]] == [
+            ("4.1", "Kota stone, 25 mm thick", "Sqm", "not_measured"),
+            ("4.2", "Edge polishing", "Sft", "not_measured"),  # kept, for a person to settle
+        ]
+        assert not boq.locator("table.pasted").count()
+
+        # A measurement sheet in metres, pasted into a cell of the item's lines: the cells there
+        # stay, the panel opens with the rows, and the lengths are shown in millimetres.
+        page.locator("table.edit").first.locator("[data-col=code]").nth(2).wait_for()
+        lines = panel("Extra measurement lines")
+        lines.get_by_label("BOQ item").select_option("2")
+        first = "section.panel:nth-of-type(2) table.edit [data-col=description]"
+        beams = "Beam B1\t2\t5.70\t0.23\t0.45\nLess: void\t-1\t1\t0.23\t0.1"
+        assert page.evaluate(_PASTE, [first, beams]) is False
+        assert page.locator(first).first.input_value() == "Old"
+        assert lines.get_by_label("Lengths are in").input_value() == "m"
+        assert "5700" in lines.locator("table.pasted tbody tr").first.inner_text()
+        lines.locator(".paste-same").get_by_label("Level").select_option("FF")
+        lines.get_by_role("button", name="Add 2 rows").click()
+        page.locator(".toast", has_text="2 rows added to the lines").wait_for()
+        saved()
+        rows = stored()["boq_items"][2]["extra_lines"]
+        assert [r["description"] for r in rows] == ["Old", "Beam B1", "Less: void"]
+        assert {k: v for k, v in rows[1].items() if v is not None} == {
+            "level": "FF", "description": "Beam B1", "nos": 2,
+            "length_mm": 5700, "breadth_mm": 230, "height_mm": 450,
+        }  # fmt: skip
+        assert (rows[2]["nos"], rows[2]["height_mm"]) == (-1, 100)
+
+        # A text without columns goes into the cell as ever.
+        assert page.evaluate(_PASTE, [first, "Two\nlines"]) is True
+
+        # A room's extra lines are kept with the room.
+        open_tab(page, "rooms")
+        extra = panel("Extra lines for a room")
+        extra.get_by_role("button", name="Paste rows from Excel").click()
+        extra.get_by_label("Rows copied from the sheet").fill("Alcove\t1\t1.2\t0.6\tto check")
+        extra.get_by_role("button", name="Add 1 row").click()
+        page.locator(".toast", has_text="1 row added to the lines").wait_for()
+        saved()
+        [line] = stored()["rooms"][0]["extra_lines"]["flooring"]
+        assert (line["description"], line["length_mm"], line["breadth_mm"]) == ("Alcove", 1200, 600)
+        assert line["note"] == "to check"
+        extra.get_by_title("Delete row").click()
+        page.wait_for_function("() => !window.state.model.rooms[0].extra_lines")
+
+        # Rooms get ids of their own, and a value not understood is added as written and marked.
+        rooms = panel("Rooms")
+        rooms.get_by_role("button", name="Paste rows from Excel").click()
+        rooms.get_by_label("Rows copied from the sheet").fill(
+            "Store\t2.40\t1.80\nLobby\t5.5\t12'6\""
+        )
+        assert rooms.locator("table.pasted td.err").all_inner_texts() == ["12'6\""]
+        rooms.get_by_role("button", name="Add 2 rows").click()
+        page.locator(".toast", has_text="2 rows added to the rooms").wait_for()
+        saved()
+        added = stored()["rooms"][1:]
+        fields = ("id", "level", "name", "length_mm", "breadth_mm")
+        assert [tuple(r[k] for k in fields) for r in added] == [
+            ("R2", "GF", "Store", 2400, 1800),
+            ("R3", "GF", "Lobby", 5500, "12'6\""),
+        ]  # fmt: skip
+        assert "as_read" not in added[0]
+        page.locator("#problems summary").get_by_text("not finished in the model").wait_for()
+        page.get_by_role("button", name="Undo last change").click()
+        answer(page)
+        page.wait_for_function("() => window.state.model.rooms.length === 1")
+        assert len(stored()["rooms"]) == 1
+        assert errors == []
+    finally:
+        page.close()

@@ -81,6 +81,7 @@ export async function viewRooms() {
       ], {
         newRow: () => ({ id: freeId("R", m.rooms), level: m.levels?.[0]?.id ?? null, name: null, length_mm: null, breadth_mm: null, count: 1, finishes: {} }),
         addLabel: "Add room",
+        paste: { what: "rooms" },
         focus: (r) => r.id,
         onChange: () => {
           roomLines.refresh();

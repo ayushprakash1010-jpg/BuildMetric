@@ -135,6 +135,14 @@ tr.detail > td { background: #f8fafc; padding: 8px 10px 10px 34px; }
 .details label.field input:not([type=checkbox]), .details label.field select, .details label.field textarea { min-width: 0; font-size: 13px; border-color: var(--line); background: #fff; color: var(--ink); }
 .details label.field .bad:not([type=checkbox]):not(:focus) { border-color: var(--bad); }
 .details .prov { font-size: 12px; padding: 6px 0; }
+/* Rows pasted from a sheet, before they are added */
+.paste-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--accent); border-radius: 6px; background: #f8fafc; }
+.paste-box textarea { width: 100%; font: 12px/1.4 ui-monospace, Consolas, monospace; white-space: pre; overflow: auto; }
+.paste-box .row { align-items: flex-end; margin: 8px 0; }
+.paste-box .table-wrap { max-height: 40vh; background: #fff; }
+table.pasted { width: auto; }
+table.pasted th select { max-width: 150px; font-size: 12px; }
+table.pasted td.left-out { color: var(--muted); background: #f4f5f7; }
 .nowrap { white-space: nowrap; }
 .table-wrap { overflow: auto; max-height: 70vh; border: 1px solid var(--line); border-radius: 4px; }
 tr.clickable { cursor: pointer; }

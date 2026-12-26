@@ -302,7 +302,7 @@ def test_another_page_without_text_is_not_sent(make, tmp_path, monkeypatch):
     app.upload(path)
     view = app.prepare()
     assert app.fake.asked("sheets") == 0
-    assert "Page 2: not sent, it has no text to check" in _step(view, "sheets")["unread"][0]
+    assert "Page 2: not sent, it has no text of its own" in _step(view, "sheets")["unread"][0]
 
 
 # -- a schedule -------------------------------------------------------------------------------

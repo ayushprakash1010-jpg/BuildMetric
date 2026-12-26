@@ -14,7 +14,6 @@ from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.pictures import Shape, Tile, letters, plan_pictures, tiles
 from buildmetric.ai.proposals import Proposal, Step
 from buildmetric.ai.readers.common import (
-    LOOK,
     SN,
     SYSTEM,
     B,
@@ -95,21 +94,18 @@ def steps(project: Project) -> list[Step]:
                 "room, draw wall, draw opening) first. Only what is traced is named and tagged "
                 "here."
             )
-        elif (seen := look(ex, project.content(entry["id"]), entry)) == "needed":
-            step.look, step.message = seen, LOOK
+        elif not (asked := _asked(ex)):
+            step.message = "Every space has a name and every opening a tag."
         else:
-            step.look = seen
-            asked = _asked(ex)
-            step.questions = len(tiles(asked))
-            spaces = sum(1 for s in asked if s.space)
-            if asked:
+            step.look, step.message = look(ex, project.content(entry["id"]), entry)
+            if step.look != "needed":
+                step.questions = len(tiles(asked))
+                spaces = sum(1 for s in asked if s.space)
                 step.sends = (
                     f"{step.questions} part(s) of the plan, each as a picture and again with our "
                     f"marks: {spaces} space(s) without a name, {len(asked) - spaces} opening(s) "
                     "without a tag"
                 )
-            else:
-                step.message = "Every space has a name and every opening a tag."
         out.append(step)
     return out
 
@@ -138,12 +134,11 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
     g = ex.geometry
     if g is None:
         return Read(message=step.message)
-    why = blocked(project, entry, ex)
-    if why:
+    asked = _asked(ex)
+    if asked and (why := blocked(project, entry, ex)):
         return Read(message=why)
     content = project.content(entry["id"])
     spans = in_region(content.spans, ex.region)
-    asked = _asked(ex)
     out = Read(message=step.message if not asked else "")
     at = place(entry)
     boxes = {o.id: o.bbox for o in g.openings}

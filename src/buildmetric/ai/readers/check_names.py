@@ -17,7 +17,6 @@ from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.pictures import Shape, letters, plan_pictures, tiles
 from buildmetric.ai.proposals import Doubt, Step
 from buildmetric.ai.readers.common import (
-    LOOK,
     SN,
     SYSTEM,
     B,
@@ -86,21 +85,19 @@ def steps(project: Project) -> list[Step]:
             drawing=entry["id"],
         )
         content = project.content(entry["id"])
-        if (seen := look(ex, content, entry)) == "needed":
-            step.look, step.message = seen, LOOK
+        held = _unconfirmed(ex, in_region(content.spans, ex.region))
+        if not held:
+            step.message = "Every name and tag on it stands in the drawing's own text."
         else:
-            step.look = seen
-            held = _unconfirmed(ex, in_region(content.spans, ex.region))
-            step.questions = len(tiles([shape for shape, _ in held]))
-            if held:
+            step.look, step.message = look(ex, content, entry)
+            if step.look != "needed":
+                step.questions = len(tiles([shape for shape, _ in held]))
                 spaces = sum(1 for shape, _ in held if shape.space)
                 step.sends = (
                     f"{step.questions} part(s) of the plan, each as a picture and again with our "
                     f"marks, and the names and tags held for {spaces} space(s) and "
                     f"{len(held) - spaces} opening(s) that no text on the drawing confirms"
                 )
-            else:
-                step.message = "Every name and tag on it stands in the drawing's own text."
         out.append(step)
     return out
 
@@ -113,12 +110,11 @@ def read(step: Step, project: Project, gateway: Gateway) -> Read:
     g = ex.geometry
     if g is None:
         return Read(message="Its plan is no longer read.")
-    why = blocked(project, entry, ex)
-    if why:
-        return Read(message=why)
     content = project.content(entry["id"])
     spans = in_region(content.spans, ex.region)
     unconfirmed = _unconfirmed(ex, spans)
+    if unconfirmed and (why := blocked(project, entry, ex)):
+        return Read(message=why)
     held = {shape.id: name for shape, name in unconfirmed}
     shapes = [shape for shape, _ in unconfirmed]
     out = Read(message="" if shapes else "Every name and tag on it stands in the drawing's text.")

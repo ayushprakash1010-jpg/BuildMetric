@@ -4,12 +4,13 @@ amounts (for that revision), and not even then when Tesseract on this computer r
 it. Rooms and openings come only from what a person traced at a scale a person set; a size
 printed in a room only checks the traced one. All values invented; nothing reaches a network."""
 
+import pymupdf
 import pytest
 
 from buildmetric.ai.readers.common import LOCAL_PRICED, LOOK
 from buildmetric.ai.readers.tables import AGAIN
-from tests.ai_fakes import page_of
-from tests.drawing_builder import MM_PER_PT, build_foundation_plan, scanned
+from tests.ai_fakes import page_of, synthetic_plan
+from tests.drawing_builder import MM_PER_PT, build_foundation_plan, draw_strokes, scanned
 from tests.test_ai_prepare import App
 from tests.test_ai_structure import F1, F2, rows
 
@@ -224,3 +225,101 @@ def test_a_door_schedule_on_a_scan_is_found_and_read_twice(make, tmp_path):
     (d1,) = [p for p in view["run"]["proposals"] if p["kind"] == "opening_type"]
     assert d1["verdict"] == "conflict"
     assert any("1000" in r and "1100" in r for r in d1["reasons"])
+
+
+# -- a page with text of its own, and something on it BuildMetric cannot read ----------------------
+
+
+def _drawn_as_lines(path, rows, page=0):
+    """These rows drawn as thin strokes (an SHX font): no text of the PDF."""
+    doc = pymupdf.open(path)
+    for i, row in enumerate(rows):
+        draw_strokes(doc[page], row, 640, 420 + 14 * i, 6)
+    path.write_bytes(doc.tobytes())
+    doc.close()
+    return path
+
+
+def _pasted(path, rows):
+    """A picture of these rows, as a table pasted from another program is."""
+    source = pymupdf.open()
+    sheet = source.new_page(width=300, height=100)
+    for i, row in enumerate(rows):
+        sheet.insert_text((10, 20 + 14 * i), row, fontsize=9)
+    doc = pymupdf.open(path)
+    doc[0].insert_image(pymupdf.Rect(640, 400, 940, 500), pixmap=sheet.get_pixmap(dpi=100))
+    path.write_bytes(doc.tobytes())
+    doc.close()
+    return path
+
+
+PRICES = ["ITEM QTY RATE AMOUNT", "PCC 12.50 4500.00 56250.00", "RCC 8.00 7200.00 57600.00"]
+
+
+@pytest.mark.parametrize(
+    ("draw", "rows_drawn", "why"),
+    [
+        # A few rows among many texts: the drawing reader takes them for symbols and drops them.
+        (_drawn_as_lines, PRICES[:1], "look like text drawn as lines"),
+        (_drawn_as_lines, PRICES, "look like text drawn as lines"),
+        (_pasted, PRICES, "a picture"),
+    ],
+)
+def test_a_page_with_text_and_something_unread_is_sent_only_after_a_look(
+    make, tmp_path, draw, rows_drawn, why
+):
+    path = build_foundation_plan(
+        tmp_path / "fdn.pdf", footing_heading="FOOTING DETAILS", unmarked=("F1",)
+    )
+    app = make(tables={"tables": []}, structure=rows(F1, F2), members={"members": []})
+    did = app.upload(draw(path, rows_drawn))
+    app.read(did, kind="structural")
+    steps = app.plan()["steps"]
+    assert [s["kind"] for s in steps] == ["structure", "members"]
+    for step in steps:
+        assert (step["look"], step["questions"]) == ("needed", 0)
+        assert step["message"].startswith("Not sent yet: ") and why in step["message"]
+        assert "cannot check it for rates and amounts" in step["message"]
+    view = app.prepare()
+    assert app.fake.questions == []
+    assert all(why in s["message"] for s in view["run"]["steps"])
+    # A person looked at the page (here they were wrong; the point is that nobody was asked).
+    app.look(did)
+    assert {s["look"] for s in app.plan()["steps"]} == {"done"}
+    app.prepare()
+    assert {"structure", "members"} <= {q.task for q in app.fake.questions}
+
+
+def test_an_architectural_plan_with_unread_text_waits_for_a_look_too(make, tmp_path, monkeypatch):
+    path = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
+    app = make()
+    app.upload(_drawn_as_lines(path, PRICES))
+    step = _step(app.plan()["steps"], "plan")
+    assert (step["look"], step["questions"]) == ("needed", 0)
+    app.prepare()
+    assert app.fake.questions == []
+
+
+def test_another_page_of_the_file_with_unread_text_is_never_sent(make, tmp_path, monkeypatch):
+    path = synthetic_plan(tmp_path / "set.pdf", monkeypatch, pages=3)
+    _drawn_as_lines(path, PRICES[:1], page=2)
+    app = make(sheets={"sheets": []}, plan=plan_answer(None))
+    app.upload(path)
+    view = app.prepare()
+    (asked,) = [q for q in app.fake.questions if q.task == "sheets"]
+    assert [p for p in asked.parts if isinstance(p, str) and p.startswith("Sheet ")] == [
+        "Sheet P2:"
+    ]
+    unread = _step(view["run"]["steps"], "sheets")["unread"]
+    assert any(u.startswith("Page 3: not sent, ") and "drawn as lines" in u for u in unread)
+
+
+def test_a_page_whose_own_text_is_all_there_is_needs_no_look(make, tmp_path):
+    path = build_foundation_plan(tmp_path / "fdn.pdf", footing_heading="FOOTING DETAILS")
+    app = make(structure=rows(F1, F2))
+    did = app.upload(path)
+    app.read(did, kind="structural")
+    (step,) = app.plan()["steps"]
+    assert (step["look"], step["questions"]) == (None, 1)
+    app.prepare()
+    assert [q.task for q in app.fake.questions] == ["structure"]

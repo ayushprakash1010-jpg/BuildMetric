@@ -118,7 +118,7 @@ export async function viewCheck() {
       p.steps.map((x) => h("tr", {},
         h("td", {}, x.title),
         h("td", { class: "num" }, x.questions),
-        h("td", {}, x.sends || h("span", { class: "muted" }, x.message || "nothing"), x.look === "needed" ? h("div", {}, h("a", { onclick: () => go("prepare") }, "Look at the scan on the Prepare tab")) : null))),
+        h("td", {}, x.sends || h("span", { class: "muted" }, x.message || "nothing"), x.look === "needed" ? h("div", {}, h("a", { onclick: () => go("prepare") }, "Look at the page on the Prepare tab")) : null))),
       { num: ["Questions"] },
     ));
     const body = plan

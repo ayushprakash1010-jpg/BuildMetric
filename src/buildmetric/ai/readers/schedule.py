@@ -13,7 +13,6 @@ from buildmetric.ai.pictures import crop_picture
 from buildmetric.ai.proposals import Proposal, Step
 from buildmetric.ai.readers import tables
 from buildmetric.ai.readers.common import (
-    LOOK,
     NN,
     SYSTEM,
     Project,
@@ -87,10 +86,10 @@ def steps(project: Project) -> list[Step]:
             drawing=entry["id"],
             questions=1,
             sends="a picture of the schedule on this page",
-            look=look(ex, content, entry),
         )
+        step.look, step.message = look(ex, content, entry)
         if step.look == "needed":
-            step.questions, step.sends, step.message = 0, "", LOOK
+            step.questions, step.sends = 0, ""
         elif scan:
             step.questions = 1 + 2 * tables.MAX_TABLES
             step.sends = (

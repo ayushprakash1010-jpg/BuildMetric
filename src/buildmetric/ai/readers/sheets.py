@@ -22,6 +22,7 @@ from buildmetric.ai.readers.common import (
     priced,
     rows,
     text_of,
+    unread,
 )
 from buildmetric.drawing.pdf import read_page
 
@@ -101,11 +102,11 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
             content = read_page(path, n)
             if priced(content):
                 out.unread.append(f"Page {n + 1}: not sent, it shows rates, prices or amounts.")
-            elif not content.spans or (content.images and not content.segments):
-                # A scan, or text drawn as lines: it could be a priced sheet, and nobody looked.
+            elif what := unread(content):
+                # It could show prices, and nobody looked.
                 out.unread.append(
-                    f"Page {n + 1}: not sent, it has no text to check for prices. Look at it, and "
-                    "add it on the Drawings tab if it is a drawing."
+                    f"Page {n + 1}: not sent, {what}, so it cannot be checked for prices. Look at "
+                    "it, and add it on the Drawings tab if it is a drawing."
                 )
             else:
                 texts[n] = [s.text for s in content.spans]

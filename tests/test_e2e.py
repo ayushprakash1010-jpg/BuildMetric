@@ -2535,7 +2535,7 @@ def test_prepare_a_scanned_structural_sheet_journey(tmp_path_factory, tmp_path, 
         page.get_by_role("button", name="It shows no prices: allow it").click()
         page.locator(".ask").get_by_text("shows no rates or amounts").wait_for()
         answer(page)
-        page.get_by_text("A scan: looked at for prices.").wait_for(timeout=30000)
+        page.get_by_text("The page was looked at for prices.").wait_for(timeout=30000)
         page.get_by_text("9 question(s) to the AI at most").wait_for()
         assert fake.questions == []
 
@@ -2554,6 +2554,43 @@ def test_prepare_a_scanned_structural_sheet_journey(tmp_path_factory, tmp_path, 
         assert errors == []
     finally:
         context.close()
+        gen.close()
+
+
+def test_a_plan_with_text_drawn_as_lines_says_why_it_waits(tmp_path_factory, tmp_path, browser):
+    """A page with text of its own and rows drawn as lines, which may be prices: the Prepare tab
+    says why nothing of it was sent, and asks a person to look at it."""
+    from tests.ai_fakes import FakeClient, synthetic_plan
+    from tests.test_ai_scans import PRICES, _drawn_as_lines
+
+    app = create_app(tmp_path_factory.mktemp("ai-lines-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = fake = FakeClient()
+    page, errors = _watched_page(browser)
+    try:
+        page.goto(base + "/")
+        page.locator("input[placeholder^='e.g.']").fill("AI text drawn as lines")
+        page.get_by_role("button", name="Create").click()
+        page.get_by_text("Upload a vector PDF").wait_for()
+        with pytest.MonkeyPatch.context() as patch:
+            plan = _drawn_as_lines(synthetic_plan(tmp_path / "gf.pdf", patch), PRICES)
+        page.locator("input[type=file]").first.set_input_files(str(plan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.locator(".viewer svg").wait_for(timeout=60000)
+        open_tab(page, "prepare")
+        page.get_by_role("button", name="Allow AI for this project").click()
+        row = page.locator("tr", has_text="Room names and door/window tags")
+        row.get_by_text("look like text drawn as lines, which could not be read here").wait_for(
+            timeout=30000
+        )
+        row.get_by_text("cannot check it for rates and amounts").wait_for()
+        row.get_by_role("button", name="Look at it").wait_for()
+        row.get_by_role("button", name="It shows no prices: allow it").wait_for()
+        assert fake.questions == []
+        assert errors == []
+    finally:
+        page.close()
         gen.close()
 
 

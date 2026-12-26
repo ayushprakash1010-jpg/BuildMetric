@@ -26,7 +26,6 @@ from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.proposals import Proposal, Step
 from buildmetric.ai.readers import tables
 from buildmetric.ai.readers.common import (
-    LOOK,
     SN,
     Box,
     Project,
@@ -137,11 +136,9 @@ def steps(project: Project) -> list[Step]:
             kind="structure",
             title=f"Structural schedules and bars: {title(entry)}",
             drawing=entry["id"],
-            look=look(ex, content, entry),
         )
-        if step.look == "needed":
-            step.message = LOOK
-        else:
+        step.look, step.message = look(ex, content, entry)
+        if step.look != "needed":
             step.questions = sum(1 if a.texts else 2 for a in asks)
             sends = []
             if asks:

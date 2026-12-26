@@ -11,6 +11,7 @@ from buildmetric.ai.gateway import looks_priced
 from buildmetric.ai.proposals import Doubt, Proposal
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.drawing.pdf import PageContent, Span
+from buildmetric.drawing.strokes import find_stroke_text
 
 SYSTEM = (
     "You read construction drawings for a billing engineer who measures from your reading. Report "
@@ -21,10 +22,13 @@ SYSTEM = (
 )
 
 PRICED = "Not sent: this page shows rates, prices or amounts, and priced sheets never go to the AI."
-LOOK = (
-    "Not sent yet: it has no text of its own (a scan, or text drawn as lines), so BuildMetric "
-    "cannot check it for rates and amounts. Look at it, and confirm here that it shows none."
+#: What on a page BuildMetric cannot read (``unread``).
+NO_TEXT = "it has no text of its own (a scan, or text drawn as lines)"
+_LOOK = (
+    "Not sent yet: {}, so BuildMetric cannot check it for rates and amounts. Look at it, and "
+    "confirm here that it shows none."
 )
+LOOK = _LOOK.format(NO_TEXT)
 LOCAL_PRICED = "Not sent: read on this computer (Tesseract), its text looks like rates and amounts."
 Box = tuple[float, float, float, float]
 
@@ -102,30 +106,55 @@ def textless(ex: DrawingExtraction, content: PageContent) -> bool:
     return not content.spans and not any(hit.text for hit in ex.stroke_text)
 
 
+def unread(content: PageContent, ex: DrawingExtraction | None = None) -> str | None:
+    """What on the page BuildMetric cannot read, in words; None: all it shows is text and lines.
+    A price may stand there that ``priced`` cannot see, so a picture of the page is sent only once
+    a person looked at it.
+
+    The strokes are looked for again, on every layer: the drawing reader takes a few rows among
+    many texts for symbols, and so they are most often, but nobody can tell from here."""
+    if not content.spans and not (ex and any(hit.text for hit in ex.stroke_text)):
+        return NO_TEXT
+    rows = [hit for hit in ex.stroke_text if hit.text is None] if ex is not None else []
+    if not rows and not (ex and ex.stroke_text):
+        rows = find_stroke_text(content.marks)
+    if rows:
+        return (
+            f"{len(rows)} row(s) of short strokes on it look like text drawn as lines, which "
+            "could not be read here"
+        )
+    if content.images:
+        return "a picture is placed on it (a pasted table, a photo or a logo)"
+    return None
+
+
 def looked(entry: dict[str, Any]) -> bool:
     """Whether a person confirmed that this revision of the page shows no rates or amounts."""
     seen = entry.get("ai_scan") or {}
     return seen.get("revision") == int(entry.get("revision", 1))
 
 
-def look(ex: DrawingExtraction, content: PageContent, entry: dict[str, Any]) -> str | None:
-    """For a step: "needed" or "done" for a page without text, else None."""
-    if not textless(ex, content):
-        return None
-    return "done" if looked(entry) else "needed"
+def look(
+    ex: DrawingExtraction, content: PageContent, entry: dict[str, Any]
+) -> tuple[str | None, str]:
+    """For a step: "needed" (and why, in words) for a page with something on it that BuildMetric
+    cannot read, "done" once a person looked at it, else None."""
+    if looked(entry):
+        return "done", ""
+    what = unread(content, ex)
+    return (None, "") if what is None else ("needed", _LOOK.format(what))
 
 
 def blocked(project: Project, entry: dict[str, Any], ex: DrawingExtraction) -> str | None:
     """Why nothing of this page may be sent; None: it may. A page that shows prices never; a page
-    without text only once a person looked at it, and then not if Tesseract on this computer reads
-    prices on it."""
+    with something on it that BuildMetric cannot read only once a person looked at it, and then
+    not if Tesseract on this computer reads prices on it."""
     content = project.content(entry["id"])
     if priced(content, ex):
         return PRICED
-    if not textless(ex, content):
-        return None
-    if not looked(entry):
-        return LOOK
+    needed, why = look(ex, content, entry)
+    if needed != "done":
+        return why or None
     text = project.local_text(entry["id"], None)
     return LOCAL_PRICED if text and looks_priced(text) else None
 

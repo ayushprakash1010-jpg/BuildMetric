@@ -954,13 +954,20 @@ project sends no quantity at all. Sums of money inside anything sent as text (a 
 note, your question to the copilot) are blanked: "tiles @ Rs. 450/- per sqm" goes out as "tiles @
 (price) per sqm".
 
-A drawing without text of its own (a scan, or text drawn as lines) cannot be checked for prices
-by BuildMetric. Its steps say **Not sent yet**: press **Look at it**, look at the whole page, and
-if it shows no rates or amounts press **It shows no prices: allow it**. That holds for this
-revision only: a new revision must be looked at again, and **Take back** withdraws it. If
-Tesseract is installed (see *Text drawn as lines*), the page is also read on this computer first,
-and it is not sent if its text looks like rates and amounts. Another page of an uploaded PDF that
-has no text is still never sent.
+BuildMetric can check a page for prices only where it can read it. So no picture of a page goes
+out by itself when there is something on it that BuildMetric cannot read:
+
+- the page has no text of its own (a scan, or all its text drawn as lines);
+- some rows on it look like text drawn as lines and were not read, even if the rest of the page is
+  ordinary text (a few symbols can look like that too);
+- a picture is placed on it (a pasted table, a photo or a logo).
+
+Its steps then say **Not sent yet** and why. Press **Look at it**, look at the whole page, and if it
+shows no rates or amounts press **It shows no prices: allow it**. That holds for this revision only:
+a new revision must be looked at again, and **Take back** withdraws it. If Tesseract is installed
+(see *Text drawn as lines*), the page is also read on this computer first, and it is not sent if its
+text looks like rates and amounts. Another page of an uploaded PDF with something unread on it is
+never sent: add it on the Drawings tab first, and look at it there.
 
 ### A run
 

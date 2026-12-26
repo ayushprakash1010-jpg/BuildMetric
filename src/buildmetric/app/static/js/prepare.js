@@ -240,7 +240,8 @@ export async function viewPrepare() {
     ));
   };
 
-  // A scan is sent only once a person looked at it for prices (and again for each revision).
+  // A page with something on it that BuildMetric cannot read (a scan, text drawn as lines, a picture)
+  // is sent only once a person looked at it for prices (and again for each revision).
   const looked = async (did, yes) => {
     try {
       await flush();
@@ -264,7 +265,7 @@ export async function viewPrepare() {
     if (x.look === "done") {
       const d = state.meta.drawings.find((e) => e.id === x.drawing);
       const who = d?.ai_scan?.by ? ` by ${d.ai_scan.by}` : "";
-      return h("div", { class: "notes" }, `A scan: looked at for prices${who}. `, h("a", { onclick: () => looked(x.drawing, false) }, "Take back"));
+      return h("div", { class: "notes" }, `The page was looked at for prices${who}. `, h("a", { onclick: () => looked(x.drawing, false) }, "Take back"));
     }
     return null;
   };

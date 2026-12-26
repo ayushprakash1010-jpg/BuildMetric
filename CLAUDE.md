@@ -626,12 +626,15 @@ Built:
   - `ai/readers/members.py`: marks of members without one, accepted as `TagStructure` edits with a
     `review_note`, carried to the member geometry and to `Footing`/`Column` entries;
     `takeoff/doubts.py` keeps their lines and their members' bar groups NEEDS_REVIEW;
-  - scans: a page with no text of its own (`common.textless`) is sent only after a person confirmed
-    for that revision that it shows no rates or amounts (`entry["ai_scan"]`,
+  - pages not read in full (`common.unread`: no text of its own, any row of strokes that looks like
+    text and was not read, looked for again on every layer because the drawing reader drops a few
+    among many texts, or a picture placed on it) are sent as a picture only after a person confirmed
+    for that revision that the page shows no rates or amounts (`entry["ai_scan"]`,
     `PUT .../ai/scans/{did}`, `project.ai`), and never when local Tesseract reads prices on it
-    (`StoreProject.local_text`, `LOCAL_PRICED`); rooms and openings only as traced at a person's
+    (`StoreProject.local_text`, `LOCAL_PRICED`); a new reader that sends a picture asks
+    `common.look` in its step and `common.blocked` before sending; rooms and openings only as traced at a person's
     scale (a printed size only checks the traced one); door/window schedules on scans found with
-    the grid and read twice; `ai/readers/sheets.py` still refuses other pages without text.
+    the grid and read twice; `ai/readers/sheets.py` refuses other pages not read in full.
 - The AI engine, Phase 3 (the check before issue; the same model and free tier):
   - checks by code first, at no cost and with the AI off (`app/checker.py:run_checks`, run on
     every `GET .../check`, reading only: `tests/test_guardrails.py`): the takeoff's

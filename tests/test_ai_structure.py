@@ -145,7 +145,12 @@ def test_a_schedule_drawn_as_lines_is_found_with_a_grid_and_read_twice(make, tmp
     }
     second = footing("F2", "2000 X 1800", "430", bars="16 @ 150 C/C")
     app = make(tables=tables, structure=[rows(F1, F2), rows(F1, second)])
-    app.structural(build_foundation_plan(tmp_path / "fdn.pdf", footing_strokes=True))
+    did = app.structural(build_foundation_plan(tmp_path / "fdn.pdf", footing_strokes=True))
+    # The rest of the sheet has text, but nobody can tell here what the lines say: not prices, a
+    # person must confirm.
+    (step,) = app.plan()["steps"]
+    assert (step["look"], step["questions"]) == ("needed", 0)
+    app.client.put(app.url(f"/ai/scans/{did}"), json={"looked": True})
     (step,) = app.plan()["steps"]
     # One question to find the tables, two for each of at most four tables found.
     assert step["questions"] == 9 and "our grid" in step["sends"]

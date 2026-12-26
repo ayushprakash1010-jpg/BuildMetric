@@ -18,7 +18,6 @@ from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.pictures import Shape, Tile, free_letters, plan_pictures, tiles
 from buildmetric.ai.proposals import Proposal, Step
 from buildmetric.ai.readers.common import (
-    LOOK,
     SN,
     SYSTEM,
     B,
@@ -83,11 +82,10 @@ def steps(project: Project) -> list[Step]:
                 "prepare again."
             )
         else:
-            step.look = look(ex, content, entry)
+            step.look, step.message = look(ex, content, entry)
             found = _untagged(s)
             step.questions = len(tiles(_shapes(found)))
             if step.look == "needed":
-                step.message = LOOK
                 step.questions = 0
             else:
                 step.sends = (

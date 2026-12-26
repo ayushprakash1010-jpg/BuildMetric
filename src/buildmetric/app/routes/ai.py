@@ -150,7 +150,8 @@ def register(app: FastAPI, ctx: Context) -> None:
 
     @app.put("/api/projects/{pid}/ai/scans/{did}", dependencies=[need("project.ai")])
     def ai_scan(pid: str, did: str, body: AiLook, request: Request) -> dict[str, Any]:
-        """Records that a person looked at this revision of a scan for prices. Nothing is sent."""
+        """Records that a person looked at this revision of a page that BuildMetric cannot read in
+        full (a scan, text drawn as lines, a picture on it) for prices. Nothing is sent."""
         entry = store.drawing_entry(pid, did)
         page = f"{entry['filename']} page {entry.get('page', 0) + 1}"
         if body.looked:
@@ -161,10 +162,10 @@ def register(app: FastAPI, ctx: Context) -> None:
                 "at": current_time().isoformat(timespec="seconds"),
             }
             store.update_drawing(pid, did, ai_scan=seen)
-            store.audit(pid, "scan looked at before AI", f"{page}: it shows no rates or amounts")
+            store.audit(pid, "page looked at before AI", f"{page}: it shows no rates or amounts")
         elif entry.get("ai_scan"):
             store.update_drawing(pid, did, ai_scan=None)
-            store.audit(pid, "scan look taken back", page)
+            store.audit(pid, "page look taken back", page)
         return {"entry": store.drawing_entry(pid, did)}
 
     # -- Prepare ---------------------------------------------------------------------------

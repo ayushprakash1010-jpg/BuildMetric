@@ -2,6 +2,7 @@
 
 import sys
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -156,6 +157,33 @@ def _together(work, args) -> None:
     for t in threads:
         t.join()
     assert errors == []
+
+
+def test_a_read_during_a_save_waits_for_it(tmp_path, monkeypatch):
+    """On Windows a file is refused to a reader for the moment another thread replaces it: that
+    was a 500 for a page that asked while the project was being saved."""
+    local = LocalObjects(tmp_path / "data")
+    local.put("projects/p1/meta.json", b"{}")
+    read, refused = Path.read_bytes, []
+
+    def busy(path):
+        if len(refused) < 3:
+            refused.append(path)
+            raise PermissionError(13, "Permission denied", str(path))
+        return read(path)
+
+    monkeypatch.setattr(Path, "read_bytes", busy)
+    assert local.get("projects/p1/meta.json") == b"{}"
+    assert len(refused) == 3
+
+    def never(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+    # A file this account may not read at all is still an error, never "there is none".
+    monkeypatch.setattr(Path, "read_bytes", never)
+    monkeypatch.setattr("buildmetric.app.objects.time.sleep", lambda seconds: None)
+    with pytest.raises(PermissionError):
+        local.get("projects/p1/meta.json")
 
 
 def test_files_and_folders_list_one_level(objects):

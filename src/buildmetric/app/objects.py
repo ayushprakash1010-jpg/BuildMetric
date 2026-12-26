@@ -25,7 +25,7 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -146,7 +146,12 @@ class LocalObjects:
 
     def get(self, key: str) -> bytes | None:
         path = self._path(key)
-        return path.read_bytes() if path.is_file() else None
+        if not path.is_file():
+            return None
+        try:
+            return _patiently(path.read_bytes)
+        except FileNotFoundError:  # deleted since
+            return None
 
     def exists(self, key: str) -> bool:
         return self._path(key).is_file()
@@ -328,17 +333,16 @@ def temporary_copy(key: str, data: bytes) -> Iterator[Path]:
         yield path
 
 
-def _replace(tmp: str, path: Path) -> None:
-    """``os.replace``, tried again for a moment: on Windows it is refused while another thread
-    (a request, the AI worker) has the file open to read it."""
-    for attempt in range(40):
+def _patiently[T](work: Callable[[], T]) -> T:
+    """``work``, tried again for a moment (1 s): on Windows a file is refused to the thread that
+    replaces it while another one (a request, the AI worker) has it open to read, and to the one
+    that reads it while it is being replaced."""
+    for _ in range(39):
         try:
-            os.replace(tmp, path)
-            return
+            return work()
         except PermissionError:
-            if attempt == 39:
-                raise
             time.sleep(0.025)
+    return work()
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -347,7 +351,7 @@ def write_atomic(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
-        _replace(tmp, path)
+        _patiently(lambda: os.replace(tmp, path))
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
         raise

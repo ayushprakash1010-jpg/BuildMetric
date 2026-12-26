@@ -138,24 +138,46 @@ class NotAgain(ValueError):
     recorded): a person applies it on the Drawings tab."""
 
 
-def only_from(store: Store, pid: str, did: str, levels: set[str]) -> bool:
-    """Every entry read from a drawing on these levels was read from this one (its evidence)."""
-    evidence = store.evidence(pid)
+def title(entry: dict[str, Any]) -> str:
+    """A drawing as a person knows it: its file and page."""
+    return f"{entry['filename']}, page {int(entry.get('page', 0)) + 1}"
+
+
+def owners(store: Store, pid: str) -> dict[str, str]:
+    """Model entry id (or type) -> the drawing of the project it was read from, by the places
+    kept with the project. An elevation gives a face its place, never the face: it owns none.
+    An entry that is not here was read from a drawing deleted since, or before places were
+    kept."""
+    drawings = {d["id"] for d in store.meta(pid)["drawings"] if d.get("kind") != "elevation"}
+    return {
+        entity: at["drawing"]
+        for entity, at in store.evidence(pid).items()
+        if isinstance(at, dict) and at.get("drawing") in drawings
+    }
+
+
+def needs_asking(store: Store, pid: str, did: str, levels: set[str]) -> bool:
+    """Whether applying the drawing (again) to these levels is for a person to decide: an entry
+    there whose drawing is not known would be replaced, or the drawing was never applied there
+    and another one was (the two may show the same rooms)."""
+    owner = owners(store, pid)
+    found = set()
     for entries in store.model(pid).values():
         for e in entries if isinstance(entries, list) else []:
-            if not isinstance(e, dict) or e.get("level") not in levels:
-                continue
-            if e.get("provenance") in DRAWING_PROVENANCE:
-                ev = evidence.get(str(e.get("id")))
-                if not (isinstance(ev, dict) and ev.get("drawing") == did):
-                    return False
-    return True
+            if (
+                isinstance(e, dict)
+                and e.get("level") in levels
+                and e.get("provenance") in DRAWING_PROVENANCE
+            ):
+                found.add(owner.get(str(e.get("id"))))
+    return None in found or bool(found and did not in found)
 
 
 def apply_again(store: Store, pid: str, did: str, level: str) -> Draft:
     """Applies a drawing to ``level`` as it was applied before (a structural drawing's columns
     level and bars as recorded): its own earlier entries are replaced, values set by hand kept as
-    always; another drawing's never (``DraftConflict``)."""
+    always, and another drawing's stay. ``DraftConflict`` where a person has to decide
+    (``needs_asking``)."""
     entry = store.drawing_entry(pid, did)
     applied = entry.get("applied") or {}
     if store.extraction(pid, did).kind == "structural" and applied and "bars" not in applied:
@@ -169,7 +191,7 @@ def apply_again(store: Store, pid: str, did: str, level: str) -> Draft:
         pid,
         did,
         level,
-        replace=only_from(store, pid, did, levels),
+        replace=not needs_asking(store, pid, did, levels),
         columns_level=columns,
         bars=applied.get("bars", True),
     )
@@ -187,8 +209,10 @@ def apply_drawing(
 ) -> Draft:
     """Applies a stored drawing's reading to a level of the project's model (the draft entries,
     the drawing marked applied with its reading's fingerprint, and the evidence of each entry);
-    saves the model and returns the draft. Raises ``DraftConflict`` when the level has entries
-    of another drawing (unless ``replace``), ``NotApplicable`` for an elevation."""
+    saves the model and returns the draft. The entries read from this drawing before are
+    replaced; those of the project's other drawings stay. Raises ``DraftConflict`` when the level
+    has entries read from a drawing already (unless ``replace``: a person was asked),
+    ``NotApplicable`` for an elevation."""
     entry = store.drawing_entry(pid, did)
     extraction = store.extraction(pid, did)
     if extraction.kind == "elevation":
@@ -198,6 +222,8 @@ def apply_drawing(
         for k, v in store.evidence(pid).items()
         if isinstance(v, dict) and v.get("drawing") == did
     }
+    names = {d["id"]: title(d) for d in store.meta(pid)["drawings"]}
+    others = {k: names[owner] for k, owner in owners(store, pid).items() if owner != did}
     if extraction.kind == "structural":
         draft = apply_structure(
             store.model(pid),
@@ -205,12 +231,18 @@ def apply_drawing(
             level,
             replace=replace,
             previous_evidence=before,
+            others=others,
             columns_level=columns_level,
             bars=bars,
         )
     else:
         draft = apply_extraction(
-            store.model(pid), extraction, level, replace=replace, previous_evidence=before
+            store.model(pid),
+            extraction,
+            level,
+            replace=replace,
+            previous_evidence=before,
+            others=others,
         )
     store.save_model(pid, draft.model, reason=f"drawing applied to {level}: {entry['filename']}")
     # What was applied: the check before issue finds a drawing read again since.

@@ -33,13 +33,16 @@ MAX_PAGES_PER_UPLOAD = 60
 
 class ApplyDrawing(BaseModel):
     level: str
+    #: A person was asked (the 409 without it says what goes and what stays): the entries read
+    #: from this drawing before are replaced, never those of the project's other drawings.
     replace: bool = False
     #: Optional level id for columns shown on a framing plan ("" skips columns).
     columns_level: str | None = None
     #: Structural drawings: draft bar groups from the schedules' reinforcement.
     bars: bool = True
     #: Applied again as it was applied before (``reading.apply_again``): its own earlier entries
-    #: replaced, never another drawing's (409); ``replace``, ``columns_level`` and ``bars`` unused.
+    #: replaced, never another drawing's; a 409 where a person has to decide. ``replace``,
+    #: ``columns_level`` and ``bars`` unused.
     again: bool = False
 
 

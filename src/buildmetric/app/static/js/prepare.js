@@ -103,7 +103,7 @@ export async function viewPrepare() {
 
   // applyAgain: each drawing the accepted names and tags went onto is applied again to the level it
   // is applied to (its own earlier entries replaced, never another drawing's); one the server
-  // refuses (409) is left to the inline row below.
+  // leaves to a person (409) goes to the inline row below.
   const decide = async (proposals, accept, applyAgain = false) => {
     const r = await act("POST", "/ai/decide", { keys: proposals.map((p) => p.key), accept });
     if (!r || !accept) return;

@@ -131,18 +131,46 @@ def test_a_title_that_names_no_level_of_the_model_offers_no_apply(good, tmp_path
 
 
 def test_applying_again_never_replaces_another_drawings_entries(good, tmp_path):
-    """A second plan applied to the same level (replacing): the first one's fix then conflicts,
-    and is refused rather than replacing what the second one drew."""
+    """A second plan applied to the same level: the first one's fix replaces its own entries and
+    leaves what the second one drew."""
     other = good.upload(drawing_builder.build_floor_plan(tmp_path / "gf2.pdf"))
     good.apply(other, replace=True)
+    drawn = _read_from(good, other)
+    assert len(drawn) == 29
     entry = good.store.drawing_entry(good.pid, good.did)
     good.store.update_drawing(good.pid, good.did, applied={**entry["applied"], "reading": "old"})
     (found,) = [
         f for f in of(good.check(), "DRAWING_CHANGED_SINCE_APPLIED") if f["drawing"] == good.did
     ]
-    before = good.store.model_bytes(good.pid)
     r = _fix(good, found)
+    assert r.status_code == 200, r.text
+    assert _read_from(good, other) == drawn
+    assert len(_read_from(good, good.did)) == 29
+
+
+def _read_from(p, did):
+    """The entries of the model read from a drawing (rooms, openings, walls, faces)."""
+    evidence = p.store.evidence(p.pid)
+    return [
+        e
+        for key in ("rooms", "openings", "walls", "external_faces")
+        for e in p.model().get(key) or []
+        if evidence.get(e["id"], {}).get("drawing") == did
+    ]
+
+
+def test_applying_in_one_click_asks_before_adding_beside_another_drawing(good, tmp_path):
+    """A plan never applied to the level, or entries whose drawing is not known: a person
+    decides, on the Drawings tab."""
+    other = good.upload(drawing_builder.build_floor_plan(tmp_path / "gf2.pdf"))
+    before = good.store.model_bytes(good.pid)
+    r = good.client.post(good.url(f"/drawings/{other}/apply"), json={"level": "GF", "again": True})
     assert r.status_code == 409 and "already has" in r.json()["detail"]
+    good.store.save_evidence(good.pid, {})
+    r = good.client.post(
+        good.url(f"/drawings/{good.did}/apply"), json={"level": "GF", "again": True}
+    )
+    assert r.status_code == 409 and "is not recorded" in r.json()["detail"]
     assert good.store.model_bytes(good.pid) == before
 
 
@@ -163,9 +191,9 @@ def test_applying_a_drawing_again_replaces_only_its_own_entries(good, tmp_path):
     assert plain.status_code == 409
     other = good.upload(drawing_builder.build_floor_plan(tmp_path / "gf2.pdf"))
     good.apply(other, replace=True)
-    before = good.store.model_bytes(good.pid)
+    drawn = _read_from(good, other)
     r = good.client.post(
         good.url(f"/drawings/{good.did}/apply"), json={"level": "GF", "again": True}
     )
-    assert r.status_code == 409  # the level has the other drawing's entries now
-    assert good.store.model_bytes(good.pid) == before
+    assert r.status_code == 200, r.text  # the other drawing's entries on the level stay
+    assert _read_from(good, other) == drawn and len(drawn) == 29

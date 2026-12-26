@@ -1172,3 +1172,23 @@ def build_plinth_beam_dxf_imperial(path: Path) -> Path:
         msp.add_text(val, height=3, dxfattribs={"layer": "S-TEXT"}).set_placement((x, y))
     doc.saveas(path)
     return path
+
+
+def build_schedule_sheet(path: Path, rows=None) -> Path:
+    """A door and window schedule on a sheet of its own (no plan). ``rows``: tag, size (W X H),
+    sill cell and lintel cell of each type; the sample floor plan's when not given."""
+    from buildmetric.samples import plan
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=842, height=595)
+    page.insert_text((80, 60), "DOOR AND WINDOW SCHEDULE", fontsize=8)
+    heads = ("S.NO.", "TYPE", "SIZE (W X H)", "SILL LEVEL", "LINTEL LEVEL")
+    for x, head in zip((80, 115, 160, 240, 295), heads, strict=True):
+        page.insert_text((x, 85), head, fontsize=6)
+    for i, (tag, size, sill, lintel) in enumerate(rows or plan.SCHEDULE):
+        cells = (str(i + 1), tag, size, sill, lintel)
+        for x, cell in zip((85, 115, 160, 250, 303), cells, strict=True):
+            page.insert_text((x, 105 + 16 * i), cell, fontsize=6)
+    path.write_bytes(doc.tobytes())
+    doc.close()
+    return path

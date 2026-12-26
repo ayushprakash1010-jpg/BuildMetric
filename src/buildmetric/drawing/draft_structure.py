@@ -10,9 +10,10 @@ drawing, its depth left empty. A schedule row or a mark read by AI and accepted 
 carries its note onto what is drafted from it; a person who cleared that note, on an entry the
 reading drafts the same again, keeps it cleared.
 
-The footings and columns read before on the level are replaced; what a person set on them
-(excavation depth, column heights, slab thicknesses, labels) is kept where the same entry is
-read again, by id or by its place on the drawing. With ``bars``, the reinforcement the schedules
+The footings and columns read from this drawing before on the level are replaced; what a person
+set on them (excavation depth, column heights, slab thicknesses, labels) is kept where the same
+entry is read again, by id or by its place on the drawing. Members read from another drawing
+(``others``: a slab layout of the same level) stay. With ``bars``, the reinforcement the schedules
 give is drafted as bar groups of the members (``draft_bars.py``). Nothing is assumed: values the
 drawing does not give stay None, and no quantity is computed here.
 """
@@ -21,10 +22,18 @@ from __future__ import annotations
 
 import copy
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Mapping
 from typing import Any
 
-from buildmetric.drawing.draft import DRAWING_PROVENANCE, Draft, DraftConflict, match_by_place
+from buildmetric.drawing.draft import (
+    DRAWING_PROVENANCE,
+    Draft,
+    DraftConflict,
+    by_owner,
+    conflict_text,
+    match_by_place,
+)
 from buildmetric.drawing.draft_bars import draft_bar_groups, earlier_groups, starts_with_level
 from buildmetric.drawing.models import (
     BeamScheduleRow,
@@ -46,7 +55,6 @@ _KEPT = {
     "frame_beams": ("width_mm", "depth_mm", "slab_thickness_mm", "on_ground", "landing", "mark"),
     "slabs": ("thickness_mm", "edge_mm", "openings", "mark"),
 }
-_LEVEL_ONLY_KEYS = ("footings", "frame_beams", "slabs")
 _INSTANCE_KEYS = ("footings", "columns", "frame_beams", "slabs")
 
 
@@ -57,11 +65,14 @@ def apply_structure(
     *,
     replace: bool = False,
     previous_evidence: dict[str, list[Box]] | None = None,
+    others: Mapping[str, str] | None = None,
     columns_level: str | None = None,
     bars: bool = True,
 ) -> Draft:
     """Returns the updated model (a copy), notes for the reviewer and the evidence boxes (entry
-    id, type mark or bar group id -> where it is on the page).
+    id, type mark or bar group id -> where it is on the page). ``previous_evidence``, ``others``
+    and ``replace`` are as for ``draft.apply_extraction``; an entry whose drawing is not known is
+    replaced only where this drawing shows members of its kind.
 
     When ``columns_level`` is passed, columns shown on the drawing go onto that level ("" skips
     drafting columns). Without ``columns_level``, columns shown on an upper-floor framing plan
@@ -88,7 +99,9 @@ def apply_structure(
     beam_sched = _beam_schedule(ex, notes, evidence)
     slab_sched = _slab_schedule(ex, notes, evidence)
 
-    earlier_bars = earlier_groups(out, ex, level, col_level, previous_evidence) if bars else []
+    earlier_bars = (
+        earlier_groups(out, ex, level, col_level, previous_evidence, others) if bars else []
+    )
     if ex.structure is None:
         notes.append(
             "Structural members were not read from this drawing (no scale): schedules only."
@@ -99,28 +112,41 @@ def apply_structure(
                     f"Level {level} already has {len(earlier_bars)} bar group(s) drafted from a "
                     "schedule. Applying again replaces them; values set by hand are kept."
                 )
-            draft_bar_groups(out, ex, level, col_level, notes, evidence, previous_evidence)
+            draft_bar_groups(out, ex, level, col_level, notes, evidence, previous_evidence, others)
         return Draft(out, notes, evidence)
 
-    earlier: dict[str, list[dict[str, Any]]] = {
-        key: [
-            e
-            for e in out[key]
-            if e.get("level") == level and e.get("provenance") in DRAWING_PROVENANCE
-        ]
-        for key in _LEVEL_ONLY_KEYS
+    shows = {
+        "footings": ex.structure.footings,
+        "columns": ex.structure.columns if col_level is not None else [],
+        "frame_beams": ex.structure.beams,
+        "slabs": ex.structure.slabs,
     }
-    earlier["columns"] = (
-        [
-            e
-            for e in out["columns"]
-            if e.get("level") == col_level and e.get("provenance") in DRAWING_PROVENANCE
-        ]
-        if col_level is not None
-        else []
-    )
-    count = sum(len(v) for v in earlier.values())
-    if (count or earlier_bars) and not replace:
+    owned = by_owner([], previous_evidence, others)
+    beside: Counter[str] = Counter()
+    earlier: dict[str, list[dict[str, Any]]] = {}
+    for key in _INSTANCE_KEYS:
+        on = col_level if key == "columns" else level
+        found = by_owner(
+            [
+                e
+                for e in out[key]
+                if on is not None
+                and e.get("level") == on
+                and e.get("provenance") in DRAWING_PROVENANCE
+            ],
+            previous_evidence,
+            others,
+        )
+        if not shows[key] and others is not None:
+            found.unknown = []  # nothing of this kind is drawn here: nothing to replace it with
+        earlier[key] = [*found.mine, *found.unknown]
+        owned.mine += found.mine
+        owned.unknown += found.unknown
+        beside += found.others
+        if shows[key]:
+            owned.others += found.others  # this drawing adds members of the same kind
+    count = len(owned.mine) + len(owned.unknown)
+    if (count or earlier_bars or owned.others) and not replace:
         where = f"{level}" + (
             f" (or columns on {col_level})" if col_level and col_level != level else ""
         )
@@ -128,14 +154,23 @@ def apply_structure(
             f" and {len(earlier_bars)} bar group(s) drafted from a schedule" if earlier_bars else ""
         )
         raise DraftConflict(
-            f"Level {where} already has {count} structural member(s) read from a drawing"
-            f"{bar_text}. Applying again replaces them; depths, heights and other values set by "
-            "hand are kept where the same entry is read again."
+            conflict_text(
+                where,
+                "structural member(s)",
+                "depths, heights and other values set by hand are kept where the same entry is "
+                "read again.",
+                owned,
+                recorded=others is not None,
+                extra=bar_text,
+            )
         )
     for key in _INSTANCE_KEYS:
         out[key] = [e for e in out[key] if not any(e is x for x in earlier[key])]
     if count:
         notes.append(f"Replaced {count} structural member(s) read earlier on {level}.")
+    if beside:
+        stay = ", ".join(f"{n} read from {name}" for name, n in sorted(beside.items()))
+        notes.append(f"Kept the structural members of other drawings on {level}: {stay}.")
     if level_entry is None:
         out["levels"].append({"id": level, "name": level})
     if col_level and not any(lv.get("id") == col_level for lv in out["levels"]):
@@ -161,7 +196,7 @@ def apply_structure(
     for key in _INSTANCE_KEYS:
         out[key] += new[key]
     if bars:
-        draft_bar_groups(out, ex, level, col_level, notes, evidence, previous_evidence)
+        draft_bar_groups(out, ex, level, col_level, notes, evidence, previous_evidence, others)
     return Draft(out, notes, evidence)
 
 

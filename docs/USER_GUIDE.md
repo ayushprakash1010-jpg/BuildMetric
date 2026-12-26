@@ -311,10 +311,24 @@ adds:
   length along the walls and the openings in it. Stretches along edge or boundary lines (no
   wall) are left out of the length, and the Findings say how long they are.
 
-If you apply a drawing to the same level again, the entries that came from a drawing are
+If you apply a drawing to the same level again, the entries read **from that drawing** are
 replaced. Entries you typed yourself are kept, and so are the values you set by hand on the
-entries read again (see Select and fix on the drawing). The app asks before it replaces
-anything.
+entries read again (see Select and fix on the drawing). The app asks first, and says what is
+replaced and what stays.
+
+**Several drawings on one level.** Entries read from another drawing are never replaced:
+
+- a **schedule on a sheet of its own** adds its door and window types and leaves the floor as it
+  is;
+- the **parts of a floor** on several sheets (or cropped out of one) are each applied to the same
+  level, one beside the other. Applied again, each replaces only its own part;
+- a **new issue of a plan** belongs on the same drawing: upload it in the **Revision** panel.
+  Uploaded as a drawing of its own, it is added beside the old one and the floor is measured
+  twice. The question before applying says so, and the **Check** tab then lists the rooms and
+  members drawn at the same place on two drawings;
+- entries whose drawing is **not recorded** (you deleted the drawing, or an older BuildMetric
+  applied it) are replaced, after the question names them. A sheet that shows nothing of the
+  kind (a schedule) leaves them.
 
 A structural drawing whose schedules give reinforcement also drafts **bar groups** for the
 members on the level (footings, frame beams and slabs on it; columns on the columns' level),
@@ -725,6 +739,10 @@ run each time the tab opens; they cost nothing and send nothing, also with the A
   name, openings without a tag or read twice, room labels standing in no closed space, a doubtful
   scale, footings, columns, beams and slabs without a mark, and a DXF's external references not
   bound;
+- rooms, footings, columns, beams and slabs of one level read at the same place from two drawings
+  (a new issue applied beside the old one): they are measured twice. The two drawings are set over
+  one another by the page they share or their grid lines; without those, entries written alike on
+  both (at least half of the smaller drawing's) are pointed out instead;
 - walls running through columns on the same level: a wall and a column whose places on the
   drawings overlap by at least 20 mm along the wall and across it. Each finding proposes the
   deduction line for the brickwork item (Nos -1 x L the length along the wall x B the wall's
@@ -763,7 +781,7 @@ press it (with sign-in on, by those who edit the project):
 
 | Finding | Fix |
 |---|---|
-| A drawing read again since it was applied | **Apply again to GF**: as it was applied before. Values set by hand are kept; another drawing's entries on that level are never replaced (then it says so, and you apply it on the Drawings tab). |
+| A drawing read again since it was applied | **Apply again to GF**: as it was applied before. Values set by hand are kept, and another drawing's entries on that level stay. Entries whose drawing is not recorded are for you to decide: then it says so, and you apply it on the Drawings tab. |
 | A drawing not applied, whose title block names a level of the model | **Apply to FF**. |
 | An item's words point to another calculator | **Measure by beam_concrete**, with a review note: its lines stay NEEDS REVIEW until you clear it. Not offered where the calculator needs a finish or a selector the words cannot give (skirting, plaster, openings, brickwork). |
 | A door sill not measured | **Set its sill finish: vitrified**, one button for each flooring finish of the BOQ. |
@@ -943,8 +961,9 @@ Accepting does what you would do by hand:
 - a room name, a tag, a member's mark or a structural schedule row goes onto the drawing: apply
   the drawing to its level (again) to bring it into the model. Where the drawing is applied to a
   level already, **Accept and apply to GF** (and **Accept all and apply**) does both in one click:
-  values set by hand are kept, and if the level has another drawing's entries the drawing is left
-  to the **Apply to level** row below it. A schedule row's sizes and bars
+  values set by hand are kept, another drawing's entries on the level stay, and where the level
+  has entries whose drawing is not recorded the drawing is left to the **Apply to level** row
+  below it. A schedule row's sizes and bars
   are read from what the AI copied by BuildMetric's own parser, as if the drawing had printed
   them; bar lengths and weights are worked out by BuildMetric only. If the members of an accepted
   row are not in the model yet, the tab says which layout to apply first;

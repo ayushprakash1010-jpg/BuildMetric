@@ -4,7 +4,8 @@ findings for a person to look at, each with where to go to see it.
 The checks here are code and cost nothing: the takeoff's own lines and issues, the drawings
 against the model (applied or not, read again since, names, tags and marks left open, room labels
 outside every space, openings read twice, the scale against printed room sizes, external
-references a DXF did not bind), walls running through columns on the same level (from where each
+references a DXF did not bind), the same place of a level read from two drawings (a new issue
+applied beside the old one), walls running through columns on the same level (from where each
 was read, the drawings set over one another by a page they share or by their grid lines; the
 deduction line is proposed, never added), values that look like a slip of the keyboard, BOQ
 descriptions whose own words point to another calculator or unit, what the AI proposed that
@@ -24,9 +25,10 @@ Nothing here is sent anywhere, and nothing is ever marked verified.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -36,6 +38,8 @@ from buildmetric.ai import checks as reading
 from buildmetric.ai.proposals import Doubt, Run
 from buildmetric.app.measure import Measured
 from buildmetric.app.prepare import stale
+from buildmetric.app.reading import owners
+from buildmetric.app.reading import title as _title
 from buildmetric.app.review import apply_review
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import normal_unit
@@ -123,6 +127,21 @@ GRID_MIN_COMMON = 2
 #: mm: ... and how closely the offsets those lines give must agree (the same grid drawn at the
 #: scales read).
 GRID_AGREE_MM = 50
+#: Two entries read from two drawings are the same place of the building when their boxes, set over
+#: one another, share at least this part of the area both cover ...
+SAME_PLACE_MIN = 0.5
+#: ... and where the drawings cannot be set over one another, they may show the same floor when at
+#: least this part of the entries of the smaller one are written alike on the other.
+SAME_ENTRIES_MIN = 0.5
+#: Entries that have a place of their own on a drawing: what a person calls them, and the fields
+#: that say the same of the same one.
+_PLACED: dict[str, tuple[str, tuple[str, ...]]] = {
+    "rooms": ("room", ("name", "length_mm", "breadth_mm")),
+    "footings": ("footing", ("type", "count")),
+    "columns": ("column", ("type", "count")),
+    "frame_beams": ("beam", ("mark", "length_mm", "count")),
+    "slabs": ("slab", ("mark", "length_mm", "breadth_mm")),
+}
 
 
 class Fix(BaseModel):
@@ -192,6 +211,7 @@ def run_checks(store: Store, pid: str, measured: Measured) -> Checked:
     _takeoff(out, measured, store.review(pid))
     _issue_fixes(out, model)
     _drawings(out, store, pid, model)
+    _drawn_twice(out, store, pid, model)
     _wall_columns(out, store, pid, model)
     _plausible(out, model)
     _boq_words(out, model)
@@ -312,10 +332,6 @@ def _sources(lines: list[Any]) -> list[str]:
 
 
 # -- the drawings --------------------------------------------------------------------------------
-
-
-def _title(entry: dict[str, Any]) -> str:
-    return f"{entry['filename']}, page {entry.get('page', 0) + 1}"
 
 
 def _named(ids: list[str]) -> str:
@@ -550,6 +566,126 @@ def _members(out: Checked, ex: DrawingExtraction, title: str, where: dict[str, A
                 targets=[m.id for m in unmarked],
                 **where,
             )
+
+
+# -- one place read from two drawings ------------------------------------------------------------
+
+
+def _drawn_twice(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> None:
+    """Entries of one level read from two drawings at the same place of the building: a new issue
+    applied as a drawing of its own is added beside the old one, and both are measured. Two wings
+    of a floor stand at different places. Nothing is changed."""
+    entries = {e["id"]: e for e in store.meta(pid)["drawings"]}
+    evidence, owner = store.evidence(pid), owners(store, pid)
+    on: dict[tuple[str, str], dict[str, list[dict[str, Any]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    for key in _PLACED:
+        for e in model.get(key) or []:
+            if isinstance(e, dict) and str(e.get("id")) in owner:
+                on[(key, str(e.get("level")))][owner[str(e["id"])]].append(e)
+    readings: dict[str, DrawingExtraction | None] = {}
+
+    def reading_of(did: str) -> DrawingExtraction | None:
+        if did not in readings:
+            try:
+                readings[did] = store.extraction(pid, did)
+            except (NotFound, ValueError):
+                readings[did] = None
+        return readings[did]
+
+    pairs, apart = 0, set()
+    for (key, level), by_drawing in on.items():
+        for a, b in itertools.combinations([d for d in entries if d in by_drawing], 2):
+            over = _set_over(a, b, entries, reading_of)
+            both = f"both {_title(entries[a])} and {_title(entries[b])}"
+            if over is not None:
+                pairs += 1
+                hits, boxes = _same_place(by_drawing[a], by_drawing[b], evidence, over)
+                said = f"are drawn on {both}, so they are measured twice"
+            else:
+                hits, boxes = _alike(by_drawing[a], by_drawing[b], evidence, _PLACED[key][1])
+                said = f"are written alike on {both}: are they measured twice?"
+                if not hits:
+                    apart.add((a, b))
+            if not hits:
+                continue
+            ids = [new for new, _ in hits]
+            out.add(
+                "check",
+                "DRAWN_ON_TWO_DRAWINGS",
+                f"{len(ids)} {_PLACED[key][0]} entr{'y' if len(ids) == 1 else 'ies'} on {level} "
+                f"{said} ({_named(ids)}).",
+                reasons=[
+                    f"If {_title(entries[b])} is a new issue of the other drawing, go back to the "
+                    "version before it was applied (Undo last change, or the History tab) and "
+                    "upload it on that drawing as a revision: applying it then replaces the old "
+                    "entries. If both are right (two parts of the floor that look alike), set "
+                    "this aside."
+                ],
+                drawing=b,
+                page=entries[b].get("page", 0),
+                boxes=boxes,
+                targets=[*ids, *dict.fromkeys(old for _, old in hits)],
+                basis=[key, level, a, b, sorted(hits)],
+            )
+    for a, b in sorted(apart):
+        out.not_checked.append(
+            f"Whether {_title(entries[a])} and {_title(entries[b])}, applied to one level, show "
+            "the same place twice: they could not be set over one another by their grid lines."
+        )
+    if pairs:
+        out.checked.append(
+            "Drawings applied to the same level, set over one another: the same place read twice."
+        )
+
+
+def _same_place(
+    first: list[dict[str, Any]],
+    second: list[dict[str, Any]],
+    evidence: dict[str, Any],
+    over: tuple[float, float, float, float],
+) -> tuple[list[tuple[str, str]], list[Box]]:
+    """The entries of the second drawing at the place of an entry of the first, and their boxes."""
+    ka, kb, dx, dy = over
+    hits: list[tuple[str, str]] = []
+    boxes: list[Box] = []
+    for new in second:
+        found = None
+        for box in evidence[new["id"]].get("boxes") or []:
+            x0, y0, x1, y1 = (v * kb + d for v, d in zip(box, (dx, dy, dx, dy), strict=True))
+            for old in first:
+                for other in evidence[old["id"]].get("boxes") or []:
+                    u0, v0, u1, v1 = (v * ka for v in other)
+                    both = max(0.0, min(x1, u1) - max(x0, u0)) * max(0.0, min(y1, v1) - max(y0, v0))
+                    either = (x1 - x0) * (y1 - y0) + (u1 - u0) * (v1 - v0) - both
+                    if either > 0 and both / either >= SAME_PLACE_MIN:
+                        found = found or old["id"]
+                        if tuple(box) not in boxes:
+                            boxes.append(tuple(box))
+        if found:
+            hits.append((new["id"], found))
+    return hits, boxes
+
+
+def _alike(
+    first: list[dict[str, Any]],
+    second: list[dict[str, Any]],
+    evidence: dict[str, Any],
+    fields: tuple[str, ...],
+) -> tuple[list[tuple[str, str]], list[Box]]:
+    """The entries of the second drawing written like one of the first (a room of the same name
+    and size, a footing type as many times), when they are a large part of the smaller drawing."""
+
+    def said(e: dict[str, Any]) -> tuple[Any, ...]:
+        return tuple(e.get(f) for f in fields)
+
+    known = {said(e): e["id"] for e in first if e.get(fields[0])}
+    same = [e for e in second if said(e) in known]
+    if len(same) < SAME_ENTRIES_MIN * min(len(first), len(second)):
+        return [], []
+    boxes = [tuple(b) for e in same for b in evidence[e["id"]].get("boxes") or []]
+    return [(e["id"], known[said(e)]) for e in same], boxes
 
 
 # -- walls against columns -----------------------------------------------------------------------

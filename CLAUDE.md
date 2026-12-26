@@ -421,8 +421,9 @@ Built:
     selector; a sill's finish from the BOQ's flooring finishes; open the rule set), done only by
     `POST .../check/fix` (`app/fixes.py`, `project.edit`; the checker still only reads);
     `reading.apply_again` (as applied before; `applied` records a structural drawing's
-    `columns_level` and `bars`; its own entries replaced, another drawing's never: 409), also
-    `ApplyDrawing.again` for Prepare's **Accept and apply to <level>**.
+    `columns_level` and `bars`; its own entries replaced, another drawing's never; a 409 where a
+    person has to decide, `needs_asking`), also `ApplyDrawing.again` for Prepare's **Accept and
+    apply to <level>**.
 - UX simplification, feedback and undo (M13; no route but `?undo=` added, nothing measured):
   - the project's 13 tabs in four stages and More (`STAGES` in `js/constants.js`,
     `#tabs a[data-stage]` and `#subtabs a[data-tab]` in `index.html`;
@@ -551,6 +552,18 @@ Built:
     `state.pid` always names `state.model`; until then the one open stays open. `loadProject` and
     `reloadProject` read the open project again and return false, changing nothing, when it was
     left meanwhile: a caller that goes on with `state.model` or `state.meta` stops there.
+- Drawings own what they gave (audit of December 2026, step 1):
+  - applying a drawing replaces only the entries of the level read from that drawing: the
+    evidence says whose each entry is (`reading.owners`; an elevation owns none), passed as
+    `others` to `apply_extraction`, `apply_structure` and the bar groups (`draft.by_owner`). A
+    sheet with nothing to place (schedules only) replaces nothing; a member barred from another
+    drawing is not barred twice; bar groups of the drawing's other levels stay. An entry whose
+    drawing is not recorded (deleted, or no evidence) is replaced once a person was asked. A
+    direct call without `others` (CLI, tests) knows no owner and replaces as before;
+  - the 409 (`draft.conflict_text`) says what is replaced and what stays, and that a new issue
+    belongs on the same drawing as a revision; the Check tab finds one place of a level read from
+    two drawings (`DRAWN_ON_TWO_DRAWINGS`: `_set_over` by page or grid lines, else entries
+    written alike); `tests/test_drawing_ownership.py`.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

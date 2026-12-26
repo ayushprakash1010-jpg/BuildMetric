@@ -3,8 +3,9 @@ offers them (``checker.Fix``). Nothing here is sent anywhere or marked verified,
 computed: the takeoff measures the model as it is after the fix.
 
 - ``apply_drawing``: the drawing applied (again) to its level, as it was applied before. Its own
-  earlier entries are replaced (values set by hand kept, as always), never another drawing's:
-  where the level has those, the fix is refused and the person applies it on the Drawings tab;
+  earlier entries are replaced (values set by hand kept, as always), never another drawing's.
+  Where a person has to decide (entries whose drawing is not recorded, or a level it was never
+  applied to that has another drawing's), the fix is refused: they apply it on the Drawings tab;
 - ``switch_calculator``: the item measured by the calculator its own words name, with a
   ``review_note`` that keeps its lines NEEDS_REVIEW until a person clears it;
 - ``set_sill_finish``: an opening's ``sill_finish``, one of the BOQ's flooring finishes the
@@ -46,7 +47,7 @@ _ONLY = {
 
 def apply_fix(store: Store, pid: str, finding: Finding, fix: Fix) -> str:
     """Does the fix; returns what was done, in words. Raises ``FixRefused``, or the drawing's
-    ``DraftConflict`` when its level has entries of another drawing."""
+    ``DraftConflict`` when a person has to decide what of its level goes."""
     if fix.action == "apply_drawing":
         if not finding.drawing or not fix.value:
             raise FixRefused("no drawing or level to apply to")

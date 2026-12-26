@@ -13,7 +13,9 @@ entries, with a note.
 Edits a person made on the drawing are part of the reading (a space named or marked open to the
 sky, an opening tagged D4P "like D4"). Applying a drawing again replaces the entries read from it
 before, but keeps what a person set on them (finishes, heights, materials, sill finishes) where
-the same entry is read again, by id or by its place on the drawing.
+the same entry is read again, by id or by its place on the drawing. Entries read from another
+drawing (``others``: a wing of the same floor on a sheet of its own) are never replaced, and a
+sheet with nothing to place on a level (a schedule alone) replaces nothing.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from __future__ import annotations
 import copy
 import re
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -84,7 +87,8 @@ _WALL_FEATURE_MM = 460
 
 
 class DraftConflict(ValueError):
-    """Applying the drawing would replace entities read earlier from a drawing."""
+    """Applying the drawing would replace entities read earlier from it (or from a drawing that
+    is not recorded), or add its own beside another drawing's: a person is asked first."""
 
 
 @dataclass
@@ -95,6 +99,90 @@ class Draft:
     evidence: dict[str, list[Box]] = field(default_factory=dict)
 
 
+@dataclass
+class Earlier:
+    """The entries read from drawings on a level before, by the drawing each was read from."""
+
+    #: Read from the drawing applied now: replaced by what it reads now.
+    mine: list[dict[str, Any]]
+    #: Read from a drawing nobody recorded (it was deleted, or an older BuildMetric applied it).
+    unknown: list[dict[str, Any]]
+    #: Read from another drawing (its name -> how many): never touched.
+    others: Counter[str]
+
+
+def by_owner(
+    entries: list[dict[str, Any]],
+    mine: Mapping[str, Any] | None,
+    others: Mapping[str, str] | None,
+) -> Earlier:
+    """Sorts entries by the drawing they were read from. ``mine``: the ids read from the drawing
+    applied now. ``others``: entry id -> the name of the other drawing it was read from; None
+    when nobody keeps that (a direct call): then no entry's drawing is known."""
+    if others is None:
+        return Earlier([], list(entries), Counter())
+    out = Earlier([], [], Counter())
+    for e in entries:
+        if e.get("id") in (mine or {}):
+            out.mine.append(e)
+        elif e.get("id") in others:
+            out.others[others[e["id"]]] += 1
+        else:
+            out.unknown.append(e)
+    return out
+
+
+def conflict_text(
+    where: str, what: str, kept: str, earlier: Earlier, *, recorded: bool, extra: str = ""
+) -> str:
+    """The question before applying: what of the level is replaced, and what stays."""
+    mine, unknown = len(earlier.mine), len(earlier.unknown)
+    named = sorted(earlier.others)
+    source = ["this drawing"] if mine else []
+    if unknown:
+        source.append(
+            "a drawing that is not recorded (it was deleted, or an older BuildMetric applied it)"
+            if recorded
+            else "a drawing"
+        )
+    total = mine + unknown + sum(earlier.others.values())
+    drawings = _and([*source, *named]) or "a drawing"
+    text = f"Level {where} already has {total} {what} read from {drawings}{extra}."
+    if mine or unknown or extra:
+        if earlier.others or (mine and unknown):
+            parts = [f"the {mine} read from this drawing"] if mine else []
+            parts += [f"the {unknown} whose drawing is not recorded"] if unknown else []
+            goes = _and(parts) or "the bar group(s)"
+        else:
+            goes = "them"
+        again = "Applying again" if mine or not recorded else "Applying"
+        text += f" {again} replaces {goes}; {kept}"
+    if earlier.others:
+        stays = _and([f"the {earlier.others[name]} read from {name}" for name in named])
+        if mine:
+            text += f" {stays[0].upper()}{stays[1:]} stay as they are."
+        else:
+            if len(named) == 1 and not unknown and not extra:
+                stays = "they"
+            text += (
+                f" {stays[0].upper()}{stays[1:]} stay, and what this drawing shows is added "
+                "beside them. If it shows the same part of the building (a new issue of that "
+                "drawing), cancel and upload it there as a revision: otherwise that part is "
+                "measured twice."
+            )
+    return text
+
+
+def _and(parts: list[str]) -> str:
+    return " and ".join([", ".join(parts[:-1]), *parts[-1:]] if len(parts) > 1 else parts)
+
+
+def _shows_a_level(ex: DrawingExtraction) -> bool:
+    """Whether the reading has anything to place on a level (a sheet of schedules has not)."""
+    g = ex.geometry
+    return bool(ex.rooms or ex.tags or (g and (g.spaces or g.openings or g.walls or g.external)))
+
+
 def apply_extraction(
     model: dict[str, Any],
     ex: DrawingExtraction,
@@ -102,12 +190,16 @@ def apply_extraction(
     *,
     replace: bool = False,
     previous_evidence: dict[str, list[Box]] | None = None,
+    others: Mapping[str, str] | None = None,
 ) -> Draft:
     """Returns the updated model (a copy), notes for the reviewer and the evidence boxes.
 
     ``previous_evidence`` (entry id -> page boxes, as stored when the drawing was applied
-    before) finds the earlier entry of an entry read again under another id (a room named on
-    the drawing since)."""
+    before) says which entries were read from this drawing, and finds the earlier entry of an
+    entry read again under another id (a room named on the drawing since). ``others`` (entry id
+    -> the name of the other drawing it was read from) are never replaced. Without ``others``,
+    which drawing gave an entry is not known: every entry read from a drawing on the level is
+    replaced. ``replace``: a person was asked (``DraftConflict`` says what happens)."""
     if not level or not re.fullmatch(r"[A-Za-z0-9_.-]+", level):
         raise ValueError("level id must be letters, digits, '-', '_' or '.'")
     out = copy.deepcopy(model)
@@ -115,28 +207,40 @@ def apply_extraction(
     for key in ("levels", "opening_types", *_ENTITY_KEYS):
         out.setdefault(key, [])
 
-    previous = [
-        e
-        for key in _ENTITY_KEYS
-        for e in out[key]
-        if e.get("level") == level and e.get("provenance") in DRAWING_PROVENANCE
-    ]
-    if previous and not replace:
+    owned = by_owner(
+        [
+            e
+            for key in _ENTITY_KEYS
+            for e in out[key]
+            if e.get("level") == level and e.get("provenance") in DRAWING_PROVENANCE
+        ],
+        previous_evidence,
+        others,
+    )
+    if not _shows_a_level(ex):
+        # A sheet of schedules: nothing is added, so only this drawing's own earlier entries go.
+        owned.unknown, owned.others = [], Counter()
+    previous = [*owned.mine, *owned.unknown]
+    if (previous or owned.others) and not replace:
         raise DraftConflict(
-            f"Level {level} already has {len(previous)} entries (rooms, openings, walls, external "
-            "faces) read from a drawing. Applying again replaces them; finishes, heights and "
-            "other values set by hand are kept where the same entry is read again."
+            conflict_text(
+                level,
+                "entries (rooms, openings, walls, external faces)",
+                "finishes, heights and other values set by hand are kept where the same entry is "
+                "read again.",
+                owned,
+                recorded=others is not None,
+            )
         )
     earlier: dict[str, list[dict[str, Any]]] = {key: [] for key in _ENTITY_KEYS}
     if previous:
         for key in _ENTITY_KEYS:
-            earlier[key] = [
-                e
-                for e in out[key]
-                if e.get("level") == level and e.get("provenance") in DRAWING_PROVENANCE
-            ]
-            out[key] = [e for e in out[key] if not any(e is x for x in earlier[key])]
+            earlier[key] = [e for e in out[key] if any(e is x for x in previous)]
+            out[key] = [e for e in out[key] if not any(e is x for x in previous)]
         notes.append(f"Replaced {len(previous)} entries read earlier from a drawing on {level}.")
+    if owned.others:
+        stay = _and([f"{n} read from {name}" for name, n in sorted(owned.others.items())])
+        notes.append(f"Kept the entries of other drawings on {level}: {stay}.")
 
     if level not in {lv.get("id") for lv in out["levels"]}:
         out["levels"].append({"id": level, "name": level})

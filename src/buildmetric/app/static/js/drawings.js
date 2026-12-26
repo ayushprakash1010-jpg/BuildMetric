@@ -15,7 +15,7 @@ import { flush, modelChanged, takeoffNow } from "./saving.js";
 import { state } from "./state.js";
 import { viewer } from "./viewer.js";
 
-/** Applies a drawing to a model level, prompting on conflict before replacing. Returns null on cancel/error. */
+/** Applies a drawing to a model level. When the level has entries read from a drawing already, the server says what is replaced and what stays, and a person decides. Returns null on cancel/error. */
 export async function applyDrawingToModel(drawingId, level, extra = {}) {
   await flush();
   const send = async (replace) => {
@@ -36,7 +36,7 @@ export async function applyDrawingToModel(drawingId, level, extra = {}) {
   try {
     return await send(false);
   } catch (e) {
-    if (e.status === 409 && (await ask(`${e.message}\n\nReplace them? The current model is kept in the history.`, { yes: "Replace them", danger: true }))) {
+    if (e.status === 409 && (await ask(`${e.message}\n\nApply it? The current model is kept in the history.`, { yes: "Apply", danger: true }))) {
       try {
         return await send(true);
       } catch (e2) {
@@ -98,7 +98,7 @@ export async function viewDrawings() {
             h("td", { class: "num" }, fmt(d.issues)),
             h("td", {}, fmt(d.level)),
             h("td", {}, h("button", { class: "small danger", onclick: async () => {
-              if (!(await ask(`Delete ${d.filename} (page ${d.page + 1})? The model is not changed.`, { yes: "Delete", danger: true }))) return;
+              if (!(await ask(`Delete ${d.filename} (page ${d.page + 1})? The model is not changed: what was read from it stays, without its place on a drawing${d.level ? ", and applying another drawing to the level then asks to replace it. For a new issue of this drawing, upload a revision instead" : ""}.`, { yes: "Delete", danger: true }))) return;
               await api("DELETE", projectUrl(`/drawings/${d.id}`));
               await loadProject(state.pid);
               state.evidence = null;

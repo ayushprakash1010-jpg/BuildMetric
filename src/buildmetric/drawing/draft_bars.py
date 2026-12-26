@@ -15,7 +15,8 @@ was drafted from, so its bars are NEEDS_REVIEW until a person checks them and cl
 Applied again, the groups drafted earlier from the drawing are replaced: what the schedule gives
 comes from it again (with a note where that changes a value), what a person set that the schedule
 does not give is kept, and a note a person cleared stays cleared while the schedule says the
-same. Bar groups a person added are never touched. Nothing is computed here.
+same. Bar groups a person added are never touched, and a member whose bars were drafted from
+another drawing keeps those: they are not drafted a second time. Nothing is computed here.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from __future__ import annotations
 import copy
 import re
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -65,17 +67,14 @@ def earlier_groups(
     level: str,
     col_level: str | None,
     previous_evidence: dict[str, list[Box]] | None,
+    others: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """The bar groups applying this drawing again replaces: groups drafted from a schedule (never
-    one a person added) that were drafted from this drawing, or on a member of the levels applied
-    whose mark this drawing gives bars for, or whose member is gone."""
-    rows = _rows(ex)
+    one a person added) on the levels applied that were drafted from this drawing, or on a member
+    whose mark this drawing gives bars for (not when another drawing gave them, ``others``), or
+    whose member is gone. Those of this drawing on other levels stay."""
     members = {e.get("id") for key in BAR_MEMBER_KEYS for e in model.get(key, [])}
-    drafted_for = {
-        entry["id"]
-        for kind, entry in _members(model, level, col_level)
-        if any(r.reinforcement for r in rows[kind].get(_mark_of(kind, entry, rows, col_level), []))
-    }
+    drafted_for = _barred(model, _rows(ex), level, col_level)
     levels = {level, col_level} - {None}
     previous = previous_evidence or {}
     return [
@@ -83,11 +82,22 @@ def earlier_groups(
         for g in model.get("bar_groups") or []
         if g.get("provenance") == _DRAFTED
         and (
-            g.get("id") in previous
-            or g.get("member") in drafted_for
+            (g.get("id") in previous and g.get("level") in levels)
+            or (g.get("member") in drafted_for and g.get("id") not in (others or {}))
             or (g.get("member") not in members and g.get("level") in levels)
         )
     ]
+
+
+def _barred(
+    model: dict[str, Any], rows: dict[str, dict[str, list[Row]]], level: str, col_level: str | None
+) -> set[str]:
+    """The members on the levels applied whose mark this drawing's schedules give bars for."""
+    return {
+        entry["id"]
+        for kind, entry in _members(model, level, col_level)
+        if any(r.reinforcement for r in rows[kind].get(_mark_of(kind, entry, rows, col_level), []))
+    }
 
 
 def draft_bar_groups(
@@ -98,16 +108,30 @@ def draft_bar_groups(
     notes: list[str],
     evidence: dict[str, list[Box]],
     previous_evidence: dict[str, list[Box]] | None,
+    others: Mapping[str, str] | None = None,
 ) -> None:
     """Drafts the bar groups of the members on the levels applied into ``out`` (in place)."""
     rows = _rows(ex)
     any_bars = any(
         r.reinforcement for by_mark in rows.values() for rs in by_mark.values() for r in rs
     )
-    earlier = earlier_groups(out, ex, level, col_level, previous_evidence)
+    earlier = earlier_groups(out, ex, level, col_level, previous_evidence, others)
     if not any_bars and not earlier:
         return
     out["bar_groups"] = [g for g in out.get("bar_groups") or [] if not any(g is e for e in earlier)]
+    # Members whose bars another drawing gave: drafting them here too would weigh them twice.
+    given: dict[str, set[str]] = defaultdict(set)
+    for g in out["bar_groups"]:
+        if g.get("provenance") == _DRAFTED and g.get("id") in (others or {}):
+            given[g.get("member")].add((others or {})[g["id"]])
+    held = sorted(_barred(out, rows, level, col_level) & set(given))
+    if held:
+        names = ", ".join(sorted({name for m in held for name in given[m]}))
+        notes.append(
+            f"Kept the bar groups of {', '.join(held)}, drafted from {names}: not drafted again "
+            "from this drawing's schedules. If this is a new issue of that drawing, upload it "
+            "there as a revision."
+        )
     taken = {g["id"] for g in out["bar_groups"] if g.get("id")} | {
         g["id"] for g in earlier if g.get("id")
     }
@@ -127,7 +151,7 @@ def draft_bar_groups(
     kept = 0
     for kind, entry in _members(out, level, col_level):
         mark = _mark_of(kind, entry, rows, col_level)
-        if mark is None:
+        if mark is None or entry["id"] in given:
             continue
         row, doubts, skip = _row_for(
             kind, mark, rows[kind].get(mark, []), names.get(entry["level"], [entry["level"]])

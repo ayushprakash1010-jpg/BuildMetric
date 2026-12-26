@@ -10,6 +10,8 @@
         drawings/<id>.png      rendered page (cache)
         drawings/revisions/<id>/r<n>.pdf|.dxf|.json   earlier revisions of a drawing
         history/*.yaml         earlier versions of model.yaml
+        history/*.json         what each version's entries were read from: their evidence, and how
+                               each drawing was applied then
         audit.jsonl            what was done, when (no drawing content)
         evidence.json          model entity id -> where on which drawing it was read
         review.json            measurement lines a human has verified
@@ -84,6 +86,8 @@ _RUN_FOLDERS = {"prepare": "runs", "check": "checks"}
 _CONVERSATION = re.compile(r"\d{8}T\d{12}-[0-9a-f]{6}")
 #: Keys kept in ``blobs``: drawings, what is made from them, and exported workbooks.
 _BLOB_KEY = re.compile(r"(?:projects/[^/]+/(?:drawings|exports)|estimates/[^/]+/exports)/")
+#: What a drawing's entry says of the levels it was applied to (``reading.applications``).
+_APPLIED = ("level", "applied", "applied_also")
 #: Snapshots kept per project; the oldest are removed beyond this.
 MAX_SNAPSHOTS = 200
 #: Autosaves within this many seconds of the last snapshot do not take a new one.
@@ -227,9 +231,35 @@ class Store:
         slug = re.sub(r"[^a-z0-9]+", "-", reason.lower()).strip("-")[:40] or "snapshot"
         hid = f"{stamp}-{slug}"
         self._put(f"{prefix}/{hid}.yaml", self.model_bytes(pid))
+        drawings = self.meta(pid)["drawings"]
+        if drawings:
+            applied = {d["id"]: {k: d[k] for k in _APPLIED if k in d} for d in drawings}
+            then = {"evidence": self.evidence(pid), "applied": applied}
+            self._put_json(f"{prefix}/{hid}.json", then)
         for old in self._snapshots(prefix)[:-MAX_SNAPSHOTS]:
             self._delete(f"{prefix}/{old.name}")
+            self._delete(f"{prefix}/{old.name.removesuffix('.yaml')}.json")
         return hid
+
+    def restore_version(self, pid: str, hid: str, *, reason: str) -> dict[str, Any]:
+        """Goes back to a kept version of the model (the one now is kept first), and to what was
+        recorded of the drawings with it: the places of its entries, and which levels each
+        drawing was applied to, with which reading. Without that, the check before issue would
+        take a level for up to date by an application that was undone. The drawings themselves,
+        their readings and the edits on them stay as they are."""
+        model = self.history_model(pid, hid)
+        then = self._json(f"{self._project(pid)}/history/{hid}.json", None)
+        self.save_model(pid, model, reason=reason)
+        if then is not None:  # none with versions kept before this was
+            meta = self.meta(pid)
+            for entry in meta["drawings"]:
+                was = then["applied"].get(entry["id"], {})  # uploaded since: not applied then
+                for key in _APPLIED:
+                    entry.pop(key, None)
+                entry.update(was)
+            self._save_meta(pid, meta)
+            self.save_evidence(pid, then["evidence"])
+        return model
 
     def history(self, pid: str) -> list[dict[str, Any]]:
         out = []

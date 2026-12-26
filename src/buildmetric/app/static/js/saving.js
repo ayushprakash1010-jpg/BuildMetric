@@ -115,6 +115,7 @@ async function undoLastChange() {
     btn.disabled = true;
     const r = await api("POST", projectUrl(`/history/${encodeURIComponent(latest.id)}/restore?undo=true`));
     state.model = r.model;
+    state.meta = r.meta; // the levels each drawing is applied to go back too
     state.problems = r.problems;
     state.evidence = null;
     modelChanged();

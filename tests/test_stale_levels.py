@@ -156,11 +156,74 @@ def test_a_level_taken_out_of_the_model_is_not_asked_for(typical, monkeypatch):
     assert [f["fixes"][0]["value"] for f in of(typical.check(), STALE)] == ["GF", "SF"]
 
 
-def test_a_level_with_nothing_left_of_a_drawing_is_said_to_be(typical, monkeypatch):
-    """Applied to SF by mistake and taken out again (Undo last change)."""
-    newest = typical.client.get(typical.url("/history")).json()[0]["id"]
-    r = typical.client.post(typical.url(f"/history/{newest}/restore?undo=true"))
+def _undo(p):
+    newest = p.client.get(p.url("/history")).json()[0]["id"]
+    r = p.client.post(p.url(f"/history/{newest}/restore?undo=true"))
     assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_undoing_an_application_undoes_what_is_recorded_of_it(typical, monkeypatch):
+    """The model went back to the earlier reading while the drawing stayed recorded as applied
+    with the newer one: the check took FF as up to date with a room of the wrong size."""
+    _revise(typical, monkeypatch, **_moved_wall())
+    before = typical.client.get(typical.url("/evidence")).json()
+    ff = of(typical.check(), STALE)[1]
+    assert _fix(typical, ff).status_code == 200
+    assert _stores(typical)["FF"] == 5100
+    assert [f["fixes"][0]["value"] for f in of(typical.check(), STALE)] == ["GF", "SF"]
+    answer = _undo(typical)
+    assert _stores(typical)["FF"] == 5700
+    view = typical.check()
+    assert [f["fixes"][0]["value"] for f in of(view, STALE)] == ["GF", "FF", "SF"]
+    # Every entry has its place on the drawing again, the room of the earlier size too.
+    assert typical.client.get(typical.url("/evidence")).json() == before
+    assert of(view, "DRAWING_NOT_RECORDED") == []
+    assert answer["meta"]["drawings"] == typical.store.meta(typical.pid)["drawings"]
+    # Undone once more: applied, and up to date on FF.
+    _undo(typical)
+    assert _stores(typical)["FF"] == 5100
+    assert [f["fixes"][0]["value"] for f in of(typical.check(), STALE)] == ["GF", "SF"]
+
+
+def test_undoing_the_first_application_leaves_a_drawing_not_applied(tmp_path):
+    p = Project(tmp_path)
+    did = p.upload(drawing_builder.build_floor_plan(tmp_path / "gf.pdf"))
+    assert _apply(p, did).status_code == 200
+    assert of(p.check(), "DRAWING_NOT_APPLIED") == []
+    _undo(p)
+    entry = p.store.drawing_entry(p.pid, did)
+    assert "applied" not in entry and "level" not in entry
+    assert len(of(p.check(), "DRAWING_NOT_APPLIED")) == 1
+
+
+def test_a_version_from_before_a_drawing_was_deleted_says_so(typical):
+    title = typical.store.drawing_entry(typical.pid, typical.did)["filename"]
+    r = typical.client.delete(typical.url(f"/drawings/{typical.did}"), params={"confirm": True})
+    assert r.status_code == 204
+    _undo(typical)  # SF not applied yet, the drawing still there then
+    (found,) = of(typical.check(), "DRAWING_DELETED")
+    assert found["text"].startswith(f"Entries read from {title}, page 1, deleted on 20")
+    assert of(typical.check(), "DRAWING_NOT_RECORDED") == []
+
+
+def test_a_version_kept_before_places_were_is_restored_as_it_was(typical):
+    folder = f"projects/{typical.pid}/history"
+    for info in typical.store.docs.files(folder):
+        if info.name.endswith(".json"):
+            typical.store.docs.delete(f"{folder}/{info.name}")
+    entry = typical.store.drawing_entry(typical.pid, typical.did)
+    _undo(typical)
+    assert typical.store.drawing_entry(typical.pid, typical.did) == entry
+
+
+def test_a_level_with_nothing_left_of_a_drawing_is_said_to_be(typical, monkeypatch):
+    """Applied to SF by mistake and taken out again by hand."""
+    model = typical.model()
+    for key, entries in model.items():
+        if isinstance(entries, list):
+            model[key] = [e for e in entries if e.get("level") != "SF"]
+    typical.put(model)
     assert "SF" not in {r["level"] for r in typical.model()["rooms"]}
     _revise(typical, monkeypatch, **_moved_wall())
     view = typical.check()

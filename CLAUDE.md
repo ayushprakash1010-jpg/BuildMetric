@@ -603,7 +603,11 @@ Built:
     as it was, naming a drawing kept only in `meta["drawings_deleted"]` (id -> `title`, `at`;
     `Store.deleted_drawings`): nobody owns them and `Store.places` leaves them out, while the
     Check tab lists them (`DRAWING_DELETED`; entries of a drawing provenance with no known drawing
-    are `DRAWING_NOT_RECORDED`) and the Trace says "(deleted since)".
+    are `DRAWING_NOT_RECORDED`) and the Trace says "(deleted since)";
+  - each version in the history keeps beside it (`history/<hid>.json`) the evidence and how each
+    drawing was applied then; `Store.restore_version` (restore and Undo) puts them back with the
+    model, so a level whose application was undone is stale again. Readings and edits on drawings
+    are not undone; older versions have no such file and restore the model only.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

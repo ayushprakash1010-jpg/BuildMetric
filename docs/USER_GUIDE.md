@@ -73,7 +73,10 @@ it names the change and the time, and asks first. History keeps a version before
 drawing applied, accepted suggestion and restore, and one every 10 minutes while you edit, so
 Undo may take back several edits made in those 10 minutes. The model as it was is kept as a
 version too: **Undo last change** again brings it back. Lines you verified whose values change
-are no longer verified, as after any restore. The undo is in the activity list.
+are no longer verified, as after any restore. The undo is in the activity list. Undoing a drawing
+applied also undoes what is recorded of it: the **Drawings** list shows the levels it was applied
+to before, and the **Check** tab says again where it was read since. The drawing itself, its
+revisions and your edits on it are not undone.
 
 ## 1. Create a project and upload drawings
 

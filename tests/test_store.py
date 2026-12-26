@@ -36,6 +36,7 @@ LAYOUT = {
     "projects/<pid>/evidence.json",
     "projects/<pid>/exports/Synthetic-layout-markup.pdf",
     "projects/<pid>/exports/Synthetic-layout-measurement.xlsx",
+    "projects/<pid>/history/<hid>.json",
     "projects/<pid>/history/<hid>.yaml",
     "projects/<pid>/memory/decisions.json",
     "projects/<pid>/meta.json",
@@ -107,7 +108,7 @@ def _pattern(keys: list[str], ids: dict[str, str]) -> set[str]:
     for key in keys:
         for name, value in ids.items():
             key = key.replace(value, f"<{name}>")
-        key = re.sub(r"history/\d{8}T\d{6}-\d{3}-[a-z0-9-]+\.yaml$", "history/<hid>.yaml", key)
+        key = re.sub(r"history/\d{8}T\d{6}-\d{3}-[a-z0-9-]+\.(?=\w+$)", "history/<hid>.", key)
         key = re.sub(r"baselines/\d{8}T\d{6}-[a-z0-9-]+\.json$", "baselines/<bid>.json", key)
         out.add(key)
     return out

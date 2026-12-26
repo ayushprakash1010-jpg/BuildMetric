@@ -30,6 +30,7 @@ export async function viewHistory() {
     if (!(await ask(`Restore the model as it was at ${new Date(v.time).toLocaleString()} (${v.reason})? The current model is kept as a version too.`, { yes: "Restore", danger: true }))) return;
     const r = await api("POST", projectUrl(`/history/${encodeURIComponent(v.id)}/restore`));
     state.model = r.model;
+    state.meta = r.meta; // the levels each drawing is applied to go back too
     state.problems = r.problems;
     state.evidence = null;
     modelChanged();

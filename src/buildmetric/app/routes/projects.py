@@ -210,11 +210,10 @@ def register(app: FastAPI, ctx: Context) -> None:
     def restore(pid: str, hid: str, undo: bool = False) -> dict[str, Any]:
         """Restores a kept version; the model now is kept as a version first. ``undo``: the
         "Undo last change" button's (the newest version), said so in the audit log."""
-        model = store.history_model(pid, hid)
         said = "undo: back to" if undo else "restored"
-        store.save_model(pid, model, reason=f"{said} version {hid[:15]}")
+        model = store.restore_version(pid, hid, reason=f"{said} version {hid[:15]}")
         _, problems = validate_model_data(model)
-        return {"model": model, "problems": problems}
+        return {"model": model, "meta": store.meta(pid), "problems": problems}
 
     @app.get("/api/projects/{pid}/audit", dependencies=[need("project.read")])
     def audit(pid: str, limit: Annotated[int, Query(ge=1, le=2000)] = 300) -> list[dict]:

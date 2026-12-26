@@ -377,7 +377,7 @@ def test_reinforcement_lines_take_l_from_the_bbs_sheet(tmp_path):
     assert ws.cell(total, C_QTY).value.startswith("=ROUND(SUM(")
     assert wsv.cell(total, C_QTY).value == 0.08  # 0.047952 + 0.031968 = 0.07992 -> 0.080
     assert _recalculated(wf, wv, "Measurement") > 0
-    # The Abstract's level columns (SUMIFS of the unrounded lines) and its check (0)
+    # The Abstract's level columns (sums of the unrounded lines) and its check (0)
     assert _recalculated(wf, wv, "Abstract", sumifs=True) > 0
     summary = [c.value for row in wv["Summary"].iter_rows() for c in row]
     assert (

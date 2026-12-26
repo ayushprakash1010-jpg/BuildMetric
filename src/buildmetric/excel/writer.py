@@ -1337,7 +1337,7 @@ def _building(
         weight_cells, dia_cells = _bbs(
             sheets[names.bbs], styles, result, result.bbs, names, profile
         )
-    total_cells = _measurement(
+    total_cells, body = _measurement(
         sheets[names.measurement],
         styles,
         result,
@@ -1347,7 +1347,7 @@ def _building(
         part.line_cells,
         profile,
     )
-    _abstract(sheets[names.abstract], styles, result, total_cells, places, names, profile)
+    _abstract(sheets[names.abstract], styles, result, total_cells, body, places, names, profile)
     if result.steel is not None:
         _steel(sheets[names.steel], styles, result, total_cells, dia_cells, names, profile)
     _schedules(sheets[names.schedules], styles, result, profile)
@@ -1428,8 +1428,9 @@ def _measurement(
     names: SheetNames,
     line_cells: dict[str, str] | None = None,
     profile: TemplateProfile = DEFAULT_PROFILE,
-) -> dict[str, str]:
-    """Writes the detailed measurement sheet; returns BOQ code -> absolute total cell reference.
+) -> tuple[dict[str, str], tuple[int, int]]:
+    """Writes the detailed measurement sheet; returns BOQ code -> absolute total cell reference,
+    and the first and last Excel rows the items' lines are on.
     ``weight_cells``: (level, diameter) -> the BBS sheet's (kg, MT) cells reinforcement lines
     take their L from. ``line_cells`` gets each line's Ref -> the cell of its quantity."""
     project = result.model.project
@@ -1467,6 +1468,7 @@ def _measurement(
     }
     totals: dict[str, str] = {}
     row = header_row + 1
+    first_line = row + 1
 
     group_cells: dict[tuple[str, str], str] = {}
     # Derived lines' L cells refer to another item's total cell, which may come further down:
@@ -1576,7 +1578,7 @@ def _measurement(
     remarks = profile.include_remarks_in_print
     ws.print_area(0, 0, end_row, COL_NOTES if remarks else COL_UNIT)
     _print_setup(ws, landscape=remarks, profile=profile)
-    return totals
+    return totals, (first_line, max(first_line, row))
 
 
 # BBS sheet columns (0-based): the bar, its segments a..f, hooks, bend deductions and laps,
@@ -2089,6 +2091,7 @@ def _abstract(
     styles: Styles,
     result: TakeoffResult,
     totals: dict[str, str],
+    body: tuple[int, int],
     places: int,
     names: SheetNames,
     profile: TemplateProfile = DEFAULT_PROFILE,
@@ -2096,6 +2099,11 @@ def _abstract(
     levels = result.model.levels
     lbl = profile.labels
     meas = names.measurement_ref
+    # The Measurement sheet's quantities, with the item and the level of each line beside them.
+    quantities, items_of, levels_of = (
+        f"{meas}!${col}${body[0]}:${col}${body[1]}"
+        for col in map(xl_col_to_name, (COL_QTY, COL_ITEM, COL_LEVEL))
+    )
     n_cols = 4 + len(levels) + 2
     header_row = _title(
         ws,
@@ -2128,7 +2136,13 @@ def _abstract(
         ws.write_string(row, 2, item.description, styles.get("text"))
         ws.write_string(row, 3, item.unit.value, styles.get("center"))
         for j, level in enumerate(levels):
-            formula = f'=SUMIFS({meas}!$H:$H,{meas}!$M:$M,$B{excel_row},{meas}!$N:$N,"{level.id}")'
+            # EXACT compares texts as they are. SUMIFS would read them as Excel does what a person
+            # types: "1.1" and "1.10" one number, "3-4" and "3/4" one date, "1.1*" a pattern.
+            level_id = level.id.replace('"', '""')
+            formula = (
+                f"=SUMPRODUCT(EXACT({items_of},$B{excel_row})"
+                f'*EXACT({levels_of},"{level_id}"),{quantities})'
+            )
             cached = item_result.level_totals.get(level.id, 0)
             ws.write_formula(row, 4 + j, formula, styles.get("qty"), float(cached))
         ws.write_formula(

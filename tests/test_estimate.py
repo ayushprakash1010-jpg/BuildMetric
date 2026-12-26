@@ -425,8 +425,8 @@ def test_each_block_sheet_is_the_blocks_own_and_quotes_its_sheets(example_book):
     assert any(f.startswith("='FRAME BBS'!$") for f in formulas)
     abstract = wf["HOSTEL Abstract"]
     formulas = [c.value for row in abstract.iter_rows() for c in row if isinstance(c.value, str)]
-    assert any(f.startswith("=SUMIFS('HOSTEL Measurement'!$H:$H,") for f in formulas)
-    assert not any("=SUMIFS(Measurement!" in f for f in formulas)
+    assert any(f.startswith("=SUMPRODUCT(EXACT('HOSTEL Measurement'!$M$") for f in formulas)
+    assert not any("(Measurement!" in f or ",Measurement!" in f for f in formulas)
 
 
 def _texts(ws) -> list[str]:

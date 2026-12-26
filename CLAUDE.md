@@ -725,7 +725,10 @@ M10b (replacing PyMuPDF) was skipped by decision, so `LICENSING.md` still applie
 6. **Every calculator change ships with tests that have hand-calculated expected values.** Write
    the arithmetic in a comment next to the assertion.
 7. **Excel formulas must reproduce the engine values.** Always write a formula together with its
-   cached value (`write_formula(..., value)`).
+   cached value (`write_formula(..., value)`). Never look an item number, a level id or another
+   text up with `SUMIFS`, `COUNTIF` or `MATCH`: Excel reads "1.1" and "1.10" as one number, "3-4"
+   and "3/4" as one date and "1.1*" as a pattern. Compare with `EXACT` (the Abstract's level
+   columns); `tests/workbook_check.py` matches criteria as real Excel does.
 8. Building-model keys are strict (`extra="forbid"`). A typo must fail loudly.
 
 ## Confidentiality

@@ -14,7 +14,8 @@ from buildmetric.model.enums import Status
 from buildmetric.rules import load_ruleset
 from buildmetric.takeoff import run_takeoff
 from buildmetric.units import round_half_up
-from tests.helpers import SAMPLE, item, make_model, room, takeoff
+from tests.helpers import SAMPLE, item, level, make_model, room, takeoff
+from tests.workbook_check import excel_eval
 
 GENERATED_AT = datetime(2026, 12, 6, 9, 30)
 # 1-based column numbers of the Measurement sheet.
@@ -114,18 +115,21 @@ def test_helper_columns_are_hidden(formulas):
 
 def test_abstract_matches_the_measurement_sheet(result, cached, formulas):
     meas = cached["Measurement"]
-    sumifs: dict[tuple[str, str], D] = defaultdict(D)  # what SUMIFS adds up per item and level
+    added: dict[tuple[str, str], D] = defaultdict(D)  # the lines of each item and level
     for r in range(1, meas.max_row + 1):
         code, level_id = meas.cell(r, C_ITEM).value, meas.cell(r, C_LEVEL).value
         qty = meas.cell(r, C_QTY).value
         if code is not None and _is_number(qty):
-            sumifs[(code, level_id)] += _dec(qty)
+            added[(code, level_id)] += _dec(qty)
 
     ws, wf = cached["Abstract"], formulas["Abstract"]
     level_ids = [lv.id for lv in result.model.levels]
     total_col = 5 + len(level_ids)
     total_rows = _total_rows(meas)
     by_code = {r.item.code: r for r in result.items}
+    first = next(r for r in range(1, meas.max_row + 1) if meas.cell(r, C_SL).value == 1)
+    last = max(total_rows.values()) + 1  # every line, from the first item to the last total
+    lines = "Measurement!${0}${1}:${0}${2}".format
     checked = 0
     for r in range(1, ws.max_row + 1):
         code = ws.cell(r, 2).value
@@ -135,15 +139,61 @@ def test_abstract_matches_the_measurement_sheet(result, cached, formulas):
         for j, level_id in enumerate(level_ids):
             cell = ws.cell(r, 5 + j)
             assert wf.cell(r, 5 + j).value == (
-                f'=SUMIFS(Measurement!$H:$H,Measurement!$M:$M,$B{r},Measurement!$N:$N,"{level_id}")'
+                f"=SUMPRODUCT(EXACT({lines('M', first, last)},$B{r})"
+                f'*EXACT({lines("N", first, last)},"{level_id}"),{lines("H", first, last)})'
+            )
+            assert excel_eval(wf.cell(r, 5 + j).value, ws, wb=cached) == pytest.approx(
+                float(cell.value), abs=1e-9
             )
             assert _dec(cell.value) == expected.level_totals[level_id]
-            assert round_half_up(sumifs[(code, level_id)], 3) == expected.level_totals[level_id]
+            assert round_half_up(added[(code, level_id)], 3) == expected.level_totals[level_id]
         assert wf.cell(r, total_col).value == f"=Measurement!$H${total_rows[code]}"
         assert _dec(ws.cell(r, total_col).value) == expected.total
         assert ws.cell(r, total_col + 1).value == 0  # the "Check (must be 0)" column
         checked += 1
     assert checked == len(result.items)
+
+
+#: Item numbers SUMIFS takes for one another: numbers, dates, a pattern, and letters that differ
+#: only in case. Each has its own floor area on each of two levels: (length, breadth) in mm.
+CONFUSABLE = {
+    "1.1": ((3000, 4000), (5000, 3000)),  # 3 x 4 = 12.000; 5 x 3 = 15.000
+    "1.10": ((3500, 4000), (4000, 4000)),  # 3.5 x 4 = 14.000; 4 x 4 = 16.000
+    "2": ((2000, 1000), (3000, 1000)),  # 2.000; 3.000
+    "2.0": ((4000, 1000), (5000, 1000)),  # 4.000; 5.000
+    "3-4": ((6000, 1000), (7000, 1000)),  # 6.000; 7.000
+    "3/4": ((8000, 1000), (9000, 1000)),  # 8.000; 9.000
+    "1.1*": ((1000, 1000), (1000, 2000)),  # 1.000; 2.000
+    "5a": ((2500, 2000), (3000, 2000)),  # 5.000; 6.000
+    "5A": ((3500, 2000), (4000, 2000)),  # 7.000; 8.000
+}
+
+
+@pytest.mark.parametrize("levels", [("GF", "FF"), ("1", "1.0"), ('F"1', "F*")])
+def test_items_and_levels_that_look_alike_to_excel_stay_apart(tmp_path, levels):
+    """Audit finding 2: Excel's SUMIFS reads "1.1" and "1.10" as the number 1.1, so once Excel
+    recalculated, each item's level column showed both items' quantities."""
+    model = make_model(
+        levels=[level(levels[0], "Ground Floor"), level(levels[1], "First Floor")],
+        rooms=[
+            room(f"R{n}-{k}", *size, level=levels[k], finishes={"flooring": f"f{n}"})
+            for n, sizes in enumerate(CONFUSABLE.values())
+            for k, size in enumerate(sizes)
+        ],
+        items=[item(code, "flooring", finish=f"f{n}") for n, code in enumerate(CONFUSABLE)],
+    )
+    out = write_workbook(takeoff(model), tmp_path / "w.xlsx")
+    wf, wv = openpyxl.load_workbook(out), openpyxl.load_workbook(out, data_only=True)
+    ws, values = wf["Abstract"], wv["Abstract"]
+    rows = {values.cell(r, 2).value: r for r in range(1, values.max_row + 1)}
+    for code, sizes in CONFUSABLE.items():
+        r = rows[code]
+        for k, (length, breadth) in enumerate(sizes):
+            cell = values.cell(r, 5 + k)
+            recalculated = excel_eval(ws.cell(r, 5 + k).value, values, wb=wv)
+            assert recalculated == cell.value == length * breadth / 1_000_000, (code, levels[k])
+            cell.value = recalculated
+        assert excel_eval(ws.cell(r, 8).value, values, wb=wv) == 0, code  # Check (must be 0)
 
 
 def test_review_sheet_lists_issues_flagged_lines_and_rules(result, cached):

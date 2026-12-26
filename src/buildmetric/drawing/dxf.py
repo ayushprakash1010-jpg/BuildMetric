@@ -60,6 +60,11 @@ _CURVE_TYPES = {
     "3DFACE",
 }
 _EXPLODE_TYPES = {"DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION", "LEADER", "MLEADER"}
+#: Drawn from the lines and texts ezdxf makes of them: a table's from the block its cells are
+#: drawn in, which the file may lack.
+_COMPOUND_TYPES = {"MULTILEADER", "MLINE", "ACAD_TABLE"}
+#: Never part of a plan's content (construction lines, masks, views).
+_NO_CONTENT = {"WIPEOUT", "XLINE", "RAY", "VIEWPORT", "LIGHT", "SUN"}
 
 
 class DxfConversion(BaseModel):
@@ -248,6 +253,8 @@ def _walk(
     """The lines and texts of the entities, blocks exploded. An insert of an external reference
     that is not bound holds nothing in this file: its name goes to ``xrefs``, never dropped
     without a word."""
+    from ezdxf.protocols import virtual_entities
+
     for e in entities:
         kind = e.dxftype()
         layer = e.dxf.get("layer", "0")
@@ -268,6 +275,11 @@ def _walk(
                             yield from _walk([attrib], layer, depth + 1, skipped, xrefs)
             elif kind in _EXPLODE_TYPES:
                 yield from _walk(e.virtual_entities(), layer, depth + 1, skipped, xrefs)
+            elif kind in _COMPOUND_TYPES:
+                parts = [] if _turned_table(e) else list(virtual_entities(e))
+                if not parts:
+                    skipped[kind] += 1
+                yield from _walk(parts, layer, depth + 1, skipped, xrefs)
             elif kind in _TEXT_TYPES:
                 text = _text(e, layer, in_block=depth > 0)
                 if text is not None:
@@ -282,6 +294,18 @@ def _walk(
                 skipped[kind] += 1
         except Exception:  # one malformed entity must not stop the conversion
             skipped[f"{kind} (unreadable)"] += 1
+
+
+def _turned_table(e) -> bool:
+    """A table set at an angle: its block is drawn square, so its cells would land wrong."""
+    along = e.dxf.get("horizontal_direction") if e.dxftype() == "ACAD_TABLE" else None
+    return along is not None and not (along[0] > 0 and abs(along[1]) < 1e-6 * along[0])
+
+
+def not_drawn(skipped: dict[str, int]) -> dict[str, int]:
+    """Of the entities not drawn (``DxfConversion.skipped``), those that may hold something of
+    the plan: not construction lines or masks, nor what is on hidden layers."""
+    return {k: n for k, n in skipped.items() if k not in _NO_CONTENT and not k.startswith("(")}
 
 
 def _is_xref(insert) -> bool:

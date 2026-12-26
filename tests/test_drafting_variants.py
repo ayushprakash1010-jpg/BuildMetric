@@ -1,12 +1,14 @@
 """The same drawing in another office's hand (audit of December 2026, finding 9): tags with a
 hyphen, several tags in one schedule row, metres, mirrored blocks. Synthetic drawings only."""
 
+import io
 import re
 from collections import Counter
 
 import ezdxf
 import pymupdf
 import pytest
+from ezdxf.math import Vec2
 
 from buildmetric.app.store import starter_model
 from buildmetric.drawing import extract_drawing
@@ -734,3 +736,104 @@ def test_the_check_names_a_dxf_whose_units_are_in_doubt(tmp_path):
     r = p.client.post(p.url(f"/drawings/{did}/read"), json={"scale": {"source": "dimensions"}})
     assert r.status_code == 200, r.text
     assert of(p.check(), "SCALE_UNITS_DOUBT") == []
+
+
+# -- CAD tables, multileaders and multilines -----------------------------------------------------
+
+
+def _with_table(doc, rows, *, block="*T1", at=(0, 0), turned=False):
+    """The DXF's text with an ACAD_TABLE as AutoCAD writes one: its cells drawn in a block."""
+    if block in doc.blocks:
+        doc.blocks.delete_block(block, safe=False)
+    if rows:
+        cells = doc.blocks.new(block)
+        for i, row in enumerate(rows):
+            for j, text in enumerate(row):
+                cells.add_mtext(
+                    text, dxfattribs={"layer": "A-TEXT", "char_height": 180}
+                ).set_location((1300 * j + (1200 if j > 1 else 0), -400 * i))
+    out = io.StringIO()
+    doc.write(out)
+    text = out.getvalue()
+    tags = [(0, "ACAD_TABLE"), (5, "FFF1"), (330, doc.modelspace().layout_key)]
+    tags += [(100, "AcDbEntity"), (8, "A-TEXT"), (100, "AcDbBlockReference"), (2, block)]
+    tags += [(10, at[0]), (20, at[1]), (30, 0.0), (100, "AcDbTable"), (91, 0), (92, 0)]
+    if turned:
+        tags += [(11, 0.0), (21, 1.0), (31, 0.0)]
+    entity = "".join(f"{code:>3}\n{value}\n" for code, value in tags)
+    at_end = text.index("  0\nENDSEC\n", text.index("  2\nENTITIES\n"))
+    return (text[:at_end] + entity + text[at_end:]).encode("utf-8")
+
+
+def test_a_schedule_drawn_as_a_cad_table_is_read(tmp_path):
+    doc = ezdxf.readfile(build_floor_dxf(tmp_path / "t.dxf"))
+    for e in list(doc.modelspace().query("TEXT")):
+        if e.dxf.insert.x > 13900 and e.dxf.insert.y > -7000:
+            doc.modelspace().delete_entity(e)  # the schedule in single texts
+    rows = [
+        ("DOOR AND WINDOW SCHEDULE",),
+        ("TYPE", "SIZE (W X H)", "SILL", "LINTEL"),
+        ("D1", "1000X2100", "-", "2100"),
+        ("W1", "1500X1500", "900", "2400"),
+    ]
+    pdf, info = convert_dxf(_with_table(doc, rows, at=(14000, 0)))
+    assert info.skipped == {}
+    (tmp_path / "t.pdf").write_bytes(pdf)
+    ex = extract_drawing(tmp_path / "t.pdf", known_ratio=info.ratio)
+    assert [(r.tag, r.width_mm, r.height_mm, r.sill_mm) for r in ex.schedule_rows] == [
+        ("D1", 1000, 2100, 0),
+        ("W1", 1500, 1500, 900),
+    ]
+    # A table whose cells are not in the file is named, not passed over.
+    _, info = convert_dxf(_with_table(doc, []))
+    assert info.skipped == {"ACAD_TABLE": 1}
+    # So is one set at an angle: its block is drawn square, its cells would land elsewhere.
+    _, info = convert_dxf(_with_table(doc, rows, at=(14000, 0), turned=True))
+    assert info.skipped == {"ACAD_TABLE": 1}
+
+
+def test_a_tag_in_a_multileader_and_walls_drawn_as_multilines(tmp_path):
+    doc = ezdxf.new("R2018", setup=True)
+    doc.header["$INSUNITS"] = 4
+    for name in ("A-WALL", "A-DOOR-TAGS"):
+        doc.layers.add(name)
+    msp = doc.modelspace()
+    # A wall 230 thick round 8000 x 6000: the style's lines stand 0.5 x 230 either side.
+    msp.add_mline(
+        [(0, 0), (8000, 0), (8000, 6000), (0, 6000)],
+        close=True,
+        dxfattribs={"layer": "A-WALL", "scale_factor": 230, "justification": 1},
+    )
+    leader = msp.add_multileader_mtext("Standard", dxfattribs={"layer": "A-DOOR-TAGS"})
+    leader.set_content("W1", char_height=150)
+    leader.add_leader_line(ezdxf.render.mleader.ConnectionSide.left, [Vec2(1000, 0)])
+    leader.build(insert=Vec2(2000, 2000))
+    path = tmp_path / "m.dxf"
+    doc.saveas(path)
+    pdf, info = convert_dxf(path.read_bytes())
+    assert info.skipped == {}
+    path.with_suffix(".pdf").write_bytes(pdf)
+    ex = extract_drawing(path.with_suffix(".pdf"), known_ratio=info.ratio)
+    assert [(t.tag, t.layer) for t in ex.tags] == [("W1", "A-DOOR-TAGS")]
+    (room,) = ex.geometry.spaces
+    # Inside faces: 8000 - 230 by 6000 - 230.
+    assert (room.length_mm, room.breadth_mm) == (7770, 5770)
+    assert {w.thickness_mm for w in ex.geometry.walls} == {230}
+
+
+def test_the_check_names_what_a_dxf_holds_that_is_not_drawn(tmp_path):
+    p = Project(tmp_path)
+    path = build_floor_dxf(tmp_path / "r.dxf")
+    doc = ezdxf.readfile(path)
+    msp = doc.modelspace()
+    scan = doc.add_image_def("scan.png", (1000, 800))  # a plan attached as a picture
+    for x in (30000, 40000):
+        msp.add_image(scan, (x, 0), (9000, 7000), dxfattribs={"layer": "A-WALL"})
+    msp.add_xline((0, 0), (1, 0))  # a construction line: nothing of the plan
+    doc.saveas(path)
+    did = p.upload(path)
+    assert p.store.drawing_entry(p.pid, did)["dxf"]["skipped"] == {"IMAGE": 2, "XLINE": 1}
+    (found,) = of(p.check(), "DXF_NOT_DRAWN")
+    assert found["text"] == "r.dxf, page 1 holds what is not drawn or read: 2 IMAGE."
+    assert (found["drawing"], found["severity"], found["tab"]) == (did, "check", "drawings")
+    assert "explode" in found["reasons"][0]

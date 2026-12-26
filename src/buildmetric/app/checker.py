@@ -45,6 +45,7 @@ from buildmetric.app.review import apply_review
 from buildmetric.app.store import NotFound, Store
 from buildmetric.boq import normal_unit
 from buildmetric.drawing.draft import DRAWING_PROVENANCE
+from buildmetric.drawing.dxf import not_drawn
 from buildmetric.drawing.models import DrawingExtraction, ScheduleRow
 from buildmetric.model.building import FINISH_CALCULATORS, unmapped
 from buildmetric.model.enums import Severity, Status
@@ -498,6 +499,22 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
                 reasons=[
                     "An external reference that is not bound holds nothing in the DXF: what it "
                     "shows (often the walls, or a title block) was not drawn or read."
+                ],
+                drawing=did,
+                page=entry.get("page", 0),
+                tab="drawings",
+            )
+        left_out = not_drawn((entry.get("dxf") or {}).get("skipped") or {})
+        if left_out:
+            kinds = ", ".join(f"{n} {kind}" for kind, n in sorted(left_out.items()))
+            out.add(
+                "check",
+                "DXF_NOT_DRAWN",
+                f"{title} holds what is not drawn or read: {kinds}.",
+                reasons=[
+                    "Walls, tags or notes drawn this way are missing from the reading. In CAD, "
+                    "explode them to lines and text and export again; trace an attached picture "
+                    "as a scan."
                 ],
                 drawing=did,
                 page=entry.get("page", 0),

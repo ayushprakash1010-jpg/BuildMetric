@@ -96,7 +96,9 @@ On the **Drawings** tab, upload either of these:
   the referenced drawing, and export the DXF again. Where the units it states are doubtful (the
   header says inches, the dimensions read as drawn in mm; or the plan would be 300 m long), the
   Findings and the Check tab say so and name the likely units: the scale is not changed until
-  you choose (see **Scale** below).
+  you choose (see **Scale** below). CAD tables, multileaders and multilines are drawn as their
+  lines and texts; what is not drawn (attached pictures, regions, objects of other programs) is
+  counted in the Findings and the Check tab: explode it in CAD and export again.
 - **A DWG file (optional local converter)**: converted on this computer only if you have installed
   **ODA File Converter** or **GNU LibreDWG** (`dwg2dxf`) and then read like a DXF. BuildMetric
   includes neither program; set `BUILDMETRIC_DWG_CONVERTER` to the program's path (`off` disables

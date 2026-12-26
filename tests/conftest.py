@@ -13,6 +13,10 @@ Sign-in (M10e): Starlette's TestClient calls itself "testserver" (Host) and "tes
 address). The tests add both to the names taken as this computer, as Django's test runner adds
 "testserver" to ALLOWED_HOSTS; ``tests/test_auth.py`` checks the app's own names without them.
 Passwords are hashed with a cheap scrypt setting, so that signing in takes milliseconds.
+
+Tesseract: a drawing is read by the OCR program of this computer, if one is installed. The tests
+turn it off (``BUILDMETRIC_TESSERACT=off``), so that they read the same everywhere; a test of what
+OCR gives puts a stand-in in its place.
 """
 
 import os
@@ -22,6 +26,7 @@ import pytest
 from buildmetric.app import api, auth
 from buildmetric.app.objects import MemoryObjects
 from buildmetric.app.store import Store
+from buildmetric.drawing import ocr
 from tests import hosted_env
 
 STORE_MODE = os.environ.get("BUILDMETRIC_TEST_STORE", "local")
@@ -71,6 +76,13 @@ def _test_client_names():
         patch.setattr(auth, "LOCAL_HOSTS", auth.LOCAL_HOSTS | {"testserver"})
         patch.setattr(auth, "LOCAL_CLIENTS", frozenset({"testclient"}))
         patch.setattr(auth, "SCRYPT", auth.Scrypt(n=2**4, r=8, p=1))
+        yield
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _no_ocr_of_this_computer():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(ocr.ENV, "off")
         yield
 
 

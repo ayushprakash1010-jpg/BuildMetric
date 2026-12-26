@@ -180,17 +180,20 @@ def test_a_scanned_structural_sheet_is_sent_only_after_a_person_looked(make, tmp
     assert all(s["look"] == "needed" for s in app.plan()["steps"])
 
 
+class Priced:
+    """Tesseract on this computer, reading a table of rates."""
+
+    name = "tesseract (fake)"
+
+    def read(self, crops):  # pragma: no cover - read_region is used
+        raise AssertionError
+
+    def read_region(self, png, *, psm=6):
+        return [((0, 0, 400, 20), "ITEM QTY RATE AMOUNT", 92.0),
+                ((0, 30, 400, 50), "1 PCC 12.50 4500.00 56250.00", 90.0)]  # fmt: skip
+
+
 def test_tesseract_reading_prices_on_a_scan_stops_it_being_sent(make, tmp_path, monkeypatch):
-    class Priced:
-        name = "tesseract (fake)"
-
-        def read(self, crops):  # pragma: no cover - read_region is used
-            raise AssertionError
-
-        def read_region(self, png, *, psm=6):
-            return [((0, 0, 400, 20), "ITEM QTY RATE AMOUNT", 92.0),
-                    ((0, 30, 400, 50), "1 PCC 12.50 4500.00 56250.00", 90.0)]  # fmt: skip
-
     monkeypatch.setattr("buildmetric.app.prepare.find_reader", lambda: Priced())
     app = make()
     did = _scan_of_foundation(app, tmp_path)
@@ -288,6 +291,25 @@ def test_a_page_with_text_and_something_unread_is_sent_only_after_a_look(
     assert {s["look"] for s in app.plan()["steps"]} == {"done"}
     app.prepare()
     assert {"structure", "members"} <= {q.task for q in app.fake.questions}
+
+
+def test_prices_tesseract_reads_in_a_pasted_picture_stop_the_page_even_after_a_look(
+    make, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("buildmetric.app.prepare.find_reader", lambda: Priced())
+    path = build_foundation_plan(
+        tmp_path / "fdn.pdf", footing_heading="FOOTING DETAILS", unmarked=("F1",)
+    )
+    app = make(tables={"tables": []}, structure=rows(F1, F2), members={"members": []})
+    did = app.upload(_pasted(path, PRICES))
+    app.read(did, kind="structural")
+    app.look(did)
+    view = app.prepare()
+    assert app.fake.questions == []
+    assert [(s["kind"], s["message"]) for s in view["run"]["steps"]] == [
+        ("structure", LOCAL_PRICED),
+        ("members", LOCAL_PRICED),
+    ]
 
 
 def test_an_architectural_plan_with_unread_text_waits_for_a_look_too(make, tmp_path, monkeypatch):

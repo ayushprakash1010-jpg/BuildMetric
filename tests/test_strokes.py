@@ -215,6 +215,15 @@ def test_tesseract_errors_are_raised_for_the_finding(monkeypatch):
         reader.read([_crop("D1")])
 
 
+def test_the_tests_never_use_the_engine_of_this_computer(monkeypatch, tmp_path):
+    """Two tests failed where Tesseract is installed: it read what they left unread on purpose."""
+    exe = tmp_path / "tesseract.exe"
+    exe.write_bytes(b"")
+    monkeypatch.setattr(ocr, "_WINDOWS_PATHS", (str(exe),))
+    monkeypatch.setattr(ocr.shutil, "which", lambda _: str(exe))
+    assert find_reader() is None
+
+
 def test_the_engine_is_found_on_this_computer_or_turned_off(monkeypatch, tmp_path):
     monkeypatch.setenv(ocr.ENV, "off")
     assert find_reader() is None

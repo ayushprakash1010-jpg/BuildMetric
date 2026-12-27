@@ -4434,3 +4434,22 @@ def test_an_estimate_open_in_two_windows(server, browser, two_projects):
     finally:
         one.close()
         two.close()
+
+
+def test_the_page_does_not_move_while_a_change_is_saved(server, race_page, two_projects):
+    """ "Unsaved changes" beside an estimate's tabs did not fit a laptop's top bar: it took a second
+    line, the page moved down under the mouse, and the click that ended the edit pressed nothing."""
+    page, (pid, _, eid) = race_page, two_projects
+    for width in (1280, 1366, 1440):
+        page.set_viewport_size({"width": width, "height": 800})
+        for where in (f"#/e/{eid}/blocks", f"#/p/{pid}/rooms"):
+            page.goto(f"{server}/{where}")
+            page.locator("main .panel").first.wait_for()
+            heights = page.evaluate(
+                """() => ['', 'Saved', 'Unsaved changes', 'Not saved: the estimate has problems',
+                    'Save failed: a long answer of the server, which says why'].map((t) => {
+                    document.getElementById('save-state').textContent = t;
+                    return document.querySelector('header').offsetHeight;
+                })"""
+            )
+            assert len(set(heights)) == 1, (width, where, heights)

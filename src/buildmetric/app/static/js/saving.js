@@ -183,7 +183,9 @@ export function saveWithReason(reason) {
 }
 
 export function setSaveState(text) {
-  document.getElementById("save-state").textContent = text;
+  const el = document.getElementById("save-state");
+  el.textContent = text;
+  el.title = text; // a long one is cut off in a narrow window
 }
 
 export function estimateChanged() {

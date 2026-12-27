@@ -137,7 +137,7 @@ def estimate_projects(store: Store, eid: str) -> list[str] | None:
     """The projects an estimate's blocks name, read from its file without validating it (for
     who may open it); None when the file cannot be read."""
     try:
-        raw = yamlio.load(store.estimate_bytes(eid))
+        raw = yamlio.load(store.estimate_bytes(eid), stored=True)
     except yaml.YAMLError:
         return None
     blocks = raw.get("blocks") if isinstance(raw, dict) else None

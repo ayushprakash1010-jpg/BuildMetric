@@ -368,7 +368,7 @@ class Store:
         raw = self._get(f"{prefix}/history/{hid}.yaml") if _HISTORY_RE.fullmatch(hid) else None
         if raw is None:
             raise NotFound(f"version {hid}")
-        loaded = yamlio.load(raw)
+        loaded = yamlio.load(raw, stored=True)
         if not isinstance(loaded, dict):
             return {}
         upgraded, _ = upgrade_model_data(loaded)
@@ -863,7 +863,7 @@ class Store:
     def estimate(self, eid: str) -> Estimate:
         """The stored estimate, validated again (the file may have been edited by hand:
         ``yaml.YAMLError`` or ``pydantic.ValidationError`` then)."""
-        raw = yamlio.load(self.estimate_bytes(eid))
+        raw = yamlio.load(self.estimate_bytes(eid), stored=True)
         if not isinstance(raw, dict):
             raise ValueError(f"estimate {eid}: expected a YAML mapping")
         upgraded, _ = upgrade_estimate_data(raw)
@@ -946,7 +946,7 @@ class Store:
         rows: list[dict[str, Any]] = []
         for meta in self.list_projects():
             pid = meta["id"]
-            raw = yamlio.load(self.model_bytes(pid))
+            raw = yamlio.load(self.model_bytes(pid), stored=True)
             if not isinstance(raw, dict):
                 rows.append(
                     {
@@ -995,7 +995,7 @@ class Store:
                 )
         for meta in self.list_estimates():
             eid = meta["id"]
-            raw = yamlio.load(self.estimate_bytes(eid))
+            raw = yamlio.load(self.estimate_bytes(eid), stored=True)
             if not isinstance(raw, dict):
                 rows.append(
                     {
@@ -1065,7 +1065,7 @@ class Store:
                 if row["kind"] == "project":
                     pid = row["id"]
                     with self._changing_meta(pid):
-                        raw = yamlio.load(self.model_bytes(pid))
+                        raw = yamlio.load(self.model_bytes(pid), stored=True)
                         upgraded, notes = upgrade_model_data(raw)
                         self.snapshot(pid, f"schema upgrade to {CURRENT_MODEL_SCHEMA}")
                         self.audit(pid, "schema upgrade", notes)
@@ -1074,7 +1074,7 @@ class Store:
                     item["notes"] = notes
                 else:
                     eid = row["id"]
-                    raw = yamlio.load(self.estimate_bytes(eid))
+                    raw = yamlio.load(self.estimate_bytes(eid), stored=True)
                     upgraded, notes = upgrade_estimate_data(raw)
                     est = Estimate.model_validate(upgraded)
                     self._write_estimate(eid, est)

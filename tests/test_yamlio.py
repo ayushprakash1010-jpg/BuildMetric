@@ -200,3 +200,110 @@ def test_yaml_is_read_and_written_in_one_place():
         and re.search(r"\byaml\.(safe_|full_|unsafe_)?(load|dump)", path.read_text("utf-8"))
     ]
     assert elsewhere == []
+
+
+#: 9 lines that stand for ten million values ("billion laughs"), and what else a file of a few
+#: hundred bytes can do through aliases.
+LAUGHS = "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n" + "".join(
+    f"a{n}: &a{n} [{', '.join([f'*a{n - 1}'] * 10)}]\n" for n in range(1, 7)
+)
+ALIASES = {
+    "expanding": LAUGHS,
+    "a part used twice": "rooms: [&r {id: R1}]\nwalls: [*r]\n",
+    "a text used twice": "rooms: [{id: &r R1}, {id: *r}]\n",
+    "merged": "base: &b {level: GF}\nrooms: [{<<: *b, id: R1}]\n",
+    "itself": "rooms: &r [*r]\n",
+}
+
+
+@pytest.mark.parametrize("source", ALIASES.values(), ids=ALIASES)
+def test_a_file_that_repeats_itself_by_aliases_is_refused(source):
+    for given in (source, source.encode("utf-8"), source.encode("utf-16")):
+        with pytest.raises(yaml.YAMLError, match=r"alias.*in full") as caught:
+            yamlio.load(given)
+        assert isinstance(caught.value, ValueError)
+        assert re.search(r"line \d+", str(caught.value))
+
+
+def test_an_ampersand_or_a_star_in_a_text_is_no_alias():
+    source = "a: Providing & fixing\nb: '*as directed*'\nc: [&unused 1, 2 * 3]\n"
+    assert yamlio.load(source) == {
+        "a": "Providing & fixing",
+        "b": "*as directed*",
+        "c": [1, "2 * 3"],
+    }
+
+
+def test_no_file_written_here_has_an_alias():
+    """What the data shares is written out each time: every file written can be read again."""
+    shared = {"flooring": "TILE", "marks": [1, 2]}
+    data = {"rooms": [{"id": "R1", "finishes": shared}, {"id": "R2", "finishes": shared}]}
+    text = yamlio.dump(data)
+    assert "&" not in text and "*" not in text
+    assert yamlio.load(text) == data
+
+
+@pytest.mark.parametrize(
+    ("source", "says"),
+    [
+        ("on: 2026-13-45", "2026-13-45"),  # was ValueError: a 500 for a slip of the pen
+        ("at: 2026-01-02T99:00:00Z", "2026-01-02T99:00:00Z"),
+        ("a: 1\nb: !!int x", "line 2"),
+        ("a: !!float x", "line 1"),
+        ("a: !!bool x", "line 1"),  # KeyError
+        ("a: " + "1" * 5000, "1111"),  # more digits than Python reads
+        ("a: " + "[" * 900 + "]" * 900, "deep"),  # read, and then too deep for whoever copies it
+        ("a: " + "[" * 100_000, ""),
+    ],
+    ids=["date", "time", "int", "float", "bool", "digits", "nested", "nested-far"],
+)
+def test_what_cannot_be_read_is_an_error_of_the_file(source, says):
+    with pytest.raises(yaml.YAMLError) as caught:
+        yamlio.load(source)
+    assert says in str(caught.value) and len(str(caught.value)) < 400
+
+
+def test_an_upload_with_aliases_is_refused_and_nothing_is_stored(tmp_path):
+    """280 bytes made a model of 4.7 MB, sent back whole (finding 20 of the December 2026
+    audit); a date of month 13 was a server error."""
+    app = create_app(data_dir=tmp_path)
+    client = TestClient(app, raise_server_exceptions=False)
+    pid = client.post("/api/projects", json={"name": "Aliases"}).json()["id"]
+    before = app.state.store.model_bytes(pid)
+    for source in (*ALIASES.values(), "info: {date: 2026-13-45}", "a: " + "[" * 900 + "]" * 900):
+        for path in ("model.yaml", "ruleset.yaml"):
+            file = {"file": (path, source.encode("utf-8"))}
+            answer = client.post(f"/api/projects/{pid}/{path}", files=file)
+            assert answer.status_code == 400, (path, source[:40], answer.text[:200])
+            assert answer.json()["detail"].startswith("not valid YAML: ")
+            assert len(answer.content) < 1000
+    assert app.state.store.model_bytes(pid) == before
+    assert not client.get(f"/api/projects/{pid}/ruleset").json()["own"]
+
+
+def test_a_model_stored_with_aliases_before_still_opens(tmp_path):
+    """A file uploaded with aliases was stored with them. It stays readable, and has none after
+    the next save; one that would expand without end is refused here too."""
+    app = create_app(data_dir=tmp_path)
+    client = TestClient(app, raise_server_exceptions=False)
+    pid = client.post("/api/projects", json={"name": "Before"}).json()["id"]
+    model = raw_model()
+    shared = model["rooms"][0]["finishes"]
+    for r in model["rooms"]:
+        r["finishes"] = shared
+    text = yaml.safe_dump(model, sort_keys=False)
+    assert "*id001" in text
+    store = app.state.store
+    store.docs.put(f"projects/{pid}/model.yaml", text.encode("utf-8"))
+    assert client.get(f"/api/projects/{pid}").json()["model"] == model
+    assert client.post(f"/api/projects/{pid}/takeoff").status_code == 200
+    model["rooms"][0]["length_mm"] += 100
+    assert client.put(f"/api/projects/{pid}/model", json=model).status_code == 200
+    assert b"*id" not in store.model_bytes(pid)
+    (version,) = client.get(f"/api/projects/{pid}/history").json()  # as it was before the save
+    answer = client.post(f"/api/projects/{pid}/history/{version['id']}/restore")
+    assert answer.status_code == 200, answer.text
+
+    for source in (ALIASES["expanding"], ALIASES["itself"]):
+        with pytest.raises(yaml.YAMLError, match="alias"):
+            yamlio.load(source, stored=True)

@@ -381,7 +381,7 @@ def main(argv: list[str] | None = None) -> int:
         return _estimate(args.estimate, args, write=True)
     if args.command == "baseline":
         return _baseline(args)
-    if args.command == "check" and args.model.is_file() and is_estimate_file(args.model):
+    if args.command == "check" and is_estimate_file(args.model):
         return _estimate(args.model, args, write=False)
 
     try:

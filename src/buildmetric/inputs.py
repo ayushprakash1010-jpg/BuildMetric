@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic import ValidationError
 
 from buildmetric import yamlio
@@ -67,8 +68,12 @@ def load_model(path: str | Path) -> tuple[ProjectModel, str]:
 
 
 def is_estimate_file(path: str | Path) -> bool:
-    """An estimate file lists blocks; a building model lists levels."""
-    raw = yamlio.load(Path(path).read_bytes())
+    """An estimate file lists blocks; a building model lists levels. A file that cannot be read is
+    neither (``load_model`` says why)."""
+    try:
+        raw = yamlio.load(Path(path).read_bytes())
+    except (OSError, yaml.YAMLError):
+        return False
     return isinstance(raw, dict) and "blocks" in raw and "levels" not in raw
 
 

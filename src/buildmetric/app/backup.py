@@ -113,7 +113,7 @@ def _selected_plan(
         raw = docs.get(f"estimates/{eid}/estimate.yaml")
         if raw is None or not docs.exists(f"estimates/{eid}/meta.json"):
             raise BackupError(f"estimate {eid!r} not found in store")
-        data = yamlio.load(raw)
+        data = yamlio.load(raw, stored=True)
         if isinstance(data, dict):
             for block in data.get("blocks") or []:
                 if isinstance(block, dict):
@@ -328,7 +328,7 @@ def _check_archive_schemas(zf: zipfile.ZipFile, manifest: dict[str, Any]) -> lis
             continue
         raw_bytes = zf.read(f"{_OBJECT_PREFIX}{key}")
         try:
-            parsed = yamlio.load(raw_bytes)
+            parsed = yamlio.load(raw_bytes, stored=True)
         except yaml.YAMLError as exc:
             raise BackupError(f"{key} in backup is not valid YAML: {exc}") from exc
         if not isinstance(parsed, dict):

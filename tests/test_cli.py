@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from buildmetric.cli import EXIT_INPUT_ERROR, EXIT_OK, EXIT_STRICT, main
 from tests.drawing_builder import build_plan
 from tests.helpers import SAMPLE
@@ -79,3 +81,12 @@ def test_extract_of_a_missing_page_is_an_input_error(tmp_path, capsys):
     pdf = build_plan(tmp_path / "plan.pdf")
     assert main(["extract", str(pdf), "--page", "4"]) == EXIT_INPUT_ERROR
     assert "page 4 does not exist" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("source", ["levels: &a [*a]", "levels: [1", "info: {date: 2026-13-45}"])
+def test_a_file_that_is_no_yaml_is_an_error_not_a_traceback(source, tmp_path, capsys):
+    path = tmp_path / "model.yaml"
+    path.write_text(source, encoding="utf-8")
+    for command in (["check"], ["takeoff", "-o", str(tmp_path / "out.xlsx")]):
+        assert main([command[0], str(path), *command[1:]]) == 1
+        assert capsys.readouterr().err.startswith("error: ")

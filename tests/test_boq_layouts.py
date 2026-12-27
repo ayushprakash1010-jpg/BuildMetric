@@ -184,7 +184,9 @@ def test_a_title_over_a_list_without_descriptions_is_no_header():
         ("Each", "Nos"),
         ("100 sqm", None),  # a rate for a hundred: never taken as one for each
         ("per 100 sqm", None),
-        ("per litre", None),
+        ("per litre", "Litre"),
+        ("per 1000 nos", "1000 Nos"),  # a unit of its own: bricks are bought by the thousand
+        ("per 100 nos", None),
         ("per", None),
     ],
 )

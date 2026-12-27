@@ -69,6 +69,23 @@ class Unit(StrEnum):
     #: The metric quintal, 100 kg (cement and other materials in Indian estimates). Steel
     #: items are weighed in MT or Kg only.
     QUINTAL = "Quintal"
+    #: What the services of a bill are counted in (electrical, plumbing, fire): typed quantities,
+    #: never converted into one another or into Nos.
+    SET = "Set"
+    PAIR = "Pair"
+    #: An electrical point (light, fan, socket) wired and fitted.
+    POINT = "Point"
+    LOT = "Lot"
+    JOB = "Job"
+    #: Lump sum: a quantity of 1 at the sum agreed.
+    LS = "LS"
+    LITRE = "Litre"
+    HOUR = "Hour"
+    DAY = "Day"
+    #: Kilowatts peak of a solar plant.
+    KWP = "kWp"
+    #: Bricks and the like, bought by the thousand: 4500 bricks are 4.5.
+    THOUSAND_NOS = "1000 Nos"
 
 
 #: The units a steel (reinforcement) item is weighed in.

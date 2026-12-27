@@ -72,7 +72,7 @@ export function textInput(obj, key, { required = false, keepEmpty = false, width
 }
 
 export function unitSelect(obj) {
-  const select = h("select", { style: "min-width:84px" }, h("option", { value: "" }, "—"), UNITS.map((u) => h("option", { value: u, selected: obj.unit === u }, u)));
+  const select = h("select", { style: "min-width:100px" }, h("option", { value: "" }, "—"), UNITS.map((u) => h("option", { value: u, selected: obj.unit === u }, u)));
   const mark = () => select.classList.toggle("bad", !obj.unit);
   select.addEventListener("change", () => {
     if (select.value) obj.unit = select.value;

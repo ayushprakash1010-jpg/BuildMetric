@@ -83,8 +83,8 @@ export function viewBoq() {
       datalist("dl-finishes", allFinishes),
       itemsTable = editTable(m.boq_items, [
         { label: "BOQ no.", key: "code", required: true, width: 84 },
-        { label: "Description", key: "description", type: "long", required: true, width: 340 },
-        { label: "Unit", key: "unit", type: "select", options: UNITS, required: true, width: 84, paste: unitOf },
+        { label: "Description", key: "description", type: "long", required: true, width: 324 },
+        { label: "Unit", key: "unit", type: "select", options: UNITS, required: true, width: 100, paste: unitOf },
         { label: "Calculator", key: "calculator", type: "select", options: calculatorOptions, required: true, redraw: true, width: 186 },
         { label: "Finish key", key: "finish", list: "dl-finishes", required: (i) => FINISH_CALCULATORS.includes(i.calculator), placeholder: (i) => (FINISH_CALCULATORS.includes(i.calculator) ? "e.g. vitrified" : "–"), width: 116, help: "The rooms (or outside faces) with this finish for the calculator are measured by the item. Other calculators have none" },
         { label: "Material", key: "material", detail: uses("brickwork"), dropEmpty: true, placeholder: "any", width: 130, help: "Brickwork items: the walls of this material (empty: any)" },

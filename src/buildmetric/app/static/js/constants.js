@@ -21,7 +21,8 @@ export const FINISH_CALCULATORS = [...ROOM_CALCULATORS, "external_plaster", "ext
 export const TAGGED_CALCULATORS = ["openings", "excavation", "footing_pcc", "footing_concrete", "footing_formwork", "column_concrete", "column_formwork", "lintel_concrete", "lintel_formwork"];
 // A BOQ item nobody chose a calculator for yet: listed in the takeoff without a quantity, never 0.
 export const isUnmapped = (item) => !item.calculator || item.calculator === "not_measured";
-export const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal"];
+export const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal",
+  "Set", "Pair", "Point", "Lot", "Job", "LS", "Litre", "Hour", "Day", "kWp", "1000 Nos"];
 export const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
 export const TABS = ["project", "drawings", "prepare", "levels", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "check", "changes", "history"];
 

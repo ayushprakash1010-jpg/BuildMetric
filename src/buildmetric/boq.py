@@ -42,6 +42,16 @@ _UNITS = {
     # The metric quintal (100 kg), as Indian schedules write it.
     "qtl": "Quintal", "qtls": "Quintal", "quintal": "Quintal", "quintals": "Quintal",
     "qntl": "Quintal", "qntls": "Quintal",
+    # What the services of a bill are counted in.
+    "set": "Set", "sets": "Set", "pair": "Pair", "pairs": "Pair",
+    "point": "Point", "points": "Point", "lot": "Lot", "lots": "Lot", "job": "Job", "jobs": "Job",
+    "ls": "LS", "l.s": "LS", "lump sum": "LS", "lumpsum": "LS",
+    "litre": "Litre", "litres": "Litre", "liter": "Litre", "liters": "Litre", "ltr": "Litre",
+    "ltrs": "Litre",
+    "hour": "Hour", "hours": "Hour", "hr": "Hour", "hrs": "Hour", "day": "Day", "days": "Day",
+    "kwp": "kWp",
+    "1000 nos": "1000 Nos", "1000 no": "1000 Nos", "1000/nos": "1000 Nos", "1000nos": "1000 Nos",
+    "thousand nos": "1000 Nos",
 }  # fmt: skip
 
 _DESCRIPTION = re.compile(r"description|particulars|item of work|name of item", re.I)

@@ -51,7 +51,7 @@ ESTIMATE = {
     ],
     "Extra Item": [
         ["SL.\nNo.", "Description of item", "Unit"],
-        [None, "Granite counter top", "Set"],
+        [None, "Granite counter top", "Bundle"],
     ],
 }
 
@@ -65,7 +65,7 @@ def test_every_sheet_is_read_and_repeated_items_are_read_once():
         ("BOQ", "9.1", "MT"),  # "MT": the metric tonne
         ("Measurement", None, "Sqm"),  # a measurement line with a unit
         ("Measurement", "5.2", "Sqm"),  # the same number, another description
-        ("Extra Item", None, None),  # "Set": not a unit of measurement
+        ("Extra Item", None, None),  # "Bundle": not a unit of measurement
     ]
     assert found.sheets == ["BOQ", "Measurement", "Extra Item"]
     # Abstract 5.1 and 7.3, Measurement 5.1: the same number and description as the BOQ rows.
@@ -104,7 +104,7 @@ def test_notes_name_what_a_human_must_decide():
     assert "Items were read from sheets BOQ, Measurement, Extra Item." in notes
     assert "3 row(s) repeated items already read" in notes
     assert "Item number(s) 5.2 appear with different descriptions" in notes
-    assert "Units not recognised (choose them by hand): Set." in notes
+    assert "Units not recognised (choose them by hand): Bundle." in notes
     assert "2 row(s) have no item number" in notes
 
 
@@ -147,7 +147,23 @@ def test_a_workbook_without_a_header_is_refused():
         ("quintals", "Quintal"),
         ("QNTL", "Quintal"),
         ("Qntls", "Quintal"),
-        ("Set", None),
+        # Counts and services, as the electrical and plumbing parts of a schedule write them.
+        ("Set", "Set"),
+        ("Sets.", "Set"),
+        ("Pair", "Pair"),
+        ("per point", "Point"),
+        ("Lot", "Lot"),
+        ("Job", "Job"),
+        ("L.S.", "LS"),
+        ("Lump sum", "LS"),
+        ("Liter", "Litre"),
+        ("Ltr.", "Litre"),
+        ("Hours", "Hour"),
+        ("Day", "Day"),
+        ("KWp", "kWp"),
+        ("1000/NOS", "1000 Nos"),
+        ("per 1000 nos.", "1000 Nos"),
+        ("Bundle", None),
         ("Sqft", None),
     ],
 )

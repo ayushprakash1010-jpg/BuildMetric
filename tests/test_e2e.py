@@ -4190,7 +4190,7 @@ def _unreadable(page) -> list:
     the like on Windows and macOS) is wider than Segoe UI. Units are tried at their longest."""
     page.evaluate(
         """() => document.querySelectorAll('table.edit select').forEach((s) => {
-          const longest = [...s.options].findIndex((o) => o.textContent === 'Quintal');
+          const longest = [...s.options].findIndex((o) => o.textContent === '1000 Nos');
           if (longest >= 0) s.selectedIndex = longest;
         })"""
     )

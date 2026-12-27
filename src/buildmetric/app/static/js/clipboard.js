@@ -54,6 +54,17 @@ const UNIT_WORDS = {
   Kg: "kg kgs kilogram kilograms",
   MT: "mt mts tonne tonnes metrictonne metrictonnes metricton metrictons",
   Quintal: "qtl qtls quintal quintals qntl qntls",
+  Set: "set sets",
+  Pair: "pair pairs",
+  Point: "point points",
+  Lot: "lot lots",
+  Job: "job jobs",
+  LS: "ls lumpsum",
+  Litre: "litre litres liter liters ltr ltrs",
+  Hour: "hour hours hr hrs",
+  Day: "day days",
+  kWp: "kwp",
+  "1000 Nos": "1000nos 1000no 1000/nos thousandnos",
 };
 
 export function unitOf(text) {

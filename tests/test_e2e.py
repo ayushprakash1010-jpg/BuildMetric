@@ -3461,12 +3461,13 @@ def test_stages_questions_finish_grid_and_undo(server, browser):
         page.close()
 
 
-def _hold_first(page, url: str) -> list:
-    """The first request to ``url`` waits until the test lets it go; the later ones go through."""
+def _hold_first(page, url: str, method: str | None = None) -> list:
+    """The first request to ``url`` (with ``method``, if one is given) waits until the test lets it
+    go; the others go through."""
     held: list = []
 
     def handle(route):
-        if held:
+        if held or method not in (None, route.request.method):
             route.continue_()
         else:
             held.append(route)
@@ -3666,7 +3667,10 @@ def test_an_estimate_opened_again_while_it_is_saved_stays_open(server, race_page
     page, (_, _, eid) = race_page, two_projects
     page.goto(f"{server}/#/e/{eid}/blocks")
     page.wait_for_function("() => state.eid && state.tab === 'blocks'")
-    held = _hold_first(page, f"**/api/estimates/{eid}**")  # the next one: the save on leaving
+    held = _hold_first(page, f"**/api/estimates/{eid}**", "PUT")  # the save on leaving
+    # A window come back to asks for a newer version (at most every 1.5 s) at that moment too.
+    page.wait_for_timeout(1600)
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
     page.evaluate("state.estimateDraft.info.name_of_work = 'Race estimate, edited'")
     page.evaluate("state.estimateDirty = true")
     _goto_hash(page, "#/")

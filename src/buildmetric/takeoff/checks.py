@@ -9,6 +9,7 @@ from decimal import Decimal
 from buildmetric.model.building import (
     FOOTING_CALCULATORS,
     FRAME_ELEMENTS,
+    FRAME_KEYS,
     STAIR_CALCULATORS,
     BarGroup,
     BoqItem,
@@ -16,6 +17,7 @@ from buildmetric.model.building import (
     Room,
 )
 from buildmetric.model.enums import Severity, Unit
+from buildmetric.model.floors import listed
 from buildmetric.model.results import BarSchedule, BbsLine, Issue, SteelAbstract
 from buildmetric.model.unfinished import NO_TAG
 from buildmetric.rules.ruleset import BbsRules
@@ -50,6 +52,8 @@ def check_model(ctx: Context) -> list[Issue]:
                 "before these quantities are used for billing.",
             )
         )
+
+    issues += _repeated_floors(ctx)
 
     # Those with something wrong about them have an issue of their own (ROW_NOT_FINISHED).
     unfinished = {u.item for u in ctx.partial.unfinished if not u.line}
@@ -364,6 +368,32 @@ def check_model(ctx: Context) -> list[Issue]:
                     )
                 )
     return issues
+
+
+def _repeated_floors(ctx: Context) -> list[Issue]:
+    """Says which floors were repeated from which, for whoever reads the quantities: nothing is
+    wrong with them, but each stands on what was entered, or read, for another floor."""
+    model = ctx.model
+    names = {lv.id: f"{lv.name} ({lv.id})" if lv.name != lv.id else lv.id for lv in model.levels}
+    rooms = {r.id: r.level for r in model.rooms}
+    copies = {rooms.get(b.room) for b in model.beams if b.copy_of}
+    for key in ("rooms", "openings", "walls", "external_faces", *FRAME_KEYS, "bar_groups"):
+        copies |= {e.level for e in getattr(model, key) if e.copy_of}
+    repeated: dict[str, list[str]] = defaultdict(list)
+    for level in model.levels:
+        for of in level.repeats:
+            if level.id in copies or of.lines:
+                repeated[of.level].append(names[level.id])
+    return [
+        Issue(
+            severity=Severity.INFO,
+            code="FLOORS_REPEATED",
+            message=f"{listed(levels)} {'was' if len(levels) == 1 else 'were'} repeated from "
+            f"{names.get(source, source)}: copies of what is on that floor, measured on their own "
+            "levels. Check each floor against its own drawings.",
+        )
+        for source, levels in repeated.items()
+    ]
 
 
 def _lintel_checks(ctx: Context, parts: list[BoqItem]) -> list[Issue]:

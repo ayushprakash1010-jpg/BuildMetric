@@ -8,8 +8,10 @@ to the copies too, so a revision makes each of them out of date. Copies of anyth
 drawing. All synthetic."""
 
 import copy
+import io
 from decimal import Decimal
 
+import openpyxl
 import pytest
 
 from buildmetric.drawing.models import ColumnScheduleRow, StructuralSchedule
@@ -20,8 +22,10 @@ from tests import drawing_builder
 from tests.helpers import item, level, make_model, opening, opening_type, room, takeoff, wall
 from tests.test_checker import Project, of
 from tests.test_drawing_ownership import FLOOR_KEYS, _apply, _on, _totals
+from tests.test_hand_values import _of, _trace
 from tests.test_level_rename import _renamed, _undo
 from tests.test_stale_levels import STALE, _fix, _moved_wall, _revise, _stores
+from tests.workbook_check import excel_eval
 
 FLOOR, FRAME = ("floor",), ("frame",)
 FRAME_KEYS = ("columns", "frame_beams", "slabs", "staircases", "extra_height_areas", "bar_groups")
@@ -82,7 +86,7 @@ def test_a_repeated_floor_measures_as_the_floor_it_was_repeated_from(name, sourc
         assert [(ln.description, ln.nos, ln.quantity) for ln in lines] == [
             (ln.description, ln.nos, ln.quantity) for ln in old.lines if ln.level == source
         ]
-    assert not {i.code for i in after.issues} - {i.code for i in before.issues}
+    assert {i.code for i in after.issues} - {i.code for i in before.issues} == {"FLOORS_REPEATED"}
 
 
 NICHE = {"description": "Niche", "nos": 1, "length_mm": 600, "breadth_mm": 1000}
@@ -766,3 +770,77 @@ def test_repeated_again_a_floor_is_up_to_date(sample):
     assert _room(after, "FF")["finishes"]["flooring"] == "vitrified"
     assert of(sample.check(), CHANGED) == [] == of(sample.check(), STALE)
     assert len(after["levels"][1]["repeats"]) == 1
+
+
+# -- the workbook and the baselines --------------------------------------------------------------
+
+
+def test_the_workbook_measures_and_sums_every_floor(sample):
+    """Every sheet with the copies: their own lines on the Measurement sheet, a column each on the
+    Abstract, the schedules, and every formula recalculated as Excel does."""
+    totals = _totals(sample)
+    r = sample.client.post(
+        sample.url("/levels/repeat"),
+        json={
+            "level": "GF",
+            "targets": [{"id": "1F", "name": "First Floor"}, {"id": "2F", "name": "Second Floor"}],
+            "apply": True,
+        },
+    )
+    assert r.status_code == 200, r.text
+    data = sample.client.get(sample.url("/export.xlsx")).content
+    wf = openpyxl.load_workbook(io.BytesIO(data))
+    wv = openpyxl.load_workbook(io.BytesIO(data), data_only=True)
+    formulas = 0
+    for ws in wf.worksheets:
+        for cell in (c for cells in ws.iter_rows() for c in cells):
+            if isinstance(cell.value, str) and cell.value.startswith("="):
+                cached = wv[ws.title][cell.coordinate].value
+                if isinstance(cached, int | float):
+                    got = excel_eval(cell.value, wv[ws.title], cell.row, wv)
+                    assert got == pytest.approx(cached), (ws.title, cell.coordinate)
+                    formulas += 1
+    assert formulas > 400
+    rows = list(wv["Abstract"].iter_rows(min_row=5, values_only=True))
+    assert rows[0][4:8] == ("Ground Floor", "First Floor", "Second Floor", "Total")
+    for row in rows[1:]:
+        if row[1] in totals:
+            # Three floors alike: a third of the total each.
+            one = float(totals[row[1]])
+            assert row[4:7] == pytest.approx((one, one, one)), row[1]
+            assert row[7] == pytest.approx(3 * one) and row[8] == pytest.approx(0)
+    schedules = [
+        tuple(c for c in r if c is not None) for r in wv["Schedules"].iter_rows(values_only=True)
+    ]
+    assert ("D1", "Door", 1000, 2100, 0, 2100, 2.1, 3, 3, 3, 9) in schedules
+    assert sum(1 for r in schedules if r[1:2] == ("Second Floor",)) == 6  # its rooms
+    review = " ".join(str(c) for r in wv["Review"].iter_rows(values_only=True) for c in r if c)
+    assert "First Floor (1F) and Second Floor (2F) were repeated from Ground Floor (GF)" in review
+
+
+def test_the_trace_says_what_a_copy_was_made_from(sample):
+    model = sample.model()
+    hand = {"id": "GF-X", "level": "GF", "name": "Lobby", "length_mm": 2000, "breadth_mm": 1000}
+    model["rooms"].append({**hand, "finishes": {"flooring": "kota"}})
+    sample.put(model)
+    model = _repeated(sample)["model"]
+    _room(model, "FF")["length_mm"] = 5500
+    sample.put(model)
+    trace = _trace(sample)
+    store, lobby = (_room(model, "GF", name)["id"] for name in ("STORE", "Lobby"))
+    assert "CAD_GEOMETRY" in _of(trace, store)
+    assert not any("copy of" in how for sources, how in trace if "FF-" not in sources)
+    copied = f"CAD_GEOMETRY [copy of {store}; by hand: length_mm 5500 (read 5700)]"
+    assert copied in _of(trace, _room(model, "FF")["id"])
+    assert _of(trace, _room(model, "FF", "Lobby")["id"]) == {f"USER_INPUT [copy of {lobby}]"}
+
+
+def test_changes_lists_the_repeated_floor_as_added(sample):
+    made = sample.client.post(sample.url("/baselines"), json={"label": "Before"}).json()
+    totals = _totals(sample)
+    _repeated(sample)
+    r = sample.client.get(sample.url(f"/baselines/{made['id']}/changes"))
+    assert r.status_code == 200, r.text
+    lines = r.json()["lines"]
+    assert lines and {(ln["change"], ln["level"]) for ln in lines} == {("added", "FF")}
+    assert {i["code"]: Decimal(i["difference"]) for i in r.json()["items"]} == totals

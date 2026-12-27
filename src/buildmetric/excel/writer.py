@@ -2628,9 +2628,10 @@ def _trace(
 
 
 def _obtained(entity: Any, its_type: Any) -> str:
-    """How an entry was obtained, and which of its values, or of its type's sizes, are not the
-    drawing's: changed by hand (``model/hand.py``), or a type a person entered."""
-    said = []
+    """How an entry was obtained: the entry of another floor it is a copy of, and which of its
+    values, or of its type's sizes, are not the drawing's: changed by hand (``model/hand.py``), or
+    a type a person entered."""
+    said = [f"copy of {entity.copy_of}"] if getattr(entity, "copy_of", None) else []
     if text := by_hand_text(entity, skip=("name",)):
         said.append(f"by hand: {text}")
     if its_type is not None:

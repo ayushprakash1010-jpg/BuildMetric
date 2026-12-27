@@ -258,6 +258,10 @@ class Accounts:
     def __init__(self, docs: ObjectStore, *, clock: Callable[[], datetime] | None = None):
         self.docs = docs
         self.clock = clock or (lambda: datetime.now(UTC))
+        #: Held by whatever reads an account, a session or who may open something, and writes it
+        #: back. Hashing a password takes most of a second and stays outside: what was read before
+        #: it is looked at again within (``_as_checked``). It is a lock of this server's: a
+        #: command that changes an account at that very moment (``buildmetric user``) is not seen.
         self._lock = threading.RLock()
         self._dummy: dict[str, Any] | None = None
 
@@ -334,12 +338,19 @@ class Accounts:
         last active owner cannot be disabled or made another role."""
         if role is not None and role not in ROLES:
             raise AuthError(f"a role is one of {', '.join(ROLES)}")
-        new_hash = None
-        if password is not None:
-            problem = password_problem(login, password)
-            if problem:
-                raise AuthError(problem)
-            new_hash = hash_password(password)  # outside the lock: it takes most of a second
+        new_hash = None if password is None else _new_hash(login, password)
+        return self._update(login, by=by, name=name, role=role, active=active, new_hash=new_hash)
+
+    def _update(
+        self,
+        login: str,
+        *,
+        by: str,
+        name: str | None = None,
+        role: str | None = None,
+        active: bool | None = None,
+        new_hash: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             record = self._need(login)
             leaves = record["role"] == "owner" and record["active"]
@@ -361,8 +372,8 @@ class Accounts:
                 record["password_changed"] = self._now().isoformat()
                 changes.append("password set")
             self._put_user(record)
-        if new_hash is not None or active is False:
-            self.end_sessions(login)
+            if new_hash is not None or active is False:
+                self.end_sessions(login)
         if changes:
             self.log("user changed", login, by=by, changes=changes)
         return public(record)
@@ -376,18 +387,47 @@ class Accounts:
             return None
         return record
 
-    def sign_in(self, login: str, password: str) -> dict[str, Any] | None:
-        """``check_password``, then the sign-in recorded (and the password hashed again when
-        it was hashed with another setting than SCRYPT)."""
-        record = self.check_password(login, password)
-        if record is None:
+    def _as_checked(self, checked: dict[str, Any]) -> dict[str, Any] | None:
+        """The account as it is now, if it is active and its password the one checked: it may have
+        been disabled, or its password reset, while the check took its time. Within the lock."""
+        now = self.user(checked["login"])
+        if now is None or not now["active"] or now["password"] != checked["password"]:
             return None
+        return now
+
+    def sign_in(self, login: str, password: str) -> tuple[dict[str, Any], str] | None:
+        """``check_password``, then the sign-in recorded (and the password hashed again when it
+        was hashed with another setting than SCRYPT) and a session begun: the account and the
+        session's token. An account disabled meanwhile, or whose password was reset, is not signed
+        in, and nothing an owner changed is written over."""
+        for _ in range(3):  # checked again when the account changed: against what it is now
+            checked = self.check_password(login, password)
+            if checked is None:
+                return None
+            again = hash_password(password) if _setting_of(checked["password"]) != SCRYPT else None
+            with self._lock:
+                record = self._as_checked(checked)
+                if record is None:
+                    continue
+                if again is not None:
+                    record["password"] = again
+                record["last_sign_in"] = self._now().isoformat()
+                self._put_user(record)
+                return record, self.start_session(record["login"])
+        return None
+
+    def change_password(self, login: str, current: str, new: str) -> str | None:
+        """A user's own new password: every session of theirs ends, and the token of a new one is
+        returned. None when ``current`` is not the password (any more)."""
+        checked = self.check_password(login, current)
+        if checked is None:
+            return None
+        new_hash = _new_hash(login, new)
         with self._lock:
-            if _setting_of(record["password"]) != SCRYPT:
-                record["password"] = hash_password(password)
-            record["last_sign_in"] = self._now().isoformat()
-            self._put_user(record)
-        return record
+            if self._as_checked(checked) is None:
+                return None
+            self._update(login, by=login, new_hash=new_hash)
+            return self.start_session(login)
 
     def _stand_in(self) -> dict[str, Any]:
         if self._dummy is None or _setting_of(self._dummy) != SCRYPT:
@@ -429,7 +469,9 @@ class Accounts:
             return None
         if now - datetime.fromisoformat(session["seen"]) >= TOUCH_EVERY:
             session["seen"] = now.isoformat()
-            self.docs.put(key, _json(session))
+            with self._lock:
+                if self.docs.get(key) is not None:  # ended meanwhile: it stays ended
+                    self.docs.put(key, _json(session))
         return public(record)
 
     @staticmethod
@@ -443,17 +485,19 @@ class Accounts:
         if not token or len(token) > 100:
             return None
         key = self._session_key(token)
-        raw = self.docs.get(key)
-        self.docs.delete(key)
+        with self._lock:
+            raw = self.docs.get(key)
+            self.docs.delete(key)
         return None if raw is None else json.loads(raw).get("login")
 
     def end_sessions(self, login: str, *, keep: str | None = None) -> None:
         """Ends every session of a user (``keep``: a token to leave signed in)."""
         kept = self._session_key(keep).rsplit("/", 1)[1] if keep else None
-        for info in self.docs.files("auth/sessions"):
-            raw = self.docs.get(f"auth/sessions/{info.name}")
-            if raw is not None and info.name != kept and json.loads(raw).get("login") == login:
-                self.docs.delete(f"auth/sessions/{info.name}")
+        with self._lock:
+            for info in self.docs.files("auth/sessions"):
+                raw = self.docs.get(f"auth/sessions/{info.name}")
+                if raw is not None and info.name != kept and json.loads(raw).get("login") == login:
+                    self.docs.delete(f"auth/sessions/{info.name}")
 
     def _sweep(self) -> None:
         now = self._now()
@@ -497,10 +541,11 @@ class Accounts:
     def set_access(self, login: str, kind: str, rids: Iterable[str], *, by: str) -> None:
         """Gives ``login`` access to exactly these projects (or estimates)."""
         wanted = set(rids)
-        for rid in sorted(self.granted(kind, login) - wanted):
-            self.revoke(kind, rid, login, by=by)
-        for rid in sorted(wanted):
-            self.grant(kind, rid, login, by=by)
+        with self._lock:
+            for rid in sorted(self.granted(kind, login) - wanted):
+                self.revoke(kind, rid, login, by=by)
+            for rid in sorted(wanted):
+                self.grant(kind, rid, login, by=by)
 
     # -- the record of sign-ins and changes
 
@@ -518,6 +563,14 @@ class Accounts:
             return []
         lines = raw.decode("utf-8").splitlines()[-limit:]
         return [json.loads(line) for line in reversed(lines) if line.strip()]
+
+
+def _new_hash(login: str, password: str) -> dict[str, Any]:
+    """The hash of a new password, if it may be one (AuthError says why not)."""
+    problem = password_problem(login, password)
+    if problem:
+        raise AuthError(problem)
+    return hash_password(password)
 
 
 def _kind(kind: str) -> str:

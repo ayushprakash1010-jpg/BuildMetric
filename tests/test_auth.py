@@ -11,6 +11,7 @@ import inspect
 import io
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import openpyxl
@@ -22,6 +23,7 @@ from buildmetric import cli
 from buildmetric.app import auth, create_app
 from buildmetric.app.store import Store
 from tests.test_estimate import BLOCK_A, BLOCK_B
+from tests.test_simultaneous import meanwhile
 
 PASSWORD = "a long synthetic password"
 
@@ -1050,3 +1052,133 @@ def test_serve_problems_and_served_hosts():
         auth.LOCAL_HOSTS | {"bm.example.org"}
     )
     assert auth.served_hosts("[fe80::1]", none) == auth.LOCAL_HOSTS | {"fe80::1"}
+
+
+# -- two changes of one account at the same moment (finding 10 of the December 2026 audit) --------
+
+
+@pytest.fixture
+def when_checked(monkeypatch):
+    """Runs something exactly when the next password was checked, which takes most of a second: what
+    an owner changes meanwhile used to be written over by the account as it was read before it."""
+    real = auth.password_matches
+
+    def after(change):
+        waiting = [change]
+
+        def matches(password, stored):
+            found = real(password, stored)
+            if waiting:
+                waiting.pop()()
+            return found
+
+        monkeypatch.setattr(auth, "password_matches", matches)
+
+    return after
+
+
+def _sessions(app, login) -> int:
+    docs = app.state.accounts.docs
+    found = [json.loads(docs.get(f"auth/sessions/{i.name}")) for i in docs.files("auth/sessions")]
+    return sum(s["login"] == login for s in found)
+
+
+def test_an_account_disabled_while_it_signs_in_stays_disabled(app, team, when_checked):
+    accounts = app.state.accounts
+    when_checked(lambda: accounts.update_user("esha", by="olive", active=False))
+    refused = _sign_in(TestClient(app), "esha")
+    assert refused.status_code == 401
+    assert accounts.user("esha")["active"] is False
+    assert _sessions(app, "esha") == 0
+    assert team["esha"].get("/api/projects").status_code == 401  # signed in before: out as well
+    last = accounts.audit_log(1)[0]
+    assert (last["event"], last["login"]) == ("sign-in failed", "esha")
+
+
+def test_a_password_reset_while_the_old_one_signs_in_stands(app, team, when_checked):
+    accounts, new = app.state.accounts, "another synthetic password"
+    when_checked(lambda: accounts.update_user("esha", by="olive", password=new))
+    assert _sign_in(TestClient(app), "esha").status_code == 401
+    assert _sessions(app, "esha") == 0
+    assert _sign_in(TestClient(app), "esha").status_code == 401
+    assert _sign_in(TestClient(app), "esha", new).status_code == 200
+
+
+def test_a_new_role_given_while_a_person_signs_in_is_kept(app, team, when_checked):
+    accounts = app.state.accounts
+    when_checked(lambda: accounts.update_user("esha", by="olive", role="reviewer", name="Esha R"))
+    signed_in = _sign_in(TestClient(app), "esha")
+    assert signed_in.status_code == 200
+    assert (signed_in.json()["user"]["role"], signed_in.json()["user"]["name"]) == (
+        "reviewer",
+        "Esha R",
+    )
+    record = accounts.user("esha")
+    assert (record["role"], record["name"]) == ("reviewer", "Esha R")
+    assert record["last_sign_in"] is not None
+
+
+def test_an_owners_reset_is_not_undone_by_the_users_own_change(app, team, when_checked):
+    accounts, reset = app.state.accounts, "the password an owner set"
+    when_checked(lambda: accounts.update_user("esha", by="olive", password=reset))
+    mine = {"current": PASSWORD, "new": "the password the user wanted"}
+    assert team["esha"].post("/api/auth/password", json=mine).status_code == 400
+    assert _sessions(app, "esha") == 0
+    assert _sign_in(TestClient(app), "esha", mine["new"]).status_code == 401
+    assert _sign_in(TestClient(app), "esha", reset).status_code == 200
+
+
+SESSION = r"auth/sessions/[0-9a-f]+\.json"
+
+
+def test_a_session_begun_while_the_account_is_disabled_is_ended(app):
+    """Disabled between the password's check and the session: nobody is left signed in."""
+    _add(app, "olive", "owner")
+    _add(app, "esha", "estimator")
+    accounts = app.state.accounts
+    with meanwhile(
+        accounts.docs, SESSION, lambda: accounts.update_user("esha", by="olive", active=False)
+    ):
+        _sign_in(TestClient(app), "esha")
+    assert accounts.user("esha")["active"] is False
+    assert _sessions(app, "esha") == 0
+
+
+def test_a_session_ended_while_it_is_used_stays_ended(app):
+    """A request notes when the session was last used, every ten minutes. Signed out meanwhile (or
+    by a password reset), that brought the session back."""
+    accounts, clock = app.state.accounts, Clock()
+    accounts.clock = clock
+    _add(app, "olive", "owner")
+    for ends in (accounts.end_session, lambda _: accounts.end_sessions("olive")):
+        token = _token(_signed_in(app, "olive"))
+        clock.advance(minutes=11)
+        with meanwhile(accounts.docs, SESSION, partial(ends, token)):
+            assert accounts.session_user(token)["login"] == "olive"
+        assert accounts.session_user(token) is None
+
+
+def test_access_set_twice_at_once_is_one_of_the_two(app, team):
+    accounts = app.state.accounts
+    a, b, c = (_project(team["olive"], name) for name in ("A", "B", "C"))
+    accounts.set_access("ravi", "projects", [a], by="olive")
+    with meanwhile(
+        accounts.docs,
+        r"auth/access/projects/.*",
+        lambda: accounts.set_access("ravi", "projects", [c], by="olive"),
+    ):
+        accounts.set_access("ravi", "projects", [b], by="olive")
+    assert accounts.granted("projects", "ravi") == {c}  # the one that came last, whole
+
+
+def test_two_sign_ins_at_once_that_hash_the_password_again_both_go_in(
+    app, when_checked, monkeypatch
+):
+    """The first sign-in after the setting was raised writes the password's new hash: another one of
+    the same person, checked against the old hash meanwhile, is checked again, not turned away."""
+    _add(app, "olive", "owner")
+    monkeypatch.setattr(auth, "SCRYPT", auth.Scrypt(n=2**5, r=8, p=1))
+    accounts = app.state.accounts
+    when_checked(lambda: accounts.sign_in("olive", PASSWORD))
+    assert accounts.sign_in("olive", PASSWORD) is not None
+    assert _sessions(app, "olive") == 2

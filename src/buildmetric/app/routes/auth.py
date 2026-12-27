@@ -97,16 +97,17 @@ def register(app: FastAPI, ctx: Context) -> None:
         if wait:
             minutes = math.ceil(wait / 60)
             raise HTTPException(429, f"Too many failed sign-ins: try again in {minutes} minute(s).")
-        user = accounts.sign_in(login, body.password)
-        if user is None:
+        signed_in = accounts.sign_in(login, body.password)
+        if signed_in is None:
             throttle.failed(login, address)
             tried = login if signin.LOGIN_RE.fullmatch(login) else None
             accounts.log("sign-in failed", tried, address=address)
             raise HTTPException(401, "The login or the password is wrong.")
+        user, token = signed_in
         throttle.succeeded(login)
         # Always a new session: a token the browser had before is never carried on.
         accounts.end_session(request.cookies.get(COOKIE))
-        set_session_cookie(request, response, accounts.start_session(user["login"]))
+        set_session_cookie(request, response, token)
         accounts.log("signed in", user["login"], address=address)
         return _session_payload(signin.public(user))
 
@@ -129,14 +130,14 @@ def register(app: FastAPI, ctx: Context) -> None:
         address = request.client.host if request.client else ""
         if throttle.wait(login, address):
             raise HTTPException(429, "Too many failed tries: try again later.")
-        if accounts.check_password(login, body.current) is None:
-            throttle.failed(login, address)
-            raise HTTPException(400, "The current password is wrong.")
         try:
-            accounts.update_user(login, by=login, password=body.new)
+            token = accounts.change_password(login, body.current, body.new)
         except AuthError as exc:
             raise HTTPException(400, str(exc)) from exc
-        set_session_cookie(request, response, accounts.start_session(login))
+        if token is None:
+            throttle.failed(login, address)
+            raise HTTPException(400, "The current password is wrong.")
+        set_session_cookie(request, response, token)
         return {"changed": True}
 
     # -- users -----------------------------------------------------------------------------

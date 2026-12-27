@@ -2,17 +2,16 @@
 // calculations across all blocks and per block (zero default coefficients).
 
 import { isHeading } from "./agreement.js";
-import { api, estimateUrl } from "./api.js";
+import { estimateUrl } from "./api.js";
 import { UNITS } from "./constants.js";
 import { badge, fmt, h, panel, table } from "./dom.js";
 import {
   addForm, DECIMAL_TEXT, estimateErrorBox, figureInput, figureText, listButtons, optIntInput,
-  savedEstimate, textInput,
+  savedEstimate, statement, textInput,
 } from "./estimate-forms.js";
-import { estimateBlocked } from "./estimates.js";
 import { downloadFrom, exportProfileQuery, profilePicker } from "./export.js";
 import { ask, toast } from "./messages.js";
-import { estimateChanged } from "./saving.js";
+import { estimateChanged, estimateNow } from "./saving.js";
 import { state } from "./state.js";
 
 export async function viewMaterials() {
@@ -22,7 +21,6 @@ export async function viewMaterials() {
   const mats = draft.materials;
   const rules = draft.consumption;
   const [errors, showErrors] = estimateErrorBox();
-  const out = h("div");
   const failed = h("p", { class: "err" });
   const matsBox = h("div");
   const rulesBox = h("div");
@@ -121,8 +119,7 @@ export async function viewMaterials() {
       let result = state.estimateResult;
       if (!result) {
         try {
-          result = await api("POST", estimateUrl("/takeoff"));
-          state.estimateResult = result;
+          result = await estimateNow();
         } catch (_) {}
       }
       const have = new Set(rules.map((r) => String(r.code)));
@@ -261,28 +258,18 @@ export async function viewMaterials() {
   drawMats();
   drawRules();
 
-  const runCons = async () => {
-    if (!(await savedEstimate())) return;
-    out.replaceChildren(h("p", { class: "muted" }, "Running materials consumption…"));
-    try {
-      state.estimateResult = await api("POST", estimateUrl("/takeoff"));
-      if (state.estimateResult.consumption) {
-        out.replaceChildren(consumptionPanel(state.estimateResult.consumption));
-      } else {
-        out.replaceChildren(panel("Materials Consumption Statement", h("p", { class: "muted" }, "Add materials and coefficients below to compute consumption.")));
-      }
-    } catch (e) {
-      state.estimateResult = null;
-      out.replaceChildren(estimateBlocked(e));
-    }
+  const made = statement({
+    title: "Materials Consumption Statement",
+    part: "consumption",
+    draw: consumptionPanel,
+    first: "Click 'Run materials consumption' to compute material requirements from the server.",
+    none: "Add materials and coefficients below to compute consumption.",
+  });
+  const download = async () => (await savedEstimate()) && downloadFrom(estimateUrl(`/export.xlsx${exportProfileQuery()}`), "estimate.xlsx", failed);
+  state.afterSave = () => {
+    showErrors();
+    made.afterSave();
   };
-
-  if (state.estimateResult?.consumption) {
-    out.replaceChildren(consumptionPanel(state.estimateResult.consumption));
-  } else {
-    out.replaceChildren(panel("Materials Consumption Statement", h("p", { class: "muted" }, "Click 'Run materials consumption' to compute material requirements from the server.")));
-  }
-  state.afterSave = showErrors;
 
   return [
     panel(
@@ -290,12 +277,12 @@ export async function viewMaterials() {
       h("p", { class: "hint" }, "Multiplies each block's and the estimate's measured BOQ quantities by explicit cited coefficients on the server; zero default coefficients are assumed."),
       errors,
       h("div", { class: "row" },
-        h("button", { class: "primary", onclick: runCons }, "Run materials consumption"),
+        h("button", { class: "primary", onclick: made.run }, "Run materials consumption"),
         profilePicker(),
-        h("button", { onclick: () => downloadFrom(estimateUrl(`/export.xlsx${exportProfileQuery()}`), "estimate.xlsx", failed) }, "Export Excel (Materials Consumption)")),
+        h("button", { onclick: download }, "Export Excel (Materials Consumption)")),
       failed,
     ),
-    out,
+    made.out,
     matsBox,
     rulesBox,
   ];

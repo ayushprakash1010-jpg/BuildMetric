@@ -10,7 +10,7 @@ import { exportProfileQuery, profilePicker } from "./export.js";
 import { activityTable } from "./history.js";
 import { renderSeq } from "./layout.js";
 import { ask, toast, toastError } from "./messages.js";
-import { estimateChanged } from "./saving.js";
+import { estimateChanged, estimateNow } from "./saving.js";
 import { state } from "./state.js";
 
 export const projectHash = (pid, tab = "project") => `#/p/${encodeURIComponent(pid)}/${tab}`;
@@ -314,13 +314,15 @@ export async function viewEstimateAbstract() {
   const out = h("div");
   const failed = h("p", { class: "err" });
   const run = async () => {
-    if (!(await savedEstimate())) return;
+    if (!(await savedEstimate())) {
+      const message = "Your last changes to the estimate are not saved.";
+      out.replaceChildren(estimateBlocked({ message, detail: { problems: state.estimateErrors } }));
+      return;
+    }
     out.replaceChildren(h("p", { class: "muted" }, "Running…"));
     try {
-      state.estimateResult = await api("POST", estimateUrl("/takeoff"));
-      out.replaceChildren(...estimateResultView(state.estimateResult));
+      out.replaceChildren(...estimateResultView(await estimateNow()));
     } catch (e) {
-      state.estimateResult = null;
       out.replaceChildren(estimateBlocked(e));
     }
   };

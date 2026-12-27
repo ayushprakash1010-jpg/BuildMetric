@@ -1,10 +1,11 @@
 // The fields of the estimate's tabs: figures kept as text, notices and lists of rows.
 
 import { UNITS } from "./constants.js";
-import { field, fmt, h, setChildren } from "./dom.js";
+import { field, fmt, h, panel, setChildren } from "./dom.js";
+import { estimateBlocked } from "./estimates.js";
 import { render } from "./layout.js";
 import { ask, toast } from "./messages.js";
-import { estimateChanged, saveEstimate, takeEstimate } from "./saving.js";
+import { estimateChanged, estimateNow, saveEstimate, takeEstimate } from "./saving.js";
 import { state } from "./state.js";
 import { grow } from "./tables.js";
 
@@ -150,6 +151,38 @@ export async function savedEstimate() {
   const saved = await saveEstimate();
   if (!saved) toast(state.conflict ? "Your last changes are not saved: choose above which version to keep first." : "Fix the estimate's problems first: they are listed on this page.");
   return saved;
+}
+
+/** The statement a tab shows of the whole estimate (``part`` of its takeoff), which the server makes
+ *  from the estimate as saved. Once the estimate is changed it is taken away, and that is said: it
+ *  would stand beside figures it was not made from. */
+export function statement({ title, part, draw, first, none }) {
+  const out = h("div");
+  let shown = false;
+  const say = (text) => {
+    shown = false;
+    out.replaceChildren(panel(title, h("p", { class: "muted" }, text)));
+  };
+  const show = (otherwise) => {
+    const made = state.estimateResult?.[part];
+    if (!made) return say(otherwise);
+    shown = true;
+    out.replaceChildren(draw(made));
+  };
+  const changed = "The estimate was changed after this statement was made: run it again.";
+  const run = async () => {
+    if (!(await savedEstimate())) return;
+    shown = false;
+    out.replaceChildren(h("p", { class: "muted" }, "Running…"));
+    try {
+      await estimateNow();
+      show(state.estimateResult ? none : changed);
+    } catch (e) {
+      out.replaceChildren(estimateBlocked(e));
+    }
+  };
+  show(first);
+  return { out, run, afterSave: () => shown && !state.estimateResult && say(changed) };
 }
 
 export function replaceEstimate(view, notice) {

@@ -4436,6 +4436,73 @@ def test_an_estimate_open_in_two_windows(server, browser, two_projects):
         two.close()
 
 
+@pytest.fixture
+def statements(server):
+    """An estimate of one block with an agreement, an original quantity and a material."""
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E statements"})["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", _office_model().model_dump(mode="json"))
+    estimate = {
+        "info": {"name_of_work": "E2E statements"},
+        "blocks": [{"id": "A", "name": "Office", "project": pid}],
+        "agreement": [
+            {"code": "1", "description": "Flooring", "unit": "Sqm", "qty": "10", "rate": "20"}
+        ],
+        "original": [{"code": "1", "qty": "8", "rate": "18"}],
+        "materials": [{"id": "sand", "name": "Sand", "unit": "Cum", "citation": "SYNTHETIC"}],
+        "consumption": [
+            {"code": "1", "unit": "Sqm", "coefficients": {"sand": "0.5"}, "citation": "SYNTHETIC"}
+        ],
+    }
+    return _send(server, "/api/estimates", "POST", estimate)["meta"]["id"]
+
+
+@pytest.mark.parametrize(
+    ("tab", "button", "heading", "cell"),
+    [
+        ("deviation", "Run deviation", "Deviation Summary", "[data-col=qty]"),
+        ("materials", "Run materials consumption", "Material Totals — All Blocks", "[data-mat]"),
+    ],
+)
+def test_a_statement_of_the_estimate_before_an_edit_is_taken_away(
+    server, race_page, statements, tab, button, heading, cell
+):
+    """The Deviation and Materials tabs kept showing the statement made before an edit, beside the
+    edited figures (finding 13 of the December 2026 audit)."""
+    page, eid = race_page, statements
+    page.goto(f"{server}/#/e/{eid}/{tab}")
+    page.get_by_role("button", name=button).click()
+    made = page.get_by_role("heading", name=heading, exact=True)
+    made.wait_for()
+    figure = page.locator(f"table.edit tr[data-code='1'] input{cell}")
+    figure.fill("0.75")
+    figure.press("Tab")
+    _saved(page)
+    made.wait_for(state="detached")
+    page.get_by_text("changed after this statement was made").wait_for()
+
+    # Run again, and edited while it runs: what comes back is of the estimate before.
+    held = _hold_first(page, f"**/api/estimates/{eid}/takeoff")
+    page.get_by_role("button", name=button).click()
+    _until_held(page, held)
+    figure.fill("0.8")
+    figure.press("Tab")
+    _saved(page)
+    _let_go(page, held)
+    page.get_by_text("changed after this statement was made").wait_for()
+    assert made.count() == 0 and page.evaluate("state.estimateResult") is None
+    page.get_by_role("button", name=button).click()
+    made.wait_for()
+
+    # An edit just typed is in the workbook as well: saved first, then exported.
+    figure.fill("0.9")
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Export Excel").click()
+    assert download.value.suggested_filename.endswith(".xlsx")
+    stored = _api(server, f"/api/estimates/{eid}")["estimate"]
+    figures = (stored["original"][0]["qty"], stored["consumption"][0]["coefficients"]["sand"])
+    assert figures == (("0.9", "0.5") if tab == "deviation" else ("8", "0.9"))
+
+
 def test_the_page_does_not_move_while_a_change_is_saved(server, race_page, two_projects):
     """ "Unsaved changes" beside an estimate's tabs did not fit a laptop's top bar: it took a second
     line, the page moved down under the mouse, and the click that ended the edit pressed nothing."""

@@ -3,12 +3,11 @@
 
 import { isHeading } from "./agreement.js";
 import { money } from "./amounts.js";
-import { api, estimateUrl } from "./api.js";
+import { estimateUrl } from "./api.js";
 import { badge, fmt, h, panel, table } from "./dom.js";
 import {
-  addForm, estimateErrorBox, estimateNotice, figureInput, listButtons, savedEstimate, textInput,
+  addForm, estimateErrorBox, estimateNotice, figureInput, listButtons, savedEstimate, statement, textInput,
 } from "./estimate-forms.js";
-import { estimateBlocked } from "./estimates.js";
 import { downloadFrom, exportProfileQuery, profilePicker } from "./export.js";
 import { toast } from "./messages.js";
 import { originalImport } from "./progress.js";
@@ -28,7 +27,6 @@ export async function viewDeviation() {
   draft.adjustments = draft.adjustments || [];
   const [errors, showErrors] = estimateErrorBox();
   const notice = estimateNotice();
-  const out = h("div");
   const failed = h("p", { class: "err" });
   const origBody = h("tbody");
   const adjBody = h("tbody", { onkeydown: moveByKey });
@@ -120,28 +118,18 @@ export async function viewDeviation() {
     },
   );
 
-  const runDeviation = async () => {
-    if (!(await savedEstimate())) return;
-    out.replaceChildren(h("p", { class: "muted" }, "Running deviation…"));
-    try {
-      state.estimateResult = await api("POST", estimateUrl("/takeoff"));
-      if (state.estimateResult.deviation) {
-        out.replaceChildren(deviationPanel(state.estimateResult.deviation));
-      } else {
-        out.replaceChildren(panel("Comparative Statement", h("p", { class: "muted" }, "Enter Original T.S. items, a Progress bill or an Adjustment to generate the Comparative Statement and Revised Abstract.")));
-      }
-    } catch (e) {
-      state.estimateResult = null;
-      out.replaceChildren(estimateBlocked(e));
-    }
+  const made = statement({
+    title: "Comparative Statement",
+    part: "deviation",
+    draw: deviationPanel,
+    first: "Click 'Run deviation' to compute the Revised Abstract and Comparative Statement from the server.",
+    none: "Enter Original T.S. items, a Progress bill or an Adjustment to generate the Comparative Statement and Revised Abstract.",
+  });
+  const download = async () => (await savedEstimate()) && downloadFrom(estimateUrl(`/export.xlsx${exportProfileQuery()}`), "estimate.xlsx", failed);
+  state.afterSave = () => {
+    showErrors();
+    made.afterSave();
   };
-
-  if (state.estimateResult?.deviation) {
-    out.replaceChildren(deviationPanel(state.estimateResult.deviation));
-  } else {
-    out.replaceChildren(panel("Comparative Statement", h("p", { class: "muted" }, "Click 'Run deviation' to compute the Revised Abstract and Comparative Statement from the server.")));
-  }
-  state.afterSave = showErrors;
 
   return [
     panel(
@@ -150,12 +138,12 @@ export async function viewDeviation() {
       notice,
       errors,
       h("div", { class: "row" },
-        h("button", { class: "primary", onclick: runDeviation }, "Run deviation"),
+        h("button", { class: "primary", onclick: made.run }, "Run deviation"),
         profilePicker(),
-        h("button", { onclick: () => downloadFrom(estimateUrl(`/export.xlsx${exportProfileQuery()}`), "estimate.xlsx", failed) }, "Export Excel (Revised Abstract & Comparative)")),
+        h("button", { onclick: download }, "Export Excel (Revised Abstract & Comparative)")),
       failed,
     ),
-    out,
+    made.out,
     panel(
       "Original Technical Sanction (T.S.)",
       h("p", { class: "hint" }, "Sanctioned quantities and rates by agreement item code. Leaving this table empty omits Original T.S. comparisons cleanly without treating them as 0."),

@@ -208,12 +208,12 @@ export function saveEstimate() {
     if (!state.estimateDirty || !state.eid) return true;
     if (state.conflict) return false;
     state.estimateDirty = false;
+    state.estimateResult = null; // the totals of the estimate before what was changed
     setSaveState("Saving…");
     let saved = false;
     try {
       state.estimate = await api("PUT", estimateUrl(`?version=${state.estimate.version}`), state.estimateDraft);
       state.estimateErrors = [];
-      state.estimateResult = null; // the totals of the estimate as it was
       setSaveState("Saved");
       saved = true;
     } catch (e) {
@@ -229,6 +229,16 @@ export function saveEstimate() {
     return saved;
   });
   return state.estimateSaving;
+}
+
+/** The estimate measured and priced as it is saved now; kept as state.estimateResult unless it was
+ *  changed while it ran (that one is of the estimate before). */
+export async function estimateNow() {
+  const { eid, estimate } = state;
+  const r = await api("POST", estimateUrl("/takeoff"));
+  await state.estimateSaving;
+  if (state.eid === eid && state.estimate?.version === estimate.version && !state.estimateDirty) state.estimateResult = r;
+  return r;
 }
 
 /** The estimate as the server has it now, as takeModel. False when what was typed meanwhile waits

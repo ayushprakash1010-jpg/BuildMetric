@@ -22,7 +22,7 @@ from typing import Any, get_args
 from pydantic_core import PydanticUndefined
 
 from buildmetric.model import hand, notes
-from buildmetric.model.building import BAR_MEMBER_KEYS, ItemPart, ProjectModel
+from buildmetric.model.building import BAR_MEMBER_KEYS, ProjectModel
 from buildmetric.model.enums import Provenance
 from buildmetric.model.floors import ON_LEVEL, counted, in_words, listed, on_level, rows
 
@@ -149,22 +149,27 @@ def selecting(
     model: Mapping[str, Any], source: str, target: str
 ) -> list[tuple[dict[str, Any], str | None]]:
     """The BOQ items that measure only some levels, the floor repeated among them and not the
-    target, each with why it should not measure the target too (None: it should)."""
+    target, each with why it should not measure the target too (None: it should).
+
+    It should not where another item measures the same on the target and not on the floor repeated:
+    the two split it by level. Items that measure one floor together (a shutter and its fittings)
+    do so on its copy."""
     items = rows(model, "boq_items")
     found = []
     for item in items:
-        only = item.get("levels") or []
+        only = _listed(item, "levels")
         if source not in only or target in only:
             continue
         there = [
             str(other.get("code"))
             for other in items
             if other is not item
-            and item.get("calculator") not in _NOT_MEASURING
-            and _selects(other) == _selects(item)
-            and target in (other.get("levels") or [target])
+            and target in _listed(other, "levels")
+            and source not in _listed(other, "levels")
+            and _same_measured(model, item, other)
         ]
-        why = f"{_items(there)} measures the same on {target} already" if there else None
+        measure = "measures" if len(there) == 1 else "measure"
+        why = f"{_items(there)} {measure} the same on {target} already" if there else None
         found.append((item, why))
     return found
 
@@ -173,8 +178,49 @@ def selecting(
 _NOT_MEASURING = ("manual", "derived", "not_measured")
 
 
-def _selects(item: Mapping[str, Any]) -> Any:
-    return _plain({k: item.get(k) for k in (*ItemPart.model_fields, "same_as")})
+def _same_measured(
+    model: Mapping[str, Any], one: Mapping[str, Any], other: Mapping[str, Any]
+) -> bool:
+    """Whether two items measure something alike, in whole or in part, each with its further
+    parts (``also``)."""
+    steel = one.get("calculator") == other.get("calculator") == "reinforcement"
+    if one.get("unit") != other.get("unit") and not steel:  # steel in MT or in Kg is one steel
+        return False
+    return any(_share(model, a, b) for a in _parts(one) for b in _parts(other))
+
+
+def _parts(item: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    also = item.get("also")
+    return [item, *(p for p in also if isinstance(p, dict))] if isinstance(also, list) else [item]
+
+
+def _share(model: Mapping[str, Any], a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    if a.get("calculator") in _NOT_MEASURING or a.get("calculator") != b.get("calculator"):
+        return False
+    if any((a.get(k) or None) != (b.get(k) or None) for k in _ONE_OF):
+        return False
+    if a.get("calculator") == "openings":
+        return bool(_tags(model, a) & _tags(model, b))
+    if a.get("material") and b.get("material") and a["material"] != b["material"]:
+        return False
+    # No list is every one of them.
+    lists = [(_listed(a, k), _listed(b, k)) for k in ("thickness_mm", "diameters")]
+    return all(not one or not other or one & other for one, other in lists)
+
+
+#: What an item measures one of, or none.
+_ONE_OF = ("finish", "frame_mm", "per_leaf", "same_as")
+
+
+def _listed(item: Mapping[str, Any], key: str) -> set[str]:
+    return {str(x) for x in item[key]} if isinstance(item.get(key), list) else set()
+
+
+def _tags(model: Mapping[str, Any], item: Mapping[str, Any]) -> set[str]:
+    """The tags of the openings an item measures, those of its kinds among them."""
+    kinds = _listed(item, "kinds")
+    types = rows(model, "opening_types")
+    return _listed(item, "tags") | {str(t.get("tag")) for t in types if t.get("kind") in kinds}
 
 
 # -- repeating -------------------------------------------------------------------------------------

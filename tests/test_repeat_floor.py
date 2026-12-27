@@ -228,6 +228,72 @@ def test_an_item_split_by_level_is_not_made_to_measure_a_floor_twice():
     assert done.model["boq_items"][0]["levels"] == ["1F", "2F"]
 
 
+def _split(first, second, types=()):
+    """The items that take FF too when GF is repeated there: ``first`` measures GF alone,
+    ``second`` FF."""
+    items = [item("1", levels=["GF"], **first), item("2", levels=["FF"], **second)]
+    raw = {"levels": [level("GF"), level("FF")], "boq_items": items, "opening_types": list(types)}
+    done = repeat_level(raw, "GF", "FF", at="x")
+    return [i["code"] for i in done.model["boq_items"] if i["levels"] == ["GF", "FF"]]
+
+
+def test_a_part_of_an_item_split_by_level_is_not_measured_twice_either():
+    """RCC up to plinth (columns among its parts) and RCC above it, whose first part is columns:
+    the first on FF too would measure the columns of FF twice."""
+    up = {
+        "calculator": "footing_concrete",
+        "unit": "Cum",
+        "also": [{"calculator": "column_concrete"}],
+    }
+    above = {
+        "calculator": "slab_concrete",
+        "unit": "Cum",
+        "also": [{"calculator": "column_concrete"}],
+    }
+    assert _split(up, above) == []
+    assert _split(up, {"calculator": "slab_concrete", "unit": "Cum"}) == ["1"]
+
+    raw = sample_data("sample_frame.yaml")
+    done = repeat_level(raw, "FDN", "FF", at="x")
+    items = {i["code"]: i.get("levels") for i in done.model["boq_items"]}
+    assert (items["RCC-1"], items["RCC-2"]) == (["FDN"], ["GF", "FF"])
+
+
+@pytest.mark.parametrize(
+    ("one", "other", "twice"),
+    [
+        # Every brick wall, and those of 230 mm: the 230 mm walls would be in both.
+        (("brickwork", {}), ("brickwork", {"thickness_mm": [230]}), True),
+        (("brickwork", {"thickness_mm": [115]}), ("brickwork", {"thickness_mm": [230]}), False),
+        (("flooring", {"finish": "tile"}), ("flooring", {"finish": "kota"}), False),
+        # D1 is a door.
+        (("openings", {"tags": ["D1"]}), ("openings", {"kinds": ["door"]}), True),
+        (("openings", {"tags": ["D1"]}), ("openings", {"kinds": ["window"]}), False),
+        # The frame of a door is not its shutter.
+        (("openings", {"tags": ["D1"]}), ("openings", {"tags": ["D1"], "frame_mm": 60}), False),
+        # The steel of one item in tonnes, of the other in kg.
+        (("reinforcement", {"unit": "MT"}), ("reinforcement", {"unit": "Kg"}), True),
+        (("openings", {"tags": ["D1"]}), ("openings", {"tags": ["D1"], "unit": "Nos"}), False),
+    ],
+)
+def test_items_that_share_some_of_what_they_measure_are_not_doubled(one, other, twice):
+    first, second = ({"calculator": name, **more} for name, more in (one, other))
+    door = opening_type("D1", "door", 900, 2100)
+    assert _split(first, second, [door]) == ([] if twice else ["1"])
+
+
+def test_items_that_measure_a_floor_together_measure_its_copy_together():
+    """Shutters of GF alone, fittings (as many) of every floor named: not one work split by level.
+    The shutters of FF are not left out for the fittings."""
+    shutters = item("1", "openings", "Nos", tags=["D1"], levels=["GF"])
+    fittings = item("2", "openings", "Nos", tags=["D1"], levels=["GF", "FF"])
+    raw = {"levels": [level("GF"), level("FF")], "boq_items": [shutters, fittings]}
+    for of_all in (["GF", "FF"], None):
+        fittings["levels"] = of_all
+        done = repeat_level(raw, "GF", "FF", at="x")
+        assert done.model["boq_items"][0]["levels"] == ["GF", "FF"]
+
+
 def test_a_level_that_is_there_keeps_its_own_heights():
     raw = _typed()
     raw["levels"][1] = {"id": "3F", "name": "Third Floor", "plaster_height_mm": 2700}

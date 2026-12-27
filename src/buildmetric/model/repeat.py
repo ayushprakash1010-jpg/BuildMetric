@@ -61,6 +61,14 @@ _NAMING: dict[str, dict[str, str]] = {
 }
 #: Where a copy came from, not what it is.
 _NOT_CONTENT = {"id", "level", "provenance", "as_read", "copy_of", "review_note"}
+#: Words a drawing gives with an entry (a wall's place on the grid), written anew whenever it is
+#: applied and not kept in ``as_read``: they measure nothing.
+_WORDS = {
+    "walls": {"description"},
+    "frame_beams": {"description", "mark"},
+    "slabs": {"description", "mark"},
+    "bar_groups": {"mark"},
+}
 _DRAWN = {
     Provenance.CAD_TEXT.value,
     Provenance.CAD_GEOMETRY.value,
@@ -513,7 +521,7 @@ def _content(key: str, entry: Mapping[str, Any], follows: bool) -> Any:
     given = {k: v for k, v in entry.items() if k not in _NOT_CONTENT}
     if follows:
         read = set(entry.get("as_read") or {}) - set(hand.by_hand(entry))
-        given = {k: v for k, v in given.items() if k not in read}
+        given = {k: v for k, v in given.items() if k not in read | _WORDS.get(key, set())}
         if "along" in read and isinstance(given.get("from_member"), dict):
             given["from_member"] = {k: v for k, v in given["from_member"].items() if k != "along"}
     default = _DEFAULTS[key]

@@ -629,3 +629,140 @@ def test_a_column_takes_the_type_its_mark_has_on_the_floor():
     raw["column_types"].append({**size, "tag": f"{mark}-F2"})
     on = _on(repeat_level(raw, "GF", "F2", parts=FRAME, at="x").model, "F2", ("columns",))
     assert f"{mark}-F2" in {c["type"] for c in on["columns"]}
+
+
+# -- the floor repeated is changed after ---------------------------------------------------------
+
+CHANGED = "FLOOR_CHANGED_SINCE_REPEATED"
+
+
+def _room(model, lv, name="STORE"):
+    return next(r for r in model["rooms"] if r["level"] == lv and r["name"] == name)
+
+
+def test_a_change_on_the_floor_repeated_is_found_on_every_copy(sample):
+    """STORE of GF gets another floor finish after GF was repeated: FF and SF still have the old
+    one, and nobody would know."""
+    _repeated(sample, targets=("FF", "SF"))
+    assert of(sample.check(), CHANGED) == []
+    model = sample.model()
+    _room(model, "GF")["finishes"]["flooring"] = "vitrified"
+    sample.put(model)
+    found = of(sample.check(), CHANGED)
+    ids = [_room(model, lv)["id"] for lv in ("GF", "FF", "SF")]
+    assert [f["text"] for f in found] == [
+        f"GF was changed since {lv} was repeated from it: STORE ({ids[0]}) changed."
+        for lv in ("FF", "SF")
+    ]
+    assert [(f["severity"], f["tab"], f["targets"]) for f in found] == [
+        ("check", "levels", [ids[1]]),
+        ("check", "levels", [ids[2]]),
+    ]
+    # The same change made on FF: FF is alike again. SF is left as it is, by a person's word.
+    _room(model, "FF")["finishes"]["flooring"] = "vitrified"
+    sample.put(model)
+    (left,) = of(sample.check(), CHANGED)
+    assert left["key"] == found[1]["key"]
+    assert sample.seen([left], note="SF keeps kota").status_code == 200
+    assert of(sample.check(), CHANGED)[0]["seen"]
+    # Changed once more: another finding, open.
+    _room(model, "GF")["finishes"]["flooring"] = "ceramic"
+    sample.put(model)
+    assert [bool(f["seen"]) for f in of(sample.check(), CHANGED)] == [False, False]
+
+
+def test_a_floor_made_to_differ_is_not_a_change(sample):
+    model = _repeated(sample)["model"]
+    room_ = _room(model, "FF")
+    room_["finishes"]["flooring"] = "vitrified"
+    room_["length_mm"] = 5000
+    model["levels"][1]["plaster_height_mm"] = 2700
+    model["rooms"].append(
+        {"id": "x", "level": "FF", "name": "Lobby", "length_mm": 1, "breadth_mm": 1}
+    )
+    model["walls"] = [w for n, w in enumerate(model["walls"]) if w["level"] != "FF" or n % 3]
+    sample.put(model)
+    assert of(sample.check(), CHANGED) == []
+
+
+def test_entries_added_removed_and_heights_and_lines_changed_are_said(sample):
+    model = sample.model()
+    railing = {"level": "GF", "description": "Railing", "nos": 1, "length_mm": 4000}
+    model["boq_items"][0]["extra_lines"] = [{**railing, "breadth_mm": 230, "height_mm": 900}]
+    sample.put(model)
+    model = _repeated(sample)["model"]
+    gone = _on(model, "GF")["walls"][0]
+    model["walls"] = [w for w in model["walls"] if w["id"] != gone["id"]]
+    for o in model["openings"]:
+        if o.get("wall") == gone["id"]:
+            o["wall"] = None
+    model["rooms"].append(
+        {"id": "new", "level": "GF", "name": "Lobby", "length_mm": 1, "breadth_mm": 1}
+    )
+    model["levels"][0]["plaster_height_mm"] = 3100
+    model["boq_items"][0]["extra_lines"][0]["length_mm"] = 5000
+    # What a person measured on the drawing's own entry is not brought by applying the drawing.
+    _room(model, "GF")["length_mm"] = 5650
+    sample.put(model)
+    (found,) = of(sample.check(), CHANGED)
+    text = found["text"]
+    assert text.startswith("GF was changed since FF was repeated from it: STORE (")
+    for said in (
+        ") changed",
+        f"{gone['id']} is not on it now",
+        "Lobby (new) added",
+        "its heights changed",
+        "the lines typed for item 1 changed",
+    ):
+        assert said in text, text
+
+
+def test_what_a_revision_changes_is_left_to_the_drawings_own_finding(sample, monkeypatch):
+    """The plan revised and applied to GF: FF is out of date by the drawing, and is said to be so
+    once, not twice."""
+    _repeated(sample)
+    _revise(sample, monkeypatch, **_moved_wall())
+    assert _fix(sample, of(sample.check(), STALE)[0]).status_code == 200
+    view = sample.check()
+    assert [f["fixes"][0]["value"] for f in of(view, STALE)] == ["FF"]
+    assert of(view, CHANGED) == [], of(view, CHANGED)
+    assert _fix(sample, of(view, STALE)[0]).status_code == 200
+    assert of(sample.check(), CHANGED) == []
+
+
+def test_copies_that_claim_no_drawing_are_told_of_its_revision(frame):
+    """The columns that came with the plan of the floor above are copied as typed. The plan read
+    again with one column fewer, and applied: the copies are found by comparing the floors."""
+    assert _apply(frame, frame.did, "FF", columns_level="GF").status_code == 200
+    model = _repeated(frame, "GF", ("SF",))["model"]
+    column = _on(model, "GF", MEMBERS)["columns"][0]
+    column["count"] = column["as_read"]["count"] = 5  # as a new reading gives it
+    frame.put(model)
+    (found,) = of(frame.check(), CHANGED)
+    assert f"{column['id']} changed" in found["text"]
+
+
+def test_a_floor_whose_source_is_gone_is_said_not_to_be_compared(sample):
+    model = _repeated(sample)["model"]
+    model["levels"] = model["levels"][1:]
+    for key in FLOOR_KEYS:
+        model[key] = [e for e in model[key] if e["level"] != "GF"]
+    sample.put(model)
+    view = sample.check()
+    assert of(view, CHANGED) == []
+    assert any(
+        x.startswith("FF was repeated from GF, which is not in the model")
+        for x in view["not_checked"]
+    )
+
+
+def test_repeated_again_a_floor_is_up_to_date(sample):
+    _repeated(sample)
+    model = sample.model()
+    _room(model, "GF")["finishes"]["flooring"] = "vitrified"
+    sample.put(model)
+    assert len(of(sample.check(), CHANGED)) == 1
+    after = _repeated(sample, replace=True)["model"]
+    assert _room(after, "FF")["finishes"]["flooring"] == "vitrified"
+    assert of(sample.check(), CHANGED) == [] == of(sample.check(), STALE)
+    assert len(after["levels"][1]["repeats"]) == 1

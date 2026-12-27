@@ -49,6 +49,8 @@ from buildmetric.drawing.dxf import not_drawn
 from buildmetric.drawing.models import DrawingExtraction, ScheduleRow
 from buildmetric.model.building import FINISH_CALCULATORS, unmapped
 from buildmetric.model.enums import Severity, Status
+from buildmetric.model.floors import rows
+from buildmetric.model.repeat import changed_since
 from buildmetric.model.results import TakeoffResult
 from buildmetric.takeoff.changes import compare
 from buildmetric.takeoff.engine import NOT_MEASURED
@@ -224,6 +226,7 @@ def run_checks(store: Store, pid: str, measured: Measured) -> Checked:
     _drawings(out, store, pid, model)
     _drawings_gone(out, store, pid, model)
     _drawn_twice(out, store, pid, model)
+    _repeated_floors(out, store, pid, model)
     _wall_columns(out, store, pid, model)
     _plausible(out, model)
     _boq_words(out, model)
@@ -465,6 +468,64 @@ def _drawings_gone(out: Checked, store: Store, pid: str, model: dict[str, Any]) 
             basis=sorted(unknown),
             tab="drawings",
         )
+
+
+def _repeated_floors(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> None:
+    """Floors changed since they were repeated on other levels, where the copies are not alike. What
+    a drawing gave both is the drawing's to say (``DRAWING_CHANGED_SINCE_APPLIED``)."""
+    levels = [lv for lv in rows(model, "levels") if lv.get("repeats")]
+    if not levels:
+        return
+    owner = owners(store, pid)
+    drawn: dict[str, set[str]] = {}
+    for entry in store.meta(pid)["drawings"]:
+        given = {e for e, did in owner.items() if did == entry["id"]}
+        for a in applications(entry, model, owner):
+            drawn.setdefault(a["level"], set()).update(given)
+    names = {str(r.get("id")): r.get("name") for r in rows(model, "rooms")}
+
+    def named(entries: list[tuple[str, str]]) -> str:
+        known = [names.get(e) if key == "rooms" else None for key, e in entries]
+        return _named([f"{n} ({e})" if n else e for n, (_, e) in zip(known, entries, strict=True)])
+
+    for floor in changed_since(model, drawn):
+        if floor.gone:
+            out.not_checked.append(
+                f"{floor.target} was repeated from {floor.level}, which is not in the model now: "
+                "whether they are still alike is not compared."
+            )
+            continue
+        said = [
+            f"{named(entries)} {what}"
+            for entries, what in (
+                (floor.changed, "changed"),
+                (floor.removed, f"{'is' if len(floor.removed) == 1 else 'are'} not on it now"),
+                (floor.added, "added"),
+            )
+            if entries
+        ]
+        if floor.heights:
+            said.append("its heights changed")
+        if floor.lines:
+            what = f"item{'' if len(floor.lines) == 1 else 's'} {_named(floor.lines)}"
+            said.append(f"the lines typed for {what} changed")
+        out.add(
+            "check",
+            "FLOOR_CHANGED_SINCE_REPEATED",
+            f"{floor.level} was changed since {floor.target} was repeated from it: "
+            f"{'; '.join(said)}.",
+            reasons=[
+                f"{floor.target} has entries of its own and stays as it is. Make the same change "
+                f"there, or repeat {floor.level} on it again (Levels & heights tab), which "
+                f"replaces what is on it. Set this aside if {floor.target} is to differ."
+            ],
+            targets=floor.copies[:50],
+            basis=[floor.target, floor.level, *sorted(floor.marks), *map(str, floor.removed)],
+            tab="levels",
+        )
+    out.checked.append(
+        f"Floors repeated on other levels ({len(levels)}): what was changed on the floor since."
+    )
 
 
 def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> None:

@@ -228,17 +228,17 @@ def given_by(store: Store, pid: str, did: str) -> set[str]:
 def needs_asking(store: Store, pid: str, did: str, levels: set[str]) -> bool:
     """Whether applying the drawing (again) to these levels is for a person to decide: an entry
     there whose drawing is not known would be replaced, or the drawing was never applied there
-    and another one was (the two may show the same rooms)."""
+    and another one was, or another floor was repeated there (they may show the same rooms)."""
     owner = owners(store, pid)
     found = set()
     for entries in store.model(pid).values():
         for e in entries if isinstance(entries, list) else []:
-            if (
-                isinstance(e, dict)
-                and e.get("level") in levels
-                and e.get("provenance") in DRAWING_PROVENANCE
-            ):
+            if not isinstance(e, dict) or e.get("level") not in levels:
+                continue
+            if e.get("provenance") in DRAWING_PROVENANCE:
                 found.add(owner.get(str(e.get("id"))))
+            elif e.get("copy_of"):
+                found.add("a copy of no drawing")
     return None in found or bool(found and did not in found)
 
 

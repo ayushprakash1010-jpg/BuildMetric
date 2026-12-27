@@ -591,10 +591,16 @@ def _drawings(out: Checked, store: Store, pid: str, model: dict[str, Any]) -> No
             )
             # A structural drawing is applied again as it was only if that was recorded.
             same = ex.kind != "structural" or "bars" in a
+            repeated = a.get("repeated_from")
+            then = (
+                f"{level} was repeated from {repeated}"
+                if repeated
+                else f"it was applied to {level}"
+            )
             out.add(
                 "check",
                 "DRAWING_CHANGED_SINCE_APPLIED",
-                f"{title} was read again since it was applied to {level} ({again}): "
+                f"{title} was read again since {then} ({again}): "
                 "apply it again to bring that into the model.",
                 tab="drawings",
                 basis=[level, read[level], mark],

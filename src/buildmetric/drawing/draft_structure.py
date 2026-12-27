@@ -33,6 +33,7 @@ from buildmetric.drawing.draft import (
     HandNotes,
     by_owner,
     conflict_text,
+    copies_stay,
     match_by_place,
 )
 from buildmetric.drawing.draft_bars import draft_bar_groups, earlier_groups, starts_with_level
@@ -47,6 +48,7 @@ from buildmetric.geometry.models import BeamGeom, ColumnGeom, FootingGeom, SlabG
 from buildmetric.model import hand
 from buildmetric.model import notes as review_notes
 from buildmetric.model.enums import Provenance
+from buildmetric.model.repeat import follow_ids
 
 #: mm: a drawn size and its schedule may differ by this much before it is a doubt.
 SIZE_TOLERANCE_MM = 25
@@ -167,8 +169,12 @@ def apply_structure(
         beside += found.others
         if shows[key]:
             owned.others += found.others  # this drawing adds members of the same kind
+            if on is not None:
+                copies_stay(found, out, on, [e for e in out[key] if e.get("level") == on])
+                owned.copies += found.copies
+                owned.repeated = owned.repeated or found.repeated
     count = len(owned.mine) + len(owned.unknown)
-    if (count or earlier_bars or owned.others) and not replace:
+    if (count or earlier_bars or owned.beside) and not replace:
         where = f"{level}" + (
             f" (or columns on {col_level})" if col_level and col_level != level else ""
         )
@@ -841,6 +847,8 @@ def _carry_over(
         for old, entry in pairs:
             if old["id"] != entry["id"]:
                 renamed[old["id"]] = entry["id"]
+            if old.get("copy_of"):  # still the copy of that floor's entry
+                entry["copy_of"] = old["copy_of"]
             carried = False
             for name in _KEPT[key]:
                 if name == "landing":
@@ -867,6 +875,7 @@ def _carry_over(
             said.add(entry["id"], changed)
             kept += carried
     if renamed:
+        follow_ids(model, renamed)
         for group in model.get("bar_groups") or []:
             if group.get("member") in renamed:
                 group["member"] = renamed[group["member"]]

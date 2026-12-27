@@ -171,6 +171,11 @@ BoqCode = Annotated[str, BeforeValidator(_code_to_str)]
 AsRead = dict[str, Any] | None
 
 
+#: On an entry made by repeating a floor (``model/repeat.py``): the id of the entry it is a copy of.
+#: It says where the values came from; the copy is an entry of its own.
+CopyOf = str | None
+
+
 class _Strict(BaseModel):
     # Unknown keys are errors: a misspelt key (e.g. "plaster_hieght_mm") must never be ignored.
     model_config = ConfigDict(extra="forbid")
@@ -182,6 +187,20 @@ class ProjectInfo(_Strict):
     client: str | None = None
     agency: str | None = None
     agreement_no: str | None = None
+
+
+class RepeatedFloor(_Strict):
+    """What a level was repeated from, and marks of what was there then (``model/repeat.py``), so
+    that a change of that floor since is found. Written by repeating a floor, never by a person."""
+
+    level: str
+    at: str
+    #: The other floor's heights, where this level took them.
+    heights: str | None = None
+    #: List of the model -> id of the entry there -> its mark.
+    entries: dict[str, dict[str, str]] = Field(default_factory=dict)
+    #: BOQ code -> the mark of the lines typed for it on that floor; None: not repeated.
+    lines: dict[BoqCode, str] | None = None
 
 
 class Level(_Strict):
@@ -200,6 +219,8 @@ class Level(_Strict):
     #: A doubt about its default heights (e.g. read by AI from the general notes): the lines
     #: measured with them are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
+    #: The floors repeated on this level (one, or more: the rooms of one, the frame of another).
+    repeats: list[RepeatedFloor] = Field(default_factory=list)
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -361,6 +382,7 @@ class Room(_Strict):
     #: its lines are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
     as_read: AsRead = None
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @property
@@ -388,6 +410,7 @@ class Opening(_Strict):
     #: its lines are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
     as_read: AsRead = None
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -406,6 +429,7 @@ class Wall(_Strict):
     #: its lines are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
     as_read: AsRead = None
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -425,6 +449,7 @@ class Beam(_Strict):
     sides: Literal[1, 2] = 2
     #: Beams like this in each room of the entry.
     count: PositiveInt = 1
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -566,6 +591,7 @@ class Column(_Strict):
     #: See Footing.review_note.
     review_note: str | None = None
     as_read: AsRead = None
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -595,6 +621,7 @@ class FrameBeam(_Strict):
     #: Doubt recorded when read from a drawing; clears once a person checks it.
     review_note: str | None = None
     as_read: AsRead = None
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -640,6 +667,7 @@ class Slab(_Strict):
     #: Doubt recorded when read from a drawing; clears once a person checks it.
     review_note: str | None = None
     as_read: AsRead = None
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -710,6 +738,7 @@ class Staircase(_Strict):
     waist_mm: PositiveInt | None = None
     flights: list[StairFlight] = Field(default_factory=list)
     landings: list[StairLanding] = Field(default_factory=list)
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -725,6 +754,7 @@ class ExtraHeightArea(_Strict):
     count: PositiveInt = 1
     #: Height of the props: floor to the soffit of the formwork. None: MISSING_INFO.
     prop_height_mm: PositiveInt | None = None
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
 
@@ -839,6 +869,7 @@ class BarGroup(_Strict):
     #: with this note until a person checks them and clears it.
     review_note: str | None = None
     as_read: AsRead = None
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")
@@ -941,6 +972,7 @@ class ExternalFace(_Strict):
     #: its lines are NEEDS_REVIEW with this note until a person clears it.
     review_note: str | None = None
     as_read: AsRead = None
+    copy_of: CopyOf = None
     provenance: Provenance = Provenance.USER_INPUT
 
     @model_validator(mode="after")

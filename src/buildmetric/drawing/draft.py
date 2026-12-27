@@ -35,6 +35,7 @@ from buildmetric.geometry.models import SpaceGeom
 from buildmetric.model import hand
 from buildmetric.model import notes as review_notes
 from buildmetric.model.enums import Provenance
+from buildmetric.model.repeat import follow_ids
 
 #: Entities created from a drawing carry one of these; re-applying a drawing replaces them.
 DRAWING_PROVENANCE = {
@@ -111,6 +112,15 @@ class Earlier:
     unknown: list[dict[str, Any]]
     #: Read from another drawing (its name -> how many): never touched.
     others: Counter[str]
+    #: Copied from another floor and read from no drawing: never touched either.
+    copies: int = 0
+    #: Where such copies stay: the level, and the floor(s) repeated on it.
+    repeated: tuple[str, str] | None = None
+
+    @property
+    def beside(self) -> bool:
+        """Whether entries stay that this drawing's are added beside, unless they are its own."""
+        return bool(self.others or (self.copies and not self.mine))
 
 
 def by_owner(
@@ -134,11 +144,36 @@ def by_owner(
     return out
 
 
+def copies_stay(
+    earlier: Earlier, model: dict[str, Any], level: str, entries: list[dict[str, Any]]
+) -> None:
+    """Counts the entries of ``level`` that were copied from another floor (``model/repeat.py``)
+    and are not this drawing's: they are as much on the level as those read from a drawing."""
+    mine = {id(e) for e in (*earlier.mine, *earlier.unknown)}
+    copies = [e for e in entries if e.get("copy_of") and id(e) not in mine]
+    earlier.copies += sum(1 for e in copies if e.get("provenance") not in DRAWING_PROVENANCE)
+    if copies:
+        of = next((lv for lv in model["levels"] if lv.get("id") == level), {})
+        sources = [str(r.get("level")) for r in of.get("repeats") or []]
+        earlier.repeated = (level, _and(sources) or "another floor")
+
+
 def conflict_text(
     where: str, what: str, kept: str, earlier: Earlier, *, recorded: bool, extra: str = ""
 ) -> str:
     """The question before applying: what of the level is replaced, and what stays."""
     mine, unknown = len(earlier.mine), len(earlier.unknown)
+    level, repeated = earlier.repeated or (where, "")
+    own = (
+        f"{level} was repeated from {repeated}. If this is the drawing of {level} itself, cancel "
+        f"and take the copies out first (delete {level} on the Levels & heights tab: what is on "
+        "it goes too)."
+    )
+    if not (mine or unknown or earlier.others or extra):
+        return (
+            f"{own} It has {earlier.copies} {what} copied from there: they stay, and what this "
+            "drawing shows is added beside them, so whatever is shown twice is measured twice."
+        )
     named = sorted(earlier.others)
     source = ["this drawing"] if mine else []
     if unknown:
@@ -172,6 +207,8 @@ def conflict_text(
                 "drawing), cancel and upload it there as a revision: otherwise that part is "
                 "measured twice."
             )
+            if earlier.repeated:
+                text += f" {own}"
     return text
 
 
@@ -225,8 +262,11 @@ def apply_extraction(
     if not _shows_a_level(ex):
         # A sheet of schedules: nothing is added, so only this drawing's own earlier entries go.
         owned.unknown, owned.others = [], Counter()
+    else:
+        there = [e for key in _ENTITY_KEYS for e in out[key] if e.get("level") == level]
+        copies_stay(owned, out, level, there)
     previous = [*owned.mine, *owned.unknown]
-    if (previous or owned.others) and not replace:
+    if (previous or owned.beside) and not replace:
         raise DraftConflict(
             conflict_text(
                 level,
@@ -931,6 +971,8 @@ def _carry_over(
                     carried = True
                     if name == "steps":
                         carried_steps += entry["steps"]
+            if old.get("copy_of"):  # still the copy of that floor's entry
+                entry["copy_of"] = old["copy_of"]
             before = copy.deepcopy(old)
             hand.rename(key, before, renamed)
             for name in hand.REFERENCES.get(key, ()):
@@ -943,6 +985,7 @@ def _carry_over(
             _carry_note(key, old, entry, changed.note)
             said.add(entry["id"], changed)
             kept += carried
+    follow_ids(model, renamed)
     for beam in model.get("beams", []):
         beam["room"] = renamed.get(beam.get("room"), beam.get("room"))
     for op in model.get("openings", []):

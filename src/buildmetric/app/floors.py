@@ -121,12 +121,16 @@ def _rename_text(r: Rename, entries: str) -> str:
 # -- what is recorded beside the model -------------------------------------------------------------
 
 
+#: What of an application's record names a level (``reading.applications``, ``app/repeat.py``).
+_RECORDED_LEVELS = ("level", "columns_level", "repeated_from")
+
+
 def _names_level(drawing: dict[str, Any], level: str) -> bool:
     records = [drawing.get("applied") or {}, *(drawing.get("applied_also") or {}).values()]
     return (
         drawing.get("level") == level
         or level in (drawing.get("applied_also") or {})
-        or any(level in (r.get("level"), r.get("columns_level")) for r in records)
+        or any(level in (r.get(k) for k in _RECORDED_LEVELS) for r in records)
     )
 
 
@@ -135,9 +139,7 @@ def _records_renamed(drawing: dict[str, Any], old: str, new: str) -> dict[str, A
     new id. A record left under that id by a level that is gone gives way to it."""
 
     def renamed(record: dict[str, Any]) -> dict[str, Any]:
-        return {
-            k: new if k in ("level", "columns_level") and v == old else v for k, v in record.items()
-        }
+        return {k: new if k in _RECORDED_LEVELS and v == old else v for k, v in record.items()}
 
     also = dict(drawing.get("applied_also") or {})
     last, level = drawing.get("applied"), drawing.get("level")

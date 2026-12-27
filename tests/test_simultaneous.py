@@ -18,6 +18,7 @@ from fastapi.testclient import TestClient
 from buildmetric.app import create_app
 from buildmetric.app.floors import rename_level
 from buildmetric.app.objects import MemoryObjects
+from buildmetric.app.repeat import repeat_level
 from buildmetric.app.store import Store
 from tests.drawing_builder import build_floor_plan
 from tests.drawing_builder import floor_pt as fp
@@ -158,6 +159,28 @@ def test_two_levels_renamed_at_once_are_both_renamed(store):
     assert [r["level"] for r in model["rooms"]] == ["0F", "1F"]
     assert entry["level"] == "1F" and entry["applied"] == {"level": "1F", "columns_level": "0F"}
     assert entry["applied_also"] == {"0F": {}}
+
+
+def test_two_floors_repeated_at_once_are_both_there(store):
+    pid = store.create_project("P")["id"]
+    did = store.add_drawing(pid, "one.pdf", b"%PDF one")
+    rooms = [{"id": "R1", "level": "GF", "provenance": "CAD_GEOMETRY", "as_read": {}}]
+    levels = [{"id": "GF", "name": "Ground"}]
+    store.save_model(pid, {**store.model(pid), "levels": levels, "rooms": rooms})
+    store.save_evidence(pid, {"R1": {"drawing": did, "page": 0, "boxes": [[0, 0, 9, 9]]}})
+    store.update_drawing(
+        pid, did, level="GF", applied={"level": "GF", "reading": "r", "entries": 1}
+    )
+
+    def repeat(level):
+        repeat_level(store, pid, "GF", [(level, None)], ["floor"])
+
+    with meanwhile(store.docs, MODEL, lambda: repeat("SF")):
+        repeat("FF")
+    model, entry = store.model(pid), store.drawing_entry(pid, did)
+    assert {r["level"] for r in model["rooms"]} == {"GF", "FF", "SF"}
+    assert set(entry["applied_also"]) == {"FF", "SF"}
+    assert set(store.evidence(pid)) == {r["id"] for r in model["rooms"]}
 
 
 # -- people at work on one project -----------------------------------------------------------------

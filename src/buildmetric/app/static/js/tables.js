@@ -209,7 +209,13 @@ export function moveByKey(e) {
   // The next row that has the column: a heading between two items has none of theirs.
   let next = null;
   for (let i = rows.indexOf(tr) + step; rows[i] && !next; i += step) next = rows[i].querySelector(`[data-col="${CSS.escape(col)}"]`);
-  if (!next) return el.dispatchEvent(new Event("change", { bubbles: true })); // the last row: kept, not left
+  if (!next) {
+    // The last row: kept, not left. The browser says it changed, once: a change of our own would
+    // come beside the one it makes when the cell is left.
+    el.blur();
+    el.focus();
+    return;
+  }
   next.focus();
   next.select?.();
 }

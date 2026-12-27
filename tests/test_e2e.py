@@ -4007,6 +4007,54 @@ def test_a_level_renamed_or_deleted_in_its_row_never_leaves_its_floor_behind(ser
         page.close()
 
 
+def test_enter_in_the_last_row_is_one_change(server, browser):
+    """Enter in the last row used to be two changes: its own, and the browser's when the cell was
+    left. On a slow server the question about a level's id came back after it was answered."""
+    pid = _send(server, "/api/samples/project", "POST", {})["id"]
+    page, errors = _watched_page(browser)
+    page.add_init_script(
+        """window.asked = 0;
+        const send = window.fetch;
+        window.fetch = async (url, options) => {
+          if (String(url).includes("/levels/rename")) {
+            window.asked += 1;
+            await new Promise((done) => setTimeout(done, 700));  // a server far away
+          }
+          return send(url, options);
+        };"""
+    )
+    question = page.locator(".ask")
+    row = page.locator("table.edit").first.locator("tbody tr:not(.detail)").first
+    cell, name = row.locator("[data-col=id]"), row.locator("[data-col=name]")
+    try:
+        page.goto(f"{server}/#/p/{pid}/levels")
+        cell.wait_for(timeout=30000)
+        cell.fill("1F")
+        cell.press("Enter")
+        question.get_by_text("Rename GF to 1F").wait_for()
+        answer(page, yes=False)
+        page.wait_for_timeout(1500)  # twice the time a second question would take to come
+        assert (page.evaluate("window.asked"), question.count()) == (1, 0)
+        assert cell.input_value() == "GF"
+
+        # Any other cell: kept by Enter, and not left.
+        name.evaluate(
+            "(el) => el.addEventListener('change', () => { window.kept = (window.kept || 0) + 1; })"
+        )
+        name.fill("Ground")
+        name.press("Enter")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+        assert name.evaluate("(el) => el === document.activeElement")
+        assert _api(server, f"/api/projects/{pid}")["model"]["levels"][0]["name"] == "Ground"
+        name.press("Tab")
+        assert page.evaluate("window.kept") == 1
+        assert errors == []
+    finally:
+        page.close()
+
+
 # What of the edit tables on the page does not fit: each table's name, whether it scrolls sideways,
 # and the texts cut off in its cells (a closed list: its choice).
 _TABLES = """() => {

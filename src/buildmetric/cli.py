@@ -58,6 +58,7 @@ from buildmetric.model.results import (
     EstimateConsumption,
     EstimateDeviation,
     EstimateResult,
+    RunningBill,
     TakeoffResult,
 )
 from buildmetric.rules import list_presets, load_ruleset
@@ -1521,6 +1522,8 @@ def _print_estimate_report(result: EstimateResult) -> None:
         _print_amounts(result.amounts)
     if result.deviation is not None:
         _print_deviation(result.deviation)
+    if result.running_bill is not None:
+        _print_running_bill(result.running_bill)
     if result.consumption is not None:
         _print_consumption(result.consumption)
     counts = {s: sum(1 for i in result.issues if i.severity == s) for s in Severity}
@@ -1615,6 +1618,26 @@ def _print_deviation(dev: EstimateDeviation) -> None:
             else ""
         )
         print(f"  Revised vs Agreement    {money(dev.revised_vs_agreement):>16}{pct}")
+
+
+def _print_running_bill(bill: RunningBill) -> None:
+    """The latest running account bill as the engine gives it (CPWA Form 26)."""
+
+    def money(value: object) -> str:
+        return "not known" if value is None else str(value)
+
+    memo = bill.memorandum
+    print(f"\nRunning account bill {bill.bill} (status: {bill.status.value})")
+    for label, value in (
+        ("Value of work to date (A)", bill.value_to_date),
+        ("Since the previous bill (F)", bill.value_since),
+        ("Up-to-date payment (K)", memo.up_to_date_payment),
+        ("Paid already", memo.paid_before),
+        ("Recovered in this bill", memo.other),
+        ("Creditable to this work", memo.this_work),
+        ("Now to be paid", memo.net),
+    ):
+        print(f"  {label:<28}{money(value):>16}")
 
 
 def _print_consumption(cons: EstimateConsumption) -> None:

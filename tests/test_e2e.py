@@ -1698,6 +1698,129 @@ def test_progress_and_deviation_journey(server, browser, tmp_path):
     assert errors == []
 
 
+def test_a_running_account_bill_is_made_and_exported(server, browser, tmp_path):
+    """The RA bill tab: a bill whose payment is not known says so; the first bill of the work, a
+    recovery with its clause and a sum of the bill make the memorandum of payments, worked out by
+    the server; a deviation limit names what is beyond it; the workbook has the bill's sheet.
+    Item 1: 10 x 20 = 200.00, +18% 36.00 = 236 of an agreement of 40 x 20 = 800 (944 with GST).
+    Deposit 2.5% of 236 = 5.90 -> 6; withheld 30: K = 206; to be paid 206 - 6 = 200."""
+    import openpyxl
+
+    from tests.test_app_estimate import BLOCK_A, BLOCK_B
+
+    blocks = []
+    for block, model in (("A", BLOCK_A), ("B", BLOCK_B)):
+        pid = _send(server, "/api/projects", "POST", {"name": f"E2E bill {block}"})["id"]
+        _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+        blocks.append({"id": block, "name": f"Block {block}", "project": pid})
+    gst = {"name": "GST", "percent": "18", "base": "total", "citation": "SYNTHETIC"}
+    estimate = {
+        "info": {"name_of_work": "E2E running bill"},
+        "blocks": blocks,
+        "agreement": [
+            {"code": "1", "description": "Flooring", "unit": "Sqm", "qty": "40", "rate": "20"}
+        ],
+        "charges": {"agreement": [gst], "extra": []},
+        "progress": [{"bill": "RA-1", "date": "2026-12-01", "quantities": {"1": "10"}}],
+    }
+    eid = _send(server, "/api/estimates", "POST", estimate)["meta"]["id"]
+    page, errors = _watched_page(browser)
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+    def fill(scope, label, value):
+        field = scope.locator("label.field", has_text=label).locator("input")
+        field.fill(value)
+        field.press("Tab")
+
+    try:
+        page.goto(f"{server}/#/e/{eid}/bill")
+        make = page.get_by_role("button", name="Make the RA bill")
+        make.click()
+        memo = page.locator("table.memorandum")
+        memo.wait_for()
+        net = memo.locator("tr[data-no='8 (c)'] td").nth(2)
+        assert net.inner_text() == "not known"
+        page.get_by_text("Nothing says what was paid before bill 'RA-1'").wait_for()
+        assert memo.locator("tr[data-no='1'] td").nth(2).inner_text() == "236"
+
+        page.get_by_label("RA-1 is the first bill of the work").check()
+        kept = page.locator("section.panel", has=page.locator("table.recoveries"))
+        fill(kept, "Name", "Security deposit")
+        fill(kept, "Per cent", "2.5")
+        fill(kept, "Until % of agreement", "2.5")
+        fill(kept, "Clause or order", "Synthetic: the clause of a contract, " * 3)
+        kept.get_by_role("button", name="Add recovery").click()
+        own = page.locator("[data-payments='RA-1']")
+        fill(own, "What for", "Test reports awaited")
+        fill(own, "Amount (Rs.)", "30")
+        own.get_by_role("button", name="Add sum").click()
+        own.locator("tr[data-sum] select[data-col=head]").select_option("withheld")
+        _saved(page)
+        page.get_by_text("changed after this statement was made").wait_for()
+        page.evaluate(  # the longest of each list
+            """() => document.querySelectorAll('.recoveries select, .bill-sums select').forEach(
+              (s) => {
+                s.dataset.was = s.value;
+                s.value = [...s.options].some((o) => o.value === 'gross') ? 'gross' : 'other';
+              })"""
+        )
+        bad = _unreadable(page)
+        page.evaluate(
+            "() => document.querySelectorAll('select[data-was]').forEach((s) => "
+            "{ s.value = s.dataset.was; })"
+        )
+        assert not bad, bad
+
+        make.click()
+        memo.wait_for()
+        assert net.inner_text() == "200"
+        assert memo.locator("tr[data-no='6'] td").nth(2).inner_text() == "206"
+        assert memo.get_by_text("Rupees Two Hundred only").count() == 1
+        deposit = page.locator("tr[data-recovered='Security deposit'] td[data-col=amount]")
+        assert deposit.inner_text() == "6"
+
+        # What was passed goes with the recovery's name when that is changed.
+        fill(page.locator("[data-passed='RA-1']"), "Up-to-date payment", "200")
+        fill(page.locator("[data-passed='RA-1']"), "Withheld and not released", "30")
+        fill(page.locator("[data-passed='RA-1']"), "Security deposit, recovered", "6")
+        name = page.locator("tr[data-recovery] input[data-col=name]")
+        name.fill("Deposit")
+        name.press("Tab")
+        _saved(page)
+        stored = _api(server, f"/api/estimates/{eid}")["estimate"]["progress"][0]["as_passed"]
+        assert stored["recovered_to_date"] == {"Deposit": "6"}
+        assert (stored["paid_to_date"], stored["withheld_to_date"]) == ("200", "30")
+
+        # A bill put before it: it cannot be the first any more, and that can be said here.
+        page.evaluate(
+            "() => { state.estimateDraft.progress.unshift({ bill: 'RA-0', quantities: {} }); }"
+        )
+        page.locator("#estimate-tabs a[data-tab=charges]").click()
+        page.locator("#estimate-tabs a[data-tab=bill]").click()
+        page.get_by_label("RA-1 is the first bill of the work").uncheck()
+        page.get_by_label("RA-0 is the first bill of the work").wait_for(state="attached")
+        _saved(page)
+        stored = _api(server, f"/api/estimates/{eid}")["estimate"]["progress"]
+        assert [b.get("first", False) for b in stored] == [False, False]
+
+        page.locator("#estimate-tabs a[data-tab=deviation]").click()
+        limits = page.locator("section.panel", has=page.locator("table.deviation-limits"))
+        fill(limits, "For", "Building work")
+        fill(limits, "Per cent", "0")
+        fill(limits, "Clause", "Synthetic clause 12.2")
+        limits.get_by_role("button", name="Add limit").click()
+        _saved(page)
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Export Excel").click()
+        download.value.save_as(tmp_path / "bill.xlsx")
+        book = openpyxl.load_workbook(tmp_path / "bill.xlsx", data_only=True)
+        words = [c.value for c in book["RA Bill"]["C"] if isinstance(c.value, str)]
+        assert "Memorandum of payments" in words
+        assert errors == []
+    finally:
+        page.close()
+
+
 def test_materials_consumption_journey(server, browser, tmp_path):
     """End-to-end M7e journey: open Materials tab -> add Bricks (Nos -> Thousand / 1000) and
     Sand -> seed BOQ items -> enter cited coefficients -> Run materials consumption -> verify

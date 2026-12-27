@@ -36,8 +36,8 @@ export const STAGES = {
   more: ["project", "changes", "history"],
 };
 export const stageOf = (tab) => Object.keys(STAGES).find((stage) => STAGES[stage].includes(tab)) || null;
-export const ESTIMATE_TABS = ["blocks", "readiness", "agreement", "extra", "charges", "progress", "deviation", "materials", "abstract", "changes"];
-export const ESTIMATE_TAB_LABELS = { blocks: "Blocks", readiness: "Readiness", agreement: "Agreement", extra: "Extra items", charges: "Charges", progress: "Progress", deviation: "Deviation", materials: "Materials", abstract: "Abstract", changes: "Changes" };
+export const ESTIMATE_TABS = ["blocks", "readiness", "agreement", "extra", "charges", "progress", "bill", "deviation", "materials", "abstract", "changes"];
+export const ESTIMATE_TAB_LABELS = { blocks: "Blocks", readiness: "Readiness", agreement: "Agreement", extra: "Extra items", charges: "Charges", progress: "Progress", bill: "RA bill", deviation: "Deviation", materials: "Materials", abstract: "Abstract", changes: "Changes" };
 
 // The lists whose entries stand on a level, and what one of them, and several, are called (the same
 // as model/floors.py).

@@ -152,6 +152,7 @@ export async function viewDeviation() {
       h("div", { class: "row", style: "margin-top:8px" }, h("button", { onclick: seedOrig }, "Seed agreement item codes")),
     ),
     originalImport(),
+    limitsPanel(draft),
     panel(
       "Section C adjustments (rebate / lump-sum)",
       h("p", { class: "hint" }, "Explicit signed lump-sum adjustments applied after Section A and B charges (e.g., rebate or escalation)."),
@@ -159,6 +160,73 @@ export async function viewDeviation() {
       addAdj,
     ),
   ];
+}
+
+// How far a quantity may exceed the agreement's before its rate can be claimed anew: the contract's.
+function limitsPanel(draft) {
+  draft.deviation_limits = draft.deviation_limits || [];
+  const rows = draft.deviation_limits;
+  const tbody = h("tbody", { onkeydown: moveByKey });
+  const codes = (text) => text.split(/[,;\s]+/).filter(Boolean);
+  const draw = () =>
+    tbody.replaceChildren(
+      ...rows.map((row, i) => {
+        const items = h("input", { value: (row.items || []).join(", "), "data-col": "items", placeholder: "every other item", style: "min-width:200px" });
+        items.addEventListener("change", () => {
+          row.items = codes(items.value);
+          items.value = row.items.join(", ");
+          estimateChanged();
+        });
+        return h(
+          "tr",
+          { "data-limit": row.name },
+          h("td", {}, textInput(row, "name", { required: true, width: 160 })),
+          h("td", { class: "num" }, figureInput(row, "percent", { required: true, title: "Per cent above the agreement's quantity" })),
+          h("td", {}, items),
+          h("td", {}, textInput(row, "citation", { required: true, width: 200, long: true })),
+          listButtons(rows, i, draw, `the limit ${row.name}`),
+        );
+      }),
+    );
+  draw();
+  const add = addForm(
+    [
+      ["name", "For", "text", { required: true, width: 160, placeholder: "e.g. Building work" }],
+      ["percent", "Per cent", "figure", { required: true }],
+      ["items", "Items (empty: every other)", "text", { width: 200, placeholder: "2, 3.1, 3.2" }],
+      ["citation", "Clause", "text", { required: true, width: 200 }],
+    ],
+    "Add limit",
+    (entry) => {
+      rows.push({ ...entry, items: codes(entry.items || "") });
+      draw();
+    },
+  );
+  return panel(
+    "Deviation limits of the agreement",
+    h("p", { class: "hint" }, "How far a quantity may exceed the agreement's at the agreement's rate; the rate of what is beyond can be claimed anew (CPWD's General Conditions of Contract, clause 12.2: the limits are the contract's own, in its Schedule F). None is built in."),
+    h("div", { class: "table-wrap" }, h("table", { class: "edit deviation-limits" }, h("thead", {}, h("tr", {}, ["For", "Per cent", "Items", "Clause", ""].map((t) => h("th", { class: t === "Per cent" ? "num" : null }, t)))), tbody)),
+    add,
+  );
+}
+
+function beyondLimits(dev) {
+  if (!dev.beyond_limits.length) return null;
+  const rows = dev.beyond_limits.map((b) => h(
+    "tr",
+    { "data-beyond": b.code },
+    h("td", {}, b.code), h("td", {}, b.description), h("td", {}, b.unit),
+    h("td", { class: "num" }, `${b.percent}%`), h("td", { class: "num" }, b.agreement_qty), h("td", { class: "num" }, b.limit_qty),
+    h("td", { class: "num" }, b.revised_qty), h("td", { class: "num warn" }, b.beyond_qty),
+    h("td", { class: "num" }, b.beyond_amount === null ? "—" : money(b.beyond_amount)),
+    h("td", { class: "notes" }, `${b.limit}: ${b.citation}`),
+  ));
+  const num = ["Limit", "Agr qty", "Within the limit", "Revised qty", "Beyond it", "At the agreement rate"];
+  return panel(
+    "Quantities beyond the deviation limit",
+    h("p", { class: "hint" }, "The rate of these quantities can be claimed anew: the amounts here are at the agreement's rate until another is fixed."),
+    h("div", { class: "table-wrap" }, table(["Code", "Description", "Unit", ...num, "Clause"], rows, { class: "beyond-limits", num })),
+  );
 }
 
 function deviationPanel(dev) {
@@ -254,6 +322,7 @@ function deviationPanel(dev) {
       h("p", { class: "notes" }, `Status: `, badge(dev.status), dev.latest_bill ? ` · latest bill ${dev.latest_bill}${dev.latest_bill_date ? ` (${dev.latest_bill_date})` : ""}` : " · no progress bill yet"),
       h("div", { class: "table-wrap" }, table(["Metric", "Amount (Rs.)", "% Deviation"], summaryRows, { class: "deviation-summary", num: ["Amount (Rs.)", "% Deviation"] })),
     ),
+    beyondLimits(dev),
     panel(
       "Comparative & Deviation Table",
       h("div", { class: "table-wrap", style: "max-height:65vh" }, table(

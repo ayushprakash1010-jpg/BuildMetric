@@ -304,6 +304,8 @@ def _estimate_changes(old: Estimate | None, new: Estimate) -> list[str]:
         ("original T.S.", old.original, new.original),
         ("progress", old.progress, new.progress),
         ("adjustments", old.adjustments, new.adjustments),
+        ("recoveries", old.recoveries, new.recoveries),
+        ("deviation limits", old.deviation_limits, new.deviation_limits),
         ("materials", old.materials, new.materials),
         ("materials consumption", old.consumption, new.consumption),
     ):
@@ -419,6 +421,10 @@ def _estimate_result_view(result: EstimateResult) -> dict[str, Any]:
         "amounts": None if result.amounts is None else result.amounts.model_dump(mode="json"),
         # Progress and comparative deviation statement (None until original/progress/adjustments).
         "deviation": None if result.deviation is None else result.deviation.model_dump(mode="json"),
+        # The latest running account bill (None until a progress bill is recorded).
+        "running_bill": None
+        if result.running_bill is None
+        else result.running_bill.model_dump(mode="json"),
         # Materials consumption statement (None until materials/consumption coefficients are set).
         "consumption": None
         if result.consumption is None

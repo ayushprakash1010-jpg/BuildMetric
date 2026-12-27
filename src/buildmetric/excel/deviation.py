@@ -46,6 +46,10 @@ class RevisedRefs:
     rev_col: str
     done_col: str
     tbd_col: str
+    #: The cells of the agreement items' total and of the agreement's grand total ("$G$12"), the
+    #: agreement's amount a running bill's security deposit is limited by.
+    agreement_items: str | None = None
+    agreement_total: str | None = None
 
 
 def _num_str(value: Decimal) -> str:
@@ -346,6 +350,8 @@ def write_revised_abstract(
     sl = 0
     agr_with_row: int | None = None
     ext_with_row: int | None = None
+    agr_items_row: int | None = None
+    grand_row: int | None = None
 
     def write_item_row(line: DeviationLine, *, is_agr: bool) -> None:
         nonlocal row, sl
@@ -456,7 +462,7 @@ def write_revised_abstract(
         row += 1
 
     def write_section(section: DeviationSection, heading_label: str, *, is_agr: bool) -> int:
-        nonlocal row
+        nonlocal row, agr_items_row
         ws.write_string(row, 2, heading_label, styles.get("section"))
         row += 1
         first = row + 1
@@ -499,6 +505,8 @@ def write_revised_abstract(
             row, status_col, sec_status.value, styles.get("text", FILL_FOR_STATUS.get(sec_status))
         )
         total_r = row + 1
+        if is_agr:
+            agr_items_row = total_r
         row += 1
         row, with_r = _charge_chain_rows(
             ws,
@@ -598,6 +606,7 @@ def write_revised_abstract(
             (tbd_amt_col, parts("to_be_done"), dev.to_be_done_total),
         ):
             _grand_total(ws, styles, row, col_idx, sec_rows, value, total_places, dev.status)
+        grand_row = row + 1
         ws.write_string(
             row, status_col, dev.status.value, styles.get("text", FILL_FOR_STATUS.get(dev.status))
         )
@@ -611,7 +620,58 @@ def write_revised_abstract(
     )
     write_signoff_footer(ws, styles, row + 3, prof.signoff_roles)
     apply_print_setup(ws, landscape=True, paper_code=prof.paper_code)
-    return RevisedRefs(rows=item_rows, rev_col=rq_let, done_col=dq_let, tbd_col=tq_let)
+    aa_let = xl_col_to_name(aa_col)
+    return RevisedRefs(
+        rows=item_rows,
+        rev_col=rq_let,
+        done_col=dq_let,
+        tbd_col=tq_let,
+        agreement_items=f"${aa_let}${agr_items_row}" if agr_items_row else None,
+        agreement_total=f"${aa_let}${grand_row}" if grand_row else None,
+    )
+
+
+def _write_beyond_limits(
+    ws: Worksheet,
+    styles: Styles,
+    row: int,
+    dev: EstimateDeviation,
+    item_rows: dict[str, int],
+    money: int,
+    currency: str,
+    remark_col: int,
+) -> int:
+    """The agreement items beyond their deviation limit, on the ``Comparative Statement``: the
+    quantity allowed, agreement qty x (1 + limit / 100), and what is beyond it at the agreement's
+    rate. ``item_rows``: each item's row on this sheet (its agreement qty in H, rate in I, revised
+    qty in S)."""
+    ws.write_string(row, 2, "Quantities beyond the deviation limit", styles.get("section"))
+    row += 1
+    headers = ("Limit", "Agreement qty", "Qty within the limit", "Revised qty", "Qty beyond it")
+    headers += (f"At the agreement rate ({currency})",)
+    for col, text in enumerate(headers, start=4):
+        ws.write_string(row, col, text, styles.get("header"))
+    row += 1
+    for line in dev.beyond_limits:
+        r, at = row + 1, item_rows[line.code]
+        ws.write_string(row, 1, line.code, styles.get("center"))
+        ws.write_string(row, 2, line.description, styles.get("text"))
+        ws.write_string(row, 3, line.unit.value, styles.get("center"))
+        ws.write_number(row, 4, float(line.percent), styles.get("percent"))
+        for col, formula, value in (
+            (5, f"=H{at}", line.agreement_qty),
+            (6, f"=F{r}*(1+E{r}/100)", line.limit_qty),
+            (7, f"=S{at}", line.revised_qty),
+            (8, f"=H{r}-G{r}", line.beyond_qty),
+        ):
+            ws.write_formula(row, col, formula, styles.get("qty"), float(value))
+        _money(
+            ws, styles, row, 9, f"=ROUND(I{r}*I{at},{money})", line.beyond_amount, money,
+            fill=FILL_FOR_STATUS[Status.NEEDS_REVIEW],
+        )  # fmt: skip
+        ws.write_string(row, remark_col, f"{line.limit}: {line.citation}", styles.get("text"))
+        row += 1
+    return row
 
 
 def write_comparative_statement(
@@ -688,11 +748,14 @@ def write_comparative_statement(
     sl = 0
     agr_with_row: int | None = None
     ext_with_row: int | None = None
+    item_rows: dict[str, int] = {}
 
     def write_row(line: DeviationLine, *, is_agr: bool) -> None:
         nonlocal row, sl
         sl += 1
         r = row + 1
+        if is_agr:
+            item_rows[line.code] = r
         rev_r = rev_refs.rows[line.code]
         ws.write_number(row, c_sl, sl, styles.get("center"))
         ws.write_string(row, c_code, line.code, styles.get("center"))
@@ -1022,6 +1085,9 @@ def write_comparative_statement(
                     float(pct_val),
                 )
             row += 1
+
+    if dev.beyond_limits:
+        row = _write_beyond_limits(ws, styles, row + 1, dev, item_rows, money, cur, c_remark)
 
     ws.write_string(
         row + 1,

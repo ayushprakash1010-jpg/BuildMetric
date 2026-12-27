@@ -12,6 +12,7 @@ import {
 import { renderConflict } from "./conflict.js";
 import { renderCopilot } from "./copilot.js";
 import { viewDeviation } from "./deviation.js";
+import { viewRunningBill } from "./running-bill.js";
 import { h, panel, setChildren } from "./dom.js";
 import { viewDrawings } from "./drawings.js";
 import { viewBlocks, viewEstimateAbstract, viewReadiness } from "./estimates.js";
@@ -101,6 +102,7 @@ export function render() {
     extra: viewExtraItems,
     charges: viewCharges,
     progress: viewProgress,
+    bill: viewRunningBill,
     deviation: viewDeviation,
     materials: viewMaterials,
     abstract: viewEstimateAbstract,

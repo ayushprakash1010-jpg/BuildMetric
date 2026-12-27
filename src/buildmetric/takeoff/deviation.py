@@ -16,6 +16,7 @@ from buildmetric.model.estimate import Charge, Estimate, OriginalItem, ProgressB
 from buildmetric.model.results import (
     AdjustmentResult,
     AmountLine,
+    BeyondLimit,
     ColumnAmounts,
     DeviationLine,
     DeviationSection,
@@ -148,6 +149,7 @@ def deviate_estimate(
             extra=extra_sec,
             unpriced=unpriced,
             adjustments=adj_results,
+            beyond_limits=_beyond_limits(estimate, amounts, rules, issues),
             adjustments_executed=adj_done,
             adjustments_revised=adj_rev,
             original_total=original_total,
@@ -167,6 +169,73 @@ def deviate_estimate(
         ),
         issues,
     )
+
+
+def _beyond_limits(
+    estimate: Estimate, amounts: EstimateAmounts, rules: AmountRules | None, issues: list[Issue]
+) -> list[BeyondLimit]:
+    """The agreement items whose measured quantity goes beyond the agreement's by more than their
+    deviation limit allows: agreement quantity x (1 + percent / 100)."""
+    if not estimate.deviation_limits or amounts.agreement is None:
+        return []
+    by_item = {code: limit for limit in estimate.deviation_limits for code in limit.items}
+    rest = next((limit for limit in estimate.deviation_limits if not limit.items), None)
+    out: list[BeyondLimit] = []
+    without: list[str] = []
+    for line in amounts.agreement.lines:
+        limit = by_item.get(line.code, rest)
+        if limit is None:
+            without.append(line.code)
+            continue
+        if line.agreement_qty is None or line.measured_qty is None:
+            continue  # said already: AGREEMENT_QTY_MISSING, AGREEMENT_ITEM_NOT_MEASURED
+        allowed = line.agreement_qty * (1 + limit.percent / _HUNDRED)
+        beyond = line.measured_qty - allowed
+        if beyond <= _ZERO:
+            continue
+        out.append(
+            BeyondLimit(
+                code=line.code,
+                description=line.description,
+                unit=line.unit,
+                limit=limit.name,
+                percent=limit.percent,
+                citation=limit.citation,
+                agreement_qty=line.agreement_qty,
+                limit_qty=allowed,
+                revised_qty=line.measured_qty,
+                beyond_qty=beyond,
+                rate=line.rate,
+                beyond_amount=item_amount(beyond, line.rate, rules),
+            )
+        )
+    if out:
+        cited = "; ".join(dict.fromkeys(f"{b.limit}: {b.citation}" for b in out))
+        issues.append(
+            Issue(
+                severity=Severity.WARNING,
+                code="DEVIATION_LIMIT_EXCEEDED",
+                message=f"{len(out)} agreement item(s) go beyond their deviation limit "
+                f"({_shown([b.code for b in out])}): the rate of the quantity beyond it can be "
+                f"claimed anew ({cited}). The amounts here are at the agreement's rate.",
+                entities=[b.code for b in out],
+            )
+        )
+    if without:
+        issues.append(
+            Issue(
+                severity=Severity.INFO,
+                code="DEVIATION_LIMIT_NOT_GIVEN",
+                message=f"{len(without)} agreement item(s) have no deviation limit "
+                f"({_shown(without)}): they are not compared with one.",
+                entities=without,
+            )
+        )
+    return out
+
+
+def _shown(codes: list[str]) -> str:
+    return ", ".join(codes[:8]) + (f" and {len(codes) - 8} more" if len(codes) > 8 else "")
 
 
 def _check_progress(

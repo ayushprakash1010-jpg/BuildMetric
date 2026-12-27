@@ -757,7 +757,8 @@ def test_an_unpriced_estimate_keeps_its_abstract_of_quantities(tmp_path):
 def test_the_priced_example_prices_every_item(tmp_path):
     est, sha256, blocks = load_estimate(EXAMPLE)
     result = run_estimate(est, blocks, input_sha256=sha256)
-    assert result.issues == []
+    # Its bills are compared with the agreement; no original sanction is entered (an INFO).
+    assert [i.code for i in result.issues] == ["ORIGINAL_MISSING"]
     a = result.amounts
     assert a.unpriced == []
     assert len(a.agreement.lines) == 29 and len(a.extra.lines) == 2

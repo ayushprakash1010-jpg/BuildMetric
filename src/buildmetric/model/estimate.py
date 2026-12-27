@@ -166,6 +166,51 @@ class OriginalItem(_Strict):
     remark: str | None = None
 
 
+#: Where the bill's memorandum of payments (CPWA Form 26, part III) sets off a recovery:
+#: ``withheld`` item 5, an amount withheld; ``this_work`` item 8(a), creditable to this work
+#: (materials issued to the contractor); ``other`` item 8(b), creditable to another head of account
+#: (a security deposit, income tax, a cess).
+RecoveryHead = Literal["withheld", "this_work", "other"]
+
+
+class Recovery(_Strict):
+    """A percentage recovered from every running bill: a security deposit, income tax, a cess. Every
+    figure is the contract's or an order's, entered here with where it comes from: none is
+    assumed."""
+
+    name: str = Field(min_length=1)
+    percent: Dec = Field(gt=0, le=100)
+    #: Of the work done since the previous bill: ``items`` the items alone, ``gross`` with their
+    #: charges (the bill's figure F).
+    base: Literal["items", "gross"]
+    head: RecoveryHead = "other"
+    #: Recovered until the total reaches this percentage of the agreement's amount (on the same
+    #: base): a security deposit "till the sum deducted will amount to" one. None: no limit.
+    limit_percent: Dec | None = Field(None, gt=0, le=100)
+    citation: str = Field(min_length=1)
+
+
+class BillRecovery(_Strict):
+    """A sum recovered or withheld in one bill, typed; negative: released or paid back."""
+
+    name: str = Field(min_length=1)
+    amount: Dec
+    head: RecoveryHead
+    note: str | None = None
+
+
+class BillAsPassed(_Strict):
+    """What a bill came to as it was passed and paid (its own memorandum of payments), which the
+    next bill goes on from: the only way to go on from a bill made before the ones recorded here."""
+
+    #: Entry K of the memorandum: the up-to-date payment, everything withheld taken off.
+    paid_to_date: Dec = Field(ge=0)
+    #: Everything withheld and not yet released (0: nothing).
+    withheld_to_date: Dec = Field(ge=0)
+    #: By the name of the estimate's recovery: how much of it was recovered in all.
+    recovered_to_date: dict[str, Dec] = Field(default_factory=dict)
+
+
 class ProgressBill(_Strict):
     """Cumulative quantities executed up to a running account (RA) bill, per BOQ code."""
 
@@ -174,6 +219,14 @@ class ProgressBill(_Strict):
     entered_by: str | None = None
     note: str | None = None
     quantities: dict[BoqCode, Dec] = Field(default_factory=dict)
+    #: No bill of this work was made before this one (only the first of the list can say so).
+    first: bool = False
+    #: Up to date, for work not yet measured (CPWA Form 26, III, item 2).
+    advance_payments: Dec | None = Field(None, ge=0)
+    #: Up to date, on the security of materials brought to the site (item 3).
+    secured_advances: Dec | None = Field(None, ge=0)
+    recoveries: list[BillRecovery] = Field(default_factory=list)
+    as_passed: BillAsPassed | None = None
 
     @field_validator("quantities")
     @classmethod
@@ -194,6 +247,18 @@ class Adjustment(_Strict):
     amount: Dec
     applies_to: Literal["both", "executed", "revised"] = "both"
     citation: str | None = None
+
+
+class DeviationLimit(_Strict):
+    """How far a quantity may exceed the agreement's at the agreement's rate: beyond it, the rate of
+    the excess can be claimed anew (the contract's clause on deviations). The percentage is the
+    contract's."""
+
+    name: str = Field(min_length=1)
+    percent: Dec = Field(ge=0)
+    #: The agreement items it is for; empty: every item no other limit names.
+    items: list[BoqCode] = Field(default_factory=list)
+    citation: str = Field(min_length=1)
 
 
 class MaterialSpec(_Strict):
@@ -249,6 +314,9 @@ class Estimate(_Strict):
     original: list[OriginalItem] = Field(default_factory=list)
     progress: list[ProgressBill] = Field(default_factory=list)
     adjustments: list[Adjustment] = Field(default_factory=list)
+    #: What is recovered from every running bill, by percentage, in the order it is listed.
+    recoveries: list[Recovery] = Field(default_factory=list)
+    deviation_limits: list[DeviationLimit] = Field(default_factory=list)
     #: Materials tracked and explicit cited consumption coefficients (M7e).
     materials: list[MaterialSpec] = Field(default_factory=list)
     consumption: list[ConsumptionRule] = Field(default_factory=list)
@@ -302,10 +370,12 @@ class Estimate(_Strict):
         )
         if twice_bills:
             raise ValueError(f"progress: bill(s) {', '.join(twice_bills)} are given twice")
-        if (self.original or self.progress or self.adjustments) and not (agreement or extra):
+        if self.has_deviation and not (agreement or extra):
             raise ValueError(
                 "original, progress and adjustments require agreement items or extra_items"
             )
+        self._check_bills()
+        self._check_limits(set(agreement))
         seen_mats: dict[str, str] = {}
         for mat in self.materials:
             key = mat.id.casefold()
@@ -327,6 +397,56 @@ class Estimate(_Strict):
                 )
         return self
 
+    def _check_bills(self) -> None:
+        def key(name: str) -> str:
+            return " ".join(name.split()).casefold()
+
+        known = [key(r.name) for r in self.recoveries]
+        for recovery in self.recoveries:
+            if known.count(key(recovery.name)) > 1:
+                raise ValueError(f"recoveries: '{recovery.name}' is given twice")
+        for index, bill in enumerate(self.progress):
+            if bill.first and index > 0:
+                raise ValueError(
+                    f"progress: '{bill.bill}' cannot be the work's first bill: only the first bill "
+                    "of the list can"
+                )
+            for own in bill.recoveries:
+                if key(own.name) in known:
+                    raise ValueError(
+                        f"progress: '{bill.bill}' recovers '{own.name}', which is worked out for "
+                        "every bill already: give one of the two another name"
+                    )
+            names = {r.name for r in self.recoveries}
+            unknown = sorted(
+                set(bill.as_passed.recovered_to_date) - names if bill.as_passed else ()
+            )
+            if unknown:
+                raise ValueError(
+                    f"progress: '{bill.bill}' as passed names {', '.join(unknown)}, which is none "
+                    "of the estimate's recoveries"
+                )
+
+    def _check_limits(self, agreement: set[str]) -> None:
+        named: dict[str, str] = {}
+        rest: str | None = None
+        for limit in self.deviation_limits:
+            if not limit.items:
+                if rest is not None:
+                    raise ValueError(
+                        f"deviation_limits: '{rest}' and '{limit.name}' are both for every other "
+                        "item: name the items of one"
+                    )
+                rest = limit.name
+            for code in limit.items:
+                if code in named:
+                    raise ValueError(f"deviation_limits: item {code} is named by two limits")
+                if code not in agreement:
+                    raise ValueError(
+                        f"deviation_limits: '{limit.name}' names {code}, which is no agreement item"
+                    )
+                named[code] = limit.name
+
     @property
     def priced(self) -> bool:
         """The estimate prices its items: it has agreement items or extra items."""
@@ -335,7 +455,7 @@ class Estimate(_Strict):
     @property
     def has_deviation(self) -> bool:
         """The estimate tracks progress / original TS / comparative deviations (M7d)."""
-        return bool(self.original or self.progress or self.adjustments)
+        return bool(self.original or self.progress or self.adjustments or self.deviation_limits)
 
     @property
     def has_consumption(self) -> bool:

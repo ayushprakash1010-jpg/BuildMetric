@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from buildmetric.model.building import BoqItem, ProjectModel
 from buildmetric.model.enums import LineForm, OpeningKind, Severity, Status, Unit
-from buildmetric.model.estimate import Charge, Estimate
+from buildmetric.model.estimate import Charge, Estimate, RecoveryHead
 from buildmetric.model.unfinished import Unfinished
 from buildmetric.rules.ruleset import AmountRules, RuleSet
 
@@ -453,6 +453,25 @@ class AdjustmentResult(BaseModel):
     citation: str | None = None
 
 
+class BeyondLimit(BaseModel):
+    """An agreement item whose revised quantity goes beyond its deviation limit."""
+
+    code: str
+    description: str
+    unit: Unit
+    #: The limit's name, percentage and citation.
+    limit: str
+    percent: Decimal
+    citation: str
+    agreement_qty: Decimal
+    limit_qty: Decimal
+    revised_qty: Decimal
+    beyond_qty: Decimal
+    rate: Decimal | None = None
+    #: At the agreement's rate, until another is fixed.
+    beyond_amount: Decimal | None = None
+
+
 class EstimateDeviation(BaseModel):
     """Progress (up to the latest RA bill) and comparative / deviation statement (M7d)."""
 
@@ -464,6 +483,8 @@ class EstimateDeviation(BaseModel):
     extra: DeviationSection | None = None
     unpriced: list[DeviationLine] = Field(default_factory=list)
     adjustments: list[AdjustmentResult] = Field(default_factory=list)
+    #: What goes beyond the agreement's deviation limits (none, or no limit given).
+    beyond_limits: list[BeyondLimit] = Field(default_factory=list)
     adjustments_executed: Decimal = Decimal(0)
     adjustments_revised: Decimal = Decimal(0)
     original_total: Decimal | None = None
@@ -479,6 +500,124 @@ class EstimateDeviation(BaseModel):
     revised_vs_original_pct: Decimal | None = None
     revised_vs_agreement: Decimal | None = None
     revised_vs_agreement_pct: Decimal | None = None
+    status: Status
+
+
+class BillLine(BaseModel):
+    """One item of a running bill (CPWA Form 26, part I): up to date, as of the bill before it, and
+    since. ``previous`` is None while the bill before is not known (never 0)."""
+
+    kind: Literal["agreement", "extra"]
+    code: str
+    description: str
+    unit: Unit
+    heading: str | None = None
+    rate: Decimal | None = None
+    to_date_qty: Decimal
+    previous_qty: Decimal | None = None
+    this_qty: Decimal | None = None
+    to_date_amount: Decimal | None = None
+    previous_amount: Decimal | None = None
+    this_amount: Decimal | None = None
+    status: Status
+    remark: str | None = None
+
+
+class BillSection(BaseModel):
+    kind: Literal["agreement", "extra"]
+    lines: list[BillLine]
+    charges: list[Charge] = Field(default_factory=list)
+    to_date: ColumnAmounts
+    #: None while the bill before is not known; ``since`` is the difference of the two.
+    previous: ColumnAmounts | None = None
+    since: ColumnAmounts | None = None
+
+
+class RecoveryAmount(BaseModel):
+    name: str
+    head: RecoveryHead
+    #: A percentage recovery: what it is taken on, what was recovered before, and its limit.
+    percent: Decimal | None = None
+    base: Literal["items", "gross"] | None = None
+    on: Decimal | None = None
+    before: Decimal | None = None
+    limit_percent: Decimal | None = None
+    #: The agreement's amount the limit is a percentage of, and the limit.
+    limit_on: Decimal | None = None
+    limit: Decimal | None = None
+    #: None: not known (an issue says why), never 0.
+    amount: Decimal | None = None
+    citation: str | None = None
+
+
+class PaymentMemorandum(BaseModel):
+    """The memorandum of payments of a running bill, in the order of CPWA Form 26, part III. A
+    figure is None while something it needs is not known."""
+
+    #: 2. Advance payments for work not yet measured: as of the bill before, since, up to date.
+    advance_previous: Decimal | None = None
+    advance_since: Decimal | None = None
+    advance_to_date: Decimal | None = None
+    #: Whether the bill gives the advances (else nothing was entered: they count as none).
+    advances_entered: bool = False
+    secured_entered: bool = False
+    #: 3. Secured advances outstanding.
+    secured_to_date: Decimal | None = None
+    #: 4. Total of 1, 2 and 3.
+    total: Decimal | None = None
+    #: 5. Withheld: as of the bill before, in this bill, up to date.
+    withheld_previous: Decimal | None = None
+    withheld_this: Decimal | None = None
+    withheld_to_date: Decimal | None = None
+    #: 6. The up-to-date payment, K; 7. K of the bill before; what is now to be paid (6 - 7).
+    up_to_date_payment: Decimal | None = None
+    paid_before: Decimal | None = None
+    #: Where 7 comes from: nothing was billed before, the bill before as it was passed, or as it is
+    #: worked out here.
+    paid_before_from: Literal["first", "passed", "worked_out"] | None = None
+    payable: Decimal | None = None
+    recoveries: list[RecoveryAmount] = Field(default_factory=list)
+    #: 8. (a) creditable to this work, (b) to other heads, (c) by cheque.
+    this_work: Decimal | None = None
+    other: Decimal | None = None
+    net: Decimal | None = None
+    net_in_words: str | None = None
+
+
+class BillSoFar(BaseModel):
+    """One recorded bill in a line."""
+
+    bill: str
+    date: str | None = None
+    value_to_date: Decimal | None = None
+    value_since: Decimal | None = None
+    up_to_date_payment: Decimal | None = None
+    net: Decimal | None = None
+    #: The up-to-date payment is the one the bill was passed for.
+    as_passed: bool = False
+
+
+class RunningBill(BaseModel):
+    """The latest running account bill, in the order of CPWA Form 26."""
+
+    rules: AmountRules
+    bill: str
+    date: str | None = None
+    entered_by: str | None = None
+    note: str | None = None
+    previous_bill: str | None = None
+    previous_date: str | None = None
+    agreement: BillSection | None = None
+    extra: BillSection | None = None
+    #: Agreement and extra items of which nothing is executed yet: left out of the lines.
+    not_executed: int = 0
+    #: (A) the value of the work done to date, of it on the bill before, and since (F).
+    value_to_date: Decimal | None = None
+    value_previous: Decimal | None = None
+    value_since: Decimal | None = None
+    value_since_in_words: str | None = None
+    memorandum: PaymentMemorandum
+    bills: list[BillSoFar] = Field(default_factory=list)
     status: Status
 
 
@@ -543,6 +682,8 @@ class EstimateResult(BaseModel):
     amounts: EstimateAmounts | None = None
     #: Deviation & progress statement, when original, progress or adjustments are set.
     deviation: EstimateDeviation | None = None
+    #: The latest running account bill, when progress bills are recorded.
+    running_bill: RunningBill | None = None
     #: Materials consumption statement, when materials or consumption coefficients are set.
     consumption: EstimateConsumption | None = None
 

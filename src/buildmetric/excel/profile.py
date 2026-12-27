@@ -55,6 +55,7 @@ class ProfileSheets(_Strict):
     consumption: str = Field("Materials Consumption", min_length=1, max_length=31)
     comparative: str = Field("Comparative Statement", min_length=1, max_length=31)
     revised_abstract: str = Field("Revised Abstract", min_length=1, max_length=31)
+    running_bill: str = Field("RA Bill", min_length=1, max_length=31)
     changes: str = Field("Changes", min_length=1, max_length=31)
     review: str = Field("Review", min_length=1, max_length=31)
     trace: str = Field("Trace", min_length=1, max_length=31)
@@ -90,6 +91,7 @@ class ProfileSheets(_Strict):
                     "summary",
                     "comparative",
                     "revised_abstract",
+                    "running_bill",
                     "abstract",
                     "extra_items",
                     "consumption",

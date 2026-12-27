@@ -28,6 +28,7 @@ from buildmetric.takeoff.amounts import price_estimate
 from buildmetric.takeoff.consumption import consume_estimate
 from buildmetric.takeoff.deviation import deviate_estimate
 from buildmetric.takeoff.engine import run_takeoff
+from buildmetric.takeoff.running_bill import running_bill
 
 #: Block id -> the block's building model, its rule set and the model file's SHA-256.
 BlockInputs = dict[str, tuple[ProjectModel, RuleSet, str | None]]
@@ -61,7 +62,7 @@ def combine_blocks(
     issues = list(rule_issues)
     items = _items(blocks, issues, rules_differ=bool(rule_issues))
     amounts = None
-    deviation = None
+    deviation = bill = None
     consumption = None
     if estimate.priced:
         amounts, amount_issues = price_estimate(estimate, blocks, items)
@@ -69,6 +70,8 @@ def combine_blocks(
         if estimate.has_deviation:
             deviation, deviation_issues = deviate_estimate(estimate, amounts)
             issues += deviation_issues
+        bill, bill_issues = running_bill(estimate, amounts)
+        issues += bill_issues
     if estimate.has_consumption:
         consumption, cons_issues = consume_estimate(estimate, blocks, items)
         issues += cons_issues
@@ -81,6 +84,7 @@ def combine_blocks(
         input_sha256=input_sha256,
         amounts=amounts,
         deviation=deviation,
+        running_bill=bill,
         consumption=consumption,
     )
 

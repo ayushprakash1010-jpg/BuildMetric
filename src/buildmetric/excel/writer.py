@@ -32,6 +32,8 @@ from buildmetric.excel.deviation import (
 from buildmetric.excel.names import SheetNames, block_prefixes, sheet_ref
 from buildmetric.excel.profile import DEFAULT_PROFILE, TemplateProfile, resolve_profile
 from buildmetric.excel.readiness import Readiness, estimate_readiness, takeoff_readiness
+from buildmetric.excel.running_bill import RUNNING_BILL, write_running_bill
+from buildmetric.excel.running_bill import WIDTH as BILL_WIDTH
 from buildmetric.excel.styles import (
     FILL_FOR_SEVERITY,
     FILL_FOR_STATUS,
@@ -61,6 +63,7 @@ from buildmetric.model.results import (
     FrustumTerms,
     Issue,
     MeasurementLine,
+    RunningBill,
     TakeoffResult,
 )
 from buildmetric.rules.ruleset import BbsRules, RuleSet
@@ -116,6 +119,7 @@ ESTIMATE_SHEETS = (
     "Summary",
     COMPARATIVE,
     REVISED_ABSTRACT,
+    RUNNING_BILL,
     "Abstract",
     EXTRA_ITEMS,
     CONSUMPTION,
@@ -131,6 +135,7 @@ def _reserved_estimate_sheets(prof: TemplateProfile) -> tuple[str, ...]:
         s.summary,
         s.comparative,
         s.revised_abstract,
+        s.running_bill,
         s.abstract,
         s.extra_items,
         s.consumption,
@@ -147,11 +152,11 @@ def estimate_sheet_names(
     profile: TemplateProfile | str | Path | None = None,
 ) -> tuple[str, ...]:
     """The estimate workbook's sheets, in order: the Summary, the Comparative Statement and
-    Revised Abstract (when progress, original T.S. or adjustments are given), the Abstract of
-    all blocks (priced, when the estimate has an agreement or extra items), the Extra Items when
-    it has them, Materials Consumption when tracked, each block's sheets (a project's, their
-    names begun by the block's prefix: "A Measurement"), the Changes against a baseline, then the
-    Review and the Trace of all blocks."""
+    Revised Abstract (when progress, original T.S. or adjustments are given), the RA Bill (when
+    a progress bill is recorded), the Abstract of all blocks (priced, when the estimate has an
+    agreement or extra items), the Extra Items when it has them, Materials Consumption when tracked,
+    each block's sheets (a project's, their names begun by the block's prefix: "A Measurement"), the
+    Changes against a baseline, then the Review and the Trace of all blocks."""
     prof = resolve_profile(profile)
     s = prof.sheets
     b_sheets = _block_sheets(result, prof)
@@ -161,6 +166,7 @@ def estimate_sheet_names(
     cons = (s.consumption,) if result.consumption is not None else ()
     since = (s.changes,) if changes else ()
     dev = (s.comparative, s.revised_abstract) if result.deviation is not None else ()
+    dev += (s.running_bill,) if result.running_bill is not None else ()
     return (s.summary, *dev, s.abstract, *extra, *cons, *blocks, *since, s.review, s.trace)
 
 
@@ -396,6 +402,22 @@ def write_estimate_workbook(
                 rev_refs,
                 profile=prof,
             )
+            if result.running_bill is not None:
+                grand += write_running_bill(
+                    sheets[s.running_bill],
+                    styles,
+                    _estimate_heading(
+                        sheets[s.running_bill],
+                        styles,
+                        result,
+                        _bill_title(result.running_bill),
+                        BILL_WIDTH,
+                        prof,
+                    ),
+                    result,
+                    rev_refs,
+                    profile=prof,
+                )
         mat_summary: list[tuple[str, str, Decimal | None, Status]] = []
         if result.consumption is not None:
             mat_summary = write_consumption_sheet(
@@ -451,6 +473,12 @@ def write_estimate_workbook(
     finally:
         workbook.close()
     return path
+
+
+def _bill_title(bill: RunningBill) -> str:
+    dated = f" dated {bill.date}" if bill.date else ""
+    before = f" (previous bill: {bill.previous_bill})" if bill.previous_bill else ""
+    return f"Running Account Bill {bill.bill}{dated}{before}"
 
 
 def _estimate_heading(

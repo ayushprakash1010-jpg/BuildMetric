@@ -1338,6 +1338,16 @@ Multiple blocks; revision diff and patch re-application; deviation / comparative
       **Deviation** tabs in the app (all Decimal numbers from the server; zero JS math). Tests in
       `test_deviation.py`, `test_boq.py`, `test_app_estimate.py`, and
       `test_progress_and_deviation_journey` in `test_e2e.py`.
+    - **Running account bills and deviation limits (built after the first meeting with a billing
+      engineer):** `model/estimate.py` (`Recovery`, `BillRecovery`, `BillAsPassed`,
+      `DeviationLimit`, and the payment fields of `ProgressBill`); `takeoff/running_bill.py`
+      (`running_bill`: CPWA Form 26, parts I and III; nothing about what was paid before is
+      assumed) into `EstimateResult.running_bill`; `takeoff/deviation.py:_beyond_limits` (CPWD
+      GCC clause 12.2) into `EstimateDeviation.beyond_limits`; `excel/running_bill.py` (**RA
+      Bill** sheet, live formulas) and a block on the **Comparative Statement**; `words.py`
+      (rupees in words); the **RA bill** tab and the limits on the **Deviation** tab; units of
+      services items (`Set`, `Point`, `Lot`, `Litre`, `kWp`, `1000 Nos` and others). Tests in
+      `test_running_bill.py` and `test_a_running_account_bill_is_made_and_exported`.
     - **M7e (built):** `model/estimate.py` (`MaterialSpec`, `ConsumptionRule`,
       `Estimate.has_consumption`) and `model/results.py` (`ConsumptionMaterialValue`,
       `ConsumptionItemLine`, `MaterialTotal`, `BlockConsumption`, `EstimateConsumption`);
@@ -1559,7 +1569,7 @@ The aim is a demo that costs nothing to run: on the author's computer (H1), or h
 - A formula DSL.
 - An AutoCAD plugin.
 - Rate analysis.
-- RA bill work-done tracking (beyond user-entered progress).
+- RA bill work-done tracking (beyond user-entered progress; the bill itself is made since).
 
 ---
 

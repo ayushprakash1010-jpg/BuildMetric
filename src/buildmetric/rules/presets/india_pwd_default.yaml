@@ -79,6 +79,11 @@ external_plaster:
   reveal_depth_share: 0.5
   sill_surface_kinds: [window, ventilator, glazing]
 
+# Which part of IS 1200 painting is measured by: Part 13, for the surfaces of a building; Part 15
+# (1987) leaves those out (cl. 1.1, Note) and is for paint on doors, windows, steel and sheets. The
+# surface_factor above 1 that Part 15 gives (cl. 3.6, the area of corrugated sheets increased, e.g. by
+# 14% for corrugated iron and 20% for corrugated A.C. sheets) is for those, not for plastered walls,
+# which stay at 1.0 here.
 external_paint:
   bands:
     - {max_area_m2: 0.5, mode: none}
@@ -91,8 +96,9 @@ external_paint:
 
 brickwork:
   min_deductible_opening_m2: 0.1
-  # Lintels (0.10.0), for the engineer to decide: "none" measures brickwork as every version
-  # before did, solid over each opening, though IS 1200 (Part 3):1976 cl. 4.1.4 Note counts a
+  # Lintels (0.10.0). "none", as every version before measured and as the PWD measurement sheet the
+  # other conventions were observed in does (openings deducted at their own size, no line for a
+  # lintel): brickwork solid over each opening. For the engineer to confirm, because IS 1200 (Part 3):1976 cl. 4.1.4 Note counts a
   # separate lintel with the opening ("clear_width"). Set in the project's own rule set:
   #   lintel_deduction: clear_width   # the lintel over the opening's clear width, not its ends
   #   lintel_deduction: full_length   # the whole lintel, bearings too, where the contract says so

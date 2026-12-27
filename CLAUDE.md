@@ -748,6 +748,29 @@ Built:
     `FLOORS_REPEATED` (INFO) and the Trace's `[copy of ...]` say it in the workbook. A new list of
     entries on a level goes into `floors.ON_LEVEL` and `repeat.PARTS`; `js/repeat.js`;
     `tests/test_repeat_floor.py`.
+- Running account bills and deviation limits (December 2026, after the first meeting with a billing
+  engineer; no measured quantity changed):
+  - `takeoff/running_bill.py` (`running_bill`, from `combine_blocks` when priced with
+    `Estimate.progress`) makes the statement of the latest bill, `EstimateResult.running_bill`, in the
+    order of CPWA Form 26 (Central Public Works Account Code, paras 10.2.12, 10.2.14; to the rupee,
+    para 10.2.17 Note 1): part I (up to date, up to the bill before, since: always a difference), and
+    the memorandum of payments 1 to 8(c). Its inputs: `Estimate.recoveries` (`Recovery`: percent, base
+    `items | gross`, head `withheld | this_work | other`, `limit_percent`, citation) and, per
+    `ProgressBill`, `first`, `advance_payments`, `secured_advances`, `recoveries` (signed sums) and
+    `as_passed`. No percentage is in code. What was paid before the first recorded bill is None, never
+    0, unless that bill is `first` or a bill before is `as_passed`;
+  - issues: `BILL_PREVIOUS_UNKNOWN` (ERROR; INFO while nothing of a payment is entered, a bill being
+    recorded for the comparison alone), `RECOVERY_LIMIT_UNKNOWN`, `RECOVERY_BEFORE_UNKNOWN` (ERROR),
+    `BILL_PASSED_DIFFERS`, `BILL_NO_RECOVERIES`, `BILL_LEAVES_OUT_ADJUSTMENTS` (WARNING);
+  - `Estimate.deviation_limits` (`DeviationLimit`: percent, items or every other, citation; the
+    contract's own, CPWD GCC clause 12.2): `EstimateDeviation.beyond_limits`,
+    `DEVIATION_LIMIT_EXCEEDED` (WARNING), `DEVIATION_LIMIT_NOT_GIVEN` (INFO);
+  - `excel/running_bill.py` (**RA Bill** sheet after the Revised Abstract, `ProfileSheets.running_bill`),
+    quantities to date linked to the Revised Abstract (`RevisedRefs`), a block of the quantities beyond
+    their limit on the Comparative Statement; `words.py:rupees_in_words`; `js/running-bill.js`;
+    `tests/test_running_bill.py`. `examples/sample_estimate_priced.yaml` has two bills;
+  - units of services items: `Set`, `Pair`, `Point`, `Lot`, `Job`, `LS`, `Litre`, `Hour`, `Day`, `kWp`,
+    `1000 Nos` (`Unit`, `boq._UNITS`, `UNITS` and `UNIT_WORDS` of the frontend: the same words).
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,

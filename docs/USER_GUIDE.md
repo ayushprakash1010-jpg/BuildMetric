@@ -42,8 +42,9 @@ come with BuildMetric itself, so they work in any installation:
   floor finishes), none is verified, and the rule set is not confirmed: do those steps yourself to
   see a workbook to issue.
 - **Load sample estimate** makes an estimate of three sample blocks (a hostel, an annexe and a
-  frame block), each a new project, priced under a sample agreement. It opens on the estimate's
-  **Blocks** tab.
+  frame block), each a new project, priced under a sample agreement, with two running bills. It
+  opens on the estimate's **Blocks** tab; press **Make the RA bill** on its **RA bill** tab to see
+  a bill worked out.
 
 With sign-in on, owners and estimators can load samples, and the samples are given to whoever
 loaded them. Nothing is verified or confirmed for you, and nothing is sent anywhere.
@@ -1454,11 +1455,26 @@ On the **Project** tab, **Measurement rules** lists every rule with its value an
 
 Each of these steps is recorded in the activity list.
 
+### Choices made, for the engineer to confirm
+
+Where a contract could be measured in more than one way, the supplied rule set takes one, so that
+the work can go on. These are the choices worth a look first; each is changed in the project's own
+rule set, or in the estimate, as told beside it.
+
+| Question | What BuildMetric does | Where it comes from | To change it |
+|---|---|---|---|
+| Lintels in brickwork | not deducted; openings are, at their own size | observed in a PWD measurement sheet; IS 1200 (Part 3):1976 cl. 4.1.4 Note says otherwise | `brickwork.lintel_deduction` (below) |
+| Dimensions | kept to the millimetre, not rounded to 0.01 m | observed in a PWD measurement sheet | round them as you enter them |
+| Painted walls | the plaster's bands of openings, area × 1.0 | IS 1200 (Part 13) is the part for a building's surfaces; Part 15 is for doors, windows, steel and sheets | `wall_paint`, `external_paint` |
+| Deviation limits | none unless you enter them; then 100% + the limit is allowed at the agreement's rate | CPWD General Conditions of Contract, clause 12.2: the limits are the contract's own (Schedule F) | the **Deviation** tab |
+| Running bill | the order of CPWA Form 26; sums to the rupee, half a rupee and more counted as one | Central Public Works Account Code, paras 10.2.12, 10.2.14 and 10.2.17 | the recoveries on the **RA bill** tab; the sheet's layout is the form's |
+| Security deposit, income tax, cess | none unless you enter them, each with its clause or order | the contract, and the orders in force on the bill's date | the **RA bill** tab |
+
 ### Lintels in brickwork
 
 The supplied rule set deducts the openings from brickwork and not the lintels over them, as every
-version of BuildMetric did: `lintel_deduction: none`. **Ask the engineer-in-charge about it.** The
-Note to IS 1200 (Part 3):1976 cl. 4.1.4 counts a separate lintel with the size of its opening and
+version of BuildMetric did, and as the PWD measurement sheet the other conventions were observed in
+does: `lintel_deduction: none`. **The engineer-in-charge has to confirm it.** The Note to IS 1200 (Part 3):1976 cl. 4.1.4 counts a separate lintel with the size of its opening and
 leaves out the lintel's end portions, so by it the lintel over the clear width is not brickwork.
 In a project's own rule set, under `brickwork`:
 
@@ -1665,6 +1681,23 @@ charge and total is the server's.
   use **Copy quantities from …** to start the next RA bill from the previous one. Negative
   quantities are refused; cumulative decreases or work done exceeding the revised measured qty
   are flagged (with the negative balance kept).
+- **RA bill.** The latest bill of the **Progress** tab as public works pay it, in the order of CPWA
+  Form 26: the account of the work (up to date, up to the bill before, and since) and the
+  memorandum of payments. **Make the RA bill** works it out; **Export Excel** adds the **RA Bill**
+  sheet, with live formulas. What it needs from you:
+  - **Recoveries of every bill**: percentages of the work since the bill before, such as a security
+    deposit or income tax. For each: of the work with its charges or of the items alone; where it
+    goes (other heads of account, this work, or withheld); and, for a deposit, the percentage of the
+    agreement's amount at which it stops. Each needs its clause or order; none is built in.
+  - **Payments of each bill**: whether it is the first bill of the work, advance payments, secured
+    advances, and sums recovered or withheld in that bill alone (a sum below 0 is released).
+  - **As it was passed**: what the bill really came to, once it is passed. The next bill goes on
+    from it, and a difference from what was worked out here is said.
+
+  What was paid before the first bill you record is not taken as 0. To begin with a later bill (the
+  7th, say), record the 6th too, with its cumulative quantities and what it came to as passed. Until
+  then the sum to be paid says "not known". Adjustments of the **Deviation** tab are not part of a
+  bill: enter them as a sum of the bill they belong to.
 - **Deviation.** Optional **Original T.S.** quantities and rates (entered by hand, seeded from
   agreement items, or imported via **Import Original T.S. from file**, which prefers Original T.S.
   / Sanction columns cleanly), plus **Section C adjustments** (signed lump sums on executed,
@@ -1672,7 +1705,9 @@ charge and total is the server's.
   Statement** (`Saving = MAX(Agreement - Revised, 0)`, `Excess = MAX(Revised - Agreement, 0)`,
   work done, balance to be done, section charges and `%` deviations). **Export Excel** adds the
   **Comparative Statement** and **Revised Abstract** sheets alongside **Abstract** and
-  **Extra Items**.
+  **Extra Items**. With the agreement's **deviation limits** entered (one for all items, or some
+  items of their own, such as foundations), the items measured beyond their limit are listed with
+  the quantity beyond it: its rate can be claimed anew.
 - **Materials.** Optional materials tracked (`Bricks`, `Sand`, `Aggregate`, `Cement`, etc.,
   omitting cement when covered separately by an extra-cement item) with units, optional reporting-unit
   divisor (e.g. `Nos` → `Thousand ÷ 1000`), and cited per-item coefficients. **Run materials
@@ -1936,6 +1971,8 @@ error to fix, not an empty list.
   draw closes them (see Boundary lines in section 2).
 - Beams are not read from drawings: enter them from the structural drawings under **Beams
   below the slab**.
+- Services (electrical points and fittings, plumbing, fire fighting) are not counted from
+  drawings: enter their counts as manual items.
 - Reinforcement is read from schedules only, not from sections or bar marks on the plans;
   bars in zones, cranked and extra bars, and helical bars are left for you to enter.
 - External faces are read from the plan only: the height of each face (a parapet, a plinth, a

@@ -693,6 +693,36 @@ Built:
     each to the page once (PyMuPDF appends to one text and reads the page through at every commit:
     never commit a shape per entity); `tests/test_dxf.py` counts the commits, `tests/test_yamlio.py`
     how often an edit parses the model. `tests/test_drafting_variants.py`, `tests/test_boq_layouts.py`.
+- Safe saving, sign-in and CI (audit of December 2026, step 5; nothing measured changed):
+  - whatever reads something of a project, changes it and writes it back does so within
+    `Store.changing(pid)` (`changing_estimate(eid)`): one re-entrant lock a project, for `meta`, the
+    model, the review and the evidence alike. It is held in one server process: the command line, or
+    a second server on the same store, is not seen. `tests/test_simultaneous.py` (`meanwhile`: another
+    change made at the very moment of a read) fails on a path without it; a new one goes there;
+  - versions: `version_of(bytes)` of the model or the estimate comes with every answer that shows it
+    (`common.stored_model`, `estimate_payload`), and a save names the one it was made from
+    (`?version=`): `Stale`, a 409 with who, when and what differs, never a merge and never a silent
+    replacement. A save that names none (scripts, tests) replaces as before. `js/conflict.js` shows the
+    choice; `flush()` says whether it saved, and what starts an action of the server goes through
+    `saveFirst()`; an answer that brings a model is taken by `takeModel(r, pid)` (`takeEstimate`), never
+    assigned. `tests/test_two_tabs.py`;
+  - `Accounts.sign_in` gives `(record, token)`: a password takes most of a second to check, so the
+    account is read again and the session begun within the lock (`_as_checked`), as is a change of
+    password: an account disabled or reset meanwhile stays so;
+  - a statement of an estimate (Abstract, Deviation, Materials) is of the estimate saved:
+    `state.estimateResult` is dropped when a save begins, and the tabs draw it through
+    `estimate-forms.js:statement`;
+  - a consultant's history (`LogLine.project`, `name`) never names a project in its words: `_log_view`
+    does, for who may open it;
+  - `yamlio.load` refuses aliases (`NotRead`: a YAML error and a ValueError, with the line), nesting
+    beyond 100 and values that are no date or number; `stored=True`, for files of the store only, reads
+    the aliases a file from before may have, up to ten times what it has written. `dump` writes none;
+  - `PUT .../model?reason=` is a person's word: its audit action and its history are always "edit: ...".
+    An action worded by the server never starts with text of a person;
+  - CI (`.github/workflows/ci.yml`, `tests/test_ci.py`): every check below but the hosted and the
+    container tests, on Ubuntu and Python 3.12, the container's, with the Dockerfile's uv and
+    Playwright's Chromium (`BUILDMETRIC_TEST_BROWSER=required`: no browser fails, not skips). It only
+    reads the repository; actions are named by commit.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,
@@ -903,7 +933,7 @@ uv sync                                   # install
 uv run pytest                             # tests, the Playwright browser test included
 BUILDMETRIC_TEST_STORE=memory uv run pytest   # the same, the app on memory object stores
 uv run ruff check . && uv run ruff format --check .
-find src/buildmetric/app/static -name "*.js" -exec node --check {} \;   # every script, as modules
+find src/buildmetric/app/static -name "*.js" -print0 | xargs -0 -n 1 node --check   # as modules
 uv run python -m buildmetric.licences --check   # third-party licences up to date (also with
                                                 # --extra hosted; --write needs the extra)
 uv run buildmetric takeoff examples/sample_hostel.yaml -o out/sample.xlsx --json out/sample.json

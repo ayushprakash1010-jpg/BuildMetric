@@ -80,6 +80,23 @@ applied also undoes what is recorded of it: the **Drawings** list shows the leve
 to before, and the **Check** tab says again where it was read since. The drawing itself, its
 revisions and your edits on it are not undone.
 
+### Two windows, or two people
+
+What you type is saved as you go. When the project was changed somewhere else since this page last
+saved or opened it (another window, another person), your changes are not written over theirs: a
+bar at the top says **Your last changes are not saved**, who changed the project and when, and what
+differs. Nothing is lost while it is there. Choose:
+
+- **Use the newer version**: this page shows it, and what you changed here since the last save is
+  dropped;
+- **Keep mine**: your version replaces the newer one, which stays in **History**. An estimate
+  keeps no earlier versions, so there it replaces the newer one for good.
+
+A page with nothing unsaved shows the newest version by itself when you come back to it. Leaving a
+project or an estimate with changes that could not be saved asks first. Applying a drawing, an
+import, a takeoff and an export save what you typed first, and do not start if it cannot be saved.
+Two reviewers may verify lines of one project at the same moment: both are kept.
+
 ## 1. Create a project and upload drawings
 
 On the **Drawings** tab, upload either of these:
@@ -963,7 +980,9 @@ AI's part when it was not asked), so that "nothing found" is never read as "all 
 The **History** tab keeps earlier versions of the project: before every import, before every
 drawing applied, before every accepted suggestion, and every 10 minutes while you edit. Press
 **View** to look at a version, or **Restore** to go back to it. The current state is saved
-first, so a restore can itself be undone. The activity list shows what was changed, and when.
+first, so a restore can itself be undone. The activity list shows what was changed, and when. A
+line that begins with **edit** is a change to the model, with what the page said it was ("edit: BOQ
+imported: 12 item(s)"); every other line is something BuildMetric did itself.
 **Undo last change** at the top restores the newest version in one step (see *A project's tabs*).
 
 ## 7. Baselines and changes
@@ -1430,6 +1449,8 @@ quantities of each BOQ item.
    lines; back in the estimate, verified lines show as VERIFIED. Rows not finished in a block are
    left out of its totals, which say so. If a block has nothing to measure yet (no level or no BOQ
    item), the Abstract names the block and lists its problems.
+   When you change the estimate, the figures shown before are taken away, here and on the
+   **Deviation** and **Materials** tabs, until they are worked out again.
 5. Click **Export Excel** for the workbook of all blocks (described below). Its Trace sheet
    says on which drawing each block's entries were read, and its Summary how many lines of
    each block are verified and how many earlier verifications no longer hold.
@@ -1706,7 +1727,8 @@ open it. An estimate opens only with the projects of all its blocks too; the Use
 when one is missing. Someone who has not been given a project sees no trace of it: it is not
 listed, and opening it answers as if it did not exist. On the same page an owner adds users,
 changes a role, sets a new password (which signs the user out everywhere), disables a user and
-reads the sign-ins, failed sign-ins and changes made. Users are disabled, never deleted, so the
+reads the sign-ins, failed sign-ins and changes made. A new password or disabling holds for a
+sign-in under way at that moment too. Users are disabled, never deleted, so the
 names in the records stay valid. The last owner cannot be disabled or given another role.
 
 With sign-in, the records say who did what: the **History** tab's activity has a **By** column,

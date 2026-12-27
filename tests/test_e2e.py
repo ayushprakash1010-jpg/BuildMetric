@@ -71,7 +71,10 @@ def open_tab(page, tab: str) -> None:
     if not link.is_visible():
         page.locator(f"#tabs a[data-stage={STAGE_OF[tab]}]").click()
     link.click()
-    page.wait_for_function(f"() => location.hash.endsWith('/{tab}')")
+    # The address changes first: until the app has followed it, the tab before is on the page.
+    page.wait_for_function(
+        "(tab) => location.hash.endsWith(`/${tab}`) && window.state?.tab === tab", arg=tab
+    )
 
 
 def answer(page, yes: bool = True) -> None:

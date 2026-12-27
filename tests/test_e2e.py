@@ -3833,6 +3833,91 @@ def test_a_first_project_is_led_to_its_levels_and_heights(server, browser):
         page.close()
 
 
+def test_a_finished_floor_is_repeated_on_others_from_the_levels_tab(server, browser):
+    """One floor entered and finished, then copied: what is copied is shown first, a level that is
+    not empty is asked about, and Undo takes the whole back."""
+    pid = _send(server, "/api/samples/project", "POST", {})["id"]
+    page, errors = _watched_page(browser)
+    question, toast = page.locator(".ask"), page.locator(".toast")
+    panel = page.locator(".repeat-floor")
+    look = panel.locator(".repeat-look")
+    rows = page.locator("table.edit").first.locator("tbody tr:not(.detail)")
+    model = lambda: _api(server, f"/api/projects/{pid}")["model"]  # noqa: E731
+
+    def on(level):
+        keys = ("rooms", "openings", "walls", "external_faces")
+        return sum(e["level"] == level for key in keys for e in model()[key])
+
+    try:
+        page.goto(f"{server}/#/p/{pid}/levels")
+        rows.first.wait_for(timeout=30000)
+        # The floors after GF are proposed, to be changed as they are called here.
+        new = panel.locator(".new-floor")
+        assert new.locator("[data-new=id]").input_value() == "FF"
+        assert new.locator("[data-new=name]").input_value() == "First Floor"
+        panel.get_by_role("button", name="Add a new level").click()
+        assert new.nth(1).locator("[data-new=id]").input_value() == "SF"
+        show = panel.get_by_role("button", name="Show what is copied")
+        show.click()
+        look.get_by_text("Copied to each: 6 rooms, 12 openings, 10 walls").wait_for()
+        assert "recorded as applied to the new floors too" in look.inner_text()
+        assert [lv["id"] for lv in model()["levels"]] == ["GF"]  # nothing is copied yet
+
+        # Another choice: what was shown is not what would be done any more.
+        new.nth(1).locator("[data-new=id]").fill("F 2")
+        assert look.inner_text() == ""
+        show.click()
+        toast.get_by_text("'F 2' cannot be a level's id").wait_for()
+        new.nth(1).locator("[data-new=id]").fill("2F")
+        show.click()
+        look.get_by_role("button", name="Repeat GF on FF, 2F").click()
+        toast.get_by_text("GF is repeated on FF, 2F").wait_for()
+        assert rows.count() == 3
+        assert [r.locator("[data-col=id]").input_value() for r in rows.all()] == ["GF", "FF", "2F"]
+        assert [on(lv) for lv in ("GF", "FF", "2F")] == [29, 29, 29]
+        assert _api(server, f"/api/projects/{pid}")["problems"] == []
+
+        # One change: Undo takes both floors back at once, and Undo again brings them back.
+        for left in (1, 3):
+            page.locator("#undo-button").click()
+            answer(page)
+            page.wait_for_function(f"() => window.state.model.levels.length === {left}")
+            assert [on(lv) for lv in ("GF", "FF", "2F")] == [29, *[29 * (left == 3)] * 2]
+
+        # The row of a copy says what it was copied from.
+        open_tab(page, "rooms")
+        copied = page.locator(".copied")
+        copied.first.wait_for()
+        assert copied.count() == 12
+        assert copied.first.inner_text() == "copy of GF"
+        assert "a copy of GF-BEDROOM-3600x3200" in copied.first.get_attribute("title")
+
+        # Repeated again on a floor that has entries: asked first; "no" changes nothing.
+        page.goto(f"{server}/#/p/{pid}/levels")
+        there = panel.get_by_role("group", name="On these levels")
+        there.get_by_text("2F (29 entries)").click()
+        assert [box.is_checked() for box in there.locator("input").all()] == [False, True]
+        there.get_by_text("2F (29 entries)").click()
+        there.locator("[data-id=FF]").check()
+        show.click()
+        look.get_by_text("is not empty: 6 rooms").wait_for()
+        before = model()
+        look.get_by_role("button", name="Repeat GF on FF").click()
+        question.get_by_text("FF is not empty: 6 rooms").wait_for()
+        answer(page, yes=False)
+        assert model() == before
+        look.get_by_role("button", name="Repeat GF on FF").click()
+        answer(page)
+        toast.get_by_text("GF is repeated on FF.").wait_for()
+        assert on("FF") == 29
+
+        # The one id refused: the server's 400, and the message shown for it.
+        assert [e for e in errors if "status of 400" not in e and "'F 2' cannot" not in e] == []
+        assert len(errors) == 2
+    finally:
+        page.close()
+
+
 def test_a_level_renamed_or_deleted_in_its_row_never_leaves_its_floor_behind(server, browser):
     """Typing another id in the levels table used to leave the floor's 29 entries on a level that
     was not there any more. Now what goes along is said first; nothing changes until it is

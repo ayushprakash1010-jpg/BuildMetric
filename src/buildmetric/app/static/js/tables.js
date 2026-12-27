@@ -366,10 +366,19 @@ function byHand(row) {
     .filter(([, value, read]) => value !== read);
 }
 
-// Where an entry came from, and what of it was changed by hand.
+// The floor an entry is a copy of, by the id its source had there ("GF-STORE-5700x3000": GF); the
+// whole id where it does not say a level.
+function copyOf(id) {
+  const levels = (state.model?.levels || []).map((l) => l.id).filter((level) => level && id.startsWith(`${level}-`));
+  const of = levels.sort((a, b) => b.length - a.length)[0] || id;
+  return h("span", { class: "copied", title: `Made by repeating a floor: a copy of ${id}` }, `copy of ${of}`);
+}
+
+// Where an entry came from (another floor's entry, where the floor was repeated), and what of it
+// was changed by hand.
 export function source(row) {
   const changedByHand = byHand(row);
-  return h("span", { class: "prov source" }, fmt(row.provenance), changedByHand.length
+  return h("span", { class: "prov source" }, fmt(row.provenance), row.copy_of ? copyOf(row.copy_of) : null, changedByHand.length
     ? h("span", { class: "by-hand", title: "Changed by hand: applying the drawing again keeps it" }, changedByHand.map(([k, now, read]) => h("span", {}, `${k.replace(/_mm$/, "").replaceAll("_", " ")} by hand: ${now ?? "none"} (${read === null ? "not read" : `read ${read}`})`)))
     : null);
 }

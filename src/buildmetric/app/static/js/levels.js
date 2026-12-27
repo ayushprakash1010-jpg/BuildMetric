@@ -6,6 +6,7 @@ import { h, panel } from "./dom.js";
 import { render } from "./layout.js";
 import { appliedLevels } from "./links.js";
 import { ask, toast, toastError } from "./messages.js";
+import { repeatFloorPanel } from "./repeat.js";
 import { changed, saveFirst, saveWithReason, takeModel } from "./saving.js";
 import { state } from "./state.js";
 import { editTable, freeId, noteCol } from "./tables.js";
@@ -13,7 +14,8 @@ import { editTable, freeId, noteCol } from "./tables.js";
 export function viewLevels() {
   const m = state.model;
   m.levels = m.levels || [];
-  return panel(
+  const again = repeatFloorPanel();
+  return [panel(
     "Levels",
     h("p", { class: "hint" }, "Each floor (and the foundation) of the building, with the heights everything on it is measured by unless its own row says otherwise. Every room, wall, opening and column belongs to one level: applying a drawing adds its level here, without the heights a plan does not show. Another id typed for a level goes to everything on it, after asking."),
     editTable(m.levels, [
@@ -29,6 +31,7 @@ export function viewLevels() {
       newRow: () => ({ id: freeId("L", m.levels), name: null, plaster_height_mm: null, brick_height_mm: null }),
       addLabel: "Add level",
       beforeRemove: deleteFloor,
+      onChange: () => again.refresh(),
       focus: (l) => l.id,
       empty: "No level yet: add one for each floor (for example GF, Ground floor), or apply a floor plan to a level on the Drawings tab.",
     }),
@@ -37,13 +40,13 @@ export function viewLevels() {
       h("li", {}, h("strong", {}, "Brick height"), ": the brickwork, floor to beam bottom. A wall can have its own."),
       h("li", {}, h("strong", {}, "External height"), ": the outside faces, floor to floor; for the top level, to the top of the parapet. A face can have its own."),
       h("li", {}, h("strong", {}, "Storey height"), ": the columns, floor to floor. A column can have its own.")),
-  );
+  ), again];
 }
 
 // -- what is on a level ----------------------------------------------------------------------------
 
 // The entries on a level, by list. A ceiling beam is on the level of its room.
-function onLevel(id) {
+export function onLevel(id) {
   const m = state.model;
   const rooms = new Set((m.rooms || []).filter((r) => r.level === id).map((r) => r.id));
   return Object.fromEntries(Object.keys(ON_LEVEL).map((key) => [
@@ -52,8 +55,8 @@ function onLevel(id) {
   ]));
 }
 
-const tally = (found) => Object.values(found).reduce((n, list) => n + list.length, 0);
-const counted = (n, [one, many]) => `${n} ${n === 1 ? one : many}`;
+export const tally = (found) => Object.values(found).reduce((n, list) => n + list.length, 0);
+export const counted = (n, [one, many]) => `${n} ${n === 1 ? one : many}`;
 const ENTRY = ["entry", "entries"];
 
 function inWords(found) {

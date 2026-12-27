@@ -241,6 +241,7 @@ export async function viewReinforcement() {
   const duplicate = (g) => {
     const copy = { ...structuredClone(g), id: nextBarId(g.member), provenance: "USER_INPUT" };
     delete copy.as_read; // no drawing gave the copy
+    delete copy.copy_of;
     insertAfter(g, copy);
   };
   const otherDirection = (g) => {
@@ -252,6 +253,7 @@ export async function viewReinforcement() {
     copy.mark = directionMark(g.mark, copy.from_member.along);
     copy.provenance = "USER_INPUT";
     delete copy.as_read; // no drawing gave the copy
+    delete copy.copy_of;
     // A span typed for one direction is not the other's: the member's other side is used.
     const span = copy.span_mm;
     delete copy.span_mm;

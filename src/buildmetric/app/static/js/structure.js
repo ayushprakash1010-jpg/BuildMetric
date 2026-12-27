@@ -10,6 +10,9 @@ import { changed } from "./saving.js";
 import { state } from "./state.js";
 import { editTable, freeId, levelOptions, noteCol, provCol } from "./tables.js";
 
+// How an entry read from a drawing says so: a copy made here was not.
+const DRAWN = ["CAD_GEOMETRY", "CAD_TEXT", "SCHEDULE_TABLE"];
+
 export async function viewStructure() {
   const m = state.model;
   for (const key of ["footing_types", "footings", "column_types", "columns", "frame_beams", "slabs", "staircases", "extra_height_areas", "lintels"]) {
@@ -298,7 +301,9 @@ function repeatColumnsPanel() {
         while (taken.has(cand)) { cand = `${target}-${scopedType}-${idx}`; idx += 1; }
         taken.add(cand);
         const clone = { ...structuredClone(c), id: cand, level: target, type: scopedType };
+        clone.copy_of = c.id;
         delete clone.as_read; // read on its own level's drawing, not on this one's
+        if (DRAWN.includes(clone.provenance)) clone.provenance = "USER_INPUT";
         m.columns.push(clone);
         copied += 1;
       }

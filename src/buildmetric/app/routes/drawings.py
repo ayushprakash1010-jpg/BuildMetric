@@ -154,57 +154,60 @@ def register(app: FastAPI, ctx: Context) -> None:
         page: Annotated[int | None, Query()] = None,
         options: Annotated[ReadOptions | None, Body()] = None,
     ) -> dict[str, Any]:
-        entry = store.drawing_entry(pid, did)
-        options = options or ReadOptions()
-        number = options.page or page
-        if options.profile is not None:
-            bad = sorted({role for role in options.profile.values() if role not in ROLES})
-            if bad:
-                raise HTTPException(400, f"unknown layer role(s): {', '.join(bad)}")
-            store.update_drawing(pid, did, profile=options.profile)
-            store.audit(pid, "layer roles changed", f"{entry['filename']}")
-        if options.kind is not None and options.kind != entry.get("kind", "architectural"):
-            store.update_drawing(pid, did, kind=options.kind)
-            store.audit(pid, "drawing kind set", f"{entry['filename']}: read as {options.kind}")
-        if options.scale is not None:
-            choice = _scale_choice(options.scale)
-            store.update_drawing(pid, did, scale=choice)
-            store.audit(pid, "drawing scale set", f"{entry['filename']}: {describe_scale(choice)}")
-        target = number - 1 if number else entry.get("page", 0)
-        page_changed = target != entry.get("page", 0)
-        region = entry.get("region")
-        if options.region is not None:
-            region = _region(options.region, store, pid, did) if options.region else None
-        elif page_changed:
-            region = None  # a region of one page means nothing on another
-        region_changed = region != entry.get("region")
-        if region_changed:
-            store.update_drawing(pid, did, region=region)
-            what = "plan region set" if region else "plan region removed (whole page read)"
-            if region:
-                where = "x0, y0, x1, y1 = " + ", ".join(f"{v:.1f}" for v in region)
-            else:
-                where = "asked for" if options.region is not None else "page changed"
-            store.audit(pid, what, f"{entry['filename']}: {where}")
-        if options.boundaries is not None:
-            store.update_drawing(pid, did, boundaries=[list(b) for b in options.boundaries])
-            store.audit(
-                pid,
-                "boundary lines set",
-                f"{entry['filename']}: {len(options.boundaries)} line(s)",
-            )
-        elif (page_changed or region_changed) and entry.get("boundaries"):
-            # Lines drawn for one page or plan region mean nothing on another.
-            why = "page changed" if page_changed else "plan region changed"
-            store.update_drawing(pid, did, boundaries=[])
-            store.audit(pid, "boundary lines removed", f"{entry['filename']}: {why}")
-        if page_changed and entry.get("edits"):
-            # Edits made on one page mean nothing on another (a region of the same page keeps
-            # them: they are at page points).
-            store.update_drawing(pid, did, edits=[])
-            store.audit(pid, "drawing edits removed", f"{entry['filename']}: page changed")
+        with store.changing(pid):
+            entry = store.drawing_entry(pid, did)
+            options = options or ReadOptions()
+            number = options.page or page
+            if options.profile is not None:
+                bad = sorted({role for role in options.profile.values() if role not in ROLES})
+                if bad:
+                    raise HTTPException(400, f"unknown layer role(s): {', '.join(bad)}")
+                store.update_drawing(pid, did, profile=options.profile)
+                store.audit(pid, "layer roles changed", f"{entry['filename']}")
+            if options.kind is not None and options.kind != entry.get("kind", "architectural"):
+                store.update_drawing(pid, did, kind=options.kind)
+                store.audit(pid, "drawing kind set", f"{entry['filename']}: read as {options.kind}")
+            if options.scale is not None:
+                choice = _scale_choice(options.scale)
+                store.update_drawing(pid, did, scale=choice)
+                store.audit(
+                    pid, "drawing scale set", f"{entry['filename']}: {describe_scale(choice)}"
+                )
+            target = number - 1 if number else entry.get("page", 0)
+            page_changed = target != entry.get("page", 0)
+            region = entry.get("region")
+            if options.region is not None:
+                region = _region(options.region, store, pid, did) if options.region else None
+            elif page_changed:
+                region = None  # a region of one page means nothing on another
+            region_changed = region != entry.get("region")
+            if region_changed:
+                store.update_drawing(pid, did, region=region)
+                what = "plan region set" if region else "plan region removed (whole page read)"
+                if region:
+                    where = "x0, y0, x1, y1 = " + ", ".join(f"{v:.1f}" for v in region)
+                else:
+                    where = "asked for" if options.region is not None else "page changed"
+                store.audit(pid, what, f"{entry['filename']}: {where}")
+            if options.boundaries is not None:
+                store.update_drawing(pid, did, boundaries=[list(b) for b in options.boundaries])
+                store.audit(
+                    pid,
+                    "boundary lines set",
+                    f"{entry['filename']}: {len(options.boundaries)} line(s)",
+                )
+            elif (page_changed or region_changed) and entry.get("boundaries"):
+                # Lines drawn for one page or plan region mean nothing on another.
+                why = "page changed" if page_changed else "plan region changed"
+                store.update_drawing(pid, did, boundaries=[])
+                store.audit(pid, "boundary lines removed", f"{entry['filename']}: {why}")
+            if page_changed and entry.get("edits"):
+                # Edits made on one page mean nothing on another (a region of the same page keeps
+                # them: they are at page points).
+                store.update_drawing(pid, did, edits=[])
+                store.audit(pid, "drawing edits removed", f"{entry['filename']}: page changed")
         try:
-            return read_drawing(store, pid, did, target)
+            return read_drawing(store, pid, did, target if page_changed else None)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
@@ -220,7 +223,7 @@ def register(app: FastAPI, ctx: Context) -> None:
         )
         page = entry.get("page", 0)
         try:
-            result = read_drawing(store, pid, other, page)
+            result = read_drawing(store, pid, other)
         except (ValueError, RuntimeError) as exc:
             store.delete_drawing(pid, other)
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
@@ -234,17 +237,20 @@ def register(app: FastAPI, ctx: Context) -> None:
         """Stores an edit made on the drawing (a space named, an opening tagged, a wall drawn)
         and reads the drawing again with it. Edits are kept with the drawing, at page points,
         and applied on every reading until removed."""
-        entry = store.drawing_entry(pid, did)
-        edits = list(entry.get("edits") or [])
-        if len(edits) >= MAX_EDITS:
-            raise HTTPException(400, f"a drawing keeps at most {MAX_EDITS} edits")
-        numbers = [int(e["id"][1:]) for e in edits if str(e.get("id", ""))[1:].isdigit()]
-        edit.id = f"E{max(numbers, default=0) + 1}"
-        edits.append(edit.model_dump(mode="json"))
-        store.update_drawing(pid, did, edits=edits)
-        store.audit(pid, "drawing edited", f"{entry['filename']}: {edit.id}: {describe_edit(edit)}")
+        with store.changing(pid):
+            entry = store.drawing_entry(pid, did)
+            edits = list(entry.get("edits") or [])
+            if len(edits) >= MAX_EDITS:
+                raise HTTPException(400, f"a drawing keeps at most {MAX_EDITS} edits")
+            numbers = [int(e["id"][1:]) for e in edits if str(e.get("id", ""))[1:].isdigit()]
+            edit.id = f"E{max(numbers, default=0) + 1}"
+            edits.append(edit.model_dump(mode="json"))
+            store.update_drawing(pid, did, edits=edits)
+            store.audit(
+                pid, "drawing edited", f"{entry['filename']}: {edit.id}: {describe_edit(edit)}"
+            )
         try:
-            return read_drawing(store, pid, did, entry.get("page", 0))
+            return read_drawing(store, pid, did)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
@@ -252,15 +258,16 @@ def register(app: FastAPI, ctx: Context) -> None:
         "/api/projects/{pid}/drawings/{did}/edits/{eid}", dependencies=[need("project.edit")]
     )
     def remove_edit(pid: str, did: str, eid: str) -> dict[str, Any]:
-        entry = store.drawing_entry(pid, did)
-        edits = list(entry.get("edits") or [])
-        kept = [e for e in edits if e.get("id") != eid]
-        if len(kept) == len(edits):
-            raise NotFound(f"edit {eid}")
-        store.update_drawing(pid, did, edits=kept)
-        store.audit(pid, "drawing edit removed", f"{entry['filename']}: {eid}")
+        with store.changing(pid):
+            entry = store.drawing_entry(pid, did)
+            edits = list(entry.get("edits") or [])
+            kept = [e for e in edits if e.get("id") != eid]
+            if len(kept) == len(edits):
+                raise NotFound(f"edit {eid}")
+            store.update_drawing(pid, did, edits=kept)
+            store.audit(pid, "drawing edit removed", f"{entry['filename']}: {eid}")
         try:
-            return read_drawing(store, pid, did, entry.get("page", 0))
+            return read_drawing(store, pid, did)
         except (ValueError, RuntimeError) as exc:
             raise HTTPException(400, f"could not read the drawing: {exc}") from exc
 
@@ -291,19 +298,20 @@ def register(app: FastAPI, ctx: Context) -> None:
     )
     def delete_drawing(pid: str, did: str, confirm: bool = False) -> Response:
         """A drawing that gave entries of the model is deleted with ``confirm`` only."""
-        entry = store.drawing_entry(pid, did)
-        given = shares(store.model(pid), given_by(store, pid, did))
-        if given and not confirm:
-            raise HTTPException(
-                409,
-                f"{drawing_title(entry)} gave entries of the model ({given}). They stay if it is "
-                "deleted, and are measured as before, but nothing shows their place any more and "
-                "they cannot be checked against it. For a new issue of this drawing, upload a "
-                "revision instead.",
-            )
-        store.delete_drawing(pid, did, title=drawing_title(entry))
-        left = [f"stays in the model, read from it: {given}"] if given else []
-        store.audit(pid, "drawing deleted", [entry["filename"], *left])
+        with store.changing(pid):
+            entry = store.drawing_entry(pid, did)
+            given = shares(store.model(pid), given_by(store, pid, did))
+            if given and not confirm:
+                raise HTTPException(
+                    409,
+                    f"{drawing_title(entry)} gave entries of the model ({given}). They stay if it "
+                    "is deleted, and are measured as before, but nothing shows their place any "
+                    "more and they cannot be checked against it. For a new issue of this drawing, "
+                    "upload a revision instead.",
+                )
+            store.delete_drawing(pid, did, title=drawing_title(entry))
+            left = [f"stays in the model, read from it: {given}"] if given else []
+            store.audit(pid, "drawing deleted", [entry["filename"], *left])
         return Response(status_code=204)
 
     @app.get("/api/projects/{pid}/drawings/{did}", dependencies=[need("project.read")])
@@ -320,7 +328,11 @@ def register(app: FastAPI, ctx: Context) -> None:
             entry = store.drawing_entry(pid, did)
             with store.drawing_file(pid, did) as path:
                 png = render_png(path, entry.get("page", 0))
-            store.save_render(pid, did, png)
+            with store.changing(pid):
+                now = store.drawing_entry(pid, did)
+                same = all(now.get(k) == entry.get(k) for k in ("page", "revision"))
+                if same:  # else a revision, or another page, came while this one was drawn
+                    store.save_render(pid, did, png)
         return Response(png, media_type="image/png")
 
     @app.post("/api/projects/{pid}/drawings/{did}/apply", dependencies=[need("project.edit")])

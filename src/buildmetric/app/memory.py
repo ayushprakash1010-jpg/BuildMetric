@@ -538,8 +538,9 @@ def remember(
     consultant.prefixes = sorted(set(consultant.prefixes) | prefixes)[:MAX_PREFIXES]
     _log(consultant, f"Remembered {done} from project {project}")
     store.save_consultant(consultant.model_dump(mode="json"))
-    if store.meta(pid).get("consultant") is None:
-        store.set_consultant(pid, consultant.id)
+    with store.changing(pid):
+        if store.meta(pid).get("consultant") is None:
+            store.set_consultant(pid, consultant.id)
     texts = [found[k].text for k in keys if found[k].status != "here"]
     store.audit(pid, f"Remembered for {consultant.name}", texts[:50] or "nothing new")
     return Remembered(
@@ -928,31 +929,32 @@ def accept(store: Store, pid: str, keys: list[str]) -> Decided:
     """Applies the recalls a person accepted, where the project still has nothing; each changed
     entry keeps a review note. A recall that no longer applies is refused."""
     out = Decided()
-    now = {r.key: r for r in recalls(store, pid)}
-    chosen = [now[k] for k in dict.fromkeys(keys) if k in now]
-    for k in keys:
-        if k not in now:
-            out.refused[k] = "it no longer applies to the project as it is: reload"
-    if not chosen:
-        return out
-    who = load(store, store.meta(pid)["consultant"]["id"])
-    name = who.name if who else "?"
-    model = store.model(pid)
-    in_model: list[Recall] = []
-    layers: list[Recall] = []
-    for r in chosen:
-        if r.kind == "layer_role":
-            layers.append(r)
-            continue
-        why = _APPLY[r.kind](model, r, name)
-        if why:
-            out.refused[r.key] = why
-        else:
-            in_model.append(r)
-    if in_model:
-        store.save_model(pid, model, reason=f"Consultant memory accepted: {len(in_model)}")
-        out.model_changed = True
-        out.accepted += [r.key for r in in_model]
+    with store.changing(pid):
+        now = {r.key: r for r in recalls(store, pid)}
+        chosen = [now[k] for k in dict.fromkeys(keys) if k in now]
+        for k in keys:
+            if k not in now:
+                out.refused[k] = "it no longer applies to the project as it is: reload"
+        if not chosen:
+            return out
+        who = load(store, store.meta(pid)["consultant"]["id"])
+        name = who.name if who else "?"
+        model = store.model(pid)
+        in_model: list[Recall] = []
+        layers: list[Recall] = []
+        for r in chosen:
+            if r.kind == "layer_role":
+                layers.append(r)
+                continue
+            why = _APPLY[r.kind](model, r, name)
+            if why:
+                out.refused[r.key] = why
+            else:
+                in_model.append(r)
+        if in_model:
+            store.save_model(pid, model, reason=f"Consultant memory accepted: {len(in_model)}")
+            out.model_changed = True
+            out.accepted += [r.key for r in in_model]
     for r in layers:
         try:
             out.drawings += _apply_layers(store, pid, r)
@@ -1066,11 +1068,12 @@ _APPLY = {
 def _apply_layers(store: Store, pid: str, r: Recall) -> list[str]:
     changed = []
     for did, names in r.value["drawings"].items():
-        entry = store.drawing_entry(pid, did)
-        profile = dict(entry.get("profile") or {})
-        profile.update(dict.fromkeys(names, r.value["role"]))
-        store.update_drawing(pid, did, profile=profile)
-        read_drawing(store, pid, did, entry.get("page", 0))
+        with store.changing(pid):
+            entry = store.drawing_entry(pid, did)
+            profile = dict(entry.get("profile") or {})
+            profile.update(dict.fromkeys(names, r.value["role"]))
+            store.update_drawing(pid, did, profile=profile)
+        read_drawing(store, pid, did)
         store.audit(pid, "layer roles changed", f"{entry['filename']}: from the consultant memory")
         changed.append(did)
     return changed

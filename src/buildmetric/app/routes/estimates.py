@@ -78,15 +78,16 @@ def register(app: FastAPI, ctx: Context) -> None:
         an estimate that is not valid is not stored, and the answer says why (422)."""
         store.estimate_meta(eid)
         estimate = valid_estimate(store, raw, opener(gate, request))
-        try:
-            old: Estimate | None = store.estimate(eid)
-        except (ValidationError, yaml.YAMLError):
-            old = None  # the stored file had been broken by hand: replaced now
-        store.save_estimate(eid, estimate)
-        changes = _estimate_changes(old, estimate)
-        if changes:
-            store.estimate_audit(eid, "estimate changed", changes)
-        return estimate_payload(store, eid)
+        with store.changing_estimate(eid):
+            try:
+                old: Estimate | None = store.estimate(eid)
+            except (ValidationError, yaml.YAMLError):
+                old = None  # the stored file had been broken by hand: replaced now
+            store.save_estimate(eid, estimate)
+            changes = _estimate_changes(old, estimate)
+            if changes:
+                store.estimate_audit(eid, "estimate changed", changes)
+            return estimate_payload(store, eid)
 
     # -- takeoff and export ----------------------------------------------------------------
 

@@ -119,33 +119,40 @@ def register(app: FastAPI, ctx: Context) -> None:
     def confirm_ruleset(pid: str, body: ConfirmRules) -> dict[str, Any]:
         if not body.checked:
             raise HTTPException(400, "confirm that every rule was checked against the contract")
-        rules, _ = store.ruleset(pid, preset_of(store, pid))
-        problems = rules.citation_problems()
-        if problems:
-            raise HTTPException(400, f"every rule needs a citation first: {'; '.join(problems)}")
-        done = rules.confirmed(body.confirmed_by, body.confirmed_on)
-        store.save_ruleset(pid, done)
-        store.audit(
-            pid, "rule set confirmed", f"{done.ref} by {done.confirmed_by} on {done.confirmed_on}"
-        )
+        with store.changing(pid):
+            rules, _ = store.ruleset(pid, preset_of(store, pid))
+            problems = rules.citation_problems()
+            if problems:
+                raise HTTPException(
+                    400, f"every rule needs a citation first: {'; '.join(problems)}"
+                )
+            done = rules.confirmed(body.confirmed_by, body.confirmed_on)
+            store.save_ruleset(pid, done)
+            store.audit(
+                pid,
+                "rule set confirmed",
+                f"{done.ref} by {done.confirmed_by} on {done.confirmed_on}",
+            )
         return ruleset(pid)
 
     @app.post("/api/projects/{pid}/ruleset/withdraw", dependencies=[need("project.confirm")])
     def withdraw_ruleset(pid: str) -> dict[str, Any]:
         """Withdraws a confirmation; the project's copy (and any edits) is kept."""
-        rules, own = store.ruleset(pid, preset_of(store, pid))
-        if own and rules.status == "CONFIRMED":
-            store.save_ruleset(pid, rules.unconfirmed())
-            store.audit(pid, "rule set confirmation withdrawn", rules.ref)
+        with store.changing(pid):
+            rules, own = store.ruleset(pid, preset_of(store, pid))
+            if own and rules.status == "CONFIRMED":
+                store.save_ruleset(pid, rules.unconfirmed())
+                store.audit(pid, "rule set confirmation withdrawn", rules.ref)
         return ruleset(pid)
 
     @app.delete("/api/projects/{pid}/ruleset", dependencies=[need("project.edit")])
     def reset_ruleset(pid: str) -> dict[str, Any]:
         """Back to the packaged preset: the project's copy and its confirmation are dropped."""
-        rules, own = store.ruleset(pid, preset_of(store, pid))
-        if own:
-            store.save_ruleset(pid, None)
-            store.audit(pid, "rule set reset to the packaged preset", rules.ref)
+        with store.changing(pid):
+            rules, own = store.ruleset(pid, preset_of(store, pid))
+            if own:
+                store.save_ruleset(pid, None)
+                store.audit(pid, "rule set reset to the packaged preset", rules.ref)
         return ruleset(pid)
 
     @app.get("/api/projects/{pid}/ruleset.yaml", dependencies=[need("project.read")])

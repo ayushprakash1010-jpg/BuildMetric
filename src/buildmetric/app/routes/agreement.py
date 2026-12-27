@@ -47,91 +47,94 @@ def register(app: FastAPI, ctx: Context) -> None:
         the same unit, updates that item's quantity and rate (and its note) in place: its
         description, heading and place are kept."""
         store.estimate_meta(eid)
-        estimate = stored_estimate(store, eid)
         data = ctx.read_upload(file)
         filename = file.filename or "boq.xlsx"
         try:
             found = read_boq(data, filename, sheets)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        rules, rules_note = _estimate_amount_rules(store, estimate)
-        preview = _agreement_preview(estimate, found, rules, update=update)
-        out: dict[str, Any] = {
-            **found.model_dump(mode="json", exclude={"rows", "notes"}),
-            "rows": preview,
-            "notes": found.notes + ([rules_note] if rules_note else []),
-            "item_decimals": rules.item_decimals if rules else None,
-        }
-        if not apply:
-            return out
-        keys = {row["key"] for row in preview}
-        if rows:
-            chosen = set(rows)
-        else:
-            default = {"new", "update"}
-            chosen = {row["key"] for row in preview if row["addable"] and row["state"] in default}
-        problems = [f"row {key}: not in the file as read" for key in sorted(chosen - keys)]
-        problems += [
-            f"row {row['key']} ({row['code'] or 'no number'}): {row['why']}"
-            for row in preview
-            if row["key"] in chosen and not row["addable"]
-        ]
-        if not chosen:
-            problems.append("no row to add")
-        if problems:
-            raise HTTPException(
-                422, {"message": "these rows cannot be added", "problems": problems}
-            )
-        added: list[dict[str, Any]] = []
-        updates: dict[str, dict[str, Any]] = {}
-        heading: str | None = None
-        count = noted = 0
-        for row in preview:
-            if row["key"] not in chosen:
-                continue
-            if row["review_note"]:
-                noted += 1
-            if row["state"] == "update":
-                updates[row["code"]] = row
-                continue
-            if headings and row["heading"] and row["heading"] != heading:
-                added.append({"heading": row["heading"]})
-            heading = row["heading"]
-            item = {k: row[k] for k in ("code", "description", "unit", "qty", "rate")}
-            item["review_note"] = row["review_note"]
-            added.append({k: v for k, v in item.items() if v is not None})
-            count += 1
-        raw = estimate.model_dump(mode="json", exclude_none=True)
-        for target in raw.get("agreement", []):
-            row = updates.get(target.get("code"))
-            if row is None:
-                continue
-            for key in ("qty", "rate"):  # a figure the file does not give is kept (noted)
-                if row[key] is not None:
-                    target[key] = row[key]
-            if row["review_note"]:
-                target["review_note"] = row["review_note"]
+        with store.changing_estimate(eid):
+            estimate = stored_estimate(store, eid)
+            rules, rules_note = _estimate_amount_rules(store, estimate)
+            preview = _agreement_preview(estimate, found, rules, update=update)
+            out: dict[str, Any] = {
+                **found.model_dump(mode="json", exclude={"rows", "notes"}),
+                "rows": preview,
+                "notes": found.notes + ([rules_note] if rules_note else []),
+                "item_decimals": rules.item_decimals if rules else None,
+            }
+            if not apply:
+                return out
+            keys = {row["key"] for row in preview}
+            if rows:
+                chosen = set(rows)
             else:
-                target.pop("review_note", None)
-        raw["agreement"] = raw.get("agreement", []) + added
-        new = valid_estimate(store, raw)
-        store.save_estimate(eid, new)
-        details = [f"{filename}: {count} item(s), {len(added) - count} heading(s)"]
-        if updates:
-            details.append(
-                f"{len(updates)} item(s) updated from the file: {', '.join(sorted(updates))}"
-            )
-        if noted:
-            details.append(f"{noted} item(s) with a review note on the file's figures")
-        store.estimate_audit(eid, "agreement imported from a BOQ file", details)
-        out["imported"] = {
-            "items": count,
-            "headings": len(added) - count,
-            "updated": len(updates),
-            "review_notes": noted,
-        }
-        out["estimate"] = estimate_payload(store, eid)
-        return out
+                default = {"new", "update"}
+                chosen = {
+                    row["key"] for row in preview if row["addable"] and row["state"] in default
+                }
+            problems = [f"row {key}: not in the file as read" for key in sorted(chosen - keys)]
+            problems += [
+                f"row {row['key']} ({row['code'] or 'no number'}): {row['why']}"
+                for row in preview
+                if row["key"] in chosen and not row["addable"]
+            ]
+            if not chosen:
+                problems.append("no row to add")
+            if problems:
+                raise HTTPException(
+                    422, {"message": "these rows cannot be added", "problems": problems}
+                )
+            added: list[dict[str, Any]] = []
+            updates: dict[str, dict[str, Any]] = {}
+            heading: str | None = None
+            count = noted = 0
+            for row in preview:
+                if row["key"] not in chosen:
+                    continue
+                if row["review_note"]:
+                    noted += 1
+                if row["state"] == "update":
+                    updates[row["code"]] = row
+                    continue
+                if headings and row["heading"] and row["heading"] != heading:
+                    added.append({"heading": row["heading"]})
+                heading = row["heading"]
+                item = {k: row[k] for k in ("code", "description", "unit", "qty", "rate")}
+                item["review_note"] = row["review_note"]
+                added.append({k: v for k, v in item.items() if v is not None})
+                count += 1
+            raw = estimate.model_dump(mode="json", exclude_none=True)
+            for target in raw.get("agreement", []):
+                row = updates.get(target.get("code"))
+                if row is None:
+                    continue
+                for key in ("qty", "rate"):  # a figure the file does not give is kept (noted)
+                    if row[key] is not None:
+                        target[key] = row[key]
+                if row["review_note"]:
+                    target["review_note"] = row["review_note"]
+                else:
+                    target.pop("review_note", None)
+            raw["agreement"] = raw.get("agreement", []) + added
+            new = valid_estimate(store, raw)
+            store.save_estimate(eid, new)
+            details = [f"{filename}: {count} item(s), {len(added) - count} heading(s)"]
+            if updates:
+                details.append(
+                    f"{len(updates)} item(s) updated from the file: {', '.join(sorted(updates))}"
+                )
+            if noted:
+                details.append(f"{noted} item(s) with a review note on the file's figures")
+            store.estimate_audit(eid, "agreement imported from a BOQ file", details)
+            out["imported"] = {
+                "items": count,
+                "headings": len(added) - count,
+                "updated": len(updates),
+                "review_notes": noted,
+            }
+            out["estimate"] = estimate_payload(store, eid)
+            return out
 
     @app.post("/api/estimates/{eid}/agreement/seed", dependencies=[need("estimate.edit")])
     def seed_agreement(eid: str) -> dict[str, Any]:
@@ -140,50 +143,53 @@ def register(app: FastAPI, ctx: Context) -> None:
         unit as the first block that has it gives them, and no quantity or rate (missing, never
         0, until a person enters the agreement's figures)."""
         store.estimate_meta(eid)
-        estimate = stored_estimate(store, eid)
-        have = {row.code for row in estimate.agreement if row.code is not None}
-        have |= {item.code for item in estimate.extra_items}
-        found: dict[str, dict[str, Any]] = {}
-        skipped: list[str] = []
-        for block in estimate.blocks:
-            try:
-                model = store.model(block.project or "")
-            except NotFound:
-                skipped.append(f"block {block.id}: project not found")
-                continue
-            for item in model.get("boq_items") or []:
-                code = item.get("code")
-                code = str(code).strip() if code is not None else ""
-                if not code or code in have:
+        with store.changing_estimate(eid):
+            estimate = stored_estimate(store, eid)
+            have = {row.code for row in estimate.agreement if row.code is not None}
+            have |= {item.code for item in estimate.extra_items}
+            found: dict[str, dict[str, Any]] = {}
+            skipped: list[str] = []
+            for block in estimate.blocks:
+                try:
+                    model = store.model(block.project or "")
+                except NotFound:
+                    skipped.append(f"block {block.id}: project not found")
                     continue
-                description = " ".join(str(item.get("description") or "").split())
-                unit = item.get("unit")
-                if not description or unit not in {u.value for u in Unit}:
-                    skipped.append(f"{code} in block {block.id}: no description or unit")
+                for item in model.get("boq_items") or []:
+                    code = item.get("code")
+                    code = str(code).strip() if code is not None else ""
+                    if not code or code in have:
+                        continue
+                    description = " ".join(str(item.get("description") or "").split())
+                    unit = item.get("unit")
+                    if not description or unit not in {u.value for u in Unit}:
+                        skipped.append(f"{code} in block {block.id}: no description or unit")
+                        continue
+                    first = found.setdefault(code, {"description": description, "unit": unit})
+                    if first["unit"] != unit:
+                        first["unit_differs"] = True
+            added = []
+            for code, item in found.items():
+                if item.get("unit_differs"):
+                    skipped.append(f"{code}: the blocks measure it in different units")
                     continue
-                first = found.setdefault(code, {"description": description, "unit": unit})
-                if first["unit"] != unit:
-                    first["unit_differs"] = True
-        added = []
-        for code, item in found.items():
-            if item.get("unit_differs"):
-                skipped.append(f"{code}: the blocks measure it in different units")
-                continue
-            added.append({"code": code, "description": item["description"], "unit": item["unit"]})
-        if added:
-            raw = estimate.model_dump(mode="json", exclude_none=True)
-            raw["agreement"] = raw.get("agreement", []) + added
-            store.save_estimate(eid, valid_estimate(store, raw))
-            store.estimate_audit(
-                eid,
-                "agreement started from the blocks' BOQ items",
-                [f"{len(added)} item(s) without quantity or rate", *skipped][:30],
-            )
-        return {
-            "added": [row["code"] for row in added],
-            "skipped": skipped,
-            "estimate": estimate_payload(store, eid),
-        }
+                added.append(
+                    {"code": code, "description": item["description"], "unit": item["unit"]}
+                )
+            if added:
+                raw = estimate.model_dump(mode="json", exclude_none=True)
+                raw["agreement"] = raw.get("agreement", []) + added
+                store.save_estimate(eid, valid_estimate(store, raw))
+                store.estimate_audit(
+                    eid,
+                    "agreement started from the blocks' BOQ items",
+                    [f"{len(added)} item(s) without quantity or rate", *skipped][:30],
+                )
+            return {
+                "added": [row["code"] for row in added],
+                "skipped": skipped,
+                "estimate": estimate_payload(store, eid),
+            }
 
     @app.post("/api/estimates/{eid}/original/import", dependencies=[need("estimate.edit")])
     def import_original(
@@ -197,73 +203,74 @@ def register(app: FastAPI, ctx: Context) -> None:
         agreement, work-done or revised columns when present). Updates existing ``original``
         entries in place on apply."""
         store.estimate_meta(eid)
-        estimate = stored_estimate(store, eid)
         data = ctx.read_upload(file)
         filename = file.filename or "original_ts.xlsx"
         try:
             found = read_boq(data, filename, sheets, mode="original")
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-        rules, rules_note = _estimate_amount_rules(store, estimate)
-        preview = _original_preview(estimate, found, rules)
-        out: dict[str, Any] = {
-            **found.model_dump(mode="json", exclude={"rows", "notes"}),
-            "rows": preview,
-            "notes": found.notes + ([rules_note] if rules_note else []),
-            "item_decimals": rules.item_decimals if rules else None,
-        }
-        if not apply:
+        with store.changing_estimate(eid):
+            estimate = stored_estimate(store, eid)
+            rules, rules_note = _estimate_amount_rules(store, estimate)
+            preview = _original_preview(estimate, found, rules)
+            out: dict[str, Any] = {
+                **found.model_dump(mode="json", exclude={"rows", "notes"}),
+                "rows": preview,
+                "notes": found.notes + ([rules_note] if rules_note else []),
+                "item_decimals": rules.item_decimals if rules else None,
+            }
+            if not apply:
+                return out
+            keys = {row["key"] for row in preview}
+            chosen = set(rows) if rows else {row["key"] for row in preview if row["addable"]}
+            problems = [f"row {key}: not in the file as read" for key in sorted(chosen - keys)]
+            problems += [
+                f"row {row['key']} ({row['code'] or 'no number'}): {row['why']}"
+                for row in preview
+                if row["key"] in chosen and not row["addable"]
+            ]
+            chosen_rows = [row for row in preview if row["key"] in chosen and row["addable"]]
+            seen_codes: set[str] = set()
+            for row in chosen_rows:
+                if row["code"] in seen_codes:
+                    problems.append(f"item {row['code']}: chosen twice in the import")
+                seen_codes.add(row["code"])
+            if not chosen:
+                problems.append("no row to import")
+            if problems:
+                raise HTTPException(
+                    422, {"message": "these rows cannot be imported", "problems": problems}
+                )
+            raw = estimate.model_dump(mode="json", exclude_none=True)
+            by_code = {item["code"]: dict(item) for item in raw.get("original", [])}
+            order = [item["code"] for item in raw.get("original", [])]
+            count = updated = noted = 0
+            for row in chosen_rows:
+                code = row["code"]
+                if code in by_code:
+                    updated += 1
+                    entry = by_code[code]
+                else:
+                    count += 1
+                    entry = {"code": code}
+                    order.append(code)
+                for key in ("qty", "rate"):
+                    if row[key] is not None:
+                        entry[key] = row[key]
+                if row["review_note"]:
+                    entry["remark"] = row["review_note"]
+                    noted += 1
+                by_code[code] = entry
+            raw["original"] = [by_code[code] for code in order]
+            new = valid_estimate(store, raw)
+            store.save_estimate(eid, new)
+            details = [f"{filename}: {count} added, {updated} updated"]
+            if noted:
+                details.append(f"{noted} item(s) with a note on the file's figures")
+            store.estimate_audit(eid, "original T.S. imported from a BOQ file", details)
+            out["imported"] = {"items": count, "updated": updated, "review_notes": noted}
+            out["estimate"] = estimate_payload(store, eid)
             return out
-        keys = {row["key"] for row in preview}
-        chosen = set(rows) if rows else {row["key"] for row in preview if row["addable"]}
-        problems = [f"row {key}: not in the file as read" for key in sorted(chosen - keys)]
-        problems += [
-            f"row {row['key']} ({row['code'] or 'no number'}): {row['why']}"
-            for row in preview
-            if row["key"] in chosen and not row["addable"]
-        ]
-        chosen_rows = [row for row in preview if row["key"] in chosen and row["addable"]]
-        seen_codes: set[str] = set()
-        for row in chosen_rows:
-            if row["code"] in seen_codes:
-                problems.append(f"item {row['code']}: chosen twice in the import")
-            seen_codes.add(row["code"])
-        if not chosen:
-            problems.append("no row to import")
-        if problems:
-            raise HTTPException(
-                422, {"message": "these rows cannot be imported", "problems": problems}
-            )
-        raw = estimate.model_dump(mode="json", exclude_none=True)
-        by_code = {item["code"]: dict(item) for item in raw.get("original", [])}
-        order = [item["code"] for item in raw.get("original", [])]
-        count = updated = noted = 0
-        for row in chosen_rows:
-            code = row["code"]
-            if code in by_code:
-                updated += 1
-                entry = by_code[code]
-            else:
-                count += 1
-                entry = {"code": code}
-                order.append(code)
-            for key in ("qty", "rate"):
-                if row[key] is not None:
-                    entry[key] = row[key]
-            if row["review_note"]:
-                entry["remark"] = row["review_note"]
-                noted += 1
-            by_code[code] = entry
-        raw["original"] = [by_code[code] for code in order]
-        new = valid_estimate(store, raw)
-        store.save_estimate(eid, new)
-        details = [f"{filename}: {count} added, {updated} updated"]
-        if noted:
-            details.append(f"{noted} item(s) with a note on the file's figures")
-        store.estimate_audit(eid, "original T.S. imported from a BOQ file", details)
-        out["imported"] = {"items": count, "updated": updated, "review_notes": noted}
-        out["estimate"] = estimate_payload(store, eid)
-        return out
 
 
 # -- helpers --------------------------------------------------------------------------------------

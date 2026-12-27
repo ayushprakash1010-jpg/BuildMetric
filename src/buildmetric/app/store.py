@@ -101,10 +101,6 @@ AUDIT_MERGE_S = 120
 ACTOR: ContextVar[str | None] = ContextVar("buildmetric_actor", default=None)
 
 
-#: The AI log of a day and the decisions are read, added to and written again: one at a time.
-_AI_LOCK = threading.Lock()
-
-
 class NotFound(LookupError):
     pass
 
@@ -138,6 +134,8 @@ class Store:
             raise ValueError("a Store needs a data folder, or both a docs and a blobs store")
         self.docs: ObjectStore = docs
         self.blobs: ObjectStore = blobs
+        self._locks: dict[str, threading.RLock] = {}
+        self._locks_lock = threading.Lock()
 
     def ready(self) -> bool:
         """Whether every underlying object store answers."""
@@ -147,6 +145,32 @@ class Store:
             if check is not None and not check():
                 return False
         return True
+
+    # -- one change at a time ------------------------------------------------------------------
+
+    @contextmanager
+    def changing(self, pid: str) -> Iterator[None]:
+        """One change of a project at a time. Its records are read, changed and written whole: of
+        two changes at once, each would write back what the other had just changed, and the one
+        written first would be gone without a word. So whatever reads something of a project to
+        write it back does both in one ``with`` block; blocks may be nested, and another
+        project's never wait.
+
+        What takes seconds (reading a drawing, measuring) stays outside: everyone else's change of
+        the project waits for the block. It is a lock of this server's: a second server on the same
+        store would not see it."""
+        with self._one_at_a_time(self._project(pid)):
+            yield
+
+    @contextmanager
+    def changing_estimate(self, eid: str) -> Iterator[None]:
+        """``changing``, for an estimate."""
+        with self._one_at_a_time(self._estimate(eid)):
+            yield
+
+    def _one_at_a_time(self, prefix: str) -> threading.RLock:
+        with self._locks_lock:
+            return self._locks.setdefault(prefix, threading.RLock())
 
     # -- projects ------------------------------------------------------------------------------
 
@@ -169,9 +193,15 @@ class Store:
     def meta(self, pid: str) -> dict[str, Any]:
         return json.loads(self._need(f"{self._project(pid)}/meta.json"))
 
-    def _save_meta(self, pid: str, meta: dict[str, Any]) -> None:
-        meta["updated"] = _now()
-        self._put_json(f"{self._project(pid)}/meta.json", meta)
+    @contextmanager
+    def _changing_meta(self, pid: str) -> Iterator[dict[str, Any]]:
+        """The project's record (name, drawings, what its owner decided), to change in the block;
+        written when the block ends, unless it raised."""
+        with self.changing(pid):
+            meta = self.meta(pid)
+            yield meta
+            meta["updated"] = _now()
+            self._put_json(f"{self._project(pid)}/meta.json", meta)
 
     # -- model ---------------------------------------------------------------------------------
 
@@ -189,13 +219,13 @@ class Store:
         """Saves the model. With a ``reason`` (an import, a drawing applied, a restore) the
         previous version is always kept; plain edits keep one at most every 10 minutes."""
         normalized, _ = upgrade_model_data(model)
-        old = self.model(pid)
-        if old != normalized:
-            if reason or self._snapshot_age(pid) > SNAPSHOT_INTERVAL_S:
-                self.snapshot(pid, reason or "edits")
-            self.audit(pid, reason or "edit", _changes(old, normalized), merge=reason is None)
-        self._write_model(pid, normalized)
-        self._save_meta(pid, self.meta(pid))
+        with self._changing_meta(pid):
+            old = self.model(pid)
+            if old != normalized:
+                if reason or self._snapshot_age(pid) > SNAPSHOT_INTERVAL_S:
+                    self.snapshot(pid, reason or "edits")
+                self.audit(pid, reason or "edit", _changes(old, normalized), merge=reason is None)
+            self._write_model(pid, normalized)
 
     def _write_model(self, pid: str, model: dict[str, Any]) -> None:
         text = yamlio.dump(model)
@@ -217,11 +247,12 @@ class Store:
     def save_ruleset(self, pid: str, rules: RuleSet | None) -> None:
         """Keeps ``rules`` as the project's copy; None goes back to the packaged preset."""
         key = f"{self._project(pid)}/ruleset.yaml"
-        if rules is None:
-            self._delete(key)
-            return
-        text = yamlio.dump(rules.model_dump(mode="json"))
-        self._put(key, text.encode("utf-8"))
+        with self.changing(pid):
+            if rules is None:
+                self._delete(key)
+                return
+            text = yamlio.dump(rules.model_dump(mode="json"))
+            self._put(key, text.encode("utf-8"))
 
     # -- history and audit -----------------------------------------------------------------------
 
@@ -247,18 +278,18 @@ class Store:
         drawing was applied to, with which reading. Without that, the check before issue would
         take a level for up to date by an application that was undone. The drawings themselves,
         their readings and the edits on them stay as they are."""
-        model = self.history_model(pid, hid)
-        then = self._json(f"{self._project(pid)}/history/{hid}.json", None)
-        self.save_model(pid, model, reason=reason)
-        if then is not None:  # none with versions kept before this was
-            meta = self.meta(pid)
-            for entry in meta["drawings"]:
-                was = then["applied"].get(entry["id"], {})  # uploaded since: not applied then
-                for key in _APPLIED:
-                    entry.pop(key, None)
-                entry.update(was)
-            self._save_meta(pid, meta)
-            self.save_evidence(pid, then["evidence"])
+        with self.changing(pid):
+            model = self.history_model(pid, hid)
+            then = self._json(f"{self._project(pid)}/history/{hid}.json", None)
+            self.save_model(pid, model, reason=reason)
+            if then is not None:  # none with versions kept before this was
+                with self._changing_meta(pid) as meta:
+                    for entry in meta["drawings"]:
+                        was = then["applied"].get(entry["id"], {})  # uploaded since: not then
+                        for key in _APPLIED:
+                            entry.pop(key, None)
+                        entry.update(was)
+                self.save_evidence(pid, then["evidence"])
         return model
 
     def history(self, pid: str) -> list[dict[str, Any]]:
@@ -344,11 +375,10 @@ class Store:
         return self.meta(pid).get("ai")
 
     def set_ai_consent(self, pid: str, allowed: bool) -> None:
-        meta = self.meta(pid)
-        meta.pop("ai", None)
-        if allowed:
-            meta["ai"] = {"at": _now(), "by": ACTOR.get()}
-        self._save_meta(pid, meta)
+        with self._changing_meta(pid) as meta:
+            meta.pop("ai", None)
+            if allowed:
+                meta["ai"] = {"at": _now(), "by": ACTOR.get()}
         self.audit(pid, "AI allowed for this project" if allowed else "AI no longer allowed")
 
     def client_data(self, pid: str) -> dict[str, Any] | None:
@@ -357,11 +387,10 @@ class Store:
         return self.meta(pid).get("client_data")
 
     def set_client_data(self, pid: str, holds: bool) -> None:
-        meta = self.meta(pid)
-        meta.pop("client_data", None)
-        if holds:
-            meta["client_data"] = {"at": _now(), "by": ACTOR.get()}
-        self._save_meta(pid, meta)
+        with self._changing_meta(pid) as meta:
+            meta.pop("client_data", None)
+            if holds:
+                meta["client_data"] = {"at": _now(), "by": ACTOR.get()}
         self.audit(
             pid,
             "Project marked as holding client data"
@@ -390,7 +419,7 @@ class Store:
         return self._json(f"{self._project(pid)}/ai/decisions.json", {})
 
     def add_ai_decisions(self, pid: str, decisions: dict[str, dict[str, Any]]) -> None:
-        with _AI_LOCK:
+        with self.changing(pid):
             kept = self.ai_decisions(pid)
             for key, decision in decisions.items():
                 kept[key] = {**decision, "at": _now(), "by": ACTOR.get()}
@@ -398,7 +427,7 @@ class Store:
 
     def log_ai_request(self, pid: str, entry: dict[str, Any]) -> None:
         key = f"{self._project(pid)}/ai/log/{entry['at'][:10]}.json"
-        with _AI_LOCK:
+        with self.changing(pid):
             self._put_json(key, [*self._json(key, []), entry])
 
     def ai_requests(self, pid: str, now: datetime) -> list[dict[str, Any]]:
@@ -445,8 +474,7 @@ class Store:
         cid = str(conversation.get("id"))
         if not _CONVERSATION.fullmatch(cid):
             raise ValueError(f"not a conversation id: {cid!r}")
-        with _AI_LOCK:
-            self._put_json(f"{self._project(pid)}/ai/copilot/{cid}.json", conversation)
+        self._put_json(f"{self._project(pid)}/ai/copilot/{cid}.json", conversation)
 
     # -- consultant memory (``app/memory.py``) -----------------------------------------------------
 
@@ -482,7 +510,7 @@ class Store:
         return self._json(f"{self._project(pid)}/memory/decisions.json", {})
 
     def add_memory_decisions(self, pid: str, decisions: dict[str, dict[str, Any]]) -> None:
-        with _AI_LOCK:
+        with self.changing(pid):
             kept = self.memory_decisions(pid)
             for key, decision in decisions.items():
                 kept[key] = {**decision, "at": _now(), "by": ACTOR.get()}
@@ -490,11 +518,10 @@ class Store:
 
     def set_consultant(self, pid: str, mid: str | None) -> None:
         """The consultant whose memory proposes to this project (None: none)."""
-        meta = self.meta(pid)
-        meta.pop("consultant", None)
-        if mid is not None:
-            meta["consultant"] = {"id": mid, "at": _now(), "by": ACTOR.get()}
-        self._save_meta(pid, meta)
+        with self._changing_meta(pid) as meta:
+            meta.pop("consultant", None)
+            if mid is not None:
+                meta["consultant"] = {"id": mid, "at": _now(), "by": ACTOR.get()}
 
     # -- the check before issue ------------------------------------------------------------------
 
@@ -505,7 +532,7 @@ class Store:
 
     def set_check_seen(self, pid: str, records: dict[str, dict[str, Any] | None]) -> None:
         """Sets findings aside (a record) or brings them back (None)."""
-        with _AI_LOCK:
+        with self.changing(pid):
             kept = self.check_seen(pid)
             for key, record in records.items():
                 if record is None:
@@ -528,7 +555,6 @@ class Store:
     ) -> str:
         """Stores a drawing. ``source`` keeps the original DXF beside the generated PDF;
         ``shares`` names an earlier drawing whose PDF this one uses (another page of it)."""
-        meta = self.meta(pid)
         did = f"d{secrets.token_hex(4)}"
         folder = f"{self._project(pid)}/drawings"
         if shares is None:
@@ -539,8 +565,14 @@ class Store:
         if shares is not None:
             entry["file"] = shares
         entry.update(fields)
-        meta["drawings"].append(entry)
-        self._save_meta(pid, meta)
+        with self._changing_meta(pid) as meta:
+            if shares is not None:
+                # As it is now: since it was read, it may have been deleted or given its own file.
+                owner = next((d for d in meta["drawings"] if d["id"] == shares), None)
+                if owner is None:
+                    raise NotFound(f"drawing {shares}")
+                entry["file"] = owner.get("file", shares)
+            meta["drawings"].append(entry)
         return did
 
     def drawing_entry(self, pid: str, did: str) -> dict[str, Any]:
@@ -550,13 +582,12 @@ class Store:
         raise NotFound(f"drawing {did}")
 
     def update_drawing(self, pid: str, did: str, **fields: Any) -> dict[str, Any]:
-        meta = self.meta(pid)
-        for entry in meta["drawings"]:
-            if entry["id"] == did:
-                entry.update(fields)
-                self._save_meta(pid, meta)
-                return entry
-        raise NotFound(f"drawing {did}")
+        with self._changing_meta(pid) as meta:
+            entry = next((d for d in meta["drawings"] if d["id"] == did), None)
+            if entry is None:
+                raise NotFound(f"drawing {did}")
+            entry.update(fields)
+        return entry
 
     def deleted_drawings(self, pid: str) -> dict[str, dict[str, str]]:
         """Drawings a person deleted: id -> ``title`` (file and page) and ``at`` (the date). The
@@ -566,24 +597,23 @@ class Store:
     def delete_drawing(self, pid: str, did: str, *, title: str | None = None) -> None:
         """``title``: what it is called from now on, where entries of the model were read from it
         (a drawing a person deletes; none for an upload that could not be read)."""
-        meta = self.meta(pid)
-        entry = next((d for d in meta["drawings"] if d["id"] == did), None)
-        if entry is None:
-            raise NotFound(f"drawing {did}")
-        meta["drawings"] = [d for d in meta["drawings"] if d["id"] != did]
-        if title is not None:
-            gone = {"title": title, "at": datetime.now().date().isoformat()}
-            meta.setdefault("drawings_deleted", {})[did] = gone
-        folder = f"{self._project(pid)}/drawings"
-        for suffix in (".json", ".png"):
-            self._delete(f"{folder}/{did}{suffix}")
-        # The file goes when no other page uses it; a page that used it takes it over.
-        if "file" not in entry and not self._hand_over(folder, did, meta):
-            for suffix in (".pdf", ".dxf"):
+        with self._changing_meta(pid) as meta:
+            entry = next((d for d in meta["drawings"] if d["id"] == did), None)
+            if entry is None:
+                raise NotFound(f"drawing {did}")
+            meta["drawings"] = [d for d in meta["drawings"] if d["id"] != did]
+            if title is not None:
+                gone = {"title": title, "at": datetime.now().date().isoformat()}
+                meta.setdefault("drawings_deleted", {})[did] = gone
+            folder = f"{self._project(pid)}/drawings"
+            for suffix in (".json", ".png"):
                 self._delete(f"{folder}/{did}{suffix}")
-        revisions = self._revision_prefix(pid, did)
-        self._objects(revisions + "/").delete_prefix(revisions)
-        self._save_meta(pid, meta)
+            # The file goes when no other page uses it; a page that used it takes it over.
+            if "file" not in entry and not self._hand_over(folder, did, meta):
+                for suffix in (".pdf", ".dxf"):
+                    self._delete(f"{folder}/{did}{suffix}")
+            revisions = self._revision_prefix(pid, did)
+            self._objects(revisions + "/").delete_prefix(revisions)
 
     def _hand_over(self, folder: str, did: str, meta: dict[str, Any]) -> bool:
         """Gives drawing ``did``'s own file to the first other page that uses it; False when no
@@ -622,77 +652,76 @@ class Store:
         stay on the entry; another drawing sharing the old file keeps its copy untouched."""
         if not _DRAWING_RE.fullmatch(did):
             raise NotFound(f"drawing {did}")
-        meta = self.meta(pid)
-        entry = next((d for d in meta["drawings"] if d["id"] == did), None)
-        if entry is None:
-            raise NotFound(f"drawing {did}")
-        folder = f"{self._project(pid)}/drawings"
-        rev_num = max(1, int(entry.get("revision", 1)))
-        rev_dir = self._revision_prefix(pid, did)
-        while self._exists(f"{rev_dir}/r{rev_num}.pdf"):
-            rev_num += 1
+        with self._changing_meta(pid) as meta:
+            entry = next((d for d in meta["drawings"] if d["id"] == did), None)
+            if entry is None:
+                raise NotFound(f"drawing {did}")
+            folder = f"{self._project(pid)}/drawings"
+            rev_num = max(1, int(entry.get("revision", 1)))
+            rev_dir = self._revision_prefix(pid, did)
+            while self._exists(f"{rev_dir}/r{rev_num}.pdf"):
+                rev_num += 1
 
-        old_pdf = self._get(self._drawing_key(pid, did, ".pdf"))
-        if old_pdf is not None:
-            self._put(f"{rev_dir}/r{rev_num}.pdf", old_pdf)
-        old_dxf = self._get(self._drawing_key(pid, did, ".dxf"))
-        if old_dxf is not None:
-            self._put(f"{rev_dir}/r{rev_num}.dxf", old_dxf)
-        old_sha256: str | None = None
-        raw_json = self._get(self._drawing_key(pid, did, ".json"))
-        if raw_json is not None:
-            self._put(f"{rev_dir}/r{rev_num}.json", raw_json)
-            try:
-                old_sha256 = json.loads(raw_json).get("sha256")
-            except ValueError:
-                old_sha256 = None
+            old_pdf = self._get(self._drawing_key(pid, did, ".pdf"))
+            if old_pdf is not None:
+                self._put(f"{rev_dir}/r{rev_num}.pdf", old_pdf)
+            old_dxf = self._get(self._drawing_key(pid, did, ".dxf"))
+            if old_dxf is not None:
+                self._put(f"{rev_dir}/r{rev_num}.dxf", old_dxf)
+            old_sha256: str | None = None
+            raw_json = self._get(self._drawing_key(pid, did, ".json"))
+            if raw_json is not None:
+                self._put(f"{rev_dir}/r{rev_num}.json", raw_json)
+                try:
+                    old_sha256 = json.loads(raw_json).get("sha256")
+                except ValueError:
+                    old_sha256 = None
 
-        # Siblings sharing this drawing's old file keep the old PDF/DXF.
-        if "file" not in entry:
-            self._hand_over(folder, did, meta)
-        else:
-            del entry["file"]
+            # Siblings sharing this drawing's old file keep the old PDF/DXF.
+            if "file" not in entry:
+                self._hand_over(folder, did, meta)
+            else:
+                del entry["file"]
 
-        self._put(f"{folder}/{did}.pdf", data)
-        if source is not None:
-            self._put(f"{folder}/{did}.dxf", source)
-        else:
-            self._delete(f"{folder}/{did}.dxf")
-        self._delete(f"{folder}/{did}.png")
-        self._put(f"{folder}/{did}.json", extraction.model_dump_json(indent=1).encode("utf-8"))
+            self._put(f"{folder}/{did}.pdf", data)
+            if source is not None:
+                self._put(f"{folder}/{did}.dxf", source)
+            else:
+                self._delete(f"{folder}/{did}.dxf")
+            self._delete(f"{folder}/{did}.png")
+            self._put(f"{folder}/{did}.json", extraction.model_dump_json(indent=1).encode("utf-8"))
 
-        archived: dict[str, Any] = {
-            "revision": rev_num,
-            "filename": entry["filename"],
-            "uploaded": entry["uploaded"],
-            "archived_at": _now(),
-            "page": entry.get("page", 0),
-            "title": entry.get("title"),
-            "suggested_level": entry.get("suggested_level"),
-            "spaces": entry.get("spaces"),
-            "walls": entry.get("walls"),
-            "tags": entry.get("tags"),
-            "issues": entry.get("issues"),
-        }
-        if old_sha256:
-            archived["sha256"] = old_sha256
-        if entry.get("format"):
-            archived["format"] = entry["format"]
-        if entry.get("rev_note"):
-            archived["note"] = entry["rev_note"]
+            archived: dict[str, Any] = {
+                "revision": rev_num,
+                "filename": entry["filename"],
+                "uploaded": entry["uploaded"],
+                "archived_at": _now(),
+                "page": entry.get("page", 0),
+                "title": entry.get("title"),
+                "suggested_level": entry.get("suggested_level"),
+                "spaces": entry.get("spaces"),
+                "walls": entry.get("walls"),
+                "tags": entry.get("tags"),
+                "issues": entry.get("issues"),
+            }
+            if old_sha256:
+                archived["sha256"] = old_sha256
+            if entry.get("format"):
+                archived["format"] = entry["format"]
+            if entry.get("rev_note"):
+                archived["note"] = entry["rev_note"]
 
-        for stale in ("format", "dxf", "known_ratio", "converter", "image_format"):
-            entry.pop(stale, None)
-        entry["filename"] = Path(filename).name or "drawing.pdf"
-        entry["uploaded"] = _now()
-        entry["revision"] = rev_num + 1
-        if note:
-            entry["rev_note"] = note
-        else:
-            entry.pop("rev_note", None)
-        entry.setdefault("revisions", []).append(archived)
-        entry.update(updates)
-        self._save_meta(pid, meta)
+            for stale in ("format", "dxf", "known_ratio", "converter", "image_format"):
+                entry.pop(stale, None)
+            entry["filename"] = Path(filename).name or "drawing.pdf"
+            entry["uploaded"] = _now()
+            entry["revision"] = rev_num + 1
+            if note:
+                entry["rev_note"] = note
+            else:
+                entry.pop("rev_note", None)
+            entry.setdefault("revisions", []).append(archived)
+            entry.update(updates)
         return entry
 
     def revision_bytes(self, pid: str, did: str, rev: int, suffix: str = ".pdf") -> bytes:
@@ -787,8 +816,8 @@ class Store:
         return Estimate.model_validate(upgraded)
 
     def save_estimate(self, eid: str, estimate: Estimate) -> None:
-        self._estimate(eid)
-        self._write_estimate(eid, estimate)
+        with self.changing_estimate(eid):
+            self._write_estimate(eid, estimate)
 
     def _write_estimate(self, eid: str, estimate: Estimate) -> None:
         data = estimate.model_dump(mode="json", exclude_none=True)
@@ -979,12 +1008,12 @@ class Store:
             if row["status"] == "needs_upgrade":
                 if row["kind"] == "project":
                     pid = row["id"]
-                    raw = yamlio.load(self.model_bytes(pid))
-                    upgraded, notes = upgrade_model_data(raw)
-                    self.snapshot(pid, f"schema upgrade to {CURRENT_MODEL_SCHEMA}")
-                    self.audit(pid, "schema upgrade", notes)
-                    self._write_model(pid, upgraded)
-                    self._save_meta(pid, self.meta(pid))
+                    with self._changing_meta(pid):
+                        raw = yamlio.load(self.model_bytes(pid))
+                        upgraded, notes = upgrade_model_data(raw)
+                        self.snapshot(pid, f"schema upgrade to {CURRENT_MODEL_SCHEMA}")
+                        self.audit(pid, "schema upgrade", notes)
+                        self._write_model(pid, upgraded)
                     item["status"] = "upgraded"
                     item["notes"] = notes
                 else:

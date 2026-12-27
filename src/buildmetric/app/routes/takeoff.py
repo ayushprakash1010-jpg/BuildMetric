@@ -49,9 +49,11 @@ def register(app: FastAPI, ctx: Context) -> None:
         result = run_takeoff(store, pid)
         wanted = set(body.fingerprints)
         lines = [ln for ln in result.all_lines() if fingerprint(ln) in wanted]
-        review = store.review(pid)
-        done = record(review, lines, verified=body.verified, note=body.note[:200], by=by(request))
-        store.save_review(pid, review)
+        with store.changing(pid):  # another reviewer may be verifying other lines
+            review = store.review(pid)
+            note = body.note[:200]
+            done = record(review, lines, verified=body.verified, note=note, by=by(request))
+            store.save_review(pid, review)
         if done:
             store.audit(pid, "lines verified" if body.verified else "verification removed", done)
         return {"changed": len(done), "verified": len(review["verified"])}

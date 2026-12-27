@@ -127,14 +127,48 @@ def reading_fields(page: int, extraction: DrawingExtraction) -> dict[str, Any]:
     }
 
 
-def read_drawing(store: Store, pid: str, did: str, page: int) -> dict[str, Any]:
-    entry = store.drawing_entry(pid, did)
-    with store.drawing_file(pid, did) as path:
-        extraction = extract_with_entry(path, entry, page)
-    store.save_extraction(pid, did, extraction)
-    store.drop_render(pid, did)
-    entry = store.update_drawing(pid, did, **reading_fields(page, extraction))
-    return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
+#: What a drawing is read with. A reading is kept only while these are as they were when it began.
+_READ_WITH = (
+    "file",
+    "revision",
+    "kind",
+    "profile",
+    "scale",
+    "region",
+    "boundaries",
+    "edits",
+    "ai_rows",
+    "known_ratio",
+)
+#: Times a drawing is read again because it was changed while it was read.
+_READ_AGAIN = 5
+
+
+def read_with(entry: dict[str, Any]) -> dict[str, Any]:
+    """What reading the drawing depends on, as its entry has it."""
+    return {key: entry.get(key) for key in _READ_WITH}
+
+
+def read_drawing(store: Store, pid: str, did: str, page: int | None = None) -> dict[str, Any]:
+    """Reads a stored drawing with everything kept with it, and keeps the reading. ``page``:
+    0-based; None, the page it shows. Reading takes seconds, and nobody waits for it: a drawing
+    changed meanwhile (an edit of someone else) is read again, so that a reading kept is always
+    one of the drawing as it stands."""
+    for _ in range(_READ_AGAIN):
+        entry = store.drawing_entry(pid, did)
+        number = int(entry.get("page", 0)) if page is None else page
+        with store.drawing_file(pid, did) as path:
+            extraction = extract_with_entry(path, entry, number)
+        with store.changing(pid):
+            now = store.drawing_entry(pid, did)
+            moved = page is None and int(now.get("page", 0)) != number
+            if moved or read_with(now) != read_with(entry):
+                continue
+            store.save_extraction(pid, did, extraction)
+            store.drop_render(pid, did)
+            entry = store.update_drawing(pid, did, **reading_fields(number, extraction))
+        return {"entry": entry, "extraction": extraction.model_dump(mode="json")}
+    raise ValueError("it was changed again and again while it was read: read it once more")
 
 
 class NotAgain(ValueError):
@@ -261,6 +295,11 @@ def apply_again(store: Store, pid: str, did: str, level: str) -> Draft:
     level and bars as recorded): its own earlier entries are replaced, values set by hand kept as
     always, and another drawing's stay. ``DraftConflict`` where a person has to decide
     (``needs_asking``)."""
+    with store.changing(pid):
+        return _apply_again(store, pid, did, level)
+
+
+def _apply_again(store: Store, pid: str, did: str, level: str) -> Draft:
     before = applications(store.drawing_entry(pid, did), store.model(pid), owners(store, pid))
     applied: dict[str, Any] = next((a for a in before if a["level"] == level), {})
     if store.extraction(pid, did).kind == "structural" and applied and "bars" not in applied:
@@ -296,6 +335,19 @@ def apply_drawing(
     replaced; those of the project's other drawings stay. Raises ``DraftConflict`` when the level
     has entries read from a drawing already (unless ``replace``: a person was asked),
     ``NotApplicable`` for an elevation."""
+    with store.changing(pid):
+        return _apply(store, pid, did, level, replace, columns_level, bars)
+
+
+def _apply(
+    store: Store,
+    pid: str,
+    did: str,
+    level: str,
+    replace: bool,
+    columns_level: str | None,
+    bars: bool,
+) -> Draft:
     entry = store.drawing_entry(pid, did)
     extraction = store.extraction(pid, did)
     if extraction.kind == "elevation":

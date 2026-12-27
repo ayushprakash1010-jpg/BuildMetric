@@ -248,8 +248,7 @@ def accept(
     put on a drawing (the copilot's say it was asked of it); ``reason`` is the audit line's."""
     out = Accepted()
     drawings = {d["id"]: d for d in store.meta(pid)["drawings"]}
-    model = store.model(pid)
-    in_model: list[Proposal] = []
+    for_model: list[Proposal] = []
     on_drawing: dict[str, list[Proposal]] = {}
     rows_on: dict[str, list[Proposal]] = {}
 
@@ -271,15 +270,21 @@ def accept(
             except (_No, ValueError, RuntimeError) as exc:
                 refuse(p, str(exc))
         else:
-            try:
-                _IN_MODEL[p.kind](model, p)
-                in_model.append(p)
-            except _No as exc:
-                refuse(p, str(exc))
-    if in_model:
-        store.save_model(pid, model, reason=f"AI proposals accepted: {len(in_model)}")
-        out.model_changed = True
-        out.accepted += [p.key for p in in_model]
+            for_model.append(p)
+    if for_model:
+        with store.changing(pid):
+            model = store.model(pid)
+            in_model: list[Proposal] = []
+            for p in for_model:
+                try:
+                    _IN_MODEL[p.kind](model, p)
+                    in_model.append(p)
+                except _No as exc:
+                    refuse(p, str(exc))
+            if in_model:
+                store.save_model(pid, model, reason=f"AI proposals accepted: {len(in_model)}")
+                out.model_changed = True
+                out.accepted += [p.key for p in in_model]
     for did, found in on_drawing.items():
         _edit_drawing(store, pid, did, found, out, refuse, note or _note)
     for did, found in rows_on.items():
@@ -303,14 +308,41 @@ def _edit_drawing(
     note: Callable[[Proposal, str], str],
 ) -> None:
     """The names and tags as edits of the drawing, which is then read once."""
+    with store.changing(pid):
+        added = _add_edits(store, pid, did, proposals, refuse, note)
+    if not added:
+        return
+    try:
+        read_drawing(store, pid, did)
+    except (ValueError, RuntimeError) as exc:
+        with store.changing(pid):  # what others added meanwhile stays
+            edits = store.drawing_entry(pid, did).get("edits") or []
+            kept = [e for e in edits if e not in added.values()]
+            store.update_drawing(pid, did, edits=kept)
+        for p in proposals:
+            if p.key in added:
+                refuse(p, f"the drawing could not be read with it: {exc}")
+        return
+    out.drawings.append(did)
+    out.accepted += list(added)
+
+
+def _add_edits(
+    store: Store,
+    pid: str,
+    did: str,
+    proposals: list[Proposal],
+    refuse: Any,
+    note: Callable[[Proposal, str], str],
+) -> dict[str, dict[str, Any]]:
+    """Keeps an edit with the drawing for each proposal that still fits it: key -> the edit."""
     entry = store.drawing_entry(pid, did)
     before = list(entry.get("edits") or [])
     reading = store.extraction(pid, did)
     geometry, structure = reading.geometry, reading.structure
     numbers = [int(e["id"][1:]) for e in before if str(e.get("id", ""))[1:].isdigit()]
     last = max(numbers, default=0)
-    added: list[dict[str, Any]] = []
-    applied: list[str] = []
+    added: dict[str, dict[str, Any]] = {}
     for p in proposals:
         value = p.value or {}
         x, y = value["at"]
@@ -343,21 +375,10 @@ def _edit_drawing(
             edit = TagOpening(at=[(x, y)], tag=value["tag"], review_note=note(p, "tag"))
         last += 1
         edit.id = f"E{last}"
-        added.append(edit.model_dump(mode="json"))
-        applied.append(p.key)
-    if not added:
-        return
-    store.update_drawing(pid, did, edits=[*before, *added])
-    try:
-        read_drawing(store, pid, did, entry.get("page", 0))
-    except (ValueError, RuntimeError) as exc:
-        store.update_drawing(pid, did, edits=before)
-        for p in proposals:
-            if p.key in applied:
-                refuse(p, f"the drawing could not be read with it: {exc}")
-        return
-    out.drawings.append(did)
-    out.accepted += applied
+        added[p.key] = edit.model_dump(mode="json")
+    if added:
+        store.update_drawing(pid, did, edits=[*before, *added.values()])
+    return added
 
 
 def _note(p: Proposal, what: str) -> str:
@@ -373,10 +394,34 @@ def _add_rows(
 ) -> None:
     """Schedule rows kept with the drawing (one for each schedule, mark and floors), which is
     then read once with them."""
-    entry = store.drawing_entry(pid, did)
-    before = list(entry.get("ai_rows") or [])
-    kept = list(before)
     applied: list[Proposal] = []
+    with store.changing(pid):
+        entry = store.drawing_entry(pid, did)
+        before = list(entry.get("ai_rows") or [])
+        kept = _with_rows(before, proposals, applied, refuse)
+        if not applied:
+            return
+        store.update_drawing(pid, did, ai_rows=kept)
+    try:
+        read_drawing(store, pid, did)
+    except (ValueError, RuntimeError) as exc:
+        with store.changing(pid):  # what others added meanwhile stays
+            now = store.drawing_entry(pid, did).get("ai_rows") or []
+            back = before if now == kept else [r for r in now if r in before or r not in kept]
+            store.update_drawing(pid, did, ai_rows=back)
+        for p in applied:
+            refuse(p, f"the drawing could not be read with it: {exc}")
+        return
+    out.drawings.append(did)
+    out.accepted += [p.key for p in applied]
+    out.hints += _hints(store.model(pid), applied, entry)
+
+
+def _with_rows(
+    before: list[dict[str, Any]], proposals: list[Proposal], applied: list[Proposal], refuse: Any
+) -> list[dict[str, Any]]:
+    """The rows kept with a drawing once the proposals' are (``applied``: those that can be)."""
+    kept = list(before)
     for p in proposals:
         value = dict(p.value or {})
         what = f"{value.get('schedule')} schedule row {value.get('tag')}"
@@ -392,19 +437,7 @@ def _add_rows(
             continue
         kept.append(row.model_dump(mode="json"))
         applied.append(p)
-    if not applied:
-        return
-    store.update_drawing(pid, did, ai_rows=kept)
-    try:
-        read_drawing(store, pid, did, entry.get("page", 0))
-    except (ValueError, RuntimeError) as exc:
-        store.update_drawing(pid, did, ai_rows=before)
-        for p in applied:
-            refuse(p, f"the drawing could not be read with it: {exc}")
-        return
-    out.drawings.append(did)
-    out.accepted += [p.key for p in applied]
-    out.hints += _hints(store.model(pid), applied, entry)
+    return kept
 
 
 def _hints(model: dict[str, Any], rows: list[Proposal], entry: dict[str, Any]) -> list[str]:
@@ -432,10 +465,13 @@ def _add_sheet(store: Store, pid: str, p: Proposal) -> str:
     value = p.value or {}
     entry = store.drawing_entry(pid, str(p.drawing))
     owner = entry.get("file", entry["id"])
-    for d in store.meta(pid)["drawings"]:
-        if d.get("file", d["id"]) == owner and d.get("page") == value["page"]:
-            raise _No("that page is in the project already")
-    did = store.add_drawing(pid, entry["filename"], b"", shares=owner, kind=value["kind"])
+    with store.changing(pid):
+        for d in store.meta(pid)["drawings"]:
+            if d.get("file", d["id"]) == owner and d.get("page") == value["page"]:
+                raise _No("that page is in the project already")
+        did = store.add_drawing(
+            pid, entry["filename"], b"", shares=owner, kind=value["kind"], page=value["page"]
+        )
     try:
         read_drawing(store, pid, did, value["page"])
     except (ValueError, RuntimeError) as exc:

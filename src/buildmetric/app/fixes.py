@@ -62,20 +62,21 @@ def apply_fix(store: Store, pid: str, finding: Finding, fix: Fix) -> str:
         return f"Applied to {fix.value}."
     if fix.action == "open_ruleset":
         raise FixRefused("the rule set is confirmed by a person, on the Project tab")
-    model = copy.deepcopy(store.model(pid))
-    if fix.action == "take_schedule_size":
-        done = _schedule_size(store, pid, model, finding, fix)
-    elif fix.action == "switch_calculator":
-        done = _switch(model, finding, fix)
-    elif fix.action == "set_sill_finish":
-        done = _sill(model, finding, fix)
-    else:  # pragma: no cover - Fix.action is a Literal
-        raise FixRefused(f"unknown fix {fix.action}")
-    store.save_model(pid, model, reason=f"Check tab: {done}")
-    if fix.action == "take_schedule_size":
-        # Its values are that drawing's now: the Trace names it.
-        found = {"drawing": finding.drawing, "page": finding.page or 0, "boxes": finding.boxes}
-        store.save_evidence(pid, {**store.evidence(pid), str(fix.value): found})
+    with store.changing(pid):
+        model = copy.deepcopy(store.model(pid))
+        if fix.action == "take_schedule_size":
+            done = _schedule_size(store, pid, model, finding, fix)
+        elif fix.action == "switch_calculator":
+            done = _switch(model, finding, fix)
+        elif fix.action == "set_sill_finish":
+            done = _sill(model, finding, fix)
+        else:  # pragma: no cover - Fix.action is a Literal
+            raise FixRefused(f"unknown fix {fix.action}")
+        store.save_model(pid, model, reason=f"Check tab: {done}")
+        if fix.action == "take_schedule_size":
+            # Its values are that drawing's now: the Trace names it.
+            found = {"drawing": finding.drawing, "page": finding.page or 0, "boxes": finding.boxes}
+            store.save_evidence(pid, {**store.evidence(pid), str(fix.value): found})
     return done
 
 

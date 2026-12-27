@@ -11,7 +11,13 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import Response
 
 from buildmetric.app.auth import need
-from buildmetric.app.reading import applications, extract_with_entry, owners, reading_fields
+from buildmetric.app.reading import (
+    applications,
+    extract_with_entry,
+    owners,
+    read_with,
+    reading_fields,
+)
 from buildmetric.app.routes.common import download
 from buildmetric.app.routes.context import Context
 from buildmetric.app.routes.drawings import MIN_REGION_PT, describe_scale, looks_like_dxf
@@ -182,16 +188,24 @@ def register(app: FastAPI, ctx: Context) -> None:
             updates["boundaries"] = []
         elif region is not None:
             updates["region"] = region
-        updated = store.revise_drawing(
-            pid,
-            did,
-            filename,
-            pdf_bytes,
-            source=source_bytes,
-            extraction=extraction,
-            updates=updates,
-            note=(note.strip()[:300] if note and note.strip() else None),
-        )
+        with store.changing(pid):
+            now = store.drawing_entry(pid, did)
+            if read_with(now) != read_with(entry) or now.get("page") != entry.get("page"):
+                raise HTTPException(
+                    409,
+                    "The drawing was changed while the new file was read (an edit, its scale, its "
+                    "page or another revision). Nothing was replaced: upload the file again.",
+                )
+            updated = store.revise_drawing(
+                pid,
+                did,
+                filename,
+                pdf_bytes,
+                source=source_bytes,
+                extraction=extraction,
+                updates=updates,
+                note=(note.strip()[:300] if note and note.strip() else None),
+            )
         results = extraction.edit_results
         lost = [r.model_dump(mode="json") for r in results if r.found < r.of]
         profile = entry.get("profile") or {}

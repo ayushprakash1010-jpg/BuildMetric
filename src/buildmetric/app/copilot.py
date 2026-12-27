@@ -1321,46 +1321,47 @@ def apply_changes(store: Store, pid: str, changes: list[ai.Change], question: st
     """Applies the changes a person chose, each only if its entry is as it was when proposed (a
     change over a filter: only if every entry it changes is, and the filter selects the same)."""
     out = Applied()
-    model = store.model(pid)
-    done: list[ai.Change] = []
-    for c in changes:
-        if c.op == "set_where" and c.collection is not None and c.field is not None:
-            why = _apply_where(model, c, question)
-            if why is None:
-                done.append(c)
-            else:
-                out.refused[c.key] = why
-            continue
-        if c.op != "set" or c.collection is None or c.field is None:
-            continue
-        key = _KEYS[c.collection]
-        entries = model.get(c.collection) or []
-        at = next(
-            (
-                i
-                for i, e in enumerate(entries)
-                if isinstance(e, dict) and str(e.get(key)) == c.target
-            ),
-            None,
-        )
-        if at is None:
-            out.refused[c.key] = f"{c.target} is no longer in the model"
-            continue
-        now = _value_now(entries[at], c.field)
-        if now != c.before:
-            out.refused[c.key] = (
-                f"it is {_say(now, c.field)} now, not {_say(c.before, c.field)}: ask again"
+    with store.changing(pid):
+        model = store.model(pid)
+        done: list[ai.Change] = []
+        for c in changes:
+            if c.op == "set_where" and c.collection is not None and c.field is not None:
+                why = _apply_where(model, c, question)
+                if why is None:
+                    done.append(c)
+                else:
+                    out.refused[c.key] = why
+                continue
+            if c.op != "set" or c.collection is None or c.field is None:
+                continue
+            key = _KEYS[c.collection]
+            entries = model.get(c.collection) or []
+            at = next(
+                (
+                    i
+                    for i, e in enumerate(entries)
+                    if isinstance(e, dict) and str(e.get(key)) == c.target
+                ),
+                None,
             )
-            continue
-        changed = _with(entries[at], c.field, c.value)
-        notes.add(changed, _note(c, question))
-        entries[at] = changed
-        done.append(c)
-    if done:
-        entries = sum(len(c.entries) if c.op == "set_where" else 1 for c in done)
-        store.save_model(pid, model, reason=f"Copilot changes applied: {entries}")
-        out.model_changed = True
-        out.applied += [c.key for c in done]
+            if at is None:
+                out.refused[c.key] = f"{c.target} is no longer in the model"
+                continue
+            now = _value_now(entries[at], c.field)
+            if now != c.before:
+                out.refused[c.key] = (
+                    f"it is {_say(now, c.field)} now, not {_say(c.before, c.field)}: ask again"
+                )
+                continue
+            changed = _with(entries[at], c.field, c.value)
+            notes.add(changed, _note(c, question))
+            entries[at] = changed
+            done.append(c)
+        if done:
+            entries = sum(len(c.entries) if c.op == "set_where" else 1 for c in done)
+            store.save_model(pid, model, reason=f"Copilot changes applied: {entries}")
+            out.model_changed = True
+            out.applied += [c.key for c in done]
     by_proposal = {
         _proposal(c).keyed().key: c for c in changes if c.op in ("name_space", "tag_opening")
     }

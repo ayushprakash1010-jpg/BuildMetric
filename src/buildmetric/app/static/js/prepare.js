@@ -64,6 +64,7 @@ export async function viewPrepare() {
   let shown = "";
   let shownWork = "";
   const pendingApply = new Set();
+  let accepting = 0;
 
   const act = async (method, path, body) => {
     try {
@@ -105,7 +106,20 @@ export async function viewPrepare() {
   // applyAgain: each drawing the accepted names and tags went onto is applied again to the level it
   // is applied to (its own earlier entries replaced, never another drawing's); one the server
   // leaves to a person (409) goes to the inline row below.
+  // Until its answer is in the notice, the row there is of the answer before it and is about to be
+  // replaced: it cannot be pressed, or what it says of an apply would be lost with it.
   const decide = async (proposals, accept, applyAgain = false) => {
+    if (accept) accepting += 1;
+    notice.inert = accepting > 0;
+    try {
+      await decideNow(proposals, accept, applyAgain);
+    } finally {
+      if (accept) accepting -= 1;
+      notice.inert = accepting > 0;
+    }
+  };
+
+  const decideNow = async (proposals, accept, applyAgain) => {
     const r = await act("POST", "/ai/decide", { keys: proposals.map((p) => p.key), accept });
     if (!r || !accept) return;
     const d = r.done;

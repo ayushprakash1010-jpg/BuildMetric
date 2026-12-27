@@ -3045,6 +3045,106 @@ def test_prepare_inline_apply_finishes_guide_and_check_ask_copilot_journey(
         gen.close()
 
 
+def test_prepare_apply_row_is_kept_until_it_is_drawn_again(
+    tmp_path_factory, tmp_path, browser, monkeypatch
+):
+    """After proposals are accepted the project is read again, and only then is the row to apply
+    the drawing drawn again. On a slow server the old row could be pressed meanwhile: the drawing
+    was applied, and "Applied to GF" was written into the row about to be replaced."""
+    from tests.ai_fakes import FakeClient, plan_answer, synthetic_plan
+
+    app = create_app(tmp_path_factory.mktemp("prepare-slow"))
+    gen = _serving(app)
+    base = next(gen)
+    app.state.ai_model = FakeClient(
+        plan=plan_answer(
+            [("Z1", "TOILET"), ("Z2", "PANTRY")],
+            [("Q1", "door", "D3"), ("Q2", "window", "W1")],
+        ),
+        boq_mapping={
+            "items": [
+                {
+                    "code": "1",
+                    "calculator": "flooring",
+                    "finish": "tile",
+                    "confidence": 0.95,
+                    "reason": "Floor tile",
+                }
+            ]
+        },
+    )
+    page, errors = _watched_page(browser)
+    page.add_init_script(
+        """window.slow = false;
+        window.refuse = false;
+        window.applied = 0;
+        const send = window.fetch;
+        window.fetch = async (url, options) => {
+          const path = new URL(url, location.href).pathname;
+          if (path.endsWith("/apply")) window.applied += 1;
+          if (window.refuse && path.endsWith("/ai/decide")) {
+            window.refuse = false;
+            return new Response('{"detail": "Not now."}', { status: 503 });
+          }
+          if (window.slow && /^\\/api\\/projects\\/[^/]+$/.test(path)) {
+            await new Promise((done) => setTimeout(done, 1500));  // a server far away
+          }
+          return send(url, options);
+        };"""
+    )
+    row = page.locator(".apply-inline")
+    apply = row.get_by_role("button", name="Apply to level")
+    accept = page.get_by_role("button", name='Accept all 2 "checked"')
+    try:
+        page.goto(base + "/")
+        page.locator("input[placeholder^='e.g.']").fill("Slow prepare")
+        page.get_by_role("button", name="Create").click()
+        plan = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
+        page.locator("input[type=file]").first.set_input_files(str(plan))
+        page.get_by_role("button", name="Upload and read").click()
+        page.get_by_text("Use in the model").wait_for(timeout=60000)
+        pid = page.url.split("/p/")[1].split("/")[0]
+        model = _api(base, f"/api/projects/{pid}")["model"]
+        model["levels"] = [{"id": "GF", "name": "Ground Floor", "plaster_height_mm": 3000}]
+        model["boq_items"] = [
+            {"code": "1", "unit": "Sqm", "description": "Vitrified tile flooring"}
+        ]
+        _send(base, f"/api/projects/{pid}/model", "PUT", model)
+        page.reload()
+
+        open_tab(page, "prepare")
+        page.get_by_role("button", name="Allow AI for this project").click()
+        page.get_by_role("button", name="Prepare project").click()
+        page.get_by_role("button", name='Accept all 3 "read once"').click(timeout=60000)
+        answer(page)
+        apply.wait_for(timeout=30000)
+
+        # Accepting refused: the row is as it was, and can be pressed.
+        page.evaluate("window.refuse = true")
+        accept.click(timeout=10000)
+        answer(page)
+        page.locator("#toasts").get_by_text("Not now.").wait_for(timeout=30000)
+        apply.click(trial=True, timeout=5000)
+        assert len(errors) == 1 and "Not now." in errors.pop()
+
+        # Accepted, the project read again slowly: a press counts on the new row only, and says so.
+        page.evaluate("window.slow = true")
+        accept.click()
+        answer(page)
+        page.get_by_text("Every proposal is decided.").wait_for(timeout=30000)
+        apply.click()
+        row.get_by_text("Applied to GF").wait_for(timeout=15000)
+        page.wait_for_timeout(2000)  # longer than the reading that used to replace the row
+        assert row.get_by_text("Applied to GF").is_visible()
+        assert page.evaluate("window.applied") == 1
+        rooms = _api(base, f"/api/projects/{pid}")["model"]["rooms"]
+        assert {"TOILET", "PANTRY"} <= {r["name"] for r in rooms}
+        assert errors == []
+    finally:
+        page.close()
+        gen.close()
+
+
 def _office_model(**extra):
     """One office, 3600 x 3200 at a 3000 plaster height: floored (item 1) and plastered (item
     2). Synthetic."""

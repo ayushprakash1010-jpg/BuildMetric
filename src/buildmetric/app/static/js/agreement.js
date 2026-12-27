@@ -270,8 +270,8 @@ export async function viewExtraItems() {
           h("td", {}, unitSelect(row)),
           h("td", { class: "num" }, figureInput(row, "rate", { required: true, title: "Rupees per unit; without a rate the amount is missing, never 0" })),
           h("td", {}, textInput(row, "rate_source", { required: true, width: 180, long: true, title: "Where the rate comes from: a schedule of rates' item or a rate analysis" })),
-          h("td", {}, textInput(row, "reference", { title: "The agreement item it is an extra to, or the order that sanctioned it" })),
-          h("td", {}, textInput(row, "approval", { title: "The approval of the extra item (an order's number and date)" })),
+          h("td", {}, textInput(row, "reference", { width: 110, long: true, title: "The agreement item it is an extra to, or the order that sanctioned it" })),
+          h("td", {}, textInput(row, "approval", { width: 110, long: true, title: "The approval of the extra item (an order's number and date)" })),
           h("td", {}, textInput(row, "remark")),
           listButtons(rows, i, draw, `extra item ${row.code}`),
         );

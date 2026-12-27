@@ -4161,18 +4161,20 @@ def test_enter_in_the_last_row_is_one_change(server, browser):
 
 
 # What of the edit tables on the page does not fit: each table's name, whether it scrolls sideways,
-# and the texts cut off in its cells (a closed list: its choice).
+# and the texts cut off in its cells (a closed list: its choice): those of the fields narrower than
+# the browser itself makes a field for its text, whatever it puts beside it.
 _TABLES = """() => {
-  const pen = document.createElement('canvas').getContext('2d');
+  const natural = (el) => {
+    const style = el.style.cssText;
+    el.style.cssText = 'field-sizing: content; width: auto; min-width: 0';
+    const width = el.getBoundingClientRect().width;
+    el.style.cssText = style;
+    return width;
+  };
   return [...document.querySelectorAll('table.edit')].filter((t) => t.offsetParent).map((t) => {
-    const cut = [...t.querySelectorAll('input:not([type=checkbox]), select')].filter((el) => {
-      const css = getComputedStyle(el);
-      pen.font = css.font;
-      const text = el.matches('select') ? el.selectedOptions[0]?.textContent ?? '' : el.value;
-      const arrow = el.matches('select') ? 18 : 0;
-      const room = el.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight);
-      return pen.measureText(text).width > room - arrow + 1;
-    }).map((el) => el.value);
+    const cut = [...t.querySelectorAll('input:not([type=checkbox]), select')]
+      .filter((el) => (el.value || el.matches('select')) && natural(el) > el.offsetWidth + 1)
+      .map((el) => el.value);
     return {
       name: t.closest('section.panel').querySelector('h2, h3').textContent,
       scrolls: t.scrollWidth > t.closest('.table-wrap').clientWidth + 1,
@@ -4180,6 +4182,26 @@ _TABLES = """() => {
     };
   });
 }"""
+
+
+def _unreadable(page) -> list:
+    """The edit tables on the page that do not fit, in the font of this computer and in a wide one:
+    the app takes the system's font, and that of a Linux desktop (DejaVu Sans, of which Verdana is
+    the like on Windows and macOS) is wider than Segoe UI. Units are tried at their longest."""
+    page.evaluate(
+        """() => document.querySelectorAll('table.edit select').forEach((s) => {
+          const longest = [...s.options].findIndex((o) => o.textContent === 'Quintal');
+          if (longest >= 0) s.selectedIndex = longest;
+        })"""
+    )
+    bad = []
+    for font in ("", "Verdana, 'DejaVu Sans'"):
+        page.evaluate("(font) => { document.body.style.fontFamily = font; }", font)
+        found = page.evaluate(_TABLES)
+        assert found
+        bad += [(font, t) for t in found if t["scrolls"] or t["cut"]]
+    page.evaluate("document.body.style.fontFamily = ''")
+    return bad
 
 
 @pytest.mark.parametrize("width", [1280, 1440])
@@ -4206,8 +4228,8 @@ def test_the_dense_tables_are_readable_on_a_laptop(server, browser, width):
             for tab in tabs:
                 open_tab(page, tab)
                 page.locator("table.edit tbody [data-col]").first.wait_for(timeout=30000)
-                found = page.evaluate(_TABLES)
-                assert found and not [t for t in found if t["scrolls"] or t["cut"]], (tab, found)
+                bad = _unreadable(page)
+                assert not bad, (tab, bad)
         assert errors == []
     finally:
         page.close()
@@ -4436,7 +4458,8 @@ def test_rows_are_pasted_from_excel(server, browser):
 @pytest.mark.parametrize("width", [1280, 1440])
 def test_the_abstract_of_cost_shows_its_totals(server, browser, width):
     """The grand totals come first, no item is cut off in a box of its own, and the total stays
-    in view while the items go past; the agreement's own table cuts no description off."""
+    in view while the items go past; the agreement's own table and that of the extra items cut
+    nothing off."""
     eid = _send(server, "/api/samples/estimate", "POST", {})["meta"]["id"]
     page, errors = _watched_page(browser)
     page.set_viewport_size({"width": width, "height": 800})
@@ -4468,13 +4491,18 @@ def test_the_abstract_of_cost_shows_its_totals(server, browser, width):
 
         page.goto(f"{server}/#/e/{eid}/agreement")
         page.locator("table.agreement tbody tr").first.wait_for(timeout=30000)
-        found = page.evaluate(_TABLES)
-        assert found and not [t for t in found if t["scrolls"] or t["cut"]], found
+        bad = _unreadable(page)
+        assert not bad, bad
         codes = page.locator("table.agreement tr[data-code] [data-col=code]")
         codes.first.click()
         page.keyboard.press("Enter")
         here = "() => document.activeElement.dataset.col + ' ' + document.activeElement.value"
         assert page.evaluate(here) == f"code {codes.nth(1).input_value()}"
+
+        page.goto(f"{server}/#/e/{eid}/extra")
+        page.locator("table.edit [data-col=approval]").first.wait_for(timeout=30000)
+        bad = _unreadable(page)
+        assert not bad, bad
         assert errors == []
     finally:
         page.close()

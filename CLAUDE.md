@@ -650,7 +650,8 @@ Built:
     is drawn again alone, never while a person types in it; `moveByKey` (Enter, Shift+Enter, up and
     down); options `[value, label, short]` show the short form when closed; `type: "long"` is a text
     of several lines. Every column needs a `width`: `test_the_dense_tables_are_readable_on_a_laptop`
-    fails on a table that scrolls sideways or cuts a text off at 1280 or 1440 px. Calculators are
+    fails on a table that scrolls sideways or cuts a text off at 1280 or 1440 px, in this
+    computer's font or in a wide one (Linux: DejaVu Sans). Calculators are
     chosen by name (`CALCULATOR_GROUPS`; `tests/test_frontend_tables.py` checks them against the
     model). A new row's id is `freeId`, never the count. Tests address a cell by `[data-col=key]`;
   - rows pasted from a spreadsheet (`opts.paste` of `editTable`: BOQ items, typed lines of items and

@@ -64,7 +64,7 @@ export async function viewRooms() {
       ROOM_CALCULATORS.map((c) => datalist(`fin-${c}`, finishKeys(c))),
       editTable(m.rooms, [
         evidenceButton((r) => r.id),
-        { label: "Id", key: "id", required: true, width: 182 },
+        { label: "Id", key: "id", required: true, width: 200 },
         { label: "Level", key: "level", type: "select", options: levelOptions, required: true, width: 58 },
         { label: "Name", key: "name", required: true, width: 92 },
         { label: "L (mm)", key: "length_mm", type: "int", required: true, num: true, width: 58 },

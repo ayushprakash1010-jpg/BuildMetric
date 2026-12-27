@@ -21,7 +21,7 @@ export async function viewOpenings() {
     label: `Room ${i + 1}`,
     type: "select",
     options: roomsOn,
-    width: 186,
+    width: 204,
     get: (op) => op.spaces?.[i] ?? null,
     set: (op, v) => {
       const spaces = [op.spaces?.[0] ?? null, op.spaces?.[1] ?? null];

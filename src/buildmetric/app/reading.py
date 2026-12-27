@@ -307,6 +307,10 @@ def _apply_again(store: Store, pid: str, did: str, level: str) -> Draft:
             "how this structural drawing was applied is not recorded: apply it on the Drawings tab"
         )
     columns = applied.get("columns_level")
+    if columns is None and applied and _has_columns(store, pid, did, level):
+        # Left to the drawing, and they went there. With columns on other levels by now, those of
+        # a framing plan would be taken for the storey below's, and left as they were.
+        columns = level
     levels = {level, *([columns] if columns else [])}
     return apply_drawing(
         store,
@@ -316,6 +320,14 @@ def _apply_again(store: Store, pid: str, did: str, level: str) -> Draft:
         replace=not needs_asking(store, pid, did, levels),
         columns_level=columns,
         bars=applied.get("bars", True),
+    )
+
+
+def _has_columns(store: Store, pid: str, did: str, level: str) -> bool:
+    owner = owners(store, pid)
+    return any(
+        isinstance(c, dict) and c.get("level") == level and owner.get(str(c.get("id"))) == did
+        for c in store.model(pid).get("columns") or []
     )
 
 

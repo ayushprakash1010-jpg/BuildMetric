@@ -257,6 +257,27 @@ def test_a_structural_plan_is_applied_again_to_each_level_as_it_was(tmp_path):
     assert of(p.check(), STALE) == []
 
 
+def test_the_columns_a_framing_plan_gave_its_own_level_are_applied_again(tmp_path):
+    """Applied to the ground floor with the columns' level left to the drawing: they went there.
+    With a column typed on another level since, the plan was taken for the one of the floor above
+    when it was applied again, and its columns stayed as they were, unsaid."""
+    p = Project(tmp_path)
+    did = p.upload(drawing_builder.build_framing_plan(tmp_path / "gf.pdf"))
+    p.client.post(p.url(f"/drawings/{did}/read"), json={"kind": "structural"})
+    assert _apply(p, did, "GF").status_code == 200
+    model = p.model()
+    (columns,) = [c for c in model["columns"] if c["level"] == "GF"]
+    columns["count"] = columns["as_read"]["count"] = 5  # as an earlier reading had it
+    model["levels"].append({"id": "FF", "name": "First floor"})
+    model["columns"].append({"id": "typed", "level": "FF", "type": "C1", "count": 4})
+    p.put(model)
+    entry = p.store.drawing_entry(p.pid, did)
+    p.store.update_drawing(p.pid, did, applied={**entry["applied"], "reading": "old"})
+    (finding,) = of(p.check(), STALE)
+    assert _fix(p, finding).status_code == 200
+    assert {c["id"]: c["count"] for c in p.model()["columns"]} == {columns["id"]: 6, "typed": 4}
+
+
 # -- a schedule that says another size -----------------------------------------------------------
 
 

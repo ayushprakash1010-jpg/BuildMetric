@@ -1,4 +1,4 @@
-// Project settings and the rule set; the levels and their heights.
+// Project settings and the rule set.
 
 import { allowed, api, projectUrl } from "./api.js";
 import { field, fmt, h, panel, setChildren, table } from "./dom.js";
@@ -6,7 +6,6 @@ import { render } from "./layout.js";
 import { ask, toastError } from "./messages.js";
 import { changed, modelChanged, saveFirst, takeModel } from "./saving.js";
 import { state } from "./state.js";
-import { editTable, freeId, noteCol } from "./tables.js";
 
 export function viewProject() {
   const m = state.model;
@@ -48,29 +47,6 @@ export function viewProject() {
       h("div", { class: "row" }, h("a", { class: "button", href: projectUrl("/model.yaml") }, "Download model.yaml"), field("Replace from file", upload)),
     ),
   ];
-}
-
-export function viewLevels() {
-  const m = state.model;
-  m.levels = m.levels || [];
-  return panel(
-    "Levels",
-    h("p", { class: "hint" }, "Each floor (and the foundation) of the building, with the heights everything on it is measured by unless its own row says otherwise. Every room, wall, opening and column belongs to one level: applying a drawing adds its level here, without the heights a plan does not show."),
-    editTable(m.levels, [
-      { label: "Id", key: "id", required: true, width: 70 },
-      { label: "Name", key: "name", required: true, width: 160 },
-      { label: "Plaster height (mm)", key: "plaster_height_mm", type: "int", num: true, help: "Of the walls plastered and painted inside: floor to slab soffit" },
-      { label: "Brick height (mm)", key: "brick_height_mm", type: "int", num: true, help: "Of the brickwork: floor to beam bottom" },
-      { label: "External height (mm)", key: "external_height_mm", type: "int", num: true, dropEmpty: true, help: "Of the outside faces: floor to floor; for the top level, to the top of the parapet" },
-      { label: "Storey height (mm)", key: "storey_height_mm", type: "int", num: true, dropEmpty: true, help: "Of the columns: floor to floor (a column's own height overrides it)" },
-      noteCol,
-    ], { newRow: () => ({ id: freeId("L", m.levels), name: null, plaster_height_mm: null, brick_height_mm: null }), addLabel: "Add level", focus: (l) => l.id, empty: "No level yet: add one for each floor (for example GF, Ground floor), or apply a floor plan to a level on the Drawings tab." }),
-    h("ul", { class: "hint heights" },
-      h("li", {}, h("strong", {}, "Plaster height"), ": the walls plastered and painted inside, floor to slab soffit. A room can have its own."),
-      h("li", {}, h("strong", {}, "Brick height"), ": the brickwork, floor to beam bottom. A wall can have its own."),
-      h("li", {}, h("strong", {}, "External height"), ": the outside faces, floor to floor; for the top level, to the top of the parapet. A face can have its own."),
-      h("li", {}, h("strong", {}, "Storey height"), ": the columns, floor to floor. A column can have its own.")),
-  );
 }
 
 function rulesetPanel() {

@@ -22,7 +22,8 @@ const nameOf = (c) => c.key || c.label;
  *  uses the field) is not a column: it is one of the row's further fields, opened below the row
  *  by its last button. What is set there is said beside the button, so nothing set is hidden, and
  *  a field still needed opens them. With ``opts.paste`` ({ what, newRow, doubt }: see paste.js)
- *  rows copied from a spreadsheet can be added too. */
+ *  rows copied from a spreadsheet can be added too. ``opts.beforeRemove(row)``: whether the row
+ *  can be taken out by itself (false: it was not, or everything about it is done already). */
 export function editTable(list, cols, opts = {}) {
   const more = cols.some((c) => c.detail);
   // The source of a row with further fields is said with them: one narrow column less.
@@ -123,7 +124,8 @@ export function editTable(list, cols, opts = {}) {
     if (more) now.tr.querySelector(".more-said").replaceWith(said(row));
     else now.tr.querySelector(".source")?.replaceWith(source(row));
   };
-  const remove = (row) => {
+  const remove = async (row) => {
+    if (opts.beforeRemove && !(await opts.beforeRemove(row))) return;
     const at = list.indexOf(row);
     list.splice(at, 1);
     draw();

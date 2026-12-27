@@ -38,6 +38,23 @@ export const stageOf = (tab) => Object.keys(STAGES).find((stage) => STAGES[stage
 export const ESTIMATE_TABS = ["blocks", "readiness", "agreement", "extra", "charges", "progress", "deviation", "materials", "abstract", "changes"];
 export const ESTIMATE_TAB_LABELS = { blocks: "Blocks", readiness: "Readiness", agreement: "Agreement", extra: "Extra items", charges: "Charges", progress: "Progress", deviation: "Deviation", materials: "Materials", abstract: "Abstract", changes: "Changes" };
 
+// The lists whose entries stand on a level, and what one of them, and several, are called (the same
+// as model/floors.py).
+export const ON_LEVEL = {
+  rooms: ["room", "rooms"],
+  openings: ["opening", "openings"],
+  walls: ["wall", "walls"],
+  external_faces: ["outside face", "outside faces"],
+  beams: ["ceiling beam", "ceiling beams"],
+  footings: ["footing", "footings"],
+  columns: ["column", "columns"],
+  frame_beams: ["beam", "beams"],
+  slabs: ["slab", "slabs"],
+  staircases: ["staircase", "staircases"],
+  extra_height_areas: ["extra-height area", "extra-height areas"],
+  bar_groups: ["bar group", "bar groups"],
+};
+
 // How a line's quantity follows from its dimensions, for every form but Nos x L x B x H.
 export const LINE_FORMS = {
   perimeter: "Nos × 2(L+B) × H",

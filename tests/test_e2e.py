@@ -3833,6 +3833,95 @@ def test_a_first_project_is_led_to_its_levels_and_heights(server, browser):
         page.close()
 
 
+def test_a_level_renamed_or_deleted_in_its_row_never_leaves_its_floor_behind(server, browser):
+    """Typing another id in the levels table used to leave the floor's 29 entries on a level that
+    was not there any more. Now what goes along is said first; nothing changes until it is
+    answered, an id that cannot be goes back, and Undo takes the whole rename back."""
+    pid = _send(server, "/api/samples/project", "POST", {})["id"]
+    page, errors = _watched_page(browser)
+    question, toast = page.locator(".ask"), page.locator(".toast")
+    rows = page.locator("table.edit").first.locator("tbody tr:not(.detail)")
+    ids = rows.locator("[data-col=id]")
+    model = lambda: _api(server, f"/api/projects/{pid}")["model"]  # noqa: E731
+    before = model()
+
+    def levels_of(model):
+        return {e["level"] for key in ("rooms", "openings", "walls") for e in model[key]}
+
+    try:
+        page.goto(f"{server}/#/p/{pid}/levels")
+        ids.first.wait_for(timeout=30000)
+        assert "29" in rows.first.inner_text()  # what is on it, in its row
+
+        # Asked first, saying what goes along. Cancel: the cell is as it was, nothing is saved.
+        ids.first.fill("1F")
+        ids.first.press("Enter")
+        question.get_by_text("Rename GF to 1F: 29 entries").wait_for()
+        answer(page, yes=False)
+        question.wait_for(state="detached")
+        assert ids.first.input_value() == "GF"
+        assert model() == before
+
+        # An id that cannot be is said and goes back.
+        for wrong, said in (("", "needs an id"), ("First floor", "letters, digits")):
+            ids.first.fill(wrong)
+            ids.first.press("Tab")
+            toast.get_by_text(said).wait_for()
+            assert ids.first.input_value() == "GF"
+        assert question.count() == 0
+
+        # A level nothing is on yet: typed as any other cell, no question.
+        page.get_by_role("button", name="Add level", exact=True).click()
+        ids.nth(1).fill("gf")
+        ids.nth(1).press("Tab")
+        toast.get_by_text("GF is already the id of another level").wait_for()
+        ids.nth(1).fill("RF")
+        ids.nth(1).press("Tab")
+        rows.nth(1).locator("[data-col=name]").fill("Roof")
+        rows.nth(1).locator("[data-col=name]").press("Tab")
+        page.wait_for_function(
+            "() => document.getElementById('save-state').textContent === 'Saved'"
+        )
+        assert question.count() == 0
+        assert [lv["id"] for lv in model()["levels"]] == ["GF", "RF"]
+
+        # Yes: everything on it is on the new id, here and in the project.
+        ids.first.fill("1F")
+        ids.first.press("Enter")
+        question.get_by_text("Rename GF to 1F: 29 entries").wait_for()
+        answer(page)
+        toast.get_by_text("GF is 1F now").wait_for()
+        assert ids.first.input_value() == "1F" and "29" in rows.first.inner_text()
+        assert levels_of(model()) == {"1F"}
+        assert _api(server, f"/api/projects/{pid}")["problems"] == []
+        page.locator("#undo-button").click()
+        question.get_by_text('Undo "level renamed gf to 1f"?').wait_for()
+        answer(page)
+        toast.get_by_text("Undone:").wait_for()
+        assert ids.first.input_value() == "GF" and levels_of(model()) == {"GF"}
+
+        # Deleting its row deletes the floor, or nothing; an empty level goes without a question.
+        rows.first.locator("button.danger").click()
+        question.get_by_text("Delete GF with the 29 entries on it").wait_for()
+        answer(page, yes=False)
+        assert levels_of(model()) == {"GF"} and rows.count() == 2
+        rows.nth(1).locator("button.danger").click()
+        page.wait_for_function("() => window.state.model.levels.length === 1")
+        assert question.count() == 0
+        rows.first.locator("button.danger").click()
+        answer(page)
+        toast.get_by_text("GF is deleted with the 29 entries on it").wait_for()
+        after = model()
+        assert not after["levels"] and levels_of(after) == set()
+        page.locator("#undo-button").click()
+        answer(page)
+        toast.get_by_text("Undone:").wait_for()
+        assert levels_of(model()) == {"GF"}
+        assert errors == []
+    finally:
+        page.close()
+
+
 # What of the edit tables on the page does not fit: each table's name, whether it scrolls sideways,
 # and the texts cut off in its cells (a closed list: its choice).
 _TABLES = """() => {
@@ -3869,7 +3958,10 @@ def test_the_dense_tables_are_readable_on_a_laptop(server, browser, width):
     page, errors = _watched_page(browser)
     page.set_viewport_size({"width": width, "height": 800})
     try:
-        for pid, tabs in ((sample, ("rooms", "openings", "walls", "boq")), (frame, ("structure",))):
+        for pid, tabs in (
+            (sample, ("levels", "rooms", "openings", "walls", "boq")),
+            (frame, ("levels", "structure")),
+        ):
             page.goto(f"{server}/#/p/{pid}/{tabs[0]}")
             # The project before stays open until this one is read: its tabs are not these.
             page.wait_for_function("(pid) => window.state?.pid === pid", arg=pid)

@@ -43,6 +43,15 @@ def _rules_version(rules: RuleSet) -> str:
     return version_of(rules.model_dump_json().encode("utf-8"))
 
 
+def _in_their_words(reason: str | None) -> str | None:
+    """A reason sent with a save, as the audit log's action: always "edit: ...", so that it never
+    reads as something the server did ("rule set confirmed", "lines verified", "undo: ..."), and
+    on one line of what can be seen. None: nothing was said."""
+    seen = "".join(c if c.isprintable() else " " for c in reason or "")
+    text = " ".join(seen.split())
+    return f"edit: {text}" if text else None
+
+
 def register(app: FastAPI, ctx: Context) -> None:
     """Projects, the model, the rule set, history and the BOQ import."""
     store, gate = ctx.store, ctx.gate
@@ -85,10 +94,13 @@ def register(app: FastAPI, ctx: Context) -> None:
         """Saves the whole model. ``version``: the one it was made from. When another was saved
         since (a second window, another person), nothing is saved: a 409 with what differs, who
         saved it and when, and the version to name to keep this one all the same. A save that names
-        no version (a script) replaces what is stored, as ever."""
+        no version (a script) replaces what is stored, as ever.
+
+        ``reason``: what the person did ("BOQ imported: 12 item(s)"), for the history and the
+        audit log. It is their word, not the server's: see ``_in_their_words``."""
         store.meta(pid)
         try:
-            saved = store.save_model(pid, model, reason=reason, version=version)
+            saved = store.save_model(pid, model, reason=_in_their_words(reason), version=version)
         except Stale as exc:
             raise HTTPException(409, exc.detail()) from exc
         _, problems = validate_model_data(model)

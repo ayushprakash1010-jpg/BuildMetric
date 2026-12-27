@@ -1238,3 +1238,41 @@ def test_two_sign_ins_at_once_that_hash_the_password_again_both_go_in(
     when_checked(lambda: accounts.sign_in("olive", PASSWORD))
     assert accounts.sign_in("olive", PASSWORD) is not None
     assert _sessions(app, "olive") == 2
+
+
+@pytest.mark.parametrize(
+    ("said", "action"),
+    [
+        ("BOQ imported: 3 item(s)", "edit: BOQ imported: 3 item(s)"),
+        ("rule set confirmed", "edit: rule set confirmed"),
+        ("undo: back to version 2026", "edit: undo: back to version 2026"),
+        ("  lines\tverified\n", "edit: lines verified"),
+        ("\u202erule set\u2028confirmed\u200b", "edit: rule set confirmed"),
+        ("edit", "edit: edit"),
+    ],
+)
+def test_what_a_save_says_of_itself_is_no_action_of_the_server(team, said, action):
+    """``?reason=`` was the audit log's action as it came: an estimator could write the line of an
+    owner's confirmation, or of a check that never was (finding 20 of the December 2026 audit)."""
+    olive, esha = team["olive"], team["esha"]
+    pid = _project(esha)
+    model = olive.get(f"/api/projects/{pid}").json()["model"]
+    model["rooms"] = [{"id": "R1", "level": "GF", "name": "Hall"}]
+    path = f"/api/projects/{pid}/model"
+    assert esha.put(path, json=model, params={"reason": said}).status_code == 200
+    line = olive.get(f"/api/projects/{pid}/audit").json()[0]
+    assert (line["action"], line["by"]) == (action, "esha")
+    kept = olive.get(f"/api/projects/{pid}/history").json()[0]
+    assert kept["reason"].startswith("edit ")
+
+
+def test_a_save_that_says_nothing_of_itself_is_an_edit(team):
+    esha = team["esha"]
+    pid = _project(esha)
+    path = f"/api/projects/{pid}/model"
+    model = esha.get(f"/api/projects/{pid}").json()["model"]
+    for n, said in enumerate(("", " ", "\n\u200b")):
+        model["rooms"] = [{"id": f"R{n}", "level": "GF", "name": "Hall"}]
+        assert esha.put(path, json=model, params={"reason": said}).status_code == 200
+        assert esha.get(f"/api/projects/{pid}/audit").json()[0]["action"] == "edit"
+    assert esha.put(path, json=model, params={"reason": "x" * 81}).status_code == 422

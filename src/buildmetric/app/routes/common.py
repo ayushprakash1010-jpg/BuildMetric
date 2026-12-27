@@ -127,7 +127,7 @@ def baseline_detail(entry: dict[str, Any]) -> str:
 # -- who may open what ----------------------------------------------------------------------------
 
 
-def opener(gate: Gate, request: Request) -> Callable[[str], bool]:
+def opener(gate: Gate, request: Request) -> Callable[[str | None], bool]:
     """Whether the signed-in user may open a project (always, with sign-in off)."""
     user = user_of(request)
     return lambda pid: gate.can_open_project(user, pid)

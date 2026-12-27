@@ -1308,8 +1308,8 @@ calculator for, nor the notes it knows word for word, **Suggest finishes (AI)** 
 room names it proposes finishes for, and **Suggest roles (AI)** the layers whose role it knows.
 
 **The memory pages.** The home page lists the consultants; one opens its conventions with every
-value remembered and the projects each came from (a project you may not open is named "another
-project"). Owners rename a consultant, forget conventions or everything one project gave, and
+value remembered and the projects each came from, and the history of what was remembered (a project
+you may not open is named "another project" in both). Owners rename a consultant, forget conventions or everything one project gave, and
 delete a consultant; projects keep what they accepted from it. A full backup holds the memory; a
 backup of chosen projects or estimates does not.
 

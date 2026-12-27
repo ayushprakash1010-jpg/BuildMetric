@@ -82,9 +82,15 @@ class Convention(_Record):
 
 
 class LogLine(_Record):
+    """A line of a consultant's history. The project a line is about is kept apart from its words
+    (``what`` does not name it), since not everybody who reads the memory may open it."""
+
     at: str
     by: str | None = None
     what: str
+    project: str | None = None
+    #: The project's name then.
+    name: str | None = None
 
 
 class Consultant(_Record):

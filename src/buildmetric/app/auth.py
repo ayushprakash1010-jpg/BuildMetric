@@ -675,10 +675,13 @@ class Gate:
         if user["role"] not in PERMISSIONS[action]:
             raise HTTPException(403, f"Your role ({user['role']}) cannot {_WHAT[action]}.")
 
-    def can_open_project(self, user: dict[str, Any] | None, pid: str) -> bool:
+    def can_open_project(self, user: dict[str, Any] | None, pid: str | None) -> bool:
+        """``None``: a project nobody can tell any more, so only who may open every one."""
         if not self.required or (user is not None and user["role"] == "owner"):
             return True
-        return user is not None and user["login"] in self.accounts.members("projects", pid)
+        if user is None or pid is None:
+            return False
+        return user["login"] in self.accounts.members("projects", pid)
 
     def _check_estimate(self, user: dict[str, Any], eid: str) -> None:
         if user["role"] == "owner":

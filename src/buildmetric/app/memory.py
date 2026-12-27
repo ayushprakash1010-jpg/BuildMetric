@@ -441,8 +441,41 @@ def new_consultant(name: str) -> Consultant:
     )
 
 
-def _log(c: Consultant, what: str) -> None:
-    c.log = [*c.log, LogLine(at=_now(), by=ACTOR.get(), what=what[:300])][-MAX_LOG:]
+def _log(c: Consultant, what: str, source: Source | None = None) -> None:
+    """``source``: the project the line is about, never named in ``what``."""
+    line = LogLine(
+        at=_now(),
+        by=ACTOR.get(),
+        what=what[:300],
+        project=source.project if source else None,
+        name=source.name if source else None,
+    )
+    c.log = [*c.log, line][-MAX_LOG:]
+
+
+#: A line written before the project was kept apart from the words.
+_NAMED_IN_WORDS = re.compile(r"(Remembered \d+) from project (.*)", re.S)
+
+
+def _log_view(c: Consultant, line: LogLine, opens: Any) -> dict[str, Any]:
+    """A line of the history for the person asking: the project it is about, and who did it there,
+    only when they may open that project, as for the sources of a convention."""
+    what, name = line.what, line.name
+    about: list[str | None] = [line.project] if line.project else []
+    if line.project is None and (old := _NAMED_IN_WORDS.fullmatch(what)):
+        what, name = old.groups()
+        sources = (s for conv in c.conventions.values() for v in conv.variants for s in v.sources)
+        # Which project it was is known by its name only; when nothing is remembered from one of
+        # that name any more, the line is for those who may open every project.
+        about = list({s.project for s in sources if s.name == name}) or [None]
+    if not about:
+        return {"at": line.at, "by": line.by, "what": what}
+    seen = all(opens(pid) for pid in about)
+    return {
+        "at": line.at,
+        "by": line.by if seen else None,
+        "what": f"{what} from project {name}" if seen else f"{what} from another project",
+    }
 
 
 def signature(store: Store, pid: str) -> tuple[set[str], set[str]]:
@@ -536,7 +569,7 @@ def remember(
     layers, prefixes = signature(store, pid)
     consultant.layers = sorted(set(consultant.layers) | layers)[:MAX_LAYERS]
     consultant.prefixes = sorted(set(consultant.prefixes) | prefixes)[:MAX_PREFIXES]
-    _log(consultant, f"Remembered {done} from project {project}")
+    _log(consultant, f"Remembered {done}", source)
     store.save_consultant(consultant.model_dump(mode="json"))
     with store.changing(pid):
         if store.meta(pid).get("consultant") is None:
@@ -1127,7 +1160,7 @@ def consultant_view(c: Consultant, opens: Any) -> dict[str, Any]:
         ],
         "layers": len(c.layers),
         "prefixes": c.prefixes,
-        "log": [line.model_dump() for line in c.log[-50:]][::-1],
+        "log": [_log_view(c, line, opens) for line in reversed(c.log[-50:])],
     }
 
 

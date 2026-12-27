@@ -102,8 +102,8 @@ commercial licence from Artifex. Until that is decided, do not give copies away.
 - The consultant memory (`data/memory/`, or the hosted stores) keeps what people remembered from
   their projects: BOQ descriptions (sums of money blanked), room names, door and window tags and
   sizes, layer names, words quoted from general notes, and the names of the projects they came
-  from. Everyone signed in sees a consultant's conventions; the projects are named only to those
-  who may open them. It is derived from client drawings: it stays where they may stay, and it is
+  from. Everyone signed in sees a consultant's conventions and their history; the projects are named
+  only to those who may open them. It is derived from client drawings: it stays where they may stay, and it is
   never sent anywhere (code proposes from it; no AI is asked).
 - The optional AI helper is off for every project until its owner allows it there. Then, when a
   person starts it, it sends Google's Gemini service pictures of parts of the drawings (title blocks

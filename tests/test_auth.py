@@ -744,6 +744,62 @@ def test_an_estimate_names_only_projects_its_maker_may_open(team):
     assert esha.put(f"/api/estimates/{eid}", json=body).status_code == 422
 
 
+def test_a_consultants_history_names_only_projects_the_person_may_open(team):
+    """The conventions said "another project"; the history below them gave its name to everybody
+    signed in (finding 19 of the December 2026 audit)."""
+    olive, esha = team["olive"], team["esha"]
+    secret = _project(olive, name="Confidential tower")
+    shared = _project(esha, name="Shared block")
+    keys = [c["key"] for c in olive.get(f"/api/projects/{secret}/memory").json()["candidates"]]
+    body = {"keys": keys, "name": "Synthetic Architects"}
+    mid = olive.post(f"/api/projects/{secret}/memory/remember", json=body).json()["done"][
+        "consultant"
+    ]
+    body = {"keys": keys, "consultant": mid}
+    done = esha.post(f"/api/projects/{shared}/memory/remember", json=body)
+    assert done.status_code == 200, done.text
+
+    def history(client):
+        shown = client.get(f"/api/memory/{mid}")
+        return shown.text, [(x["what"].split(" from ")[1], x["by"]) for x in shown.json()["log"]]
+
+    text, lines = history(esha)
+    assert "Confidential" not in text and secret not in text
+    assert lines == [("project Shared block", "esha"), ("another project", None)]
+    assert history(olive)[1] == [
+        ("project Shared block", "esha"),
+        ("project Confidential tower", "olive"),
+    ]
+    text, lines = history(team["ravi"])  # opens neither
+    assert "Confidential" not in text and "Shared block" not in text
+    assert lines == [("another project", None)] * 2
+
+
+def test_a_history_written_before_it_named_its_projects_apart_is_read_as_carefully(app, team):
+    """A line of an older BuildMetric has the project's name in its text and nothing else."""
+    olive, esha = team["olive"], team["esha"]
+    secret = _project(olive, name="Confidential tower")
+    keys = [c["key"] for c in olive.get(f"/api/projects/{secret}/memory").json()["candidates"]]
+    body = {"keys": keys, "name": "Synthetic Architects"}
+    done = olive.post(f"/api/projects/{secret}/memory/remember", json=body).json()["done"]
+    store = app.state.store
+    record = store.consultant(done["consultant"])
+    record["log"] = [
+        {"at": "2026-12-18T09:00:00+00:00", "by": "olive", "what": f"Remembered 3 from project {n}"}
+        for n in ("Confidential tower", "A project from which nothing is remembered any more")
+    ] + [{"at": "2026-12-18T09:00:00+00:00", "by": "olive", "what": "Renamed from Synthetic"}]
+    store.save_consultant(record)
+
+    def history(client):
+        shown = client.get(f"/api/memory/{done['consultant']}").json()["log"]
+        return [(line["what"], line["by"]) for line in reversed(shown)]
+
+    unknown = ("Remembered 3 from another project", None)
+    assert history(esha) == [unknown, unknown, ("Renamed from Synthetic", "olive")]
+    # Which project the second was cannot be told: owners, who open every project, see it.
+    assert [what for what, _ in history(olive)] == [line["what"] for line in record["log"]]
+
+
 # -- who did what ------------------------------------------------------------------------------
 
 

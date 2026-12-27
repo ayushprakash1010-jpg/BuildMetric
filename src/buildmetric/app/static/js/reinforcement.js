@@ -8,7 +8,7 @@ import { render } from "./layout.js";
 import { evidence, linesFrom, openItem, showLines, showOnDrawing, showRow } from "./links.js";
 import { ask, toast, toastError } from "./messages.js";
 import { go } from "./router.js";
-import { changed, flush, takeoffNow } from "./saving.js";
+import { changed, flush, saveFirst, takeoffNow } from "./saving.js";
 import { state } from "./state.js";
 import { cell, levelOptions, source } from "./tables.js";
 
@@ -163,6 +163,7 @@ async function loadBbs() {
   let data = null;
   let error = null;
   try {
+    if (state.conflict) await saveFirst(); // not another version's bars beside the ones on this page
     data = await api("POST", projectUrl("/bbs"));
     // A model with nothing to measure (no level, no BOQ item): nothing computed, and why.
     if (data.problems.length) [data, error] = [null, { message: data.message, problems: data.problems }];

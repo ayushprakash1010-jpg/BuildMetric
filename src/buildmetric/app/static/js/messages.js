@@ -5,8 +5,6 @@
 
 import { h } from "./dom.js";
 
-/** Saves at once and keeps a version in the history (imports, accepted suggestions...). */
-
 /** A message that goes by itself. kind: "info", "warn" (the default) or "error". */
 export function toast(message, kind = "warn") {
   const box = document.getElementById("toasts");

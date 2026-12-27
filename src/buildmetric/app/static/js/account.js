@@ -4,8 +4,7 @@ import { allowed, api, signInRequired } from "./api.js";
 import { field, h, panel, table } from "./dom.js";
 import { render } from "./layout.js";
 import { toastError } from "./messages.js";
-import { leaveEstimate, route } from "./router.js";
-import { flush } from "./saving.js";
+import { leaveOpen, route } from "./router.js";
 import { state } from "./state.js";
 
 function renderDemoBanner() {
@@ -40,7 +39,7 @@ export function viewLogin() {
       const r = await api("POST", "/api/auth/login", { login: login.value.trim(), password: password.value });
       if (state.lastLogin !== r.user.login) {
         // Another person: nothing of what the last one had open is kept.
-        Object.assign(state, { dirty: false, estimateDirty: false, pid: null, meta: null, model: null, problems: [], result: null, evidence: null, eid: null, estimate: null, estimateDraft: null, estimateResult: null });
+        Object.assign(state, { dirty: false, estimateDirty: false, conflict: null, pid: null, meta: null, model: null, problems: [], result: null, evidence: null, eid: null, estimate: null, estimateDraft: null, estimateResult: null });
         state.selected.clear();
         state.openItems.clear();
       }
@@ -62,8 +61,7 @@ export function viewLogin() {
 
 export async function signOut(e) {
   e.preventDefault();
-  await flush();
-  await leaveEstimate();
+  if (!(await leaveOpen())) return;
   try {
     await api("POST", "/api/auth/logout");
   } catch (err) {

@@ -31,7 +31,7 @@ from buildmetric.app.routes.common import (
     workbook_bytes,
 )
 from buildmetric.app.routes.context import Context, by
-from buildmetric.app.store import NotFound, Store
+from buildmetric.app.store import NotFound, Stale, Store, version_of
 from buildmetric.excel import estimate_block_prefixes, write_estimate_workbook
 from buildmetric.inputs import describe_errors, validate_model_data
 from buildmetric.model.enums import Status
@@ -70,21 +70,35 @@ def register(app: FastAPI, ctx: Context) -> None:
         missing, its model not complete, its rule set. Nothing is measured here."""
         return estimate_payload(store, eid)
 
+    @app.get("/api/estimates/{eid}/version", dependencies=[need("estimate.read")])
+    def estimate_version(eid: str) -> dict[str, str]:
+        """Whether what a window shows is still the latest."""
+        return {"version": version_of(store.estimate_bytes(eid))}
+
     @app.put("/api/estimates/{eid}", dependencies=[need("estimate.edit")])
     def save_estimate(
-        eid: str, raw: Annotated[dict[str, Any], Body()], request: Request
+        eid: str,
+        raw: Annotated[dict[str, Any], Body()],
+        request: Request,
+        version: Annotated[str | None, Query(max_length=64)] = None,
     ) -> dict[str, Any]:
         """Replaces the estimate (its information and its blocks). It is checked first, strictly:
-        an estimate that is not valid is not stored, and the answer says why (422)."""
+        an estimate that is not valid is not stored, and the answer says why (422). ``version``:
+        the one it was made from; when another was saved since, nothing is stored (409), as for a
+        project's model."""
         store.estimate_meta(eid)
         estimate = valid_estimate(store, raw, opener(gate, request))
         with store.changing_estimate(eid):
+            stored = version_of(store.estimate_bytes(eid))
             try:
                 old: Estimate | None = store.estimate(eid)
             except (ValidationError, yaml.YAMLError):
                 old = None  # the stored file had been broken by hand: replaced now
-            store.save_estimate(eid, estimate)
             changes = _estimate_changes(old, estimate)
+            if version is not None and version != stored and old != estimate:
+                saved = store.estimate_meta(eid).get("saved")
+                raise HTTPException(409, Stale("estimate", stored, saved, changes).detail())
+            store.save_estimate(eid, estimate)
             if changes:
                 store.estimate_audit(eid, "estimate changed", changes)
             return estimate_payload(store, eid)
@@ -215,8 +229,10 @@ def stored_estimate(store: Store, eid: str, data: bytes | None = None) -> Estima
 
 def estimate_payload(store: Store, eid: str) -> dict[str, Any]:
     """What ``GET /api/estimates/{eid}`` answers, as the routes that change an estimate do too."""
-    estimate = stored_estimate(store, eid)
+    data = store.estimate_bytes(eid)
+    estimate = stored_estimate(store, eid, data)
     return {
+        "version": version_of(data),
         "meta": store.estimate_meta(eid),
         "estimate": estimate.model_dump(mode="json", exclude_none=True),
         "blocks": [_block_state(store, block.id, block.project) for block in estimate.blocks],

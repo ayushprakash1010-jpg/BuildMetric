@@ -81,8 +81,9 @@ def test_full_flow(client, pdf_bytes):
     assert blocked.status_code == 422
     assert blocked.json()["detail"]["problems"]
 
-    saved = client.put(f"/api/projects/{pid}/model", json=_complete(model))
-    assert saved.json() == {"saved": True, "problems": []}
+    saved = client.put(f"/api/projects/{pid}/model", json=_complete(model)).json()
+    now = client.get(f"/api/projects/{pid}").json()["version"]
+    assert saved == {"saved": True, "version": now, "problems": []}
 
     result = client.post(f"/api/projects/{pid}/takeoff").json()
     flooring = result["items"][0]

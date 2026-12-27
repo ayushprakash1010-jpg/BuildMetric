@@ -10,10 +10,10 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 
 from buildmetric.app.auth import need
-from buildmetric.app.routes.common import Finite
+from buildmetric.app.routes.common import Finite, stored_model
 from buildmetric.app.routes.context import Context
 from buildmetric.app.store import NotFound
-from buildmetric.inputs import describe_errors, validate_model_data
+from buildmetric.inputs import describe_errors
 from buildmetric.model.building import ExternalFace
 from buildmetric.model.enums import Provenance
 
@@ -179,5 +179,4 @@ def register(app: FastAPI, ctx: Context) -> None:
                     "boxes": [list(b) for b in body.evidence_boxes],
                 }
                 store.save_evidence(pid, ev)
-        _, problems = validate_model_data(model)
-        return {"model": model, "notes": notes, "problems": problems}
+        return {**stored_model(store, pid), "notes": notes}

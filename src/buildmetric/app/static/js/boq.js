@@ -8,7 +8,7 @@ import { render } from "./layout.js";
 import { itemLinesPanel } from "./lines.js";
 import { unitOf } from "./clipboard.js";
 import { ask } from "./messages.js";
-import { changed, flush, saveWithReason } from "./saving.js";
+import { changed, saveFirst, saveWithReason } from "./saving.js";
 import { state } from "./state.js";
 import { editTable, noteCol } from "./tables.js";
 
@@ -267,7 +267,7 @@ function aiBoq() {
     const n = state.model.boq_items.length;
     out.replaceChildren(h("p", { class: "muted" }, `Asking about ${n} item(s)${n > 60 ? ` in ${Math.ceil(n / 60)} batches; this can take a minute or two` : ""}…`));
     try {
-      await flush();
+      await saveFirst();
       const r = await api("POST", projectUrl("/ai/boq"), {});
       const missing = r.asked - r.suggestions.length;
       out.replaceChildren(

@@ -21,6 +21,7 @@ from buildmetric.app.auth import Gate, user_of
 from buildmetric.app.measure import take_off
 from buildmetric.app.store import Store
 from buildmetric.excel import TemplateProfile, list_profiles, load_profile
+from buildmetric.inputs import validate_model_data
 from buildmetric.model.changes import Baseline
 from buildmetric.model.results import TakeoffResult
 from buildmetric.rules import list_presets
@@ -37,6 +38,14 @@ class NewBaseline(BaseModel):
     model_config = {"extra": "forbid"}
     label: str = Field(min_length=1, max_length=120, pattern=r"\S")
     note: str | None = Field(None, max_length=500)
+
+
+def stored_model(store: Store, pid: str) -> dict[str, Any]:
+    """The model as it is stored now, its version, and what is not complete in it: a window goes on
+    from these, also after a change made on the server (an upload, a restore, a drawing applied)."""
+    model, version = store.model_and_version(pid)
+    _, problems = validate_model_data(model)
+    return {"model": model, "version": version, "problems": problems}
 
 
 def run_takeoff(store: Store, pid: str) -> TakeoffResult:

@@ -139,8 +139,9 @@ export async function viewProjectChanges() {
   return changesView({
     url: projectUrl,
     save: async () => {
-      await flush();
-      return true;
+      const saved = await flush();
+      if (!saved) toast("Your last changes are not saved, so this waits: the top of the page says why.");
+      return saved;
     },
     workbook: "measurement.xlsx",
     openLine: (line) => {

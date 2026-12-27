@@ -4,7 +4,7 @@ import { api, projectUrl } from "./api.js";
 import { h, panel, table } from "./dom.js";
 import { render } from "./layout.js";
 import { ask } from "./messages.js";
-import { flush, modelChanged } from "./saving.js";
+import { flush, saveFirst, takeModel } from "./saving.js";
 import { state } from "./state.js";
 
 // What was done, newest first; who did it when it was done signed in (`by`).
@@ -28,12 +28,11 @@ export async function viewHistory() {
   const [versions, audit] = await Promise.all([api("GET", projectUrl("/history")), api("GET", projectUrl("/audit"))]);
   const restore = async (v) => {
     if (!(await ask(`Restore the model as it was at ${new Date(v.time).toLocaleString()} (${v.reason})? The current model is kept as a version too.`, { yes: "Restore", danger: true }))) return;
+    const pid = state.pid;
+    await saveFirst();
     const r = await api("POST", projectUrl(`/history/${encodeURIComponent(v.id)}/restore`));
-    state.model = r.model;
-    state.meta = r.meta; // the levels each drawing is applied to go back too
-    state.problems = r.problems;
+    if (!(await takeModel(r, pid))) return; // with it, the levels each drawing is applied to
     state.evidence = null;
-    modelChanged();
     render();
   };
   return [

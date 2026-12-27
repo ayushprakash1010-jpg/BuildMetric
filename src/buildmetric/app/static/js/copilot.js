@@ -11,7 +11,7 @@ import { render } from "./layout.js";
 import { openItem, showLines, showRow } from "./links.js";
 import { toast, toastError } from "./messages.js";
 import { go, loadProject } from "./router.js";
-import { flush, takeoffNow } from "./saving.js";
+import { flush, saveFirst, takeoffNow } from "./saving.js";
 import { state } from "./state.js";
 
 export const copilot = { pid: null, open: false, view: null, cid: null, timer: null, notice: null, sending: false, draft: "", seen: "" };
@@ -76,10 +76,10 @@ function pollCopilot() {
 }
 
 export async function askCopilot(question) {
-  await flush();
   copilot.sending = true;
   drawCopilot();
   try {
+    await saveFirst();
     copilot.view = await api("POST", projectUrl("/copilot"), { question, conversation: copilot.cid });
     copilot.cid = copilot.view.conversation.id;
     copilot.notice = null;
@@ -93,8 +93,8 @@ export async function askCopilot(question) {
 }
 
 async function decideCopilot(changes, apply) {
-  await flush();
   try {
+    await saveFirst();
     const r = await api("POST", projectUrl(`/copilot/${encodeURIComponent(copilot.cid)}/decide`), { keys: changes.map((c) => c.key), apply });
     copilot.view = r;
     const d = r.done;

@@ -9,7 +9,7 @@ import { evidence, jumpButtons, showOnDrawing } from "./links.js";
 import { toast, toastError } from "./messages.js";
 import { showBars } from "./reinforcement.js";
 import { go } from "./router.js";
-import { flush, refreshReadiness, takeoffNow } from "./saving.js";
+import { flush, refreshReadiness, saveFirst, takeoffNow } from "./saving.js";
 import { state } from "./state.js";
 
 export async function viewTakeoff() {
@@ -41,7 +41,12 @@ export async function viewTakeoff() {
   const failed = h("p", { class: "err" });
   const fetchFile = async (path, fallback) => {
     failed.textContent = "";
-    await flush();
+    try {
+      await saveFirst();
+    } catch (e) {
+      failed.textContent = e.message;
+      return;
+    }
     const res = await fetch(projectUrl(path));
     if (!res.ok) {
       let detail = "";
@@ -62,9 +67,9 @@ export async function viewTakeoff() {
   // What the check before issue finds, counted by the server (the Check tab's findings): the
   // same answer the next-step guide shows.
   const exportCheck = async () => {
-    await flush();
     let p;
     try {
+      await saveFirst();
       p = await api("GET", projectUrl("/preflight"));
     } catch (e) {
       return toastError(e.message);

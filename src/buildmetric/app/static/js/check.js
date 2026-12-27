@@ -9,7 +9,7 @@ import { renderSeq } from "./layout.js";
 import { evidence, jumpButtons } from "./links.js";
 import { ask, toast, toastError } from "./messages.js";
 import { go, reloadProject, scrollWhenShown } from "./router.js";
-import { flush, refreshReadiness } from "./saving.js";
+import { refreshReadiness, saveFirst } from "./saving.js";
 
 const CHECK_LEVELS = {
   block: ["Must be fixed", "s-ERROR", "Lines are left out of the totals, or the takeoff cannot run, until these are fixed. They cannot be set aside."],
@@ -37,7 +37,7 @@ export async function viewCheck() {
 
   const act = async (method, path, body) => {
     try {
-      await flush();
+      await saveFirst();
       view = await api(method, projectUrl(path), body);
       draw();
       refreshReadiness(); // the next-step guide counts what is set aside, as this tab does
@@ -181,7 +181,7 @@ export async function viewCheck() {
       return;
     }
     try {
-      await flush();
+      await saveFirst();
       const r = await api("POST", projectUrl("/check/fix"), { key: f.key, action: x.action, value: x.value });
       await reloadProject();
       view = r;

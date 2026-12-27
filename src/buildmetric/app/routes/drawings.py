@@ -23,7 +23,7 @@ from buildmetric.app.reading import (
 from buildmetric.app.reading import apply_drawing as apply_stored_drawing
 from buildmetric.app.reading import entity_ids as _entity_ids
 from buildmetric.app.reading import title as drawing_title
-from buildmetric.app.routes.common import Finite
+from buildmetric.app.routes.common import Finite, stored_model
 from buildmetric.app.routes.context import Context
 from buildmetric.app.store import NotFound, Store
 from buildmetric.drawing import DraftConflict, render_png
@@ -35,7 +35,6 @@ from buildmetric.drawing.raster import RasterError, image_to_pdf, is_image
 from buildmetric.drawing.scale import PT_TO_PAPER_MM, check_ratio, ratio_from_points
 from buildmetric.geometry.edits import describe as describe_edit
 from buildmetric.geometry.models import DrawingEdit
-from buildmetric.inputs import validate_model_data
 
 MAX_PAGES_PER_UPLOAD = 60
 
@@ -355,8 +354,7 @@ def register(app: FastAPI, ctx: Context) -> None:
             raise HTTPException(409, str(exc)) from exc
         except NotApplicable as exc:
             raise HTTPException(400, str(exc)) from exc
-        _, problems = validate_model_data(draft.model)
-        return {"model": draft.model, "notes": draft.notes, "problems": problems}
+        return {**stored_model(store, pid), "notes": draft.notes}
 
     @app.get("/api/projects/{pid}/evidence", dependencies=[need("project.read")])
     def evidence(pid: str) -> dict[str, Any]:

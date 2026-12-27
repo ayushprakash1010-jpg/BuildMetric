@@ -9,6 +9,7 @@ import { viewCheck } from "./check.js";
 import {
   ESTIMATE_TAB_LABELS, ESTIMATE_TABS, isUnmapped, ROOM_CALCULATORS, stageOf, STAGES,
 } from "./constants.js";
+import { renderConflict } from "./conflict.js";
 import { renderCopilot } from "./copilot.js";
 import { viewDeviation } from "./deviation.js";
 import { h, panel, setChildren } from "./dom.js";
@@ -88,6 +89,7 @@ export function render() {
   document.getElementById("users-link").classList.toggle("active", state.tab === "users");
   document.getElementById("account-link").classList.toggle("active", state.tab === "account");
   document.getElementById("project-name").textContent = signedOut ? "" : state.meta ? state.meta.name : state.estimate ? `Estimate: ${state.estimate.meta.name}` : "";
+  renderConflict();
   renderProblems();
   renderCopilot();
   state.afterSave = null;

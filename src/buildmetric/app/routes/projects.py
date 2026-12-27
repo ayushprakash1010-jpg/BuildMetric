@@ -14,8 +14,9 @@ from pydantic import BaseModel, Field, ValidationError
 
 from buildmetric import yamlio
 from buildmetric.app.auth import need
-from buildmetric.app.routes.common import preset_of, safe_name
+from buildmetric.app.routes.common import preset_of, safe_name, stored_model
 from buildmetric.app.routes.context import Context
+from buildmetric.app.store import Stale, version_of
 from buildmetric.boq import read_boq
 from buildmetric.inputs import validate_model_data
 from buildmetric.rules import RuleSet, list_presets, load_ruleset
@@ -34,6 +35,12 @@ class ConfirmRules(BaseModel):
     confirmed_on: date
     #: The engineer states that every rule was checked against the contract.
     checked: bool
+    #: The rules as the page showed them (``version`` of GET .../ruleset).
+    version: str | None = Field(None, max_length=64)
+
+
+def _rules_version(rules: RuleSet) -> str:
+    return version_of(rules.model_dump_json().encode("utf-8"))
 
 
 def register(app: FastAPI, ctx: Context) -> None:
@@ -56,9 +63,15 @@ def register(app: FastAPI, ctx: Context) -> None:
 
     @app.get("/api/projects/{pid}", dependencies=[need("project.read")])
     def project(pid: str) -> dict[str, Any]:
-        model = store.model(pid)
-        _, problems = validate_model_data(model)
-        return {"meta": store.meta(pid), "model": model, "problems": problems}
+        """The project as a window opens it. ``version``: of the model, named again by the save
+        made from it."""
+        with store.changing(pid):  # the drawings listed are those the model was read from
+            return {"meta": store.meta(pid), **stored_model(store, pid)}
+
+    @app.get("/api/projects/{pid}/version", dependencies=[need("project.read")])
+    def model_version(pid: str) -> dict[str, str]:
+        """Whether what a window shows is still the latest, asked when a person comes back to it."""
+        return {"version": version_of(store.model_bytes(pid))}
 
     # -- model -----------------------------------------------------------------------------
 
@@ -67,11 +80,19 @@ def register(app: FastAPI, ctx: Context) -> None:
         pid: str,
         model: Annotated[dict[str, Any], Body()],
         reason: Annotated[str | None, Query(max_length=80)] = None,
+        version: Annotated[str | None, Query(max_length=64)] = None,
     ) -> dict[str, Any]:
+        """Saves the whole model. ``version``: the one it was made from. When another was saved
+        since (a second window, another person), nothing is saved: a 409 with what differs, who
+        saved it and when, and the version to name to keep this one all the same. A save that names
+        no version (a script) replaces what is stored, as ever."""
         store.meta(pid)
-        store.save_model(pid, model, reason=reason)
+        try:
+            saved = store.save_model(pid, model, reason=reason, version=version)
+        except Stale as exc:
+            raise HTTPException(409, exc.detail()) from exc
         _, problems = validate_model_data(model)
-        return {"saved": True, "problems": problems}
+        return {"saved": True, "version": saved, "problems": problems}
 
     @app.get("/api/projects/{pid}/model.yaml", dependencies=[need("project.read")])
     def download_model(pid: str) -> Response:
@@ -92,8 +113,7 @@ def register(app: FastAPI, ctx: Context) -> None:
         if not isinstance(raw, dict):
             raise HTTPException(400, "expected a YAML mapping at the top level")
         store.save_model(pid, raw, reason="model file imported")
-        _, problems = validate_model_data(raw)
-        return {"saved": True, "model": raw, "problems": problems}
+        return {"saved": True, **stored_model(store, pid)}
 
     # -- rule set --------------------------------------------------------------------------
 
@@ -113,6 +133,7 @@ def register(app: FastAPI, ctx: Context) -> None:
                 for r in rules.rule_refs()
             ],
             "problems": rules.citation_problems(),
+            "version": _rules_version(rules),
         }
 
     @app.post("/api/projects/{pid}/ruleset/confirm", dependencies=[need("project.confirm")])
@@ -121,6 +142,12 @@ def register(app: FastAPI, ctx: Context) -> None:
             raise HTTPException(400, "confirm that every rule was checked against the contract")
         with store.changing(pid):
             rules, _ = store.ruleset(pid, preset_of(store, pid))
+            if body.version is not None and body.version != _rules_version(rules):
+                raise HTTPException(
+                    409,
+                    "The rules were changed since this page showed them: look at them again "
+                    "before confirming them. Nothing was confirmed.",
+                )
             problems = rules.citation_problems()
             if problems:
                 raise HTTPException(
@@ -215,13 +242,22 @@ def register(app: FastAPI, ctx: Context) -> None:
         return store.history_model(pid, hid)
 
     @app.post("/api/projects/{pid}/history/{hid}/restore", dependencies=[need("project.edit")])
-    def restore(pid: str, hid: str, undo: bool = False) -> dict[str, Any]:
+    def restore(
+        pid: str,
+        hid: str,
+        undo: bool = False,
+        version: Annotated[str | None, Query(max_length=64)] = None,
+    ) -> dict[str, Any]:
         """Restores a kept version; the model now is kept as a version first. ``undo``: the
-        "Undo last change" button's (the newest version), said so in the audit log."""
+        "Undo last change" button's (the newest version), said so in the audit log. ``version``:
+        the model the window shows; when it is not the latest, nothing is restored (409), for it
+        would undo a change the person has not seen."""
         said = "undo: back to" if undo else "restored"
-        model = store.restore_version(pid, hid, reason=f"{said} version {hid[:15]}")
-        _, problems = validate_model_data(model)
-        return {"model": model, "meta": store.meta(pid), "problems": problems}
+        try:
+            store.restore_version(pid, hid, reason=f"{said} version {hid[:15]}", version=version)
+        except Stale as exc:
+            raise HTTPException(409, exc.detail()) from exc
+        return {"meta": store.meta(pid), **stored_model(store, pid)}
 
     @app.get("/api/projects/{pid}/audit", dependencies=[need("project.read")])
     def audit(pid: str, limit: Annotated[int, Query(ge=1, le=2000)] = 300) -> list[dict]:

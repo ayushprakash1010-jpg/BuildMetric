@@ -3663,7 +3663,7 @@ def test_an_estimate_opened_again_while_it_is_saved_stays_open(server, race_page
     page, (_, _, eid) = race_page, two_projects
     page.goto(f"{server}/#/e/{eid}/blocks")
     page.wait_for_function("() => state.eid && state.tab === 'blocks'")
-    held = _hold_first(page, f"**/api/estimates/{eid}")  # the next one: the save on leaving
+    held = _hold_first(page, f"**/api/estimates/{eid}**")  # the next one: the save on leaving
     page.evaluate("state.estimateDraft.info.name_of_work = 'Race estimate, edited'")
     page.evaluate("state.estimateDirty = true")
     _goto_hash(page, "#/")
@@ -4230,3 +4230,207 @@ def test_the_import_preview_shows_headings_and_whose_part_a_line_is(server, brow
         assert errors == []
     finally:
         page.close()
+
+
+def _saved(page) -> None:
+    page.wait_for_function("() => document.getElementById('save-state').textContent === 'Saved'")
+
+
+def _room_name(page, row: int):
+    return page.locator("table.edit tbody [data-col=name]").nth(row)
+
+
+def _type_room(page, row: int, name: str) -> None:
+    _room_name(page, row).fill(name)
+    _room_name(page, row).press("Tab")
+
+
+def _room_names(server, pid) -> list[str]:
+    return [r["name"] for r in _api(server, f"/api/projects/{pid}")["model"]["rooms"]]
+
+
+def _come_back(page) -> None:
+    """A person comes back to this window (the browser says so with a focus event)."""
+    page.wait_for_timeout(1600)  # it asks the server once in this time at most
+    page.evaluate("window.dispatchEvent(new Event('focus'))")
+
+
+@pytest.fixture
+def two_windows(server, browser):
+    """One project open on its Rooms tab in two windows, each of its own browser. The refused save
+    (409) that a test expects is logged by the browser; every other error fails the test."""
+    from tests.helpers import room
+
+    model = _office_model(rooms=[room("R2", 3000, 2000, name="Store")])
+    pid = _send(server, "/api/projects", "POST", {"name": "E2E two windows"})["id"]
+    _send(server, f"/api/projects/{pid}/model", "PUT", model.model_dump(mode="json"))
+    one, errors_one = _watched_page(browser)
+    two, errors_two = _watched_page(browser)
+    for page in (one, two):
+        page.goto(f"{server}/#/p/{pid}/rooms")
+        _room_name(page, 1).wait_for()
+    yield pid, one, two
+    one.close()
+    two.close()
+    left = [e for e in errors_one + errors_two if "409 (Conflict)" not in e]
+    assert left == []
+
+
+def test_two_windows_never_take_each_others_work_away(server, two_windows):
+    """The one that saves last is told, keeps what was typed in it, and a person decides."""
+    pid, one, two = two_windows
+    _type_room(one, 0, "HALL")
+    _saved(one)
+    _type_room(two, 1, "KITCHEN")
+    bar = two.locator("#conflict")
+    bar.get_by_text("Your last changes are not saved").wait_for()
+    assert "changed in another window" in bar.inner_text()
+    bar.locator("summary").click()
+    assert "rooms: changed R1, R2" in bar.inner_text()
+    assert _room_names(server, pid) == ["HALL", "Store"]  # nothing overwritten
+    assert _room_name(two, 1).input_value() == "KITCHEN"  # nor lost here
+    assert two.locator("#save-state").inner_text() == "Not saved"
+
+    # Goes on typing: still not sent, still told.
+    _type_room(two, 1, "PANTRY")
+    two.wait_for_timeout(900)
+    assert _room_names(server, pid) == ["HALL", "Store"] and bar.is_visible()
+
+    # What works on the saved project waits: the takeoff would be of the other window's model.
+    open_tab(two, "takeoff")
+    two.locator("main").get_by_text("choose above which version to keep").wait_for()
+    open_tab(two, "rooms")
+    assert _room_name(two, 1).input_value() == "PANTRY"
+
+    # Nor is the project left without a word. Cancel stays, with everything typed.
+    two.locator("a.brand").click()
+    two.locator(".ask").get_by_text("are not saved").wait_for()
+    answer(two, yes=False)
+    assert two.evaluate("location.hash") == f"#/p/{pid}/rooms"
+    assert _room_name(two, 1).input_value() == "PANTRY"
+
+    # Mine, by choice: the other window's version is kept in the history.
+    bar.get_by_role("button", name="Keep mine").click()
+    bar.wait_for(state="hidden")
+    _saved(two)
+    assert _room_names(server, pid) == ["Office", "PANTRY"]
+    latest = _api(server, f"/api/projects/{pid}/history")[0]
+    kept = _api(server, f"/api/projects/{pid}/history/{latest['id']}")
+    assert [r["name"] for r in kept["rooms"]] == ["HALL", "Store"]
+
+    # The first window, in its turn, takes the newer version, and goes on from it.
+    _type_room(one, 0, "LOBBY")
+    one.locator("#conflict").get_by_role("button", name="Use the newer version").click()
+    one.locator("#conflict").wait_for(state="hidden")
+    one.wait_for_function("() => state.model.rooms[1].name === 'PANTRY'")
+    assert _room_name(one, 0).input_value() == "Office"
+    _type_room(one, 0, "LOBBY")
+    _saved(one)
+    assert _room_names(server, pid) == ["LOBBY", "PANTRY"]
+    assert one.locator("#conflict").is_hidden()
+
+
+def test_a_window_come_back_to_shows_the_newest_version(server, two_windows):
+    """One person with two windows open rarely meets a conflict: the one come back to, with nothing
+    unsaved in it, reads the project again."""
+    pid, one, two = two_windows
+    _type_room(one, 0, "HALL")
+    _saved(one)
+    _come_back(two)
+    two.locator(".toast").get_by_text("changed in another window").wait_for()
+    assert _room_name(two, 0).input_value() == "HALL"
+    _type_room(two, 1, "KITCHEN")
+    _saved(two)
+    assert _room_names(server, pid) == ["HALL", "KITCHEN"]
+    assert two.locator("#conflict").is_hidden()
+    # Nothing new since: nothing is drawn again, and no message.
+    two.locator(".toast .toast-close").click()
+    _come_back(two)
+    two.wait_for_timeout(300)
+    assert two.locator(".toast").count() == 0
+
+
+def test_a_change_typed_while_the_server_changes_the_project_is_not_dropped(server, two_windows):
+    """Undo (as an upload, a drawing applied, a fix) answers with the model as the server has it.
+    What was typed while it answered used to be replaced by that without a word."""
+    _, one, _ = two_windows
+    _type_room(one, 0, "HALL")
+    _saved(one)
+    held = _hold_first(one, re.compile(r"/restore\?"))
+    one.locator("#undo-button").click()
+    answer(one)
+    _until_held(one, held)
+    _type_room(one, 1, "KITCHEN")
+    with one.expect_response(held[0].request.url):
+        held[0].continue_()
+    bar = one.locator("#conflict")
+    bar.wait_for()
+    assert _room_name(one, 1).input_value() == "KITCHEN"
+    bar.get_by_role("button", name="Use the newer version").click()
+    bar.wait_for(state="hidden")
+    one.wait_for_function("() => !state.model.rooms.some((r) => r.name === 'KITCHEN')")
+
+
+def test_a_project_whose_last_save_failed_is_not_left_without_a_word(server, two_projects, browser):
+    """The server does not answer for a moment: what was typed stays, and goes with the next."""
+    pid, _, _ = two_projects
+    page, errors = _watched_page(browser)
+    model = re.compile(rf"/api/projects/{pid}/model")
+    try:
+        page.goto(f"{server}/#/p/{pid}/rooms")
+        _room_name(page, 0).wait_for()
+        page.route(model, lambda route: route.fulfill(status=503, body="Service unavailable"))
+        _type_room(page, 0, "HALL")
+        page.locator("#save-state").get_by_text("Save failed").wait_for()
+        page.locator("a.brand").click()
+        page.locator(".ask").get_by_text("are not saved").wait_for()
+        answer(page, yes=False)
+        assert _room_name(page, 0).input_value() == "HALL"
+        page.unroute(model)
+        page.locator("a.brand").click()  # saved on leaving, now that the server answers
+        page.get_by_role("heading", name="New project", exact=True).wait_for()
+        assert _room_names(server, pid) == ["HALL"]
+        assert [e for e in errors if "503" not in e] == []
+    finally:
+        page.close()
+
+
+def test_an_estimate_open_in_two_windows(server, browser, two_projects):
+    """An estimate keeps no earlier versions, so the bar says that keeping mine replaces it."""
+    _, _, eid = two_projects
+    pages = [_watched_page(browser) for _ in range(2)]
+    (one, errors_one), (two, errors_two) = pages
+    try:
+        for page in (one, two):
+            page.goto(f"{server}/#/e/{eid}/blocks")
+            page.get_by_label("Client").wait_for()
+        one.get_by_label("Client").fill("Synthetic client")
+        one.get_by_label("Client").press("Tab")
+        _saved(one)
+        two.get_by_label("Agency").fill("Synthetic agency")
+        two.get_by_label("Agency").press("Tab")
+        bar = two.locator("#conflict")
+        bar.get_by_text("Your last changes are not saved").wait_for()
+        assert "keeps no earlier versions" in bar.inner_text()
+        info = _api(server, f"/api/estimates/{eid}")["estimate"]["info"]
+        assert info["client"] == "Synthetic client" and "agency" not in info
+        two.locator("a.brand").click()
+        two.locator(".ask").get_by_text("are not saved").wait_for()
+        answer(two, yes=False)
+        assert two.get_by_label("Agency").input_value() == "Synthetic agency"
+        bar.get_by_role("button", name="Use the newer version").click()
+        bar.wait_for(state="hidden")
+        two.wait_for_function("() => state.estimateDraft.info.client === 'Synthetic client'")
+        two.get_by_label("Agency").fill("Synthetic agency")
+        two.get_by_label("Agency").press("Tab")
+        _saved(two)
+        info = _api(server, f"/api/estimates/{eid}")["estimate"]["info"]
+        assert (info["client"], info["agency"]) == ("Synthetic client", "Synthetic agency")
+        # And the first window, come back to, shows both.
+        _come_back(one)
+        one.wait_for_function("() => state.estimateDraft.info.agency === 'Synthetic agency'")
+        left = [e for e in errors_one + errors_two if "409 (Conflict)" not in e]
+        assert left == []
+    finally:
+        one.close()
+        two.close()

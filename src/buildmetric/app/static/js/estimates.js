@@ -5,12 +5,12 @@ import { AI_OFF, RUN_WORDS } from "./ai.js";
 import { amountsPanel } from "./amounts.js";
 import { allowed, api, estimateUrl } from "./api.js";
 import { badge, field, fmt, h, panel, setChildren, table } from "./dom.js";
-import { estimateErrorBox } from "./estimate-forms.js";
+import { estimateErrorBox, savedEstimate } from "./estimate-forms.js";
 import { exportProfileQuery, profilePicker } from "./export.js";
 import { activityTable } from "./history.js";
 import { renderSeq } from "./layout.js";
 import { ask, toast, toastError } from "./messages.js";
-import { estimateChanged, saveEstimate } from "./saving.js";
+import { estimateChanged } from "./saving.js";
 import { state } from "./state.js";
 
 export const projectHash = (pid, tab = "project") => `#/p/${encodeURIComponent(pid)}/${tab}`;
@@ -29,7 +29,7 @@ export async function viewReadiness() {
   const may = allowed("estimate.edit");
   const act = async (method, path, body) => {
     try {
-      await saveEstimate();
+      if (!(await savedEstimate())) return null;
       view = await api(method, estimateUrl(path), body);
       draw();
       return view;
@@ -314,7 +314,7 @@ export async function viewEstimateAbstract() {
   const out = h("div");
   const failed = h("p", { class: "err" });
   const run = async () => {
-    await saveEstimate();
+    if (!(await savedEstimate())) return;
     out.replaceChildren(h("p", { class: "muted" }, "Running…"));
     try {
       state.estimateResult = await api("POST", estimateUrl("/takeoff"));
@@ -326,7 +326,7 @@ export async function viewEstimateAbstract() {
   };
   const download = async () => {
     failed.textContent = "";
-    await saveEstimate();
+    if (!(await savedEstimate())) return;
     const res = await fetch(estimateUrl(`/export.xlsx${exportProfileQuery()}`));
     if (!res.ok) {
       let detail = "";

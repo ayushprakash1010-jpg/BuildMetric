@@ -12,7 +12,7 @@ import { memoryPanel } from "./memory.js";
 import { ask, toastError } from "./messages.js";
 import { aiFinishes } from "./rooms.js";
 import { go, loadProject } from "./router.js";
-import { flush } from "./saving.js";
+import { saveFirst } from "./saving.js";
 import { state } from "./state.js";
 
 export async function viewPrepare() {
@@ -67,7 +67,7 @@ export async function viewPrepare() {
 
   const act = async (method, path, body) => {
     try {
-      await flush();
+      await saveFirst();
       view = await api(method, projectUrl(path), body);
       draw();
       return view;
@@ -244,7 +244,7 @@ export async function viewPrepare() {
   // is sent only once a person looked at it for prices (and again for each revision).
   const looked = async (did, yes) => {
     try {
-      await flush();
+      await saveFirst();
       await api("PUT", projectUrl(`/ai/scans/${encodeURIComponent(did)}`), { looked: yes });
       if (!(await loadProject(state.pid))) return;
       plan = null;

@@ -8,7 +8,7 @@ import { projectHash } from "./estimates.js";
 import { renderProblems, renderSeq } from "./layout.js";
 import { ask, toast, toastError } from "./messages.js";
 import { loadProject, route } from "./router.js";
-import { flush } from "./saving.js";
+import { saveFirst } from "./saving.js";
 import { state } from "./state.js";
 
 const MEMORY_KINDS = { layer_role: "Layer roles", opening_type: "Door and window types", room: "Room finishes and heights", level: "Level heights", boq_item: "BOQ items", notes: "General notes" };
@@ -33,7 +33,7 @@ export async function memoryPanel(box, seq, changed) {
   const notice = h("div");
   const act = async (method, path, body) => {
     try {
-      await flush();
+      await saveFirst();
       view = await api(method, projectUrl(path), body);
       return view;
     } catch (e) {

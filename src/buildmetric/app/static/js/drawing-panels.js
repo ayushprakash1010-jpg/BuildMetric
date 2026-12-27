@@ -8,7 +8,7 @@ import { render, renderProblems } from "./layout.js";
 import { entriesAt, evidence, showRow } from "./links.js";
 import { toast, toastError } from "./messages.js";
 import { go, loadProject } from "./router.js";
-import { modelChanged } from "./saving.js";
+import { saveFirst, takeModel } from "./saving.js";
 import { state } from "./state.js";
 
 // Architectural, structural, or elevation: what the reader looks for.
@@ -140,12 +140,12 @@ export function elevationProposalsPanel(entry, ex, view) {
         ...gableDrafts.filter((g) => g.checked.checked).map((g) => g.bbox),
       ],
     };
+    const pid = state.pid;
     try {
+      await saveFirst();
       const r = await api("POST", projectUrl(`/drawings/${entry.id}/elevation/apply`), body);
-      state.model = r.model;
-      state.problems = r.problems;
+      if (!(await takeModel(r, pid))) return;
       state.evidence = null;
-      modelChanged();
       renderProblems();
       await evidence();
       state.meta = (await api("GET", projectUrl())).meta;

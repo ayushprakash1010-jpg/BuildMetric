@@ -10,6 +10,8 @@ export const state = {
   stageTab: {}, // each stage's tab last open in this project (its link opens it again)
   meta: null,
   model: null,
+  version: null, // of the model as last read or saved here: a save names it (js/conflict.js)
+  conflict: null, // another version was saved meanwhile, and nothing is sent until a person chose
   problems: [],
   dirty: false,
   saving: Promise.resolve(),

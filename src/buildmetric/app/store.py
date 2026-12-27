@@ -46,6 +46,7 @@ takeoff validates strictly. An estimate is small and is stored only when it is v
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -103,6 +104,37 @@ ACTOR: ContextVar[str | None] = ContextVar("buildmetric_actor", default=None)
 
 class NotFound(LookupError):
     pass
+
+
+class Stale(ValueError):
+    """A save made from another version than the one stored: something was saved in between, and
+    writing over it would take it away. ``changes``: what the save would have changed."""
+
+    def __init__(
+        self, what: str, version: str, saved: dict[str, Any] | None, changes: list[str]
+    ) -> None:
+        super().__init__(
+            f"The {what} was changed since this window last saved or opened it. Nothing was saved."
+        )
+        self.version = version
+        self.saved = saved or {"at": None, "by": None}
+        self.changes = changes
+
+    def detail(self) -> dict[str, Any]:
+        """What the answer (409) says, for a person to decide which of the two to keep."""
+        return {
+            "message": str(self),
+            "version": self.version,
+            "at": self.saved["at"],
+            "by": self.saved["by"],
+            "changes": self.changes,
+        }
+
+
+def version_of(data: bytes) -> str:
+    """The version of a stored file: a short hash of what it holds. Given with a model or an
+    estimate, and named by the save made from it."""
+    return hashlib.sha256(data).hexdigest()[:16]
 
 
 def starter_model(name: str, building: str | None = None) -> dict[str, Any]:
@@ -206,30 +238,50 @@ class Store:
     # -- model ---------------------------------------------------------------------------------
 
     def model(self, pid: str) -> dict[str, Any]:
-        raw = yamlio.load_stored(self.model_bytes(pid))
-        if not isinstance(raw, dict):
-            return {}
-        upgraded, _ = upgrade_model_data(raw)
-        return upgraded
+        return self.model_and_version(pid)[0]
+
+    def model_and_version(self, pid: str) -> tuple[dict[str, Any], str]:
+        """The model and the version it is, of the same bytes: what a window goes on from. Never
+        put together a model and a version read at two moments."""
+        data = self.model_bytes(pid)
+        raw = yamlio.load_stored(data)
+        upgraded = upgrade_model_data(raw)[0] if isinstance(raw, dict) else {}
+        return upgraded, version_of(data)
 
     def model_bytes(self, pid: str) -> bytes:
         return self._need(f"{self._project(pid)}/model.yaml")
 
-    def save_model(self, pid: str, model: dict[str, Any], *, reason: str | None = None) -> None:
-        """Saves the model. With a ``reason`` (an import, a drawing applied, a restore) the
-        previous version is always kept; plain edits keep one at most every 10 minutes."""
+    def save_model(
+        self,
+        pid: str,
+        model: dict[str, Any],
+        *,
+        reason: str | None = None,
+        version: str | None = None,
+    ) -> str:
+        """Saves the model and returns the version it is now. With a ``reason`` (an import, a
+        drawing applied, a restore) the previous version is always kept; plain edits keep one at
+        most every 10 minutes.
+
+        ``version``: the one ``model`` was made from. When another is stored by now, nothing is
+        saved (``Stale``), but for a model that is already the one stored (a save sent twice)."""
         normalized, _ = upgrade_model_data(model)
-        with self._changing_meta(pid):
-            old = self.model(pid)
+        with self._changing_meta(pid) as meta:
+            old, stored = self.model_and_version(pid)
             if old != normalized:
+                changes = _changes(old, normalized)
+                if version is not None and version != stored:
+                    raise Stale("project", stored, meta.get("model_saved"), changes)
                 if reason or self._snapshot_age(pid) > SNAPSHOT_INTERVAL_S:
                     self.snapshot(pid, reason or "edits")
-                self.audit(pid, reason or "edit", _changes(old, normalized), merge=reason is None)
-            self._write_model(pid, normalized)
+                self.audit(pid, reason or "edit", changes, merge=reason is None)
+                meta["model_saved"] = {"at": _now(), "by": ACTOR.get()}
+            return self._write_model(pid, normalized)
 
-    def _write_model(self, pid: str, model: dict[str, Any]) -> None:
-        text = yamlio.dump(model)
-        self._put(f"projects/{pid}/model.yaml", text.encode("utf-8"))
+    def _write_model(self, pid: str, model: dict[str, Any]) -> str:
+        data = yamlio.dump(model).encode("utf-8")
+        self._put(f"projects/{pid}/model.yaml", data)
+        return version_of(data)
 
     # -- rule set ----------------------------------------------------------------------------------
 
@@ -272,16 +324,18 @@ class Store:
             self._delete(f"{prefix}/{old.name.removesuffix('.yaml')}.json")
         return hid
 
-    def restore_version(self, pid: str, hid: str, *, reason: str) -> dict[str, Any]:
+    def restore_version(
+        self, pid: str, hid: str, *, reason: str, version: str | None = None
+    ) -> dict[str, Any]:
         """Goes back to a kept version of the model (the one now is kept first), and to what was
         recorded of the drawings with it: the places of its entries, and which levels each
         drawing was applied to, with which reading. Without that, the check before issue would
         take a level for up to date by an application that was undone. The drawings themselves,
-        their readings and the edits on them stay as they are."""
+        their readings and the edits on them stay as they are. ``version``: as ``save_model``."""
         with self.changing(pid):
             model = self.history_model(pid, hid)
             then = self._json(f"{self._project(pid)}/history/{hid}.json", None)
-            self.save_model(pid, model, reason=reason)
+            self.save_model(pid, model, reason=reason, version=version)
             if then is not None:  # none with versions kept before this was
                 with self._changing_meta(pid) as meta:
                     for entry in meta["drawings"]:
@@ -825,7 +879,9 @@ class Store:
         prefix = f"estimates/{eid}"
         self._put(f"{prefix}/estimate.yaml", text.encode("utf-8"))
         meta = json.loads(self._need(f"{prefix}/meta.json"))
-        meta.update(name=estimate.info.name_of_work, blocks=len(estimate.blocks), updated=_now())
+        now = _now()
+        meta.update(name=estimate.info.name_of_work, blocks=len(estimate.blocks), updated=now)
+        meta["saved"] = {"at": now, "by": ACTOR.get()}
         self._put_json(f"{prefix}/meta.json", meta)
 
     def estimate_audit(self, eid: str, action: str, detail: list[str] | str | None = None) -> None:

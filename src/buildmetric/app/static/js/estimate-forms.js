@@ -4,7 +4,7 @@ import { UNITS } from "./constants.js";
 import { field, fmt, h, setChildren } from "./dom.js";
 import { render } from "./layout.js";
 import { ask, toast } from "./messages.js";
-import { estimateChanged, saveEstimate } from "./saving.js";
+import { estimateChanged, saveEstimate, takeEstimate } from "./saving.js";
 import { state } from "./state.js";
 import { grow } from "./tables.js";
 
@@ -147,18 +147,13 @@ export function addForm(fields, button, onAdd) {
 // Before the server changes the stored estimate (an import, a copy): the draft saved first, so no
 // edit is lost, and refused while the estimate has problems.
 export async function savedEstimate() {
-  await saveEstimate();
-  if (state.estimateErrors.length) {
-    toast("Fix the estimate's problems first: they are listed on this page.");
-    return false;
-  }
-  return true;
+  const saved = await saveEstimate();
+  if (!saved) toast(state.conflict ? "Your last changes are not saved: choose above which version to keep first." : "Fix the estimate's problems first: they are listed on this page.");
+  return saved;
 }
 
 export function replaceEstimate(view, notice) {
-  state.estimate = view;
-  state.estimateDraft = structuredClone(view.estimate);
-  state.estimateResult = null;
+  takeEstimate(view);
   state.estimateNotice = notice;
   render();
 }

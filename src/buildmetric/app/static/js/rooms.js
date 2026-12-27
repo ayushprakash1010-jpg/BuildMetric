@@ -9,7 +9,7 @@ import { roomLinesPanel } from "./lines.js";
 import { evidence, evidenceButton, heightsLink, levelsFirst } from "./links.js";
 import { toast, toastError } from "./messages.js";
 import { reloadProject } from "./router.js";
-import { changed, flush, saveWithReason } from "./saving.js";
+import { changed, saveFirst, saveWithReason } from "./saving.js";
 import { state } from "./state.js";
 import { editTable, finishKeys, freeId, levelOptions, noteCol, provCol } from "./tables.js";
 
@@ -208,7 +208,7 @@ function finishGrid() {
     if (busy) return;
     busy = true;
     try {
-      await flush();
+      await saveFirst();
       const cells = groups().map(([name, rooms]) => [name, rooms, proposal(name, rooms, calc)]).filter(([, rooms, p]) => p && rooms.every((r) => !r.finishes?.[calc]));
       const keys = cells.filter(([, , p]) => p.from === "memory").map(([, , p]) => p.key);
       let n = 0;
@@ -227,7 +227,7 @@ function finishGrid() {
           }
           n += 1;
         }
-        await saveWithReason(`AI finish suggestions accepted: ${calc} for ${byAi.length} room name(s)`);
+        if (!(await saveWithReason(`AI finish suggestions accepted: ${calc} for ${byAi.length} room name(s)`))) return;
       }
       toast(`${calc.replace(/_/g, " ")}: ${n} proposal(s) accepted, each with a review note.`, "info");
       render();
@@ -240,7 +240,7 @@ function finishGrid() {
   const askAi = async (e) => {
     e.target.disabled = true;
     try {
-      await flush();
+      await saveFirst();
       const r = await api("POST", projectUrl("/ai/finishes"));
       state.finishAi = { pid: state.pid, suggestions: r.suggestions };
       if (!r.suggestions.length) toast("The AI suggested nothing: give BOQ items a calculator and finish key first.", "info");
@@ -315,7 +315,7 @@ export function aiFinishes(opts = {}) {
     e.target.disabled = true;
     out.replaceChildren(h("p", { class: "muted" }, "Asking…"));
     try {
-      await flush();
+      await saveFirst();
       const r = await api("POST", projectUrl("/ai/finishes"));
       out.replaceChildren(finishSuggestions(r.suggestions, opts));
     } catch (err) {

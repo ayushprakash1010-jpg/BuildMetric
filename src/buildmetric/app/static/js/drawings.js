@@ -11,24 +11,23 @@ import { render, renderProblems, renderSeq } from "./layout.js";
 import { appliedLevels, entriesAt, evidence, linesFrom, showLines, showRow } from "./links.js";
 import { ask, toast, toastError } from "./messages.js";
 import { go, loadProject } from "./router.js";
-import { flush, modelChanged, takeoffNow } from "./saving.js";
+import { saveFirst, takeModel, takeoffNow } from "./saving.js";
 import { state } from "./state.js";
 import { viewer } from "./viewer.js";
 
 /** Applies a drawing to a model level. When the level has entries read from a drawing already, the server says what is replaced and what stays, and a person decides. Returns null on cancel/error. */
 export async function applyDrawingToModel(drawingId, level, extra = {}) {
-  await flush();
+  const pid = state.pid;
   const send = async (replace) => {
+    await saveFirst();
     const r = await api("POST", projectUrl(`/drawings/${encodeURIComponent(drawingId)}/apply`), {
       level,
       replace,
       ...extra,
     });
-    state.model = r.model;
-    state.problems = r.problems;
+    if (!(await takeModel(r, pid))) return null;
     state.evidence = null;
     state.meta = (await api("GET", projectUrl())).meta;
-    modelChanged();
     renderProblems();
     await evidence();
     return r;

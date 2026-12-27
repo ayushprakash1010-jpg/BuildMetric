@@ -4,7 +4,7 @@ import { allowed, api, projectUrl } from "./api.js";
 import { field, fmt, h, panel, setChildren, table } from "./dom.js";
 import { render } from "./layout.js";
 import { ask, toastError } from "./messages.js";
-import { changed, flush, modelChanged } from "./saving.js";
+import { changed, modelChanged, saveFirst, takeModel } from "./saving.js";
 import { state } from "./state.js";
 import { editTable, freeId, noteCol } from "./tables.js";
 
@@ -20,16 +20,15 @@ export function viewProject() {
   );
   const upload = h("input", { type: "file", accept: ".yaml,.yml" });
   upload.addEventListener("change", async () => {
+    const pid = state.pid;
     if (!upload.files.length || !(await ask("Replace the whole model with this file? The current model is kept in the history.", { yes: "Replace the model", danger: true }))) return;
     const form = new FormData();
     form.append("file", upload.files[0]);
     try {
-      await flush();
+      await saveFirst();
       const r = await api("POST", projectUrl("/model.yaml"), form, true);
-      state.model = r.model;
-      state.problems = r.problems;
+      if (!(await takeModel(r, pid))) return;
       state.evidence = null;
-      modelChanged();
       render();
     } catch (e) {
       toastError(e.message);
@@ -79,11 +78,12 @@ function rulesetPanel() {
   const box = h("section", { class: "panel", id: "ruleset-panel" }, title(), h("p", { class: "muted" }, "Loading…"));
   const act = async (method, path, body, isForm = false) => {
     try {
-      await flush();
+      await saveFirst();
       show(await api(method, projectUrl(path), body, isForm));
       modelChanged(); // the lines' statuses and the rule set of the takeoff shown are not these
     } catch (e) {
       toastError(e.message);
+      if (e.status === 409) api("GET", projectUrl("/ruleset")).then(show, () => {}); // as they are now
     }
   };
   const show = (r) => {
@@ -136,7 +136,7 @@ function rulesetPanel() {
               field("Confirmed by", by),
               field("On", on),
               h("label", {}, checked, " Every rule was checked against the agreement"),
-              h("button", { class: "primary", onclick: () => act("POST", "/ruleset/confirm", { confirmed_by: by.value.trim(), confirmed_on: on.value, checked: checked.checked }) }, "Confirm rule set"),
+              h("button", { class: "primary", onclick: () => act("POST", "/ruleset/confirm", { confirmed_by: by.value.trim(), confirmed_on: on.value, checked: checked.checked, version: r.version }) }, "Confirm rule set"),
             ),
           ),
       h(

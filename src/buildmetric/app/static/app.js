@@ -7,6 +7,7 @@
 // modules may import one another in any order.
 
 import { signOut } from "./js/account.js";
+import { lookForNewer } from "./js/conflict.js";
 import { copilot, placeCopilot, renderCopilot, toggleCopilot } from "./js/copilot.js";
 import { route } from "./js/router.js";
 import { flush, saveEstimate } from "./js/saving.js";
@@ -26,6 +27,7 @@ window.addEventListener("beforeunload", (e) => {
   }
 });
 
+window.addEventListener("focus", lookForNewer);
 window.addEventListener("hashchange", route);
 document.getElementById("signout-link").addEventListener("click", signOut);
 document.getElementById("copilot-toggle").addEventListener("click", toggleCopilot);

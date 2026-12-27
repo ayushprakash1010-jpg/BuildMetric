@@ -448,15 +448,16 @@ def _choose_ratio(span_mm: float, factor: float, texts: list[_Text]) -> float:
 
 @functools.lru_cache(maxsize=1)
 def _unicode_font() -> tuple[str, pymupdf.Font] | None:
-    """First available system TrueType font with wide Unicode coverage, or None."""
+    """First available system TrueType font with wide Unicode coverage, or None. Liberation Sans
+    comes last: it has no Vietnamese letters and no rupee sign, which FreeSans has."""
     for path in (
         "C:/Windows/Fonts/arial.ttf",
         "C:/Windows/Fonts/tahoma.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
         "/usr/share/fonts/opentype/noto/NotoSans-Regular.ttf",
         "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
     ):
         if os.path.isfile(path):
             return path, pymupdf.Font(fontfile=path)

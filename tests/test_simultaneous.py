@@ -16,6 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from buildmetric.app import create_app
+from buildmetric.app.floors import rename_level
 from buildmetric.app.objects import MemoryObjects
 from buildmetric.app.store import Store
 from tests.drawing_builder import build_floor_plan
@@ -139,6 +140,24 @@ def test_every_change_of_the_record_waits_for_the_one_before(store):
     meta = store.meta(pid)
     assert meta["ai"] and meta["consultant"]["id"] == "consultant-a"
     assert gone in meta["drawings_deleted"]
+
+
+def test_two_levels_renamed_at_once_are_both_renamed(store):
+    """The model, and then what is recorded of the drawings: one change, whole."""
+    pid = store.create_project("P")["id"]
+    did = store.add_drawing(pid, "one.pdf", b"%PDF one")
+    levels = [{"id": "GF", "name": "Ground"}, {"id": "FF", "name": "First"}]
+    rooms = [{"id": "R1", "level": "GF"}, {"id": "R2", "level": "FF"}]
+    store.save_model(pid, {**store.model(pid), "levels": levels, "rooms": rooms})
+    applied = {"level": "FF", "columns_level": "GF"}
+    store.update_drawing(pid, did, level="FF", applied=applied, applied_also={"GF": {}})
+    with meanwhile(store.docs, MODEL, lambda: rename_level(store, pid, "FF", "1F")):
+        rename_level(store, pid, "GF", "0F")
+    model, entry = store.model(pid), store.drawing_entry(pid, did)
+    assert [lv["id"] for lv in model["levels"]] == ["0F", "1F"]
+    assert [r["level"] for r in model["rooms"]] == ["0F", "1F"]
+    assert entry["level"] == "1F" and entry["applied"] == {"level": "1F", "columns_level": "0F"}
+    assert entry["applied_also"] == {"0F": {}}
 
 
 # -- people at work on one project -----------------------------------------------------------------

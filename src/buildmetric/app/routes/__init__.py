@@ -18,6 +18,7 @@ from buildmetric.app.routes import (
     elevations,
     estimate_ai,
     estimates,
+    levels,
     memory,
     projects,
     revisions,
@@ -33,6 +34,7 @@ from buildmetric.app.routes.context import Context
 AREAS = (
     system,
     projects,
+    levels,
     samples,
     drawings,
     revisions,

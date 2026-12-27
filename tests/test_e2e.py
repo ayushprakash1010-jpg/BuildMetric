@@ -250,7 +250,9 @@ def test_journey(server, browser, tmp_path):
     assert page.locator("table tr", has_text="floor.pdf").first.inner_text().count("region") == 1
 
     # -- a copy for another plan on the sheet, then deleted ----------------------------------
-    region.get_by_role("button", name="Copy this drawing for another plan").click()
+    with page.expect_response(re.compile(r"/page\.png$"), timeout=60000):
+        # Its picture too: a drawing deleted while it is drawn has none (404).
+        region.get_by_role("button", name="Copy this drawing for another plan").click()
     page.get_by_text("Reading the whole page.").wait_for(timeout=60000)
     rows = page.locator("table tr", has_text="floor.pdf")
     assert rows.count() == 2

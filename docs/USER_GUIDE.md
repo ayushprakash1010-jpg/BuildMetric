@@ -395,7 +395,10 @@ first, and says what is replaced and what stays.
   members drawn at the same place on two drawings;
 - entries whose drawing is **not recorded** (you deleted the drawing, or an older BuildMetric
   applied it) are replaced, after the question names them. A sheet that shows nothing of the
-  kind (a schedule) leaves them.
+  kind (a schedule) leaves them;
+- entries **copied from another floor** (see *Floors alike*) stay beside what a plan of its own
+  gives that floor. The question says so: if the new plan replaces them, cancel and take the
+  copies out first.
 
 **Delete** on the list of drawings says first how many entries of the model were read from the
 drawing. They stay and are measured as before, but nothing shows their place on a drawing any
@@ -429,7 +432,8 @@ The banner at the top lists what is still missing, in words, each with an **Open
 it is filled in. The line under it (the guide) names the next step.
 
 - **Levels & heights**: for each level, set the plaster height, brick height, **external height** (for
-  outside wall faces), and **storey height** (default height for columns).
+  outside wall faces), and **storey height** (default height for columns). A level's id can be
+  changed, and a finished floor repeated on others: see *Floors alike, and a level's id* below.
 - **Structure**: review **Footing types (schedule)**, **Footings** (`excavation_depth_mm`),
   **Column types (schedule)**, **Columns**, **Frame beams**, **Slabs**, **Staircases** (with
   flights and landings), **Extra-height formwork areas** and **Lintels**. Clear a row's
@@ -801,6 +805,56 @@ it is filled in. The line under it (the guide) names the next step.
 
 The **Show on the drawing** button next to a room or opening shows where it was read from.
 
+### Floors alike, and a level's id
+
+**Repeat a floor** (Levels & heights tab) copies a finished floor onto others in one step, so that
+1F entered, named and finished once gives 2F, 3F and 4F:
+
+1. Choose the **floor to repeat**. Tick the levels it goes on, or **Add a new level**: the next
+   floor's id and name are proposed, and you can change both. A new level takes the heights of the
+   floor repeated; one that is there keeps its own, and takes only those it lacks.
+2. Choose what is copied: rooms, openings, walls and outside faces (with ceiling beams);
+   columns, beams, slabs, stairs and their bars; the lines typed for BOQ items on the floor.
+3. Press **Show what is copied**. Nothing is copied yet. It counts what goes to each level and
+   names what is there already, what is not finished, the review notes that go with it, and what
+   is left out: footings, beams cast on the ground and their bars, and lines that take the total
+   of another item. An item measured on some levels only is ticked to measure the copies too,
+   unless another item measures the same there.
+4. Press **Repeat 1F on 2F, 3F, 4F**. A level that is not empty is asked about first: what is on
+   it gives way to the copies. **Undo last change** takes the whole step back.
+
+Each floor then has rooms, walls and openings **of its own**, not a multiplier: every floor has its
+own lines in the takeoff and the workbook, and one room of 4F can be changed without 2F and 3F.
+What to know of the copies:
+
+- **nothing copied is verified**. Review notes are copied and cleared on each floor;
+- the **Source** column says "copy of 1F" (point at it for the entry), and the Trace sheet names
+  the entry copied;
+- the **drawing** the floor was read from is recorded as applied to the copies too, as one typical
+  floor plan. Read again (a revision, a name you gave a room), it makes every one of them out of
+  date: the **Check** tab has a finding, with its own **Apply again to 3F**, for each. What you
+  changed by hand on one floor is kept there. Copies of entries typed by hand, or whose drawing
+  is not the floor's own, say no drawing gave them;
+- **changed later** by hand, the floor repeated and its copies are compared: the **Check** tab says
+  what was changed on 1F since 2F was repeated from it. Nothing is changed by itself: make the
+  same change there, repeat the floor again, or set the finding aside where 2F is to differ;
+- check each floor against **its own drawings**: columns, beams and bars often change from floor to
+  floor.
+
+To give a level **another id**, type it in the level's row. The question names what goes with it:
+the entries on it, the BOQ items that name it and what is recorded of the drawings applied to it.
+**Undo last change** takes it back whole. An empty id, one another level has, or one with anything
+but letters, digits, `-`, `_` and `.` is refused, and nothing changes. To BuildMetric the lines are
+then those of another level, so:
+
+- lines you **verified** on it have to be verified again (the question says how many);
+- a **baseline** never changes: compared with one from before, its lines are listed as removed and
+  those of the new id as added;
+- findings you **set aside** on the Check tab may come back.
+
+The ids of the entries (`1F-STORE-5700x3000`) stay as they are: they are names, not where the entry
+is. **Deleting** a level (× on its row) takes what is on it too, once you confirmed how much that is.
+
 ## 5. Run the takeoff, verify and export
 
 The **Takeoff** tab measures the model as saved: an edit not saved yet is saved first, and every
@@ -873,7 +927,8 @@ lines). Then it writes the workbook, with these sheets:
 - Trace: every line by its Ref, with the rooms, walls or openings it was measured from, how
   each was obtained (read from the drawing text or geometry, or entered by you), which values were
   changed by hand since, with what the drawing says (`CAD_GEOMETRY [by hand: length_mm 5500
-  (read 5700)]`), the drawing and page it was read from, and the rules applied
+  (read 5700)]`), which entry of another floor it is a copy of (`[copy of 1F-STORE-5700x3000]`),
+  the drawing and page it was read from, and the rules applied
 
 A workbook says whether it is a draft. Until every line with a quantity is verified, no line
 needs review or misses information, there is no error, and the rule set is confirmed, every sheet
@@ -931,6 +986,8 @@ run each time the tab opens; they cost nothing and send nothing, also with the A
   least two grid lines of each direction named on both (agreeing within 50 mm); otherwise **What
   was not checked** says so. Columns typed by hand have no place on a drawing and are not
   compared;
+- a floor changed since it was repeated on others (**Repeat a floor**, section 4): what was changed,
+  added or removed there, and on which copies. The copies stay as they are;
 - values that look like a slip of the keyboard: a skirting of 1000 mm, a dado above the plaster
   height, a skirting above the dado, a door or window that reaches above its level's plaster
   height. These are only

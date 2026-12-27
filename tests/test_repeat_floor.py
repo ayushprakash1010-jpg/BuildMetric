@@ -16,7 +16,8 @@ import pytest
 
 from buildmetric.drawing.models import ColumnScheduleRow, StructuralSchedule
 from buildmetric.model.building import ProjectModel
-from buildmetric.model.repeat import repeat_level
+from buildmetric.model.floors import ON_LEVEL
+from buildmetric.model.repeat import PARTS, repeat_level
 from buildmetric.samples import sample_data
 from tests import drawing_builder
 from tests.helpers import item, level, make_model, opening, opening_type, room, takeoff, wall
@@ -185,6 +186,11 @@ def test_each_floor_has_entries_of_its_own_that_name_each_other():
     # = 11.52 + 0.6 + 3.0 + 0.207 = 15.327 on each floor.
     flooring = next(i for i in result.items if i.item.code == "1")
     assert flooring.level_totals["1F"] == flooring.level_totals["2F"] == Decimal("15.327")
+
+
+def test_no_list_of_entries_on_a_level_is_unknown_to_the_repeat():
+    """A new list has to be put in a part, or said here to be left out, as footings are."""
+    assert {key for keys in PARTS.values() for key in keys} == set(ON_LEVEL) - {"footings"}
 
 
 def test_an_id_that_is_taken_is_never_given_twice():

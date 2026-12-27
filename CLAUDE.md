@@ -527,7 +527,7 @@ Built:
 - The code split (M17; nothing a person or a client of the API sees changed):
   - `app/api.py` (M17a) puts the app together: options, middleware, the errors every route answers
     alike, the static files. The routes are in `app/routes/`, one module an area (`AREAS` in its
-    `__init__.py`: system, projects, samples, drawings, revisions, elevations, takeoff, settings,
+    `__init__.py`: system, projects, levels, samples, drawings, revisions, elevations, takeoff, settings,
     ai, check, copilot, memory, estimate_ai, estimates, agreement, auth), each with
     `register(app, ctx)`. Not `APIRouter`: this FastAPI nests an included router, so `app.routes`
     would no longer list its routes and the `need(action)` test would read nothing. `context.py`
@@ -723,6 +723,30 @@ Built:
     container tests, on Ubuntu and Python 3.12, the container's, with the Dockerfile's uv and
     Playwright's Chromium (`BUILDMETRIC_TEST_BROWSER=required`: no browser fails, not skips). It only
     reads the repository; actions are named by commit.
+- Floors alike and a level's id (audit of December 2026, step 6; nothing measured changed):
+  - `model/floors.py:rename_level` renames a level in everything that names it (each `level` field, an
+    item's `levels`, typed and derived lines, `repeats`), `app/floors.py` with it what is recorded of
+    the drawings (`_RECORDED_LEVELS`: a new field of such a record that names a level goes there), as
+    one change under the project's lock: `POST .../levels/rename` (first what goes with it, and how
+    many verifications and which baselines name the old id; then `apply`). Entry ids, verifications,
+    baselines and the history stay as they are. The Levels tab (`js/levels.js`) asks before a typed id,
+    or a row deleted, does anything; `tests/test_level_rename.py` finds a new field naming a level;
+  - a typical floor is **copied levels, never a multiplier**: `model/repeat.py:repeat_level` gives every
+    floor entries of its own (`copy_of` names the source entry; review notes are copied, verifications
+    never) and `Level.repeats` (`RepeatedFloor`: hashes of what the floor was then). Not copied:
+    footings, ground beams, their bars, derived lines. An item of some levels takes the target too,
+    unless another item that does not measure the source measures the same there (`selecting`);
+  - `app/repeat.py` (`POST .../levels/repeat`: what is copied, then `apply`; a 409 where a target is
+    not empty, unless `replace`) decides whose the copies are: a drawing all of whose entries on the
+    source are copied is recorded on the target too (`applied_also`, `repeated_from`), so each floor is
+    stale and is applied again by itself; copies of anything else are `USER_INPUT` without `as_read` or
+    evidence. `reading.apply_again` of a copied floor renews the copies (`draft.Earlier.repeated`,
+    `follow_ids`); a drawing of another floor leaves them beside its own (`copies_stay`);
+  - a source floor changed later: `repeat.changed_since`, Check finding `FLOOR_CHANGED_SINCE_REPEATED`
+    (changes read from the drawing are left to `DRAWING_CHANGED_SINCE_APPLIED`); the takeoff's
+    `FLOORS_REPEATED` (INFO) and the Trace's `[copy of ...]` say it in the workbook. A new list of
+    entries on a level goes into `floors.ON_LEVEL` and `repeat.PARTS`; `js/repeat.js`;
+    `tests/test_repeat_floor.py`.
 - The AI engine, Phase 1 (approved 2026-12-18, kept at zero cost: the free tier of
   `gemini-3.5-flash-lite`, no other model in the code):
   - `ai/client.py` (the only code that talks to the service: the Interactions API by `urllib`,
@@ -1017,7 +1041,8 @@ uv run buildmetric doctor [--data data] [--store local|hosted] [--json]
     background runs (preparing and checking); `reading.py`: reading a stored drawing again with
     everything kept with it; `checker.py`: the check before issue (findings by code, the AI's
     doubts merged); `measure.py`: the project's takeoff as the routes and the checker run it;
-    `copilot.py`: the copilot's view of a project, its conversations and worker, and applying
+    `floors.py` and `repeat.py`: a level renamed, a floor repeated, with what is recorded beside
+    the model; `copilot.py`: the copilot's view of a project, its conversations and worker, and applying
     the changes a person chose; `memory.py`: the consultant memory (what a project can teach,
     what memory proposes, accepting it);
   - `review.py`: human verifications (also applied to each block of an estimate);

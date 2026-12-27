@@ -1,0 +1,62 @@
+# Every check a change has to pass, on Python 3.12: the version the container runs (Dockerfile).
+# On your own computer uv takes the newer one of .python-version.
+#
+# It may read the repository and nothing else: no secret, no write, nothing uploaded. An action is
+# named by its commit, for a tag can be moved to another one; the uv is the Dockerfile's.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_PYTHON: "3.12"
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+          enable-cache: false
+
+      - name: Install, exactly as in uv.lock
+        run: uv sync --locked
+
+      # Node comes with the runner. xargs, not find -exec, which succeeds whatever node says.
+      - name: Scripts of the app
+        run: find src/buildmetric/app/static -name '*.js' -print0 | xargs -0 -n 1 node --check
+
+      - name: Lint
+        run: uv run --no-sync ruff check .
+
+      - name: Format
+        run: uv run --no-sync ruff format --check .
+
+      - name: Third-party licences
+        run: uv run --no-sync python -m buildmetric.licences --check
+
+      - name: Browser for the browser tests
+        run: uv run --no-sync playwright install --with-deps chromium
+
+      # On local stores. The tests of the hosted stores need PostgreSQL and S3
+      # (deploy/hosted-test/), and those of the container Docker: they are skipped here.
+      - name: Tests
+        run: uv run --no-sync pytest
+        env:
+          BUILDMETRIC_TEST_BROWSER: required

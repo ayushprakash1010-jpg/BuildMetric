@@ -129,7 +129,10 @@ def browser():
             except sync_api.Error:
                 continue
         else:
-            pytest.skip("no browser for Playwright: run `playwright install chromium`")
+            says = "no browser for Playwright: run `playwright install chromium`"
+            if os.environ.get("BUILDMETRIC_TEST_BROWSER") == "required":
+                pytest.fail(says)  # in CI: skipped, every browser test would look done
+            pytest.skip(says)
         yield found
         found.close()
 

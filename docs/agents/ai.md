@@ -212,3 +212,25 @@ Notes for coding agents, moved out of `CLAUDE.md`. The rules there come first.
     from the environment only (`settings.json` not read), `PUT /api/settings` is a 409
     (`HOSTED_SETTINGS`), `GET` gives `saved_here: false` and `hosted_notice`, shown on Settings in
     place of the key form.
+
+## Weak spots found with the real service
+
+- Fixes after a live run on an invented plan and BOQ (no rule or calculator changed, no new
+  request):
+  - pointer labels: `ai/pointers.py` (code only: `labels` gives each name or tag written outside
+    every space with the spaces and openings its thin line ends at, at most `PIECES` pieces on, a
+    wall's faces and dashed lines left out). `pictures.tiles(shapes, beside, texts)` takes them into
+    the picture whole and never cuts a text at the edge; `checks.check_name` / `check_tag`
+    (`outside=`) confirm a reading by where the line ends, or speak against it;
+    `readers/check_names.py` does not ask about a name a line confirms. It is no reading of its own:
+    a label the AI missed is only said under `unread`. `tests/test_ai_pointers.py`;
+  - half brick: `checks.half_brick`, `HALF_BRICK_MM` (which of the project's walls the words mean, a
+    reading plausibility, not a rule), `readers/boq.py:_brick_walls`: the thickness comes from the
+    model's walls (the drawings' while it has none), the volume item beside it gets the others, and
+    more than one candidate is a note; `value["walls_from_words"]` puts it in the review note. The
+    check's `HALF_BRICK_ALL_WALLS`;
+  - `checks.calculators_by_words` names nothing for anti-termite treatment, nor flooring for a water
+    or damp proofing treatment that names floors;
+  - copilot: `SetAside.change` marks a change the AI asked for that code did not take: the drawer
+    shows it beside the answer (`data-not-proposed`), never only in the closed list. A field of the
+    openings (footings, columns) asked of their type (`_OF_TYPE`) becomes a `set_where` on them.

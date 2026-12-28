@@ -183,6 +183,9 @@ ChangeStatus = Literal["proposed", "applied", "dismissed", "refused"]
 class SetAside(_Record):
     text: str
     why: str
+    #: A change the AI proposed (its answer may say so) that BuildMetric did not take: shown
+    #: beside the answer. The others are lookups.
+    change: bool = False
 
 
 class BulkEntry(_Record):
@@ -595,7 +598,7 @@ def _changes(
                 if isinstance(w, dict)
             )
         if isinstance(made, str):
-            set_aside.append(SetAside(text=words[:200], why=made))
+            set_aside.append(SetAside(text=words[:200], why=made, change=True))
         elif all(made.key != c.key for c in changes):
             changes.append(made)
     if isinstance(raw, list) and len(raw) > MAX_CHANGES:
@@ -603,6 +606,7 @@ def _changes(
             SetAside(
                 text=f"{len(raw) - MAX_CHANGES} more change(s)",
                 why=f"at most {MAX_CHANGES} at once",
+                change=True,
             )
         )
     return changes, set_aside

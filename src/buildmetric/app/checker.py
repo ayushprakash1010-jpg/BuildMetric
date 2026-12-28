@@ -1263,6 +1263,9 @@ def _boq_words(out: Checked, model: dict[str, Any]) -> None:
         out.not_checked.append("The BOQ: no items yet.")
         return
     by_code = {str(i.get("code")): i for i in items}
+    walls = sorted(
+        {t for w in rows(model, "walls") if isinstance(t := w.get("thickness_mm"), int) and t > 0}
+    )
     for item in items:
         code = str(item.get("code"))
         description = str(item.get("description") or "")
@@ -1287,6 +1290,20 @@ def _boq_words(out: Checked, model: dict[str, Any]) -> None:
                 if said in NEEDS_MORE
                 else [Fix(action="switch_calculator", label=f"Measure by {said}", value=said)],
             )
+        low, high = reading.HALF_BRICK_MM
+        thick = [t for t in walls if not low <= t <= high]
+        whole = calculator == "brickwork" and not item.get("thickness_mm")
+        if whole and thick and reading.half_brick(description):
+            out.add(
+                "check",
+                "HALF_BRICK_ALL_WALLS",
+                f"Item {code}: its description says half brick, and it measures walls of every "
+                f"thickness ({', '.join(str(t) for t in walls)} mm).",
+                reasons=["Choose its wall thickness on the BOQ tab."],
+                items=[code],
+                basis=[description, walls],
+                tab="boq",
+            )
         stated = _per_unit(description)
         if stated and stated != normal_unit(unit):
             out.add(
@@ -1298,7 +1315,7 @@ def _boq_words(out: Checked, model: dict[str, Any]) -> None:
             )
     out.checked.append(
         f"The BOQ items' own words ({len(items)} item(s)): a description that points to another "
-        "calculator, or states another unit."
+        "calculator, states another unit, or says half brick for walls of every thickness."
     )
 
 

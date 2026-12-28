@@ -86,7 +86,8 @@ def test_entries_already_so_are_left_and_said(make, tmp_path):
     app.model(**model)
     (change,) = last(app.ask("Every ROOM's skirting 150"))["changes"]
     assert len(change["matched"]) == 2 and len(change["entries"]) == 1
-    assert change["skipped"] == [{"text": f"Room {first['id']}", "why": "it is 150 mm already"}]
+    (left,) = change["skipped"]
+    assert (left["text"], left["why"]) == (f"Room {first['id']}", "it is 150 mm already")
     assert change["text"].startswith("1 room where name is ROOM")
 
 
@@ -211,3 +212,45 @@ def test_select_filters_as_a_list_lookup_does():
     assert [e["id"] for e in select(entries, where)] == ["A", "B"]
     where.append(ai.Where(field="dado_height_mm", op="missing"))
     assert [e["id"] for e in select(entries, where)] == ["B"]
+
+
+# -- a change asked of a type, and what is not taken ---------------------------------------------
+
+
+def _type_set(field, value, target="W1"):
+    return {
+        "op": "set",
+        "collection": "opening_types",
+        "target": target,
+        "field": field,
+        "value": value,
+        "why": "asked",
+    }
+
+
+def test_a_field_of_the_openings_asked_of_their_type_changes_every_opening_of_it(make, tmp_path):
+    app = make(copilot=said("I have proposed it.", changes=[_type_set("sill_finish", "granite")]))
+    model = app.good(tmp_path)
+    windows = [o["id"] for o in model["openings"] if o["type"] == "W1"]
+    assert len(windows) > 1
+    turn = last(app.ask("The sill finish of W1 is granite"))
+    (change,) = turn["changes"]
+    assert (change["op"], change["collection"]) == ("set_where", "openings")
+    assert change["where"] == [{"field": "type", "op": "is", "value": "W1"}]
+    assert [e["target"] for e in change["entries"]] == windows
+    assert turn["set_aside"] == []
+
+
+def test_a_change_that_is_not_taken_is_marked_as_one(make, tmp_path):
+    raw = [_type_set("colour", "red"), {**_type_set("width_mm", "900"), "collection": "openings"}]
+    raw[1]["target"] = "GF-O1"
+    app = make(copilot=said("I have proposed both.", changes=raw))
+    model = app.good(tmp_path)
+    raw[1]["target"] = model["openings"][0]["id"]
+    turn = last(app.ask("Paint W1 red, and the opening 900 wide"))
+    assert turn["changes"] == []
+    aside = turn["set_aside"]
+    assert [s["change"] for s in aside] == [True, True]  # the page says so beside the answer
+    assert aside[0]["why"] == "types have no field 'colour'"
+    assert aside[1]["why"].startswith("openings have no field 'width_mm': types")
+    assert aside[1]["why"].endswith("have it")

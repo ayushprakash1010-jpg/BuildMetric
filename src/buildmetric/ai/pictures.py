@@ -7,7 +7,8 @@ that the answer names our shapes and no position is ever taken from the model.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pymupdf
@@ -26,6 +27,8 @@ MAX_MARKS = 24
 MAX_TILE_PT = 1000.0
 #: Page points shown around the marks (tags and names stand beside what they name).
 MARGIN_PT = 60.0
+#: Page points shown around a text that is taken into the picture whole.
+TEXT_PT = 6.0
 
 _SPACE = (0.0, 0.5, 0.0)
 _OPENING = (0.8, 0.0, 0.45)
@@ -43,15 +46,40 @@ class Shape:
 @dataclass(frozen=True)
 class Tile:
     shapes: tuple[Shape, ...]
+    #: Texts away from the shapes that belong in the picture whole (names with a line to one).
+    texts: tuple[Box, ...] = ()
 
     @property
     def clip(self) -> Box:
-        return _grown(_around([s.box for s in self.shapes]), MARGIN_PT)
+        around = _grown(_around([s.box for s in self.shapes]), MARGIN_PT)
+        return _around([around, *(_grown(t, TEXT_PT) for t in self.texts)])
 
 
-def tiles(shapes: list[Shape]) -> list[Tile]:
+def tiles(
+    shapes: list[Shape],
+    beside: Mapping[str, Sequence[Box]] | None = None,
+    texts: Sequence[Box] = (),
+) -> list[Tile]:
     """Every shape in exactly one tile; a tile too large or too full is cut across its longer
-    side, at the middle shape."""
+    side, at the middle shape. ``beside``: shape id -> texts written away from it that name it,
+    which its picture then shows, however far they stand; ``texts``: other texts that are shown
+    whole or not at all (a name cut in half is read wrongly)."""
+    out = []
+    for tile in _cut(shapes):
+        named = [t for s in tile.shapes for t in (beside or {}).get(s.id, ())]
+        tile = replace(tile, texts=tuple(dict.fromkeys(named)))
+        x0, y0, x1, y1 = tile.clip
+        half = [
+            t
+            for t in texts
+            if t[0] < x1 and t[2] > x0 and t[1] < y1 and t[3] > y0
+            and not (x0 <= t[0] and t[2] <= x1 and y0 <= t[1] and t[3] <= y1)
+        ]  # fmt: skip
+        out.append(replace(tile, texts=tuple(dict.fromkeys([*named, *half]))))
+    return out
+
+
+def _cut(shapes: list[Shape]) -> list[Tile]:
     if not shapes:
         return []
     x0, y0, x1, y1 = _around([s.box for s in shapes])
@@ -60,7 +88,7 @@ def tiles(shapes: list[Shape]) -> list[Tile]:
     axis = 0 if x1 - x0 >= y1 - y0 else 1
     ordered = sorted(shapes, key=lambda s: (s.box[axis] + s.box[axis + 2], s.id))
     half = len(ordered) // 2
-    return tiles(ordered[:half]) + tiles(ordered[half:])
+    return _cut(ordered[:half]) + _cut(ordered[half:])
 
 
 def letters(texts: list[str]) -> tuple[str, str]:

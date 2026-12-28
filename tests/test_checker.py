@@ -37,6 +37,7 @@ OWN = {
     "VALUE_UNLIKELY",
     "ITEM_WORDS_POINT_ELSEWHERE",
     "ITEM_UNIT_WORDS_DIFFER",
+    "HALF_BRICK_ALL_WALLS",
     "AI_CONFLICTS_UNDECIDED",
     "AI_PROPOSALS_UNDECIDED",
     "CHANGED_SINCE_BASELINE",
@@ -174,6 +175,26 @@ def test_a_description_that_points_elsewhere_or_states_another_unit(good):
     assert [f["text"] for f in of(view, "ITEM_UNIT_WORDS_DIFFER")] == [
         "Item 1: its description says per Cum, and its unit is Sqm."
     ]
+
+
+def test_a_half_brick_item_that_measures_every_wall(good):
+    model = good.model()
+    thick = sorted({w["thickness_mm"] for w in model["walls"]})
+    assert thick[-1] == 230  # the synthetic plan's walls
+    item = {"code": "2", "unit": "Sqm", "calculator": "brickwork"}
+    item["description"] = "Half brick masonry in superstructure"
+    model["boq_items"].append(item)
+    good.put(model)
+    (found,) = of(good.check(), "HALF_BRICK_ALL_WALLS")
+    walls = ", ".join(str(t) for t in thick)
+    assert found["text"] == (
+        f"Item 2: its description says half brick, and it measures walls of every thickness "
+        f"({walls} mm)."
+    )
+    assert (found["items"], found["tab"], found["severity"]) == (["2"], "boq", "check")
+    item["thickness_mm"] = [115]
+    good.put(model)
+    assert of(good.check(), "HALF_BRICK_ALL_WALLS") == []
 
 
 def test_an_incomplete_model_must_be_fixed_and_says_what_was_not_checked(good):

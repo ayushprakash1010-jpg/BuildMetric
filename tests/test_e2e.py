@@ -2834,6 +2834,7 @@ def test_copilot_journey(tmp_path_factory, browser):
                 "cites": ["ML-00001", "A-R1"],
             },
             {"answer": "Proposed below.", "changes": [{**change, "value": "3700"}]},
+            {"answer": "I have proposed it.", "changes": [{**change, "field": "colour"}]},
         ]
     )
     model = BLOCK_A.model_dump(mode="json", exclude_none=True)
@@ -2890,6 +2891,14 @@ def test_copilot_journey(tmp_path_factory, browser):
         # 1 x 3.7 x 3.2 = 11.840 sqm, by the engine; NEEDS_REVIEW until the note is cleared.
         assert line["quantity"] == "11.840" and line["status"] == "NEEDS_REVIEW"
         assert fake.asked("copilot") == 2 and fake.asked("copilot_more") == 0
+
+        # The answer says it is proposed; BuildMetric did not take it, and says so beside it.
+        drawer.locator("textarea").fill("Paint A-R1 red")
+        drawer.get_by_role("button", name="Ask").click()
+        refused = drawer.locator("[data-not-proposed]")
+        refused.wait_for(timeout=30000)
+        assert "no change is proposed" in refused.inner_text()
+        assert "rooms have no field 'colour'" in refused.inner_text()
         drawer.get_by_title("Close").click()
         assert not drawer.is_visible()
         assert errors == []

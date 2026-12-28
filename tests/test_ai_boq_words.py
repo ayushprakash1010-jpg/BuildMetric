@@ -51,6 +51,18 @@ NOT_INCLUDED = ", excluding the cost of centering, shuttering, finishing and rei
         ("Steel reinforcement for R.C.C. work including straightening, cutting, bending, "
          "placing in position and binding, Thermo-Mechanically Treated bars Fe-500D",
          "Kg", ["reinforcement"]),
+        # Soil treated against termites, and floors against water: what they say of floors and
+        # walls is where, not what measures them.
+        ("Anti-termite treatment of soil under floors by chemical emulsion", "Sqm", []),
+        ("Diluting and injecting chemical emulsion for post-constructional anti termite "
+         "treatment along external walls", "Sqm", []),
+        ("Integral cement based water proofing treatment of roofs, balconies and floors",
+         "Sqm", []),
+        ("Damp-proof course 50 mm thick under ground floors", "Sqm", []),
+        # A floor over such a treatment is a floor, and plaster with a compound is plaster.
+        ("Kota stone flooring over water proofing treatment", "Sqm", ["flooring"]),
+        ("12 mm cement plaster 1:3 on walls with water proofing compound", "Sqm",
+         ["wall_plaster"]),
         ("Earth work in excavation for foundation", "Cum", ["excavation"]),
     ],
 )  # fmt: skip
@@ -153,3 +165,11 @@ def test_leaves_and_frame_width_of_openings():
     assert section.frame_mm is None and "100 x 60 mm" in section.notes[0]
     two = checks.item_words("100 mm wide frames and 75 mm wide frames", "Sqm", "openings")
     assert two.frame_mm is None and "more than one frame width" in two.notes[0]
+
+
+def test_half_brick_is_read_for_brickwork_only():
+    half = "Half brick masonry with common burnt clay bricks in superstructure"
+    assert checks.item_words(half, "Sqm", "brickwork").half_brick is True
+    assert checks.item_words("Half-brick walls in cement mortar 1:4", "Sqm", "brickwork").half_brick
+    assert checks.item_words("Brick work 230 mm thick", "Cum", "brickwork").half_brick is False
+    assert checks.item_words(half, "Sqm", "wall_plaster").half_brick is False

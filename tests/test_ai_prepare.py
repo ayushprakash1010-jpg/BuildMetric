@@ -543,6 +543,64 @@ def test_levels_from_words_need_levels_that_say_which(make):
     assert any("no level's name tells which" in r for r in one["reasons"])
 
 
+HALF = {"code": "2", "unit": "Sqm", "description": "Half brick masonry in superstructure"}
+WHOLE = {"code": "1", "unit": "Cum", "description": "Brick work in superstructure in CM 1:6"}
+
+
+def _bricks(app, *thicknesses, items=(WHOLE, HALF)):
+    """A project with a wall of each thickness, prepared; its brickwork proposals by code."""
+    walls = [
+        {"id": f"W{n}", "level": "GF", "length_mm": 4000, "thickness_mm": t, "material": "brick",
+         "description": f"Wall {n}"}
+        for n, t in enumerate(thicknesses, 1)
+    ]  # fmt: skip
+    levels = [{"id": "GF", "name": "Ground floor", "brick_height_mm": 3000}]
+    app.model(levels=levels, walls=walls, boq_items=list(items))
+    return {p["value"]["code"]: p for p in _of(app.prepare(), "boq_item")}
+
+
+BRICKS = _boq({"code": "1", "calculator": "brickwork"}, {"code": "2", "calculator": "brickwork"})
+
+
+def test_half_brick_measures_the_half_brick_walls_and_the_other_item_the_rest(make):
+    app = make(boq_mapping=BRICKS)
+    found = _bricks(app, 230, 115, 230)
+    # No thickness is printed in either: taken from the project's own walls, by code.
+    assert found["2"]["value"]["thickness_mm"] == [115]
+    assert found["1"]["value"]["thickness_mm"] == [230]
+    assert found["2"]["text"] == "Item 2: brickwork (half brick, walls of 115 mm)"
+    app.decide(list(found.values()))
+    items = {i["code"]: i for i in app.model()["boq_items"]}
+    assert items["2"]["review_note"].endswith("thickness_mm read from its words: check them")
+    result = app.client.post(app.url("/takeoff")).json()
+    # Each wall once: 2 x 4.0 x 0.230 x 3.0 = 5.520 cum, and 1 x 4.0 x 3.0 = 12.000 sqm.
+    assert [i["total"] for i in result["items"]] == ["5.520", "12.000"]
+    assert not [i for i in result["issues"] if i["code"].startswith("WALL_")]
+
+
+def test_half_brick_without_one_such_wall_is_left_to_a_person(make):
+    two = _bricks(make(boq_mapping=BRICKS), 230, 115, 100)
+    assert two["2"]["value"]["thickness_mm"] is None
+    assert any(
+        r == "Its words say half brick, and the walls here are 100, 115, 230 mm: choose its "
+        "thickness."
+        for r in two["2"]["reasons"]
+    )
+    assert two["1"]["value"]["thickness_mm"] == [230]
+    none = _bricks(make(boq_mapping=BRICKS))
+    assert none["2"]["value"]["thickness_mm"] is None and "no wall is known yet" in str(none["2"])
+    thin = _bricks(make(boq_mapping=BRICKS), 115)
+    assert thin["1"]["value"]["thickness_mm"] is None
+    assert "Item 2 measures the half brick walls" in str(thin["1"]["reasons"])
+
+
+def test_a_thickness_the_ai_read_is_kept_and_a_lone_item_measures_every_wall(make):
+    said = _boq({"code": "2", "calculator": "brickwork", "thickness_mm": [100]})
+    assert _bricks(make(boq_mapping=said), 230, 115)["2"]["value"]["thickness_mm"] == [100]
+    lone = _bricks(make(boq_mapping=BRICKS), 230, 115, items=[WHOLE])
+    assert lone["1"]["value"]["thickness_mm"] is None  # no half brick item: every wall is its own
+
+
 # -- the other pages of a file ------------------------------------------------------------------
 
 

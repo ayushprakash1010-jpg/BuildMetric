@@ -547,6 +547,8 @@ def _boq_item(model: dict[str, Any], p: Proposal) -> None:
     worded = [n for n in ("also", "levels", "diameters", "per_leaf", "frame_mm") if value.get(n)]
     for name in worded:
         item[name] = value[name]
+    if value.get("walls_from_words"):  # no number is printed: which of the walls it means
+        worded.append("thickness_mm")
     doubt = f": {p.reasons[0]}" if p.verdict == "conflict" and p.reasons else ""
     note = f"Calculator chosen by AI: check that {calculator} measures this item{doubt}"
     if worded:

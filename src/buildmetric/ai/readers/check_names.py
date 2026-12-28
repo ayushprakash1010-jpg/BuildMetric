@@ -11,10 +11,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from buildmetric.ai import checks
+from buildmetric.ai import checks, pointers
 from buildmetric.ai.client import Question
 from buildmetric.ai.gateway import Gateway
-from buildmetric.ai.pictures import Shape, letters, plan_pictures, tiles
+from buildmetric.ai.pictures import Shape, letters, plan_pictures
 from buildmetric.ai.proposals import Doubt, Step
 from buildmetric.ai.readers.common import (
     SN,
@@ -34,7 +34,7 @@ from buildmetric.ai.readers.common import (
     text_of,
     title,
 )
-from buildmetric.ai.readers.plan import _labels
+from buildmetric.ai.readers.plan import _labels, _labels_outside, _tiles
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.drawing.patterns import plain_text, tag_key, written_tag
 from buildmetric.drawing.pdf import Span
@@ -47,13 +47,17 @@ room name or a door/window tag:
 For every mark: is the name or tag printed at that place in picture 1 the one we hold (same), and
 what is printed there, exactly as printed (printed; null when nothing is printed there). A name
 belongs to the space it is printed in, never to the one beside it; a tag to the opening it stands
-beside. {z} and {q} labels are ours: never give one as printed."""
+beside. One printed outside with a thin line running from it belongs to the mark where the line
+ends. {z} and {q} labels are ours: never give one as printed."""
 _SCHEMA = obj(marks=arr(obj(id=S, same=B, printed=SN, unsure=B)))
 
 
-def _unconfirmed(ex: DrawingExtraction, spans: list[Span]) -> list[tuple[Shape, str]]:
-    """The named spaces whose name the drawing's text inside them does not say, and the tagged
-    openings whose tag was not read from the drawing's text; with the name or tag held."""
+def _unconfirmed(
+    ex: DrawingExtraction, spans: list[Span], outside: list[pointers.Label]
+) -> list[tuple[Shape, str]]:
+    """The named spaces whose name the drawing's text does not say (in them, or beside the plan
+    with a line to them), and the tagged openings whose tag was not read from the drawing's text;
+    with the name or tag held."""
     g = ex.geometry
     if g is None:
         return []
@@ -63,10 +67,16 @@ def _unconfirmed(ex: DrawingExtraction, spans: list[Span]) -> list[tuple[Shape, 
         if s.kind != "room" or not s.name or s.point is None:
             continue
         wanted = set(checks.words(s.name))
-        here = {w for text in inside.get(s.id, []) for w in checks.words(text)}
-        if not (wanted and wanted <= here):
+        here = [*inside.get(s.id, []), *pointers.names_to(outside, s.id)]
+        if not (wanted and wanted <= {w for text in here for w in checks.words(text)}):
             out.append((Shape(s.id, s.bbox, True), s.name))
-    out += [(Shape(o.id, o.bbox, False), o.tag) for o in g.openings if o.tag and o.tag_hit is None]
+    out += [
+        (Shape(o.id, o.bbox, False), o.tag)
+        for o in g.openings
+        if o.tag
+        and o.tag_hit is None
+        and tag_key(o.tag) not in {tag_key(t) for t in pointers.tags_to(outside, o.id)}
+    ]
     return out
 
 
@@ -85,13 +95,14 @@ def steps(project: Project) -> list[Step]:
             drawing=entry["id"],
         )
         content = project.content(entry["id"])
-        held = _unconfirmed(ex, in_region(content.spans, ex.region))
+        outside = _labels_outside(ex, content)
+        held = _unconfirmed(ex, in_region(content.spans, ex.region), outside)
         if not held:
             step.message = "Every name and tag on it stands in the drawing's own text."
         else:
             step.look, step.message = look(ex, content, entry)
             if step.look != "needed":
-                step.questions = len(tiles([shape for shape, _ in held]))
+                step.questions = len(_tiles([shape for shape, _ in held], outside))
                 spaces = sum(1 for shape, _ in held if shape.space)
                 step.sends = (
                     f"{step.questions} part(s) of the plan, each as a picture and again with our "
@@ -112,7 +123,8 @@ def read(step: Step, project: Project, gateway: Gateway) -> Read:
         return Read(message="Its plan is no longer read.")
     content = project.content(entry["id"])
     spans = in_region(content.spans, ex.region)
-    unconfirmed = _unconfirmed(ex, spans)
+    outside = _labels_outside(ex, content)
+    unconfirmed = _unconfirmed(ex, spans, outside)
     if unconfirmed and (why := blocked(project, entry, ex)):
         return Read(message=why)
     held = {shape.id: name for shape, name in unconfirmed}
@@ -123,7 +135,7 @@ def read(step: Step, project: Project, gateway: Gateway) -> Read:
     answers: dict[str, dict[str, Any]] = {}
     z, q = letters([s.text for s in spans])
     with project.file(entry["id"]) as path:
-        for tile in tiles(shapes):
+        for tile in _tiles(shapes, outside):
             names = _labels(tile, z, q)
             listing = "\n".join(f"{names[s.id]} = {held[s.id]}" for s in tile.shapes)
             prompt = _PROMPT.format(z=z, q=q, held=listing)

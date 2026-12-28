@@ -1,7 +1,7 @@
 """What measures each BOQ item that has no calculator yet. Item numbers, units and descriptions
 are sent; never a quantity, a rate or an amount. What else the item's own words say (the parts of
-a combined item, its levels, bar sizes, leaves, frame width) is filled in by code, with no request
-(``checks.item_words``)."""
+a combined item, its levels, bar sizes, leaves, frame width, which walls are half a brick thick) is
+filled in by code, with no request (``checks.item_words``)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.proposals import Proposal, Step
 from buildmetric.ai.readers.common import Project, Read, remembered
 from buildmetric.ai.tasks import BATCH, suggest_boq_mapping
+from buildmetric.boq import normal_unit
 from buildmetric.model.building import unmapped
 
 
@@ -44,10 +45,60 @@ def _plinth_levels(project: Project, plinth: str) -> tuple[list[str] | None, str
     return (below if plinth == "up_to" else above), None
 
 
+def _walls(project: Project) -> list[int]:
+    """The different thicknesses (mm) of the project's walls: those of the model, or those the
+    drawings show while the model has none."""
+    walls = [w.get("thickness_mm") for w in project.model().get("walls") or []]
+    if not walls:
+        for entry in project.drawings():
+            g = project.extraction(entry["id"]).geometry
+            walls += [w.thickness_mm for w in g.walls] if g is not None else []
+    return sorted({t for t in walls if isinstance(t, int) and t > 0})
+
+
+def _brick_walls(project: Project, half: bool, unit: str | None) -> tuple[list[int], str | None]:
+    """The wall thicknesses a brickwork item measures when its words give no number: those of
+    "half brick" walls, or, for a volume beside an item for the half brick ones, the others; or
+    a note for a person."""
+    low, high = checks.HALF_BRICK_MM
+    walls = _walls(project)
+    thin = [t for t in walls if low <= t <= high]
+    if half:
+        if len(thin) == 1:
+            return thin, None
+        found = f"the walls here are {_mm(walls)}" if walls else "no wall is known yet"
+        return [], f"Its words say half brick, and {found}: choose its thickness."
+    others = [
+        i
+        for i in project.model().get("boq_items") or []
+        if checks.half_brick(str(i.get("description") or ""))
+        and i.get("calculator") in (None, "brickwork", "manual")
+    ]
+    if not others or (normal_unit(unit) or unit) != "Cum" or not thin:
+        return [], None
+    thick = [t for t in walls if t not in thin]
+    if thick:
+        return thick, None
+    return [], (
+        f"Item {others[0].get('code')} measures the half brick walls, and no thicker wall is "
+        "known: choose its thickness, or those walls are measured twice."
+    )
+
+
+def _mm(walls: list[int]) -> str:
+    return ", ".join(str(t) for t in walls) + " mm"
+
+
 def _from_words(
-    project: Project, description: str, unit: str | None, calculator: str
+    project: Project,
+    description: str,
+    unit: str | None,
+    calculator: str,
+    thickness: list[int] | None = None,
 ) -> tuple[dict[str, Any], list[str], list[str]]:
-    """The fields the item's words fill in, what they are in words, and notes for a person."""
+    """The fields the item's words fill in, what they are in words, and notes for a person.
+    ``thickness``: what the AI read of a wall's thickness; the words fill it in only where it
+    read none."""
     worded = checks.item_words(description, unit, calculator)
     value: dict[str, Any] = {}
     said: list[str] = []
@@ -71,6 +122,18 @@ def _from_words(
     if worded.frame_mm:
         value["frame_mm"] = worded.frame_mm
         said.append(f"inside a {worded.frame_mm} mm frame")
+    if calculator == "brickwork" and not thickness:
+        walls, note = _brick_walls(project, worded.half_brick, unit)
+        if walls:
+            value["thickness_mm"] = walls
+            value["walls_from_words"] = True  # no number is printed: said in the review note
+            said.append(
+                f"half brick, walls of {_mm(walls)}"
+                if worded.half_brick
+                else f"walls of {_mm(walls)} (half brick walls have an item of their own)"
+            )
+        if note:
+            notes.append(note)
     return value, said, notes
 
 
@@ -103,7 +166,7 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
         item = waiting.pop(s.code)
         description = str(item["description"])
         worded, said, notes = (
-            _from_words(project, description, item.get("unit"), s.calculator)
+            _from_words(project, description, item.get("unit"), s.calculator, s.thickness_mm)
             if s.calculator
             else ({}, [], [])
         )

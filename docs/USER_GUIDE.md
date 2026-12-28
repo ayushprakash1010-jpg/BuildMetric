@@ -994,7 +994,8 @@ run each time the tab opens; they cost nothing and send nothing, also with the A
   height. These are only
   ranges of what is usual, not measurement rules: a value outside them may be right;
 - the BOQ items' own words: a description that points to another calculator ("skirting" measured
-  by flooring), or says "per cu.m" for an item in Sqm. A combined item ("lintels, beams, plinth
+  by flooring), says "per cu.m" for an item in Sqm, or says half brick while the item measures walls
+  of every thickness. A combined item ("lintels, beams, plinth
   beams, girders...") may be measured by any member it names, or by its parts; what an item
   excludes ("excluding the cost of centering, shuttering...") is not read as what it measures.
   PCC under floors points to no calculator (none measures a floor sub-base yet);
@@ -1203,6 +1204,12 @@ Proposals come in three groups. BuildMetric's own checks decide the group, never
 
 Each proposal shows its place cut out of the drawing. **Show on drawing** opens it there.
 
+A small room is often named beside the plan, with a thin line running to it, and so is a door's tag.
+BuildMetric follows that line in the drawing itself, also over a bend, so the picture it sends shows
+the whole text, and a reading is **Checked** when the line ends in that room or at that opening. A
+name whose line ends in another room is a **Conflict**. If the AI missed such a name, the step lists
+it under **Not read** ("a line on the drawing runs from TOILET to it").
+
 Accepting does what you would do by hand:
 
 - a room name, a tag, a member's mark or a structural schedule row goes onto the drawing: apply
@@ -1225,8 +1232,11 @@ Accepting does what you would do by hand:
   gets a lintel formwork part), its levels ("up to plinth level": the levels whose id or name says
   foundation or plinth; "above plinth level": the others), its bar diameters (only from a list of
   sizes such as "8 mm, 10 mm and 12 mm dia"; a range such as "up to 12 mm" is left to you), per
-  leaf ("per leaf", Nos) and the frame width ("in 100 mm wide frames", Sqm). They are in the same
-  review note;
+  leaf ("per leaf", Nos) and the frame width ("in 100 mm wide frames", Sqm). "Half brick masonry"
+  prints no thickness, so it gets the thickness of the project's own half brick walls (those of 90
+  to 125 mm, when they are all of one thickness), and the brickwork item in Cum beside it gets the
+  other thicknesses, so that no wall is measured by both; with no such wall, or several, the choice
+  is left to you. They are in the same review note;
 - a page is added to the drawings: press **Prepare project** again to read it.
 
 Everything accepted keeps a **Review note**, and every line measured from it stays NEEDS REVIEW
@@ -1310,8 +1320,10 @@ all**); **Dismiss** drops it. A change whose entry has changed since is not appl
 An applied field gets a **Review note** ("Changed through the copilot …"), so its lines stay NEEDS
 REVIEW until you clear the note. A name or a tag goes onto the drawing, as one accepted on the
 Prepare tab does: apply the drawing to its level again to bring it into the model. What cannot be
-changed this way (a name or an id, an entry's whole list) is set aside with the reason; change it
-on its tab.
+changed this way (a name or an id, an entry's whole list) is not proposed, even if the AI's answer
+says it is: an orange note beside the answer says so, with the reason. Change it on its tab. A value
+that each door or window has of its own (*the sill finish of W1 is granite*) is proposed for every
+opening of that type.
 
 Ask for one change on many entries the same way: *Set the dado height to 2100 in every room named
 Toilet*, *Set the skirting height to 150 on every GF room*. The AI writes the filter (up to three

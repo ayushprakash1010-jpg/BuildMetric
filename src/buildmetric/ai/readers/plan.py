@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from buildmetric.ai import checks
+from buildmetric.ai import checks, pointers
 from buildmetric.ai.client import Question
 from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.pictures import Shape, Tile, letters, plan_pictures, tiles
@@ -34,7 +34,7 @@ from buildmetric.ai.readers.common import (
 )
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.drawing.patterns import as_scheduled, parse_size, plain_text, written_tag
-from buildmetric.drawing.pdf import Mark, Span
+from buildmetric.drawing.pdf import Mark, PageContent, Span
 from buildmetric.geometry.models import OpeningGeom
 
 #: A page with fewer lines has no plan on it.
@@ -54,8 +54,11 @@ For every {z}: is it a room or space of the building (is_room), its name exactly
 original script (name), the name in English (name_en), its size exactly as printed (size, e.g.
 '3600X3000'). A name belongs to the space it is printed in, never to the one beside it.
 For every {q}: what is drawn there (kind) and the door/window tag printed beside it in picture 1
-(tag, e.g. D1). {z} and {q} labels are ours: never give one as a tag. Answer for every mark:
-{marks}."""
+(tag, e.g. D1). {z} and {q} labels are ours: never give one as a tag.
+A name or tag may also be printed outside, away from what it names, with a thin line running from
+it: follow the line to its end, and give the name or tag to the mark where the line ends, not to
+the nearest one.
+Answer for every mark: {marks}."""
 _SCHEMA = obj(
     spaces=arr(obj(id=S, is_room=B, name=SN, name_en=SN, size=SN, unsure=B)),
     openings=arr(obj(id=S, kind=enum(*_KINDS, "not_an_opening"), tag=SN, unsure=B)),
@@ -97,9 +100,10 @@ def steps(project: Project) -> list[Step]:
         elif not (asked := _asked(ex)):
             step.message = "Every space has a name and every opening a tag."
         else:
-            step.look, step.message = look(ex, project.content(entry["id"]), entry)
+            content = project.content(entry["id"])
+            step.look, step.message = look(ex, content, entry)
             if step.look != "needed":
-                step.questions = len(tiles(asked))
+                step.questions = len(_tiles(asked, _labels_outside(ex, content)))
                 spaces = sum(1 for s in asked if s.space)
                 step.sends = (
                     f"{step.questions} part(s) of the plan, each as a picture and again with our "
@@ -124,6 +128,17 @@ def _asked(ex: DrawingExtraction) -> list[Shape]:
     return shapes + [
         Shape(o.id, o.bbox, False) for o in g.openings if o.tag is None and o.id not in twice
     ]
+
+
+def _labels_outside(ex: DrawingExtraction, content: PageContent) -> list[pointers.Label]:
+    return pointers.labels(ex, content, in_region(content.spans, ex.region))
+
+
+def _tiles(asked: list[Shape], outside: list[pointers.Label]) -> list[Tile]:
+    """The parts of the plan to send: each shape with every text whose line runs to it, and no
+    text beside the plan cut in half."""
+    beside = {s.id: [label.box for label in outside if s.id in label.to] for s in asked}
+    return tiles(asked, beside, [label.box for label in outside])
 
 
 def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal]) -> Read:
@@ -154,15 +169,18 @@ def read(step: Step, project: Project, gateway: Gateway, so_far: list[Proposal])
                 **at,
             )
         )
-    answers = _ask(asked, entry, project, gateway, [s.text for s in spans]) if asked else {}
-    _spaces(ex, spans, answers, at, out)
-    _openings(ex, known_widths(project, so_far), spans, content.marks, answers, at, out)
+    outside = _labels_outside(ex, content)
+    parts = _tiles(asked, outside)
+    answers = _ask(parts, entry, project, gateway, [s.text for s in spans]) if asked else {}
+    _spaces(ex, spans, outside, answers, at, out)
+    widths = known_widths(project, so_far)
+    _openings(ex, widths, spans, outside, content.marks, answers, at, out)
     out.unread += [f"{s.id}: the AI gave no answer." for s in asked if s.id not in answers]
     return out
 
 
 def _ask(
-    asked: list[Shape],
+    parts: list[Tile],
     entry: dict[str, Any],
     project: Project,
     gateway: Gateway,
@@ -172,7 +190,7 @@ def _ask(
     answers: dict[str, dict[str, Any]] = {}
     z, q = letters(texts)
     with project.file(entry["id"]) as path:
-        for tile in tiles(asked):
+        for tile in parts:
             names = _labels(tile, z, q)
             prompt = _PROMPT.format(z=z, q=q, marks=", ".join(names.values()))
             pictures = plan_pictures(path, entry.get("page", 0), tile, names)
@@ -200,6 +218,7 @@ def _labels(tile: Tile, z: str, q: str) -> dict[str, str]:
 def _spaces(
     ex: DrawingExtraction,
     spans: list[Span],
+    outside: list[pointers.Label],
     answers: dict[str, dict[str, Any]],
     at: dict[str, Any],
     out: Read,
@@ -229,10 +248,16 @@ def _spaces(
             # Never applied by itself: in trials real rooms were called "not a room".
             doubted.append(space.id)
         if name is None:
-            if raw.get("is_room") is not False:
+            pointed = " ".join(pointers.names_to(outside, space.id))
+            if pointed:
+                out.unread.append(
+                    f"{space.id}: the AI found no name for it, but a line on the drawing runs "
+                    f"from {pointed} to it: look."
+                )
+            elif raw.get("is_room") is not False:
                 out.unread.append(f"{space.id}: the AI found no name printed in it.")
             continue
-        found = checks.check_name(name, size, space, inside, bool(spans))
+        found = checks.check_name(name, size, space, inside, bool(spans), outside)
         if raw.get("is_room") is False:
             found.plain.append("The AI doubts that this is a room.")
         if raw.get("unsure"):
@@ -287,6 +312,7 @@ def _openings(
     ex: DrawingExtraction,
     widths: dict[str, int | None],
     spans: list[Span],
+    outside: list[pointers.Label],
     marks: list[Mark],
     answers: dict[str, dict[str, Any]],
     at: dict[str, Any],
@@ -303,11 +329,16 @@ def _openings(
         kind = raw.get("kind")
         tag = plain_text(text_of(raw.get("tag"), 20) or "").upper().replace(" ", "")
         if not written_tag(tag):
+            if pointed := pointers.tags_to(outside, op.id):
+                out.unread.append(
+                    f"{op.id}: the AI read no tag, but a line on the drawing runs from "
+                    f"{', '.join(pointed)} to it: look."
+                )
             untagged.setdefault(str(kind), []).append(op)
             continue
         tag = as_scheduled(tag, widths)
         swing = checks.swing_at(op, marks, g.mm_per_pt)
-        found = checks.check_tag(tag, op, widths, spans, taken, swing)
+        found = checks.check_tag(tag, op, widths, spans, taken, swing, outside)
         if kind == "not_an_opening":
             found.against.append("The AI doubts that this is an opening at all.")
         if raw.get("unsure"):

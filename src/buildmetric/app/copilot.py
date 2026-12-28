@@ -129,6 +129,9 @@ _CLASSES: dict[str, type[BaseModel]] = {
     "bar_groups": building.BarGroup,
     "boq_items": building.BoqItem,
 }
+#: The entries that are of a type, by the types' list: a field of theirs asked of the type (the
+#: sill finish of the windows W1) is a change of every entry of that type.
+_OF_TYPE = {"opening_types": "openings", "footing_types": "footings", "column_types": "columns"}
 #: Never changed through the copilot: what names an entry, and what says where it came from.
 _FIXED = {"id", "tag", "code", "review_note", "provenance", "as_read", "copy_of", "repeats"}
 #: The columns a list shows of each collection (the fields filtered on are added).
@@ -989,7 +992,13 @@ class StoreDesk:
             value: Any = None if text.lower() in ("", "none", "null", "not set") else text[:80]
         else:
             if name not in cls.model_fields:
-                return f"{_WORDS[collection].lower()}s have no field {name!r}"
+                entries = _OF_TYPE.get(collection)
+                if entries and name in _CLASSES[entries].model_fields and name not in _FIXED:
+                    of_type = {"field": "type", "op": "is", "value": str(entry.get("tag"))}
+                    return self._set_where(
+                        {**raw, "collection": entries, "field": name, "where": [of_type]}, why
+                    )
+                return f"{_WORDS[collection].lower()}s have no field {name!r}{_has_it(name)}"
             if name in _FIXED:
                 return f"{name} is not changed through the copilot"
             info = cls.model_fields[name]
@@ -1196,6 +1205,16 @@ def _filter_words(where: list[ai.Where]) -> str:
     return " and ".join(
         f"{w.field} {w.op.replace('_', ' ')}{f' {w.value}' if w.value else ''}" for w in where
     )
+
+
+def _has_it(name: str) -> str:
+    """Which entries have a field the asked ones have not; empty when none has."""
+    having = [_plural(c) for c in ai.EDITABLE if name in _CLASSES[c].model_fields]
+    return f": {_and(having)} have it" if having and name not in _FIXED else ""
+
+
+def _and(words: list[str]) -> str:
+    return " and ".join([", ".join(words[:-1]), words[-1]] if len(words) > 1 else words)
 
 
 def _plural(collection: str) -> str:

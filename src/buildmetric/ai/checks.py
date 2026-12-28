@@ -8,9 +8,11 @@ used. Tolerances here are reading tolerances (is this the same thing?), not meas
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
+from buildmetric.ai import pointers
 from buildmetric.ai.proposals import Verdict
 from buildmetric.boq import normal_unit
 from buildmetric.drawing.draft_structure import SIZE_TOLERANCE_MM
@@ -74,14 +76,25 @@ def texts_by_space(g: FloorGeometry, spans: list[Span]) -> dict[str, list[str]]:
 
 
 def check_name(
-    name: str, size: str | None, space: SpaceGeom, inside: dict[str, list[str]], has_text: bool
+    name: str,
+    size: str | None,
+    space: SpaceGeom,
+    inside: dict[str, list[str]],
+    has_text: bool,
+    outside: Sequence[pointers.Label] = (),
 ) -> Findings:
-    """A space's name against the drawing's text, and its printed size against the drawn one."""
+    """A space's name against the drawing's text (``outside``: the names written beside the plan,
+    and where the line from each ends), and its printed size against the drawn one."""
     found = Findings()
     wanted = set(words(name))
     here = {w for text in inside.get(space.id, []) for w in words(text)}
+    pointed = {w for text in pointers.names_to(outside, space.id) for w in words(text)}
+    beside = [label for label in outside if wanted & set(words(label.text))]
+    said = {w for label in beside for w in words(label.text)}
     if wanted and wanted <= here:
         found.agree.append(f"The drawing's own text says {name} here.")
+    elif wanted and wanted <= pointed:
+        found.agree.append(f"The drawing says {name} beside the plan, with a line to this space.")
     else:
         elsewhere = [
             sid
@@ -93,6 +106,17 @@ def check_name(
             found.against.append(f"{name} is written in {', '.join(elsewhere[:3])}, not here.")
         elif letters:
             found.against.append(f"The drawing's text here says: {', '.join(letters[:4])}.")
+        elif wanted and wanted <= said:
+            to = sorted({sid for label in beside for sid in label.to if sid in inside})
+            if to and all(label.to for label in beside):
+                found.against.append(
+                    f"{name} is written beside the plan, and its line runs to {', '.join(to)}, "
+                    "not here."
+                )
+            else:
+                found.plain.append(
+                    f"{name} is written outside the rooms; no line from it to this space was found."
+                )
         elif has_text:
             found.plain.append("The name is not in the drawing's text (it may be drawn as lines).")
         else:
@@ -195,9 +219,11 @@ def check_tag(
     spans: list[Span],
     taken: set[Box],
     swing: bool,
+    outside: Sequence[pointers.Label] = (),
 ) -> Findings:
     """An opening's tag against the schedule (``widths``: type -> width), the drawing's text
-    (``taken``: boxes of tags already given to another opening) and the door swing."""
+    (``taken``: boxes of tags already given to another opening; ``outside``: the tags written
+    away from the openings, and where the line from each ends) and the door swing."""
     found = Findings()
     if not widths:
         found.plain.append("There is no door/window schedule to check it against.")
@@ -216,7 +242,10 @@ def check_tag(
         if tag_key(written_tag(s.text) or s.text) == tag_key(tag) and _gap(s, op.bbox) <= NEAR_PT
     ]
     free = [s for s in beside if (s.x0, s.y0, s.x1, s.y1) not in taken]
-    if free:
+    away = pointers.same_tag(outside, tag)
+    if any(op.id in label.to for label in away):
+        found.agree.append(f"The drawing says {tag} beside the plan, with a line to this opening.")
+    elif free:
         found.agree.append(f"The drawing's own text says {tag} beside it.")
     elif beside:
         found.against.append(f"The {tag} written near it belongs to another opening.")
@@ -531,6 +560,15 @@ _BY_WORDS: tuple[tuple[tuple[str, ...], str], ...] = (
     ((r"\bplaster", r"\bwalls?\b"), "wall_plaster"),
     ((r"\bfloor(?:ing|s)?\b",), "flooring"),
 )  # fmt: skip
+#: Treatments of the soil against termites: "under floors", "along external walls", "chemical
+#: emulsion" say where and with what, never a floor or a paint.
+_TERMITES = r"\banti[\s-]?termite\b|\btermites?\b"
+#: Treatments of a floor or roof against water: measured by nothing here, though they name floors
+#: (a floor laid over one still says flooring).
+_WATER_PROOFING = (
+    r"\bwater[\s-]?proofing\s+(?:treatment|coat\w*|membrane|system|course)\b"
+    r"|\btreatment\s+for\s+water[\s-]?proofing\b|\bdamp[\s-]?proof(?:ing)?\b"
+)
 _REINFORCEMENT = (
     r"thermo.?mechanically|\bT\.?M\.?T\b|steel reinforcement|reinforcement bars|\bFe.?\s?\d{3}"
 )
@@ -559,6 +597,8 @@ def calculators_by_words(description: str, unit: str | None) -> list[str]:
     item may name several members; any other item names one calculator at most."""
     known = normal_unit(unit) or unit
     text = _EXCLUDED.sub(" ", description)
+    if _has(_TERMITES, text):
+        return []
     if _has(_REINFORCEMENT, text):
         return ["reinforcement"] if _suits("reinforcement", known) else []
     named: list[str] = []
@@ -582,6 +622,8 @@ def calculators_by_words(description: str, unit: str | None) -> list[str]:
         return [c for c in named if _suits(c, known)]
     for needed, calculator in _BY_WORDS:
         if all(_has(p, text) for p in needed):
+            if calculator == "flooring" and _has(_WATER_PROOFING, text):
+                return ["flooring"] if _has(r"\bflooring\b", text) else []
             return [calculator] if _suits(calculator, known) else []
     return []
 
@@ -634,6 +676,7 @@ class Worded:
     diameters: list[int] | None = None
     per_leaf: bool = False
     frame_mm: int | None = None
+    half_brick: bool = False
     notes: list[str] = field(default_factory=list)
 
 
@@ -655,6 +698,16 @@ def _diameters(text: str, out: Worded) -> None:
     out.diameters = sorted(set(sizes))
 
 
+_HALF_BRICK = r"\bhalf[\s-]*brick\b"
+#: mm: what a wall half a brick thick can plausibly be drawn as (90 with modular bricks, 110 to
+#: 115 with the others): which of the project's walls the words mean, not a rule of measurement.
+HALF_BRICK_MM = (90, 125)
+
+
+def half_brick(description: str) -> bool:
+    return _has(_HALF_BRICK, description)
+
+
 def item_words(description: str, unit: str | None, calculator: str | None) -> Worded:
     """What else the item's words say, for an item measured by ``calculator`` (no request)."""
     out = Worded()
@@ -674,6 +727,8 @@ def item_words(description: str, unit: str | None, calculator: str | None) -> Wo
         out.plinth = "up_to" if up else "above"
     if calculator == "reinforcement":
         _diameters(text, out)
+    if calculator == "brickwork":
+        out.half_brick = half_brick(text)
     if calculator == "openings":
         if known == "Nos" and _has(_PER_LEAF, text):
             out.per_leaf = True

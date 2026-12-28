@@ -181,6 +181,13 @@ function drawTurn(conversation, turn) {
   if (turn.status === "failed" || turn.status === "interrupted") parts.push(h("p", { class: "warn" }, turn.message || "Not answered."));
   if (turn.status === "answered") {
     parts.push(h("p", { class: "cp-a" }, turn.answer || h("span", { class: "muted" }, "(no answer)")));
+    // The answer may say a change is proposed: what BuildMetric did not take is said beside it.
+    const refused = turn.set_aside.filter((x) => x.change);
+    if (refused.length) {
+      parts.push(h("div", { class: "warn", "data-not-proposed": "" },
+        turn.changes.length ? `${refused.length} more change(s) the AI asked for are not proposed: BuildMetric did not take them.` : "Whatever the answer says, no change is proposed: BuildMetric did not take what the AI asked for.",
+        h("ul", { class: "issues" }, refused.map((x) => h("li", {}, `${x.text}: ${x.why}.`)))));
+    }
     if (turn.unsure) parts.push(h("p", { class: "cp-meta" }, `Not in BuildMetric's data: ${turn.unsure}`));
     if (turn.figures.length) parts.push(h("p", { class: "warn", "data-figures": "" }, `Figures not in BuildMetric's data (the AI's own, not computed by BuildMetric): ${turn.figures.join(", ")}. Check them before you rely on them.`));
     if (turn.cites.length) parts.push(h("div", { class: "cp-cites" }, turn.cites.map(refButton)));
@@ -204,9 +211,10 @@ function drawTurn(conversation, turn) {
     }
     if (proposed.length > 1 && mayEdit) parts.push(h("div", { class: "row" }, h("button", { type: "button", onclick: () => decideCopilot(proposed, true) }, `Apply all ${proposed.length}`)));
     if (turn.changes.length && !mayEdit) parts.push(h("p", { class: "cp-meta" }, "Your role cannot change the project: someone who may edit it applies these."));
-    if (turn.set_aside.length) {
-      parts.push(h("details", {}, h("summary", { class: "cp-meta" }, `Set aside by BuildMetric (${turn.set_aside.length})`),
-        h("ul", { class: "issues" }, turn.set_aside.map((x) => h("li", {}, `${x.text}: ${x.why}.`)))));
+    const aside = turn.set_aside.filter((x) => !x.change);
+    if (aside.length) {
+      parts.push(h("details", {}, h("summary", { class: "cp-meta" }, `Set aside by BuildMetric (${aside.length})`),
+        h("ul", { class: "issues" }, aside.map((x) => h("li", {}, `${x.text}: ${x.why}.`)))));
     }
     const chars = turn.sent.reduce((n, x) => n + x.chars, 0);
     parts.push(h("details", { class: "cp-sent" },

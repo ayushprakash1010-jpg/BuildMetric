@@ -1207,7 +1207,8 @@ Each proposal shows its place cut out of the drawing. **Show on drawing** opens 
 A small room is often named beside the plan, with a thin line running to it, and so is a door's tag.
 BuildMetric follows that line in the drawing itself, also over a bend, so the picture it sends shows
 the whole text, and a reading is **Checked** when the line ends in that room or at that opening. A
-name whose line ends in another room is a **Conflict**. If the AI missed such a name, the step lists
+name whose line ends in another room is a **Conflict**. Once the door is tagged (or the room named)
+as its label says, the label is not measured by itself any more. If the AI missed such a name, the step lists
 it under **Not read** ("a line on the drawing runs from TOILET to it").
 
 Accepting does what you would do by hand:

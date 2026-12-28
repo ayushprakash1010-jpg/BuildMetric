@@ -594,6 +594,16 @@ def test_half_brick_without_one_such_wall_is_left_to_a_person(make):
     assert "Item 2 measures the half brick walls" in str(thin["1"]["reasons"])
 
 
+def test_a_printed_thickness_the_ai_left_out_is_read_by_code(make):
+    printed = {**WHOLE, "description": "Brick work in superstructure, 230 mm thick"}
+    found = _bricks(make(boq_mapping=BRICKS), 230, 115, items=[printed, HALF])
+    assert found["1"]["value"]["thickness_mm"] == [230]
+    # Items not mapped yet may say so in any way the BOQ import does.
+    half = {**HALF, "calculator": "not_measured"}
+    found = _bricks(make(boq_mapping=BRICKS), 230, 115, items=[WHOLE, half])
+    assert found["1"]["value"]["thickness_mm"] == [230]
+
+
 def test_a_thickness_the_ai_read_is_kept_and_a_lone_item_measures_every_wall(make):
     said = _boq({"code": "2", "calculator": "brickwork", "thickness_mm": [100]})
     assert _bricks(make(boq_mapping=said), 230, 115)["2"]["value"]["thickness_mm"] == [100]

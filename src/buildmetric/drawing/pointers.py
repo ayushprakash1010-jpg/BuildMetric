@@ -1,8 +1,8 @@
 """Names and tags written away from what they name, with a thin line (a pointer) running to it: a
-small toilet named in the margin, a door tagged beside the plan. Code follows the line in the
-drawing itself, so that the picture sent holds the whole text, and a reading of it is checked
-against where its line ends. Nothing here is a reading of its own: the AI (or a person) names a
-space, and this only says what the drawing shows for or against it.
+small toilet named in the margin, a door tagged beside the plan. The line is followed in the
+drawing itself. Nothing here is a reading of its own: a person (or the AI, accepted by a person)
+names the space or tags the opening, and this only says what the drawing shows for or against it,
+and that the label is that space's or opening's, so that it is not measured once more by itself.
 """
 
 from __future__ import annotations
@@ -65,6 +65,49 @@ def labels(ex: DrawingExtraction, content: PageContent, spans: list[Span]) -> li
         return []
     lines = _Lines(g, content)
     return [Label(s.text, s.bbox, lines.ends_of(s.bbox)) for s in outside]
+
+
+def place(ex: DrawingExtraction, content: PageContent) -> None:
+    """Places the tags and room labels whose line runs to an opening tagged alike, or a space
+    named alike, by a person: the label is the opening's or the space's own then, as one written
+    at it, and no entry is drafted from the label alone (it would be measured twice)."""
+    g = ex.geometry
+    if g is None:
+        return
+    tagged = [o for o in g.openings if o.tag and o.tag_hit is None]
+    named = [s for s in g.spaces if s.name and not s.labels and s.kind == "room"]
+    if not tagged and not named:
+        return
+    lines = _Lines(g, content)
+    used = {o.tag_hit for o in g.openings if o.tag_hit is not None} | set(g.dismissed_tags)
+    for i, hit in enumerate(ex.tags):
+        if i in used or not any(tag_key(o.tag or "") == tag_key(hit.tag) for o in tagged):
+            continue
+        to = lines.ends_of(hit.bbox)
+        for o in tagged:
+            if o.id in to and o.tag_hit is None and tag_key(o.tag or "") == tag_key(hit.tag):
+                o.tag_hit = i
+                o.notes.append(f"{hit.tag} is written beside the plan, with a line to it.")
+                break
+    placed = {i for s in g.spaces for i in s.labels}
+    for i, label in enumerate(ex.rooms):
+        if i in placed or not label.name:
+            continue
+        alike = [s for s in named if not s.labels and _words(s.name or "") == _words(label.name)]
+        if not alike:
+            continue
+        to = lines.ends_of(label.bbox)
+        if label.name_bbox is not None:
+            to = (*to, *lines.ends_of(label.name_bbox))
+        for s in alike:
+            if s.id in to:
+                s.label, s.labels = i, [i]
+                s.notes.append(f"{label.name} is written beside the plan, with a line to it.")
+                break
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"\w+", plain_text(text).casefold())
 
 
 def _names(text: str) -> bool:

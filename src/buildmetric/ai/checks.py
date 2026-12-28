@@ -12,9 +12,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from buildmetric.ai import pointers
 from buildmetric.ai.proposals import Verdict
 from buildmetric.boq import normal_unit
+from buildmetric.drawing import pointers
 from buildmetric.drawing.draft_structure import SIZE_TOLERANCE_MM
 from buildmetric.drawing.patterns import (
     kind_for_tag,
@@ -677,6 +677,7 @@ class Worded:
     per_leaf: bool = False
     frame_mm: int | None = None
     half_brick: bool = False
+    walls_mm: list[int] | None = None
     notes: list[str] = field(default_factory=list)
 
 
@@ -698,6 +699,8 @@ def _diameters(text: str, out: Worded) -> None:
     out.diameters = sorted(set(sizes))
 
 
+#: A wall's thickness as an item prints it: "230 mm thick", "115mm wide walls".
+_WALL_MM = re.compile(r"(?<![\d.])(\d{2,3})\s*mm\s*(?:thick|wide)\b", re.I)
 _HALF_BRICK = r"\bhalf[\s-]*brick\b"
 #: mm: what a wall half a brick thick can plausibly be drawn as (90 with modular bricks, 110 to
 #: 115 with the others): which of the project's walls the words mean, not a rule of measurement.
@@ -729,6 +732,8 @@ def item_words(description: str, unit: str | None, calculator: str | None) -> Wo
         _diameters(text, out)
     if calculator == "brickwork":
         out.half_brick = half_brick(text)
+        printed_mm = {int(m.group(1)) for m in _WALL_MM.finditer(text)}
+        out.walls_mm = sorted(t for t in printed_mm if t >= 50) or None  # 10 mm: its joints
     if calculator == "openings":
         if known == "Nos" and _has(_PER_LEAF, text):
             out.per_leaf = True

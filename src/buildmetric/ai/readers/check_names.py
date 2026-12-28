@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from buildmetric.ai import checks, pointers
+from buildmetric.ai import checks
 from buildmetric.ai.client import Question
 from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.pictures import Shape, letters, plan_pictures
@@ -35,6 +35,7 @@ from buildmetric.ai.readers.common import (
     title,
 )
 from buildmetric.ai.readers.plan import _labels, _labels_outside, _tiles
+from buildmetric.drawing import pointers
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.drawing.patterns import plain_text, tag_key, written_tag
 from buildmetric.drawing.pdf import Span

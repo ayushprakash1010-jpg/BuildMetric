@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from buildmetric.ai import checks, pointers
+from buildmetric.ai import checks
 from buildmetric.ai.client import Question
 from buildmetric.ai.gateway import Gateway
 from buildmetric.ai.pictures import Shape, Tile, letters, plan_pictures, tiles
@@ -32,6 +32,7 @@ from buildmetric.ai.readers.common import (
     text_of,
     title,
 )
+from buildmetric.drawing import pointers
 from buildmetric.drawing.models import DrawingExtraction
 from buildmetric.drawing.patterns import as_scheduled, parse_size, plain_text, written_tag
 from buildmetric.drawing.pdf import Mark, PageContent, Span

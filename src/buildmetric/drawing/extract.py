@@ -9,6 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Literal
 
+from buildmetric.drawing import pointers
 from buildmetric.drawing.dxf import MARGIN_PT
 from buildmetric.drawing.labels import find_room_labels, find_tags
 from buildmetric.drawing.layers import auto_profile, layers_with
@@ -333,6 +334,8 @@ def extract_drawing(
             )
             extraction.edit_results = apply_edits(extraction.geometry, extraction.edits)
             extraction.geometry.external = external_faces(extraction.geometry)
+        if edits:
+            pointers.place(extraction, content)
         if turned.finding:
             extraction.geometry.issues.append(turned.finding)
         if is_raster and not layers_with(roles, "wall"):

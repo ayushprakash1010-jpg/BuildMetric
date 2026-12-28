@@ -173,3 +173,13 @@ def test_half_brick_is_read_for_brickwork_only():
     assert checks.item_words("Half-brick walls in cement mortar 1:4", "Sqm", "brickwork").half_brick
     assert checks.item_words("Brick work 230 mm thick", "Cum", "brickwork").half_brick is False
     assert checks.item_words(half, "Sqm", "wall_plaster").half_brick is False
+
+
+def test_the_wall_thickness_an_item_prints():
+    def walls(words):
+        return checks.item_words(words, "Cum", "brickwork").walls_mm
+
+    assert walls("Brick work in superstructure in CM 1:6, 230 mm thick") == [230]
+    assert walls("AAC block masonry in 200mm thick and 100 mm thick walls") == [100, 200]
+    assert walls("Brick work with 10 mm thick joints") is None  # not a wall
+    assert walls("Brick work with bricks of class designation 7.5 in CM 1:6") is None

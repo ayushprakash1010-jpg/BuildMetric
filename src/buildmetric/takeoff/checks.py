@@ -128,8 +128,9 @@ def check_model(ctx: Context) -> list[Issue]:
                 Issue(
                     severity=Severity.WARNING,
                     code="OPENING_ORPHAN",
-                    message=f"Opening {op.id} has neither spaces nor a host wall; "
-                    "it affects no quantity.",
+                    message=f"Opening {op.id} has neither spaces nor a host wall: it is deducted "
+                    "nowhere, but an item that measures openings counts it. Choose its rooms and "
+                    "wall, or delete it if it is in the list already under another id.",
                     entities=[op.id],
                 )
             )

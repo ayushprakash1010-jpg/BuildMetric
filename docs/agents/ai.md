@@ -217,17 +217,21 @@ Notes for coding agents, moved out of `CLAUDE.md`. The rules there come first.
 
 - Fixes after a live run on an invented plan and BOQ (no rule or calculator changed, no new
   request):
-  - pointer labels: `ai/pointers.py` (code only: `labels` gives each name or tag written outside
+  - pointer labels: `drawing/pointers.py` (code only: `labels` gives each name or tag written outside
     every space with the spaces and openings its thin line ends at, at most `PIECES` pieces on, a
     wall's faces and dashed lines left out). `pictures.tiles(shapes, beside, texts)` takes them into
     the picture whole and never cuts a text at the edge; `checks.check_name` / `check_tag`
     (`outside=`) confirm a reading by where the line ends, or speak against it;
     `readers/check_names.py` does not ask about a name a line confirms. It is no reading of its own:
-    a label the AI missed is only said under `unread`. `tests/test_ai_pointers.py`;
+    a label the AI missed is only said under `unread`. `pointers.place` (called by `extract_drawing`
+    once there are edits) gives such a label to the opening tagged, or the space named, alike: no
+    `-UNPLACED` opening and no room from the label alone is drafted beside it (it was counted twice).
+    `tests/test_ai_pointers.py`;
   - half brick: `checks.half_brick`, `HALF_BRICK_MM` (which of the project's walls the words mean, a
     reading plausibility, not a rule), `readers/boq.py:_brick_walls`: the thickness comes from the
     model's walls (the drawings' while it has none), the volume item beside it gets the others, and
-    more than one candidate is a note; `value["walls_from_words"]` puts it in the review note. The
+    more than one candidate is a note; a thickness the item prints that the AI left out is read by code
+    (`Worded.walls_mm`); `value["walls_from_words"]` puts it in the review note. The
     check's `HALF_BRICK_ALL_WALLS`;
   - `checks.calculators_by_words` names nothing for anti-termite treatment, nor flooring for a water
     or damp proofing treatment that names floors;

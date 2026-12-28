@@ -528,9 +528,16 @@ def _from_geometry(ex: DrawingExtraction, level: str, taken: set[Any], evidence)
             evidence[entry["id"]] = [
                 h.bbox for i, h in enumerate(ex.tags) if h.tag == tag and i not in used
             ]
+            by_hand = sum(1 for o in g.openings if o.tag == tag and o.tag_hit is None)
             notes.append(
                 f"{left} {tag} tag(s) have no opening found in the walls; entry "
                 f"{entry['id']} needs its rooms and wall chosen by hand."
+                + (
+                    f" {by_hand} opening(s) were tagged {tag} on the drawing by hand: if this tag "
+                    f"is theirs, delete {entry['id']}, or they are counted twice."
+                    if by_hand
+                    else ""
+                )
             )
 
     faces = []

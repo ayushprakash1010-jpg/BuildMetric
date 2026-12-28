@@ -6,10 +6,12 @@ from itertools import pairwise
 import pymupdf
 import pytest
 
-from buildmetric.ai import pictures, pointers
+from buildmetric.ai import pictures
 from buildmetric.ai.readers import plan
+from buildmetric.drawing import pointers
 from buildmetric.drawing.extract import extract_drawing
 from buildmetric.drawing.pdf import read_page
+from buildmetric.geometry.models import NameSpace
 from tests.ai_fakes import FakeClient, plan_answer, synthetic_plan
 from tests.test_ai_prepare import App, _by_text, _step
 
@@ -145,6 +147,67 @@ def test_a_wall_is_not_a_pointer(tmp_path, monkeypatch):
     _beside(path, ("LOBBY", (wall.bbox[0] - 26, wall.bbox[1] + 4), []))
     _, found = _found(path)
     assert [label.to for label in found if label.text == "LOBBY"] == [()]
+
+
+def _applied(app, did):
+    r = app.client.post(app.url(f"/drawings/{did}/apply"), json={"level": "GF", "replace": False})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _openings(model, tag):
+    return {o["id"]: o["count"] for o in model["openings"] if o["type"] == tag}
+
+
+def test_a_door_tagged_as_its_label_says_is_counted_once(make, hard):
+    app = make(plan=plan_answer([("Z1", "TOILET")], [("Q1", "door", "D3")]))
+    did = app.upload(hard)
+    # Before anybody tags the door, the label keeps its count, to be placed by hand.
+    before = _openings(_applied(app, did)["model"], "D3")
+    assert before == {"GF-D3-UNPLACED": 1}
+    app.decide([p for p in app.prepare()["run"]["proposals"] if p["value"]])
+    r = app.client.post(app.url(f"/drawings/{did}/apply"), json={"level": "GF", "again": True})
+    assert r.status_code == 200, r.text
+    model = r.json()["model"]
+    # The line runs from the label to the door: one D3, in its wall, with its rooms.
+    assert _openings(model, "D3") == {"GF-D3": 1}
+    door = next(o for o in model["openings"] if o["id"] == "GF-D3")
+    assert door["wall"] and len(door["spaces"]) == 2
+
+
+def test_a_label_without_a_line_to_the_door_is_kept_and_said(make, tmp_path, monkeypatch):
+    path = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
+    x7, y7 = _at(path)["O7"]
+    _beside(path, ("D3", (x7 - 160, y7), []))
+    app = make(plan=plan_answer([], [("Q1", "door", "D3")]))
+    did = app.upload(path)
+    app.decide([p for p in app.prepare()["run"]["proposals"] if p["value"]])
+    applied = _applied(app, did)
+    assert _openings(applied["model"], "D3") == {"GF-D3": 1, "GF-D3-UNPLACED": 1}
+    notes = " ".join(applied["notes"])
+    assert "delete GF-D3-UNPLACED, or they are counted twice" in notes
+
+
+def test_a_room_named_as_its_label_says_is_measured_once(tmp_path, monkeypatch):
+    path = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
+    g = extract_drawing(path).geometry
+    toilet = next(s for s in g.spaces if s.id == "S5")
+    x5, y5 = _at(path)["S5"]
+    left = min(s.bbox[0] for s in g.spaces) - 120
+    size = f"{toilet.length_mm}X{toilet.breadth_mm}"
+    line = [(left + 34, y5 + 6), (x5, y5)]
+    _beside(path, ("TOILET", (left, y5), []), (size, (left, y5 + 8), line))
+    loose = extract_drawing(path)
+    at = [i for i, r in enumerate(loose.rooms) if r.name == "TOILET"]
+    assert len(at) == 1 and at[0] not in {i for s in loose.geometry.spaces for i in s.labels}
+    edit = NameSpace(id="E1", at=[list(toilet.point)], name="TOILET")
+    placed = extract_drawing(path, edits=[edit]).geometry
+    space = next(s for s in placed.spaces if s.id == "S5")
+    assert (space.label, space.labels) == (at[0], at)
+    # Named otherwise, the label is not this space's.
+    other = NameSpace(id="E1", at=[list(toilet.point)], name="BATH")
+    space = next(s for s in extract_drawing(path, edits=[other]).geometry.spaces if s.id == "S5")
+    assert space.labels == []
 
 
 def test_the_ai_check_does_not_ask_about_a_name_its_line_confirms(make, hard):

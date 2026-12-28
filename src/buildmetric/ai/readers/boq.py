@@ -72,7 +72,7 @@ def _brick_walls(project: Project, half: bool, unit: str | None) -> tuple[list[i
         i
         for i in project.model().get("boq_items") or []
         if checks.half_brick(str(i.get("description") or ""))
-        and i.get("calculator") in (None, "brickwork", "manual")
+        and (unmapped(i) or i.get("calculator") == "brickwork")
     ]
     if not others or (normal_unit(unit) or unit) != "Cum" or not thin:
         return [], None
@@ -122,11 +122,15 @@ def _from_words(
     if worded.frame_mm:
         value["frame_mm"] = worded.frame_mm
         said.append(f"inside a {worded.frame_mm} mm frame")
-    if calculator == "brickwork" and not thickness:
+    if calculator == "brickwork" and not thickness and worded.walls_mm:
+        value["thickness_mm"] = worded.walls_mm
+        value["walls_from_words"] = True
+        said.append(f"walls of {_mm(worded.walls_mm)}")
+    elif calculator == "brickwork" and not thickness:
         walls, note = _brick_walls(project, worded.half_brick, unit)
         if walls:
             value["thickness_mm"] = walls
-            value["walls_from_words"] = True  # no number is printed: said in the review note
+            value["walls_from_words"] = True  # said in the review note
             said.append(
                 f"half brick, walls of {_mm(walls)}"
                 if worded.half_brick

@@ -223,6 +223,8 @@ def _spans(page: pymupdf.Page, m: pymupdf.Matrix | None = None) -> list[Span]:
         if not text:
             continue
         x0, y0, x1, y1 = raw["bbox"]
+        if x1 < page.rect.x0 or x0 > page.rect.x1 or y1 < page.rect.y0 or y0 > page.rect.y1:
+            continue  # off the page, where nobody sees it: a tag there is no door
         dx, dy = raw["dir"]
         if m is not None:
             (x0, y0, x1, y1), (dx, dy) = _turned_text((x0, y0, x1, y1), (dx, dy), raw["size"], m)

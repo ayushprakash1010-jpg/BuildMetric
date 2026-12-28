@@ -313,3 +313,19 @@ def test_layer_names_discovered_without_ocg_catalog(tmp_path):
     path = tmp_path / "no_ocg_catalog.pdf"
     path.write_bytes(doc.tobytes())
     assert read_page(path).layers == ["A-WALL"]
+
+
+def test_text_off_the_page_is_not_read(tmp_path):
+    import pymupdf
+
+    from buildmetric.drawing.pdf import read_page
+
+    # A CAD export can leave text far outside the sheet: nobody sees it, so it names nothing.
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=400)
+    page.insert_text((100, 100), "D1")
+    page.insert_text((596, 200), "D2")  # runs over the edge: seen in part, so read
+    page.insert_text((2600, 2800), "D3")
+    page.insert_text((-300, 100), "D4")
+    doc.save(tmp_path / "off.pdf")
+    assert [s.text for s in read_page(tmp_path / "off.pdf").spans] == ["D1", "D2"]

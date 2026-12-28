@@ -51,11 +51,12 @@ loaded them. Nothing is verified or confirmed for you, and nothing is sent anywh
 
 ### A project's tabs
 
-A project's tabs are grouped in four stages, in the order of the work, and **More**. The bar at
-the top shows the stages; the row under it, the tabs of the stage open:
+A project's tabs are the **Assistant** (below), four stages in the order of the work, and
+**More**. The bar at the top shows the stages; the row under it, the tabs of the stage open:
 
 | Stage | Tabs |
 |---|---|
+| **Assistant** | what to do next, one thing at a time |
 | **1 Drawings** | Drawings |
 | **2 BOQ** | BOQ items, Prepare (AI) |
 | **3 Model** | Levels & heights, Rooms, Openings, Walls, Structure, Reinforcement |
@@ -81,6 +82,48 @@ applied also undoes what is recorded of it: the **Drawings** list shows the leve
 to before, and the **Check** tab says again where it was read since. The drawing itself, its
 revisions and your edits on it are not undone.
 
+### The Assistant
+
+**Assistant** is the first of a project's tabs, and a new project opens on it. It takes you from
+the drawings to the Excel on one page, one thing at a time, so that you need not know which tab
+comes next. At the top is where the project stands:
+
+**1 Drawings and BOQ** > **2 Read** > **3 Your decisions** > **4 Needed from you** >
+**5 Check and confirm** > **6 Excel**
+
+Under it is what can be done now, in this order:
+
+1. **What one click does.** **Read the project** puts each drawing into the model at its level, the
+   floors in order, when its title says which level it is and nothing has to be asked; and asks
+   the AI helper what the drawing reader left open (the questions of *Prepare (AI)*). It says first
+   how many questions there are and what they send. Later, **Put it into the model** applies a drawing
+   again with the names and tags you gave, and **Check with AI** has the AI look the BOQ items over.
+   Nothing is sent before you press the button, and only once you have allowed AI for the project:
+   the Assistant asks that once, and **Go on without the AI** is always there.
+2. **What only you can say**, one card at a time ("1 of 12 left"), with the place cut out of the
+   drawing where there is one:
+   - what the AI read: what BuildMetric's own checks confirm can be accepted together, everything
+     else is decided one by one;
+   - which floor a drawing shows; a page to look at for prices before it may be sent;
+   - a room without a name, a door or window without a tag: type it, and it is set on the drawing;
+   - heights and sizes the takeoff says are missing. A value far from the usual is asked once more;
+   - the finishes of the rooms and outside walls;
+   - every other finding of the check before issue, with what puts it right.
+3. **What to check and confirm at the end**: the values accepted from a reading, with their review
+   notes; the lines in doubt; the measurement rules; the lines to verify. BuildMetric never
+   verifies or confirms anything by itself.
+4. **Get the Excel.** You can also export at any time before. What is still open is said in the
+   workbook: a line without a quantity stays MISSING INFO, never a guess and never 0.
+
+**Skip for now** leaves a card out while the page is open; **It is right as it is: set it aside**
+(only where a finding may be right as it is) asks for a reason, kept as on the *Check* tab. Under the
+card are **Everything left**, where any card can be taken first, **Comes after** (what waits for
+something before it) and **What the AI could not read**.
+
+The Assistant works without AI too: it leaves out what only the AI does, and asks you instead.
+It keeps no list of its own: it is worked out from the project each time, so what you do on any
+other tab counts at once, and every button on it does what the same button on its own tab does.
+
 ### Two windows, or two people
 
 What you type is saved as you go. When the project was changed somewhere else since this page last
@@ -99,6 +142,10 @@ import, a takeoff and an export save what you typed first, and do not start if i
 Two reviewers may verify lines of one project at the same moment: both are kept.
 
 ## 1. Create a project and upload drawings
+
+A new project opens on the **Assistant**, where you can add its drawings and its BOQ and be taken
+through the rest. This chapter and the ones after it say what each tab does, for when you want to
+work there yourself.
 
 On the **Drawings** tab, upload either of these:
 

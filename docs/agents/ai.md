@@ -213,6 +213,37 @@ Notes for coding agents, moved out of `CLAUDE.md`. The rules there come first.
     (`HOSTED_SETTINGS`), `GET` gives `saved_here: false` and `hosted_notice`, shown on Settings in
     place of the key form.
 
+## The Assistant
+
+- One page from the drawings to the Excel (`#/p/<id>/assistant`, first of the tabs; a new project
+  opens on it). It measures nothing, stores nothing and adds no AI request of its own:
+  - `app/assistant.py:assistant(...) -> View` only reads: the check before issue (`checker.view`,
+    `checker.readiness`), the open proposals of the last Prepare run (`prepare.view`), the plans of
+    the next runs (`plan_run`, `plan_check`: planning sends nothing) and the takeoff's own notes.
+    Every button of the page is a route another tab has (accept, apply, edits, check/seen, ai/prepare,
+    ai/check, the model's save), so rules, audit and consent are theirs. There is no saved progress:
+    "done" is always worked out from the project;
+  - `View`: `stages`; `next` (`Next`: apply, prepare and check of one click; `hold` when the cards
+    after it wait); `cards` (`Card`: `group` decide / need / check / confirm, `kind` says what the
+    page draws, `aside` whether it may be set aside, never for a confirm card); `waiting` (findings
+    that wait for a card before them: said, never dropped); `unread`. `Card.keyed()` gives a key that
+    stays while the card asks the same, for **Skip for now** (kept by the page only);
+  - missing sizes come from the calculators' notes: `_WANTED` reads "set X_mm on wall W1 or level GF"
+    and "X_mm not given for room R1". **A calculator that words a missing size otherwise is not
+    offered as a field** (its line is then a finding card): keep to those words, and
+    `tests/test_assistant.py` for a new one;
+  - a finding with a card of its own is in `_OWN`; one that only repeats a card is `covered`; a new
+    finding code of `app/checker.py` needs nothing (it gets a findings card), a title in `_TITLES`
+    when several may come;
+  - applied on the click: only a drawing whose level its title or its own applications name, and
+    `reading.needs_asking` finds nothing to ask of; the floors in the order of `titleblock.FLOORS`;
+    all else is a card;
+  - `prepare.sources(store, pid)` marks what there is to read (the drawings and the words of the BOQ;
+    not edits, not accepted rows) and is kept as `Run.basis`: the Assistant offers to prepare again
+    only when it changed;
+  - the page: `js/assistant.js`; `js/findings.js` has what Check, Prepare and it share (the place cut
+    out of the drawing, the fix buttons, the copilot button).
+
 ## Weak spots found with the real service
 
 - Fixes after a live run on an invented plan and BOQ (no rule or calculator changed, no new

@@ -19,7 +19,7 @@ from buildmetric.app.checker import run_checks
 from buildmetric.app.checker import view as check_view
 from buildmetric.app.jobs import RunConflict
 from buildmetric.app.measure import take_off
-from buildmetric.app.prepare import StoreProject
+from buildmetric.app.prepare import StoreProject, sources
 from buildmetric.app.routes.common import current_time
 from buildmetric.app.routes.context import Context, by
 from buildmetric.app.routes.estimates import run_estimate, stored_estimate
@@ -185,7 +185,7 @@ def register(app: FastAPI, ctx: Context) -> None:
                 basis = (
                     hashlib.sha256(store.model_bytes(pid)).hexdigest()[:16]
                     if purpose == "check"
-                    else None
+                    else sources(store, pid)
                 )
                 run = runs.start(pid, who, purpose, basis, estimate=eid, shared=pids)
             except NotFound:

@@ -12,7 +12,7 @@ export async function viewHome() {
   const create = async () => {
     try {
       const meta = await api("POST", "/api/projects", { name: name.value, building: building.value || null });
-      location.hash = `#/p/${encodeURIComponent(meta.id)}/drawings`;
+      location.hash = `#/p/${encodeURIComponent(meta.id)}/assistant`;
     } catch (e) {
       toastError(e.message);
     }

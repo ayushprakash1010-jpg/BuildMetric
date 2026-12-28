@@ -16,7 +16,7 @@ What is built, and why it is so, is in `docs/agents/`. Read only the file of the
 | BOQ files, estimates of blocks, rates, charges, baselines, deviation, RA bills, materials, workbook templates | `docs/agents/estimates.md` |
 | reading PDF, DXF, DWG or scans, schedules, elevations, revisions, applying a drawing to the model | `docs/agents/drawings.md` |
 | the web app: routes, tabs, tables, saving, undo, floors, samples, CI | `docs/agents/app.md` |
-| the AI: Prepare, Check, Copilot, consultant memory, consent, key tier | `docs/agents/ai.md` |
+| the AI: Prepare, Check, Copilot, consultant memory, consent, key tier; the Assistant | `docs/agents/ai.md` |
 | sign-in, stores, hosting, backups, schema upgrades, licences page | `docs/agents/hosting.md` |
 | which file does what | `docs/agents/layout.md` |
 | every command, the hosted ones too | `docs/agents/commands.md` |

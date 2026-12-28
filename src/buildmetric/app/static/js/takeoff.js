@@ -96,6 +96,10 @@ export async function viewTakeoff() {
   };
   if (state.result) out.append(...resultView(state.result));
   else run();
+  if (state.openExport) {
+    state.openExport = false;
+    exportCheck();
+  }
   return [
     panel(
       "Takeoff",

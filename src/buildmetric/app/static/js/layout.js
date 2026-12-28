@@ -3,6 +3,7 @@
 import { viewAccount, viewLogin, viewUsers } from "./account.js";
 import { viewAgreement, viewCharges, viewExtraItems } from "./agreement.js";
 import { needsSignIn } from "./api.js";
+import { viewAssistant } from "./assistant.js";
 import { viewBoq } from "./boq.js";
 import { viewEstimateChanges, viewProjectChanges } from "./changes.js";
 import { viewCheck } from "./check.js";
@@ -56,7 +57,8 @@ export function render() {
   const signedOut = needsSignIn();
   const tabs = document.getElementById("tabs");
   const subtabs = document.getElementById("subtabs");
-  tabs.hidden = subtabs.hidden = !state.pid || signedOut;
+  tabs.hidden = !state.pid || signedOut;
+  subtabs.hidden = tabs.hidden || state.tab === "assistant"; // the one page of its stage
   const stage = state.pid ? stageOf(state.tab) : null;
   if (stage) state.stageTab[stage] = state.tab;
   const at = (tab) => (state.pid ? `#/p/${encodeURIComponent(state.pid)}/${tab}` : "#/");
@@ -115,6 +117,7 @@ export function render() {
     login: viewLogin,
     account: viewAccount,
     users: viewUsers,
+    assistant: viewAssistant,
     project: viewProject,
     drawings: viewDrawings,
     prepare: viewPrepare,
@@ -147,7 +150,8 @@ export function render() {
 
 export function renderProblems() {
   const box = document.getElementById("problems");
-  const problems = state.pid && !needsSignIn() ? state.problems : [];
+  // The Assistant has a card for each of them.
+  const problems = state.pid && !needsSignIn() && state.tab !== "assistant" ? state.problems : [];
   box.hidden = problems.length === 0;
   if (problems.length) {
     box.replaceChildren(
@@ -165,7 +169,8 @@ export function renderProblems() {
 export function renderProjectGuide() {
   const box = document.getElementById("project-guide");
   if (!box) return;
-  if (!state.pid || needsSignIn() || !state.meta || !state.model || (state.tab === "drawings" && state.drawingId)) {
+  // The Assistant says what comes next itself.
+  if (!state.pid || needsSignIn() || !state.meta || !state.model || state.tab === "assistant" || (state.tab === "drawings" && state.drawingId)) {
     box.hidden = true;
     return;
   }
@@ -249,7 +254,8 @@ export function renderProjectGuide() {
   const actions = targets.filter(([tab]) => tab !== state.tab).map(([tab, label]) =>
     h("button", { class: "small", type: "button", onclick: () => go(tab) }, label));
   box.hidden = false;
-  box.replaceChildren(h("span", { class: cls }, text), ...actions);
+  const assistant = h("button", { class: "small primary", type: "button", title: "What is left, one thing at a time, up to the Excel", onclick: () => go("assistant") }, "Go on with the Assistant");
+  box.replaceChildren(h("span", { class: cls }, text), ...actions, assistant);
 }
 
 // The levels' heights that something on them is measured by and that are not given anywhere: a

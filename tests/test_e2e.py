@@ -48,6 +48,7 @@ class _NoNetworkModel:
 
 #: The stage each project tab is in (M13: four stages and More; index.html's #subtabs).
 STAGE_OF = {
+    "assistant": "assistant",
     "drawings": "drawings",
     "boq": "boq",
     "prepare": "boq",
@@ -70,7 +71,8 @@ def open_tab(page, tab: str) -> None:
     link = page.locator(f"#subtabs a[data-tab={tab}]")
     if not link.is_visible():
         page.locator(f"#tabs a[data-stage={STAGE_OF[tab]}]").click()
-    link.click()
+    if tab != "assistant":  # the one page of its stage: no second row of tabs
+        link.click()
     # The address changes first: until the app has followed it, the tab before is on the page.
     page.wait_for_function(
         "(tab) => location.hash.endsWith(`/${tab}`) && window.state?.tab === tab", arg=tab
@@ -173,6 +175,7 @@ def test_journey(server, browser, tmp_path):
     page.goto(server + "/")
     page.locator("input[placeholder^='e.g.']").fill("E2E synthetic block")
     page.get_by_role("button", name="Create").click()
+    open_tab(page, "drawings")
     page.get_by_text("Upload a vector PDF").wait_for()
     plan = build_floor_plan(tmp_path / "floor.pdf")
     page.locator("input[type=file]").first.set_input_files(str(plan))
@@ -481,6 +484,7 @@ def test_structural_journey(server, browser, tmp_path):
     page.goto(server + "/")
     page.locator("input[placeholder^='e.g.']").fill("E2E structural frame")
     page.get_by_role("button", name="Create").click()
+    open_tab(page, "drawings")
     page.get_by_text("Upload a vector PDF").wait_for()
 
     plan = build_foundation_plan(tmp_path / "fdn.pdf")
@@ -624,6 +628,7 @@ def test_framing_journey(server, browser, tmp_path):
     page.goto(server + "/")
     page.locator("input[placeholder^='e.g.']").fill("E2E framing")
     page.get_by_role("button", name="Create").click()
+    open_tab(page, "drawings")
     page.get_by_text("Upload a vector PDF").wait_for()
 
     # Add GF and FF levels with storey heights before applying the FF framing plan.
@@ -751,6 +756,7 @@ def test_reinforcement_journey(server, browser, tmp_path):
     page.goto(server + "/")
     page.locator("input[placeholder^='e.g.']").fill("E2E reinforcement")
     page.get_by_role("button", name="Create").click()
+    open_tab(page, "drawings")
     page.get_by_text("Upload a vector PDF").wait_for()
 
     # A foundation plan whose schedules give the bars of footings F1, F2 and columns C1, C2.
@@ -2196,6 +2202,7 @@ def test_sign_in_roles_and_users(signin_server, browser):
     assert page.locator("#users-link").is_visible() and page.locator("#settings-link").is_visible()
     page.locator("input[placeholder^='e.g.']").fill("Synthetic open block")
     page.get_by_role("button", name="Create").click()
+    open_tab(page, "drawings")
     page.get_by_text("Upload a vector PDF").wait_for()
     pid = re.search(r"#/p/([^/]+)/", page.url).group(1)
     api = context.request  # the browser's cookies: signed in as the owner
@@ -2565,6 +2572,7 @@ def test_prepare_with_ai_journey(tmp_path_factory, tmp_path, browser, monkeypatc
         page.goto(base + "/")
         page.locator("input[placeholder^='e.g.']").fill("AI synthetic block")
         page.get_by_role("button", name="Create").click()
+        open_tab(page, "drawings")
         page.get_by_text("Upload a vector PDF").wait_for()
         plan = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
         page.locator("input[type=file]").first.set_input_files(str(plan))
@@ -2647,6 +2655,7 @@ def test_prepare_a_scanned_structural_sheet_journey(tmp_path_factory, tmp_path, 
         page.goto(base + "/")
         page.locator("input[placeholder^='e.g.']").fill("AI scanned foundation")
         page.get_by_role("button", name="Create").click()
+        open_tab(page, "drawings")
         page.get_by_text("Upload a vector PDF").wait_for()
         scan = scanned(build_foundation_plan(tmp_path / "fdn.pdf"), tmp_path / "scan.pdf", dpi=100)
         page.locator("input[type=file]").first.set_input_files(str(scan))
@@ -2708,6 +2717,7 @@ def test_a_plan_with_text_drawn_as_lines_says_why_it_waits(tmp_path_factory, tmp
         page.goto(base + "/")
         page.locator("input[placeholder^='e.g.']").fill("AI text drawn as lines")
         page.get_by_role("button", name="Create").click()
+        open_tab(page, "drawings")
         page.get_by_text("Upload a vector PDF").wait_for()
         with pytest.MonkeyPatch.context() as patch:
             plan = _drawn_as_lines(synthetic_plan(tmp_path / "gf.pdf", patch), PRICES)
@@ -3034,6 +3044,7 @@ def test_stale_drawing_fetch_after_tab_switch_does_not_404(server, browser, tmp_
         page.goto(server + "/")
         page.locator("input[placeholder^='e.g.']").fill("Stale render race")
         page.get_by_role("button", name="Create").click()
+        open_tab(page, "drawings")
         page.get_by_text("Upload a vector PDF").wait_for()
         plan = build_floor_plan(tmp_path / "floor.pdf")
         page.locator("input[type=file]").first.set_input_files(str(plan))
@@ -3121,6 +3132,7 @@ def test_prepare_inline_apply_finishes_guide_and_check_ask_copilot_journey(
         page.goto(base + "/")
         page.locator("input[placeholder^='e.g.']").fill("Workflow UX demo")
         page.get_by_role("button", name="Create").click()
+        open_tab(page, "drawings")
         guide = page.locator("#project-guide")
         guide.get_by_text("Next: Upload CAD or PDF drawings").wait_for()
 
@@ -3174,6 +3186,147 @@ def test_prepare_inline_apply_finishes_guide_and_check_ask_copilot_journey(
         rule_row.get_by_role("button", name="Ask Copilot").click()
         drawer = page.locator("#copilot")
         drawer.get_by_text("Confirm measurement rules on Project").wait_for(timeout=30000)
+        assert errors == []
+    finally:
+        context.close()
+        gen.close()
+
+
+def test_assistant_journey(tmp_path_factory, tmp_path, browser, monkeypatch):
+    """The Assistant with a fake model: a new project opens on it; the drawing is uploaded on its
+    page, the AI is allowed there, one click reads all there is, and each thing left is asked for
+    one at a time (a decision, a room to name on the drawing, finishes, heights) up to the Excel.
+    Nothing is sent before the consent, and nothing it does verifies a line."""
+    from tests.ai_fakes import FakeClient, plan_answer, synthetic_plan
+    from tests.test_assistant import ITEMS, MAPPED
+
+    app = create_app(tmp_path_factory.mktemp("assistant-e2e"))
+    gen = _serving(app)
+    base = next(gen)
+    names = ("CORRIDOR", "OFFICE", "ROOM", "STORE", "TOILET")
+    finish = {"flooring": "tile", "wall_plaster": "plaster12", "confidence": 0.9, "reason": "-"}
+    app.state.ai_model = fake = FakeClient(
+        plan=plan_answer([("Z1", "TOILET")], [("Q1", "door", "D3"), ("Q2", "window", "W1")]),
+        boq_mapping=MAPPED,
+        room_finishes={"rooms": [{"name": n, **finish} for n in names]},
+    )
+    context = browser.new_context(viewport={"width": 1366, "height": 900})
+    page = context.new_page()
+    page.set_default_timeout(20000)
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(f"page error: {e}"))
+    page.on("console", lambda m: m.type == "error" and errors.append(f"console: {m.text}"))
+    work = page.locator("#assistant-work")
+
+    def card(title: str):
+        """The card asked now, by its title, once the page is done with the one before it."""
+        page.wait_for_function(
+            "(title) => { const w = document.querySelector('#assistant-work');"
+            " return w && !w.inert && w.querySelector('h2')?.textContent.startsWith(title); }",
+            arg=title,
+        )
+        return work.locator("section").first
+
+    try:
+        page.goto(base + "/")
+        page.locator("input[placeholder^='e.g.']").fill("Assistant demo")
+        page.get_by_role("button", name="Create").click()
+        page.wait_for_url(re.compile(r"/p/[^/]+/assistant$"))
+        pid = page.url.split("/p/")[1].split("/")[0]
+
+        add = card("Add the drawings")
+        plan = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
+        add.locator("input[type=file]").set_input_files(str(plan))
+        add.get_by_role("button", name="Upload and read").click()
+        card("Add the BOQ").get_by_role("button", name="Open BOQ items").click()
+        page.wait_for_url(re.compile(r"/boq$"))
+        model = _api(base, f"/api/projects/{pid}")["model"]
+        model["boq_items"] = [{"calculator": "not_measured", **i} for i in ITEMS]
+        _send(base, f"/api/projects/{pid}/model", "PUT", model)
+        page.reload()
+        page.locator("#project-guide").get_by_role(
+            "button", name="Go on with the Assistant"
+        ).click()
+
+        consent = card("May the AI help with this project?")
+        assert "people may read it" in consent.inner_text()
+        assert fake.questions == []
+        consent.get_by_role("button", name="Allow AI for this project").click()
+        read = card("Read the project")
+        assert "goes into the model as level GF (the level is added)" in read.inner_text()
+        assert fake.questions == []
+        read.get_by_role("button", name="Read the project").click()
+
+        # What BuildMetric confirms is accepted together, the rest one by one.
+        while True:
+            page.wait_for_function(
+                "() => { const w = document.querySelector('#assistant-work');"
+                " return w && !w.inert && w.querySelector('section[data-kind]'); }"
+            )
+            now = work.locator("section").first
+            kind, key = now.get_attribute("data-kind"), now.get_attribute("data-key")
+            if kind not in ("accept_all", "proposal"):
+                break
+            name = re.compile("^Accept all") if kind == "accept_all" else "Accept"
+            now.locator(".assist-actions").get_by_role("button", name=name).click()
+            page.wait_for_function(
+                "(key) => !document.querySelector(`#assistant-work [data-key='${key}']`)", arg=key
+            )
+
+        # The room the AI could not name is asked for, with its place on the drawing.
+        ask = card("What is this room?")
+        assert ask.locator("svg.ai-crop rect").count() == 1
+        ask.get_by_label("Room name").fill("STORE")
+        ask.get_by_role("button", name="Name it").click()
+        again = card("Put your answers into the model")
+        again.get_by_role("button", name="Go on without the AI").click()  # its check: not now
+        card("Put your answers into the model").get_by_role(
+            "button", name="Put it into the model"
+        ).click()
+
+        rooms = card("Finishes of")
+        rooms.get_by_role("button", name="Suggest finishes").click()
+        rooms.get_by_role("button", name="Accept ticked suggestions").click()
+
+        heights = card("Heights of GF")
+        plaster = heights.get_by_label(re.compile("^Plaster height"))
+        plaster.fill("30000")  # a zero too many: asked about, not saved unseen
+        heights.get_by_label(re.compile("^Brick height")).fill("2700")
+        heights.get_by_role("button", name="Save", exact=True).click()
+        page.locator(".ask", has_text="30000 mm (usual: 1800 to 12000 mm)").wait_for()
+        answer(page, yes=False)
+        plaster.fill("3000")
+        heights.get_by_role("button", name="Save", exact=True).click()
+        page.wait_for_function(
+            "() => !document.querySelector('#assistant-work h2')?.textContent.startsWith('Heights')"
+        )
+        level = _api(base, f"/api/projects/{pid}")["model"]["levels"][0]
+        assert (level["plaster_height_mm"], level["brick_height_mm"]) == (3000, 2700)
+
+        # What is left can be opened from the list, or skipped; the Excel is a click away.
+        page.locator("summary", has_text="Everything left").click()
+        page.locator("li", has_text="value(s) to check and clear").get_by_role(
+            "button", name="Do this now"
+        ).click()
+        notes = page.locator("#assistant-work [data-kind=notes]")
+        notes.wait_for()
+        first = notes.locator("[data-note]").first
+        cleared = first.get_attribute("data-note")
+        first.locator("input[type=checkbox]").check()
+        notes.get_by_role("button", name=re.compile("clear their notes")).click()
+        page.wait_for_function(
+            "(id) => !document.querySelector(`#assistant-work [data-note='${id}']`)", arg=cleared
+        )
+        model = _api(base, f"/api/projects/{pid}")["model"]
+        entries = [*model["rooms"], *model["openings"], *model["boq_items"]]
+        noted = [e for e in entries if e.get("review_note")]
+        assert noted and cleared not in {str(e.get("id") or e.get("code")) for e in noted}
+
+        page.get_by_role("button", name="Get the Excel as it is now…").click()
+        page.wait_for_url(re.compile(r"/takeoff$"))
+        page.get_by_role("button", name=re.compile("^Download")).first.wait_for()
+        ready = _api(base, f"/api/projects/{pid}/assistant")["ready"]["counts"]
+        assert ready["lines"] and ready.get("VERIFIED", 0) == 0
         assert errors == []
     finally:
         context.close()
@@ -3234,6 +3387,7 @@ def test_prepare_apply_row_is_kept_until_it_is_drawn_again(
         page.goto(base + "/")
         page.locator("input[placeholder^='e.g.']").fill("Slow prepare")
         page.get_by_role("button", name="Create").click()
+        open_tab(page, "drawings")
         plan = synthetic_plan(tmp_path / "gf.pdf", monkeypatch)
         page.locator("input[type=file]").first.set_input_files(str(plan))
         page.get_by_role("button", name="Upload and read").click()

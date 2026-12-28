@@ -48,6 +48,18 @@ export async function applyDrawingToModel(drawingId, level, extra = {}) {
   }
 }
 
+/** Uploads a drawing and reads these of its pages; the project is then read again. The page it
+ *  opens on, and which pages could not be read are said. */
+export async function uploadDrawing(file, pages) {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("pages", pages.trim() || "1");
+  const r = await api("POST", projectUrl("/drawings"), form, true);
+  await loadProject(state.pid);
+  if (r.failed?.length) toast(`Some pages were not read:\n${r.failed.join("\n")}`);
+  return r.entry;
+}
+
 export async function viewDrawings() {
   const seq = renderSeq;
   const drawingId = state.drawingId;
@@ -59,15 +71,9 @@ export async function viewDrawings() {
   const status = h("span", { class: "muted" });
   const upload = async () => {
     if (!file.files.length) return toast("Choose a PDF, DXF, DWG or image first.");
-    const form = new FormData();
-    form.append("file", file.files[0]);
-    form.append("pages", pages.value.trim() || "1");
     status.textContent = "Reading the drawing…";
     try {
-      const r = await api("POST", projectUrl("/drawings"), form, true);
-      await loadProject(state.pid);
-      if (r.failed?.length) toast(`Some pages were not read:\n${r.failed.join("\n")}`);
-      go("drawings", r.entry.id);
+      go("drawings", (await uploadDrawing(file.files[0], pages.value)).id);
     } catch (e) {
       status.textContent = "";
       toastError(e.message);

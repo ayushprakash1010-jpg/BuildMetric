@@ -18,6 +18,8 @@ Nothing here computes a quantity, and nothing is ever marked verified.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -39,6 +41,7 @@ from buildmetric.geometry.models import NameSpace, TagOpening, TagStructure
 from buildmetric.model import notes
 from buildmetric.model.building import FINISH_CALCULATORS, unmapped
 from buildmetric.model.enums import Provenance
+from buildmetric.model.floors import rows
 
 #: Longest note a drawing edit keeps.
 _NOTE_CHARS = 400
@@ -223,6 +226,24 @@ def stale(proposal: Proposal, drawings: dict[str, dict[str, Any]]) -> str | None
     if proposal.kind != "sheet" and entry.get("page", 0) != proposal.page:
         return "the drawing shows another page since"
     return None
+
+
+#: What a person, or the file itself, says of a drawing before the AI is asked about it. Not what
+#: accepting a proposal leaves on it (its edits and schedule rows): that is not a new question.
+_ASKED_OF = ("id", "file", "revision", "page", "kind", "profile", "scale", "region", "boundaries",
+             "ai_scan")  # fmt: skip
+
+
+def sources(store: Store, pid: str) -> str:
+    """What there is for the AI to read, as a mark kept with a run (``Run.basis``): while it is the
+    same, preparing again would ask nothing new."""
+    drawings = [{key: entry.get(key) for key in _ASKED_OF} for entry in store.meta(pid)["drawings"]]
+    boq = [
+        [item.get(key) for key in ("code", "description", "unit")]
+        for item in rows(store.model(pid), "boq_items")
+    ]
+    raw = json.dumps([drawings, boq], sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
 def view(store: Store, pid: str, run: Run) -> dict[str, Any]:

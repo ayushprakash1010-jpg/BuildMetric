@@ -15,7 +15,7 @@ from buildmetric.ai.prepare import plan_run
 from buildmetric.app import memory
 from buildmetric.app.auth import need
 from buildmetric.app.jobs import RunConflict
-from buildmetric.app.prepare import Accepted, StoreProject, accept, view
+from buildmetric.app.prepare import Accepted, StoreProject, accept, sources, view
 from buildmetric.app.routes.common import current_time
 from buildmetric.app.routes.context import Context, by
 
@@ -183,7 +183,7 @@ def register(app: FastAPI, ctx: Context) -> None:
     def ai_prepare(pid: str, request: Request) -> dict[str, Any]:
         ctx.gateway(pid)
         try:
-            run = runs.start(pid, by(request))
+            run = runs.start(pid, by(request), basis=sources(store, pid))
         except RunConflict as exc:
             raise HTTPException(409, str(exc)) from exc
         store.audit(

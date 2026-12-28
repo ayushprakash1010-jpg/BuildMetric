@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from buildmetric.app.routes import (
     agreement,
     ai,
+    assistant,
     auth,
     check,
     copilot,
@@ -42,6 +43,7 @@ AREAS = (
     takeoff,
     settings,
     ai,
+    assistant,
     check,
     copilot,
     memory,

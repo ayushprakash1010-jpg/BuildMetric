@@ -60,6 +60,8 @@ Notes for coding agents, moved out of `CLAUDE.md`. The rules there come first.
     the model; `copilot.py`: the copilot's view of a project, its conversations and worker, and applying
     the changes a person chose; `memory.py`: the consultant memory (what a project can teach,
     what memory proposes, accepting it);
+  - `assistant.py`: the Assistant's page worked out from the check, the proposals and the takeoff's
+    notes (reads only);
   - `review.py`: human verifications (also applied to each block of an estimate);
   - `static/`: the no-build frontend: `index.html`, `app.css`, the entry `app.js` and its ES
     modules in `js/` (M17). Drawing text is untrusted: insert it as text, never HTML.

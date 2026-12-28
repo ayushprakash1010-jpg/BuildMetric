@@ -3,12 +3,12 @@
 
 import { AI_OFF, aiBlocked, clientDataBlocked, RUN_WORDS } from "./ai.js";
 import { allowed, api, projectUrl } from "./api.js";
-import { askCopilot, copilot, renderCopilot } from "./copilot.js";
-import { h, panel, s, setChildren, table } from "./dom.js";
+import { h, panel, setChildren, table } from "./dom.js";
+import { copilotButton, fixButtons, placePicture } from "./findings.js";
 import { renderSeq } from "./layout.js";
 import { evidence, jumpButtons } from "./links.js";
-import { ask, toast, toastError } from "./messages.js";
-import { go, reloadProject, scrollWhenShown } from "./router.js";
+import { ask, toastError } from "./messages.js";
+import { go } from "./router.js";
 import { refreshReadiness, saveFirst } from "./saving.js";
 
 const CHECK_LEVELS = {
@@ -148,59 +148,10 @@ export async function viewCheck() {
     await act("PUT", "/check/seen", { keys: findings.map((f) => f.key), seen: yes, note });
   };
 
-  const crop = (f) => {
-    const size = view.pages[f.drawing];
-    if (!size || !f.boxes.length) return null;
-    const pad = f.boxes.length > 1 ? 10 : 25;
-    const x0 = Math.max(0, Math.min(...f.boxes.map((b) => b[0])) - pad);
-    const y0 = Math.max(0, Math.min(...f.boxes.map((b) => b[1])) - pad);
-    const x1 = Math.min(size[0], Math.max(...f.boxes.map((b) => b[2])) + pad);
-    const y1 = Math.min(size[1], Math.max(...f.boxes.map((b) => b[3])) + pad);
-    return s(
-      "svg",
-      { class: "ai-crop", viewBox: `${x0} ${y0} ${x1 - x0} ${y1 - y0}`, role: "img", "aria-label": "Where on the drawing" },
-      s("image", { href: projectUrl(`/drawings/${encodeURIComponent(f.drawing)}/page.png`), x: 0, y: 0, width: size[0], height: size[1] }),
-      f.boxes.map((b) => s("rect", { class: "ov-highlight", x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1] })),
-    );
-  };
-  const askCopilotFinding = (f) => {
-    const about = f.items?.length ? ` (BOQ item(s) ${f.items.join(", ")})` : "";
-    const reason = f.reasons?.length ? ` — ${f.reasons[0]}` : "";
-    const q = `How should I resolve this check finding${about}: "${f.text}"${reason}?`;
-    copilot.cid = null;
-    copilot.open = true;
-    copilot.notice = null;
-    renderCopilot();
-    if (!copilot.sending) askCopilot(q);
-  };
-  // A fix done by code on this click (the server checks it is still offered, then checks again).
-  const fix = async (f, x) => {
-    if (x.action === "open_ruleset") {
-      go("project");
-      scrollWhenShown("ruleset-panel");
-      return;
-    }
-    try {
-      await saveFirst();
-      const r = await api("POST", projectUrl("/check/fix"), { key: f.key, action: x.action, value: x.value });
-      await reloadProject();
-      view = r;
-      draw();
-    } catch (e) {
-      if (e.status === 409 && x.action === "apply_drawing" && f.drawing) {
-        toast(`${e.message}\n\nOpening the drawing: apply it there.`);
-        go("drawings", f.drawing);
-      } else {
-        toastError(e.message);
-      }
-    }
-  };
-  const fixButtons = (f) => (f.fixes || []).filter((x) => allowed(x.action === "open_ruleset" ? "project.confirm" : "project.edit")).map((x) =>
-    h("button", { class: "small primary", "data-fix": x.action, title: x.action === "switch_calculator" ? "Its lines stay to be reviewed (a review note) until you clear it" : null, onclick: () => fix(f, x) }, x.label));
   const jumps = (f) => {
-    const out = [...fixButtons(f), ...jumpButtons(f)];
+    const out = [...fixButtons(f, (r) => { view = r; draw(); }), ...jumpButtons(f)];
     if (view.ai.enabled && view.ai.consent && allowed("project.ai") && f.severity !== "info") {
-      out.push(h("button", { class: "small", title: "Ask Copilot how to resolve this finding (uses 1 AI request)", onclick: () => askCopilotFinding(f) }, "Ask Copilot"));
+      out.push(copilotButton(f));
     }
     return out;
   };
@@ -217,7 +168,7 @@ export async function viewCheck() {
   const row = (f, setAside, pictures) => h(
     "tr",
     { "data-key": f.key, "data-code": f.code },
-    pictures ? h("td", { class: "ai-crop-cell" }, crop(f)) : null,
+    pictures ? h("td", { class: "ai-crop-cell" }, placePicture(f.drawing, f.boxes, view.pages[f.drawing])) : null,
     h("td", {},
       source(f), " ", h("strong", {}, f.text),
       f.reasons.length ? h("ul", { class: "issues notes" }, f.reasons.map((r) => h("li", {}, r))) : null,

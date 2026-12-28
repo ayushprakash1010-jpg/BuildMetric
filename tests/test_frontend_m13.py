@@ -19,7 +19,7 @@ def test_every_tab_is_in_one_stage_and_has_its_link():
         stage: re.findall(r'"([a-z]+)"', members)
         for stage, members in re.findall(r"(\w+): \[([^\]]*)\]", block)
     }
-    assert list(stages) == ["drawings", "boq", "model", "takeoff", "more"]
+    assert list(stages) == ["assistant", "drawings", "boq", "model", "takeoff", "more"]
     staged = [tab for members in stages.values() for tab in members]
     assert sorted(staged) == sorted(tabs)  # each tab once, none left out
     html = (STATIC / "index.html").read_text(encoding="utf-8")

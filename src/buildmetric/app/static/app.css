@@ -336,3 +336,31 @@ body.with-copilot main { margin-right: min(440px, 100vw); }
 .finish-grid .proposed.differs { color: var(--warn); font-style: normal; }
 .finish-grid .mixed { color: var(--warn); font-size: 12px; }
 .finish-grid th .small { margin-top: 4px; }
+
+/* The Assistant: one thing at a time, with the steps to the Excel above it. */
+.assistant { max-width: 1040px; }
+.assist-steps { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; padding: 0; }
+.assist-steps li { flex: 1 1 140px; border: 1px solid var(--line); border-top: 4px solid var(--line); border-radius: 4px; }
+.assist-steps li a { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; color: inherit; text-decoration: none; height: 100%; box-sizing: border-box; }
+.assist-steps .step-done { border-top-color: var(--ok); }
+.assist-steps .step-done strong::after { content: " ✓"; color: var(--ok); }
+.assist-steps .step-now { border-top-color: var(--accent); background: #f1f6fb; }
+.assist-steps .step-todo { color: var(--muted); }
+.assist-filled { margin: 10px 0 0; }
+.assist-run progress { width: 100%; }
+.assist-card h2 { margin-top: 0; font-size: 18px; }
+.assist-count { float: right; margin: 0 0 0 12px; font-size: 12px; }
+.assist-card svg.ai-crop { width: 100%; max-width: 560px; height: 260px; margin: 8px 0; }
+.assist-list { display: flex; flex-direction: column; max-height: 52vh; overflow-y: auto; margin: 8px 0; border-top: 1px solid var(--line); }
+.assist-row { display: flex; gap: 12px; align-items: center; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.assist-row > .grow { min-width: 0; overflow-wrap: anywhere; }
+.assist-card .assist-row svg.ai-crop { width: 170px; height: 96px; flex: 0 0 auto; margin: 0; }
+.assist-values { display: grid; gap: 8px; margin: 8px 0; }
+.assist-values label { display: grid; grid-template-columns: minmax(180px, 460px) minmax(120px, 220px); gap: 12px; align-items: center; }
+.assist-values input, .assist-values select { width: 130px; }
+.assist-card label.field input { max-width: 340px; }
+.assist-actions { margin-top: 14px; }
+@media (max-width: 700px) {
+  .assist-row { flex-wrap: wrap; }
+  .assist-values label { grid-template-columns: 1fr; gap: 2px; }
+}

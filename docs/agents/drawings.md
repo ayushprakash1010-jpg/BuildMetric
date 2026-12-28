@@ -55,6 +55,8 @@ Notes for coding agents, moved out of `CLAUDE.md`. The rules there come first.
     each to the page once (PyMuPDF appends to one text and reads the page through at every commit:
     never commit a shape per entity); `tests/test_dxf.py` counts the commits, `tests/test_yamlio.py`
     how often an edit parses the model. `tests/test_drafting_variants.py`, `tests/test_boq_layouts.py`.
+- Text whose box lies wholly outside the page (`pdf._spans`, against `page.rect`) is not read: CAD exports
+  keep what was cropped, and a tag there was counted as a door.
 
 ## External references, angles, wall and column overlaps
 

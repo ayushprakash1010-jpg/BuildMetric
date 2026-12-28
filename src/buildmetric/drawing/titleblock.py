@@ -30,6 +30,8 @@ _LEVELS = {
     "STILT": "STL",
     "TERRACE": "TER",
 }
+#: The levels a title can name, from the lowest.
+FLOORS = ("BF", "STL", "GF", "FF", "SF", "TF", "4F", "5F", "6F", "TER")
 
 
 class TitleBlock(BaseModel):

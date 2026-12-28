@@ -24,11 +24,12 @@ export const isUnmapped = (item) => !item.calculator || item.calculator === "not
 export const UNITS = ["Sqm", "Cum", "Rmt", "Nos", "Kg", "MT", "Quintal",
   "Set", "Pair", "Point", "Lot", "Job", "LS", "Litre", "Hour", "Day", "kWp", "1000 Nos"];
 export const KINDS = ["door", "window", "ventilator", "glazing", "opening"];
-export const TABS = ["project", "drawings", "prepare", "levels", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "check", "changes", "history"];
+export const TABS = ["assistant", "project", "drawings", "prepare", "levels", "rooms", "openings", "walls", "structure", "reinforcement", "boq", "takeoff", "check", "changes", "history"];
 
-// A project's tabs in four stages, in the order of the work, and More (as index.html lists them).
+// The Assistant, then a project's tabs in four stages, in the order of the work, and More (as index.html lists them).
 // Every tab keeps its own #/p/<id>/<tab> address; a stage's link opens the tab of it last open.
 export const STAGES = {
+  assistant: ["assistant"],
   drawings: ["drawings"],
   boq: ["boq", "prepare"],
   model: ["levels", "rooms", "openings", "walls", "structure", "reinforcement"],

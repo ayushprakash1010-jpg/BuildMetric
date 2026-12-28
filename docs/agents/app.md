@@ -65,7 +65,8 @@ Notes for coding agents, moved out of `CLAUDE.md`. The rules there come first.
 
 - UX simplification, feedback and undo (M13; no route but `?undo=` added, nothing measured):
   - the project's 14 tabs in four stages and More (`STAGES` in `js/constants.js`,
-    `#tabs a[data-stage]` and `#subtabs a[data-tab]` in `index.html`;
+    `#tabs a[data-stage]` and `#subtabs a[data-tab]` in `index.html`; the Assistant is a stage of
+    one tab before them, with no second row, `docs/agents/ai.md`;
     `tests/test_frontend_m13.py` keeps them alike):
     Drawings; BOQ (BOQ items, Prepare (AI)); Model (Levels & heights, Rooms, Openings,
     Walls, Structure, Reinforcement); Takeoff & Check; More (Project settings, Changes, History). `#/p/<id>/<tab>`

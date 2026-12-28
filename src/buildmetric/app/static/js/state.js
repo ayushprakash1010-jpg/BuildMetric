@@ -22,6 +22,7 @@ export const state = {
   takeoffFilter: { show: "all", text: "" }, // the lines and items the Takeoff tab lists
   itemFocus: null, // BOQ code of the takeoff item to mark when the Takeoff tab opens
   openItems: new Set(),
+  openExport: false, // the Takeoff tab opens with what stands before the Excel (the Assistant)
   evidence: null, // entity id -> {drawing, page, boxes}; null until loaded
   focus: null, // boxes to highlight when the drawing view opens
   pick: null, // model entry ids whose shapes are selected when the drawing view opens

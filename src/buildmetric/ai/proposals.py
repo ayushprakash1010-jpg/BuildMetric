@@ -159,7 +159,8 @@ class Run(_Record):
     steps: list[Step] = Field(default_factory=list)
     proposals: list[Proposal] = Field(default_factory=list)
     doubts: list[Doubt] = Field(default_factory=list)
-    #: What the project was when a check began (its model's hash): the doubts are of that.
+    #: What the project was when a check began (its model's hash): the doubts are of that. Of a
+    #: Prepare run, what there was to read (``app/prepare.py:sources``).
     basis: str | None = None
     #: Drawing -> the size of its page (points), to show a proposal's place cut out of it.
     pages: dict[str, tuple[float, float]] = Field(default_factory=dict)

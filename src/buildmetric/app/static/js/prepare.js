@@ -4,8 +4,9 @@
 import { AI_OFF, RUN_WORDS, STEP_WORDS, VERDICTS } from "./ai.js";
 import { allowed, api, projectUrl } from "./api.js";
 import { ROOM_CALCULATORS } from "./constants.js";
-import { datalist, h, panel, s, setChildren, table } from "./dom.js";
+import { datalist, h, panel, setChildren, table } from "./dom.js";
 import { applyDrawingToModel } from "./drawings.js";
+import { placePicture } from "./findings.js";
 import { renderProblems, renderSeq } from "./layout.js";
 import { appliedLevels } from "./links.js";
 import { memoryPanel } from "./memory.js";
@@ -14,6 +15,17 @@ import { aiFinishes } from "./rooms.js";
 import { go, loadProject } from "./router.js";
 import { saveFirst } from "./saving.js";
 import { state } from "./state.js";
+
+/** What of a project goes to the AI service, and what never does: for who allows it. */
+export function whatIsSent() {
+  return h("ul", { class: "issues" },
+    h("li", {}, "Sent to Google's Gemini service: pictures of parts of the plans and schedules and of other pages of the same file (title blocks and any names printed there included), the words of the general notes, and the BOQ items' numbers, units and descriptions."),
+    h("li", {}, "When you check with AI (Check tab), also: each BOQ item's calculator, finish and selectors with the quantities and line statuses BuildMetric computed for it, and the names and tags held for parts of applied plans."),
+    h("li", {}, "Never sent: rates, amounts, an agreement's quantities, or a page whose text shows a rate, price, cost or amount (a heading or a sum of money). Sums of money inside a description or a question are blanked. Preparing sends no quantities at all."),
+    h("li", {}, "A page without text of its own (a scan) cannot be checked for prices by BuildMetric: it is sent only after a person looks at it and confirms that it shows no rates or amounts (again for each new revision). If Tesseract is installed on this computer, the scan is also read here first and not sent if its text looks priced. Other pages of a file that are not in the project are never sent as scans."),
+    h("li", {}, h("strong", {}, "With a free Gemini key, Google may use what is sent to improve its products, and people may read it."), " Allow AI only for drawings you may share in that way: ask the design consultant or the owner first."),
+  );
+}
 
 export async function viewPrepare() {
   const seq = renderSeq;
@@ -223,13 +235,7 @@ export async function viewPrepare() {
         "details",
         { open: on ? null : true },
         h("summary", {}, "What is sent, and to whom"),
-        h("ul", { class: "issues" },
-          h("li", {}, "Sent to Google's Gemini service: pictures of parts of the plans and schedules and of other pages of the same file (title blocks and any names printed there included), the words of the general notes, and the BOQ items' numbers, units and descriptions."),
-          h("li", {}, "When you check with AI (Check tab), also: each BOQ item's calculator, finish and selectors with the quantities and line statuses BuildMetric computed for it, and the names and tags held for parts of applied plans."),
-          h("li", {}, "Never sent: rates, amounts, an agreement's quantities, or a page whose text shows a rate, price, cost or amount (a heading or a sum of money). Sums of money inside a description or a question are blanked. Preparing sends no quantities at all."),
-          h("li", {}, "A page without text of its own (a scan) cannot be checked for prices by BuildMetric: it is sent only after a person looks at it and confirms below that it shows no rates or amounts (again for each new revision). If Tesseract is installed on this computer, the scan is also read here first and not sent if its text looks priced. Other pages of a file that are not in the project are never sent as scans."),
-          h("li", {}, h("strong", {}, "With a free Gemini key, Google may use what is sent to improve its products, and people may read it."), " Allow AI only for drawings you may share in that way: ask the design consultant or the owner first."),
-        ),
+        whatIsSent(),
       ),
       h(
         "p",
@@ -372,21 +378,8 @@ export async function viewPrepare() {
       .catch((e) => setChildren(go_, panel("Read the project", h("p", { class: "err" }, e.message))));
   };
 
-  const crop = (p) => {
-    const size = view.run.pages[p.drawing];
-    if (!size || !p.boxes.length || p.kind === "sheet") return null;
-    const pad = p.boxes.length > 1 ? 10 : 25;
-    const x0 = Math.max(0, Math.min(...p.boxes.map((b) => b[0])) - pad);
-    const y0 = Math.max(0, Math.min(...p.boxes.map((b) => b[1])) - pad);
-    const x1 = Math.min(size[0], Math.max(...p.boxes.map((b) => b[2])) + pad);
-    const y1 = Math.min(size[1], Math.max(...p.boxes.map((b) => b[3])) + pad);
-    return s(
-      "svg",
-      { class: "ai-crop", viewBox: `${x0} ${y0} ${x1 - x0} ${y1 - y0}`, role: "img", "aria-label": "Where on the drawing" },
-      s("image", { href: projectUrl(`/drawings/${encodeURIComponent(p.drawing)}/page.png`), x: 0, y: 0, width: size[0], height: size[1] }),
-      p.boxes.map((b) => s("rect", { class: "ov-highlight", x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1] })),
-    );
-  };
+  // A sheet's own box is the whole of it: nothing to cut out.
+  const crop = (p) => (p.kind === "sheet" ? null : placePicture(p.drawing, p.boxes, view.run.pages[p.drawing]));
   const where = (p) => {
     const d = state.meta.drawings.find((x) => x.id === p.drawing);
     return d && p.boxes.length && !p.stale

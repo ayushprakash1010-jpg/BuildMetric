@@ -1,12 +1,25 @@
 # BuildMetric
 
-Construction drawing → quantity takeoff → engineering measurement sheets in Excel.
+Turns construction drawings into measurement sheets in Excel, in the `Nos × L × B × H` format
+that civil billing engineers and quantity surveyors already use.
 
-BuildMetric is for civil billing engineers and quantity surveyors. It produces detailed
-measurement sheets in the familiar `Nos × L × B × H` format, plus an abstract of quantities and
-schedules. Every quantity is calculated deterministically from a building model and a
-configurable rule set, and every line traces back to its source. The engineer reviews and
-corrects; nothing uncertain is silently marked as verified.
+<picture>
+  <source media="(max-width: 640px) and (prefers-color-scheme:dark)" srcset="docs/images/buildmetric-narrow-dark.svg">
+  <source media="(max-width: 640px)" srcset="docs/images/buildmetric-narrow-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/buildmetric-dark.svg">
+  <img src="docs/images/buildmetric-light.svg" width="100%" alt="A floor plan of one room beside a measurement sheet. The floor, a wall and a door light up in turn and each fills one row. The window has no height on the drawing, so its row asks for review instead of guessing.">
+</picture>
+
+- **Code does the arithmetic.** Every quantity is calculated from a model of the building and a
+  set of measurement rules you can change. AI never computes one.
+- **Every line keeps its source.** Click a line to see the wall, room or opening it was measured
+  from.
+- **Nothing is guessed silently.** A line with a missing or doubtful size is marked for review,
+  and only an engineer can mark a line as verified.
+- **Your drawings stay with you.** It runs on your own computer. The AI helper is optional, and
+  off until you allow it for a project.
+
+[Quick start](#quick-start) · [User guide](docs/USER_GUIDE.md) · [Measurement rules](#measurement-rules)
 
 ## Status
 
